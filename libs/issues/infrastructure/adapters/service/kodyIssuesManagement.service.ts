@@ -36,6 +36,7 @@ import {
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { IssueStatus } from '@libs/core/infrastructure/config/types/general/issues.type';
+import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import { IssueSource } from '@libs/issues/domain/interfaces/issues.interface';
 import { CodeSuggestion } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
@@ -111,6 +112,11 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
 
             const byokConfig = validationResult.byokConfig ?? null;
 
+            if (!params.prFiles?.length) {
+                if (params.pullRequest.merged === true)
+                    await this.resolveExistingIssues(params, [], byokConfig);
+                return;
+            }
             const issuesConfig = await this.parametersService.findByKey(
                 ParametersKey.ISSUE_CREATION_CONFIG,
                 params.organizationAndTeamData,
@@ -172,12 +178,14 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
                 });
             }
 
-            // 4. Resolver issues que podem ter sido corrigidas
-            await this.resolveExistingIssues(
-                params,
-                params.prFiles,
-                byokConfig,
-            );
+            // A closed, unmerged PR cannot prove a fix. Creation settings
+            // do not control the lifecycle of existing issues.
+            if (params.pullRequest.merged === true)
+                await this.resolveExistingIssues(
+                    params,
+                    params.prFiles,
+                    byokConfig,
+                );
 
             await this.pullRequestsService.updateSyncedWithIssuesFlag(
                 params.pullRequest.number,
@@ -444,58 +452,91 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
         byokConfig: NormalizedModel | undefined,
     ): Promise<void> {
         try {
-            if (!files || files?.length === 0) {
-                return;
-            }
-
-            const prChangedFiles = await this.getChangedFiles(context);
-
-            // PERF: Create lookup map for O(1) access instead of O(n) find per iteration
-            const prChangedFilesMap = new Map(
-                prChangedFiles?.map((f) => [f.filename, f]) ?? [],
-            );
-
-            // Array para coletar todas as promises de atualização
-            const updatePromises: Promise<any>[] = [];
-
-            for (const file of files) {
-                const currentCode = prChangedFilesMap.get(
-                    file.path,
-                )?.fileContent;
-
-                // file is already the current item from the loop, no need to find it again
-                const fileData = file;
-                if (!fileData) continue;
-
-                // A scan finding is about the branch the scan read. A closed
-                // pull request, merged or not, may target another branch or
-                // never land: only the next scan resolves a scan finding.
-                const openIssues = (
-                    await this.issuesService.findByFileAndStatus(
-                        context.organizationAndTeamData.organizationId,
-                        context.repository.id,
-                        file.path,
-                        IssueStatus.OPEN,
-                    )
-                )?.filter(
-                    (issue) => issue.source !== IssueSource.SECURITY_SCAN,
+            const { organizationAndTeamData, repository, pullRequest } =
+                context;
+            const loadDiff = () =>
+                this.pullRequestHandlerService.getChangedFilesMetadata(
+                    organizationAndTeamData,
+                    repository,
+                    pullRequest,
                 );
-
-                if (!openIssues?.length) continue;
-
-                if (fileData.status === 'removed') {
-                    updatePromises.push(
-                        this.issuesService.updateStatusByIds(
-                            openIssues.map((issue) => issue.uuid),
-                            IssueStatus.DISMISSED,
-                        ),
-                    );
+            const diff = files?.length ? undefined : await loadDiff();
+            const changed = new Map<string, any>();
+            for (const file of files ?? [])
+                if (file?.path) changed.set(normalizeScanPath(file.path), file);
+            for (const file of diff ?? [])
+                if (file?.filename)
+                    changed.set(normalizeScanPath(file.filename), {
+                        path: file.filename,
+                    });
+            if (!changed.size) return;
+            const issues = await this.issuesService.findByFileAndStatus(
+                organizationAndTeamData.organizationId,
+                repository.id,
+                [...changed.values()].map((f) => f.path),
+                IssueStatus.OPEN,
+            );
+            const grouped = new Map<string, IssuesEntity[]>();
+            for (const issue of issues ?? []) {
+                // Scan findings also require branch, commit and evidence checks.
+                if (
+                    issue.source === IssueSource.SECURITY_SCAN ||
+                    !issue.filePath
+                )
+                    continue;
+                if (
+                    issue.repository?.platform &&
+                    issue.repository.platform !== repository.platform
+                )
+                    continue;
+                if (
+                    issue.repository?.host &&
+                    issue.repository.host !== repository.host
+                )
+                    continue;
+                const path = normalizeScanPath(issue.filePath);
+                if (!changed.has(path)) continue;
+                if (!grouped.has(path)) grouped.set(path, []);
+                grouped.get(path)!.push(issue);
+            }
+            if (!grouped.size) return;
+            // Filter the provider's diff before downloading any file.
+            const matches = (diff ?? (await loadDiff())).filter(
+                (f) => f.filename && grouped.has(normalizeScanPath(f.filename)),
+            );
+            const removed = new Set(
+                matches
+                    .filter((f) => f.status === 'removed')
+                    .map((f) => normalizeScanPath(f.filename)),
+            );
+            const remaining = matches.filter((f) => f.status !== 'removed');
+            const contents = remaining.length
+                ? await this.pullRequestHandlerService.enrichFilesWithContent(
+                      organizationAndTeamData,
+                      repository,
+                      pullRequest,
+                      remaining,
+                  )
+                : [];
+            const byPath = new Map(
+                contents.map((f) => [
+                    normalizeScanPath(f.filename),
+                    f.fileContent,
+                ]),
+            );
+            const resolved = new Set<string>();
+            for (const [path, openIssues] of grouped) {
+                const file = changed.get(path);
+                const currentCode = byPath.get(path);
+                if (removed.has(path)) {
+                    for (const issue of openIssues) resolved.add(issue.uuid);
                     continue;
                 }
-
+                if (typeof currentCode !== 'string' || !currentCode.trim())
+                    continue;
                 const promptData = {
                     filePath: file.path,
-                    language: fileData.suggestions?.[0]?.language || 'unknown',
+                    language: file.suggestions?.[0]?.language || 'unknown',
                     currentCode,
                     issues: openIssues.map((issue) => ({
                         issueId: issue.uuid,
@@ -508,26 +549,17 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
                     })),
                 };
 
-                const llmResult =
-                    await this.kodyIssuesAnalysisService.resolveExistingIssues(
-                        context,
-                        promptData,
-                        byokConfig,
-                    );
-
+                const llmResult = await this.kodyIssuesAnalysisService
+                    .resolveExistingIssues(context, promptData, byokConfig)
+                    .catch(() => null);
+                // The analysis service logs failures. A missing verdict leaves
+                // this file open without losing confirmed fixes in other files.
                 if (llmResult?.issueVerificationResults) {
-                    // The id comes back from the model, and updateStatus
-                    // looks it up by _id alone: accept only issues this
-                    // file's prompt showed. A mangled id failed the whole
-                    // batch with a CastError; a made-up valid one would
-                    // resolve an issue that was never checked.
+                    // Only accept ids from this file, even if the model returns
+                    // another valid issue id in the same repository.
                     const shownIssueIds = new Set(
                         openIssues.map((issue) => issue.uuid),
                     );
-                    // Push into the existing `updatePromises` array
-                    // instead of awaiting sequentially — the outer
-                    // Promise.all below then runs every updateStatus
-                    // in parallel. Was N × RTT, becomes max(RTT).
                     for (const resolution of llmResult.issueVerificationResults) {
                         if (!shownIssueIds.has(resolution.issueId)) {
                             this.logger.warn({
@@ -550,22 +582,17 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
                             });
                             continue;
                         }
-                        if (!resolution.isIssuePresentInCode) {
-                            updatePromises.push(
-                                this.issuesService.updateStatus(
-                                    resolution.issueId,
-                                    IssueStatus.RESOLVED,
-                                ),
-                            );
-                        }
+                        if (resolution.isIssuePresentInCode === false)
+                            resolved.add(resolution.issueId);
                     }
                 }
             }
-
-            // Executar todas as operações de atualização em paralelo
-            if (updatePromises.length > 0) {
-                await Promise.all(updatePromises);
-            }
+            if (resolved.size)
+                await this.issuesService.resolveOpenReviewIssues(
+                    organizationAndTeamData.organizationId,
+                    repository.id,
+                    [...resolved],
+                );
         } catch (error) {
             // See mergeSuggestionsIntoIssues: terminal BYOK → warn, else error.
             this.logger[llmErrorLogLevel(error)]({
@@ -704,29 +731,14 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
         }
     }
 
-    private async getChangedFiles(context: contextToGenerateIssues) {
-        const files = await this.pullRequestHandlerService.getChangedFiles(
-            context.organizationAndTeamData,
-            context.repository,
-            context.pullRequest,
-            [],
-            null,
-        );
-
-        return files;
-    }
-
     //#region Auxiliary Functions
     public async ageCalculation(issue: IssuesEntity): Promise<string> {
-        const now = new Date();
-        const createdAt = new Date(issue.createdAt);
-
-        const diffTime = Math.abs(now.getTime() - createdAt.getTime());
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-        const daysText = diffDays === 1 ? 'day' : 'days';
-
-        return `${diffDays} ${daysText} ago`;
+        const days = Math.floor(
+            Math.abs(Date.now() - new Date(issue.createdAt).getTime()) /
+                86_400_000,
+        );
+        if (days < 1) return 'today';
+        return `${days} ${days === 1 ? 'day' : 'days'} ago`;
     }
 
     public async buildFilter(

@@ -636,7 +636,7 @@ describe('GenerateIssuesFromPrClosedUseCase (cloud mode)', () => {
             ).not.toHaveBeenCalled();
         });
 
-        it('should skip when PR is not found in database', async () => {
+        it('checks a merge even if no review is stored', async () => {
             integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue(
                 [mockIntegrationConfig],
             );
@@ -651,10 +651,15 @@ describe('GenerateIssuesFromPrClosedUseCase (cloud mode)', () => {
 
             expect(
                 kodyIssuesManagementServiceMock.processClosedPr,
-            ).not.toHaveBeenCalled();
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    pullRequest: expect.objectContaining({ merged: true }),
+                    prFiles: [],
+                }),
+            );
         });
 
-        it('should skip when PR has no files', async () => {
+        it('checks a merge even if no files were saved', async () => {
             integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue(
                 [mockIntegrationConfig],
             );
@@ -669,7 +674,12 @@ describe('GenerateIssuesFromPrClosedUseCase (cloud mode)', () => {
 
             expect(
                 kodyIssuesManagementServiceMock.processClosedPr,
-            ).not.toHaveBeenCalled();
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    pullRequest: expect.objectContaining({ merged: true }),
+                    prFiles: [],
+                }),
+            );
         });
 
         it('should skip when payload has no pull request data', async () => {

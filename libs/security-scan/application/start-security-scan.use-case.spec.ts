@@ -5,7 +5,12 @@ jest.mock('./scan-model', () => ({
             modelName: 'fireworks:deepseek',
             slot: { provider: 'openai_compatible', model: 'deepseek' },
         },
-        rates: { input: { default: 1e-6 }, output: { default: 2e-6 } },
+        rates: {
+            input: { default: 1e-6 },
+            output: { default: 2e-6 },
+            cacheRead: { default: 0 },
+            cacheWrite: { default: 0 },
+        },
     })),
 }));
 
@@ -36,6 +41,7 @@ function useCaseWith(
     repositoryOverrides: Record<string, unknown> = {},
 ) {
     const scans = {
+        findCoverage: jest.fn(async () => []),
         failStale: jest.fn(async () => 0),
         findActive: jest.fn(async () => null),
         countActive: jest.fn(async () => 0),
@@ -64,6 +70,9 @@ function useCaseWith(
         } as any,
         {} as any,
         {
+            getRepositoryTree: jest.fn(async () => [
+                { path: 'src/main.ts', type: 'file', size: 1024 },
+            ]),
             findTypeIntegration: jest.fn(async () => {
                 if (platform instanceof Error) throw platform;
                 return platform;
@@ -86,6 +95,7 @@ function useCaseWith(
         } as any);
     return {
         scans,
+        useCase,
         start,
         jobQueue,
         queueProbe,
@@ -139,6 +149,49 @@ describe('StartSecurityScanUseCase — running again continues', () => {
                 unitsDone: 1,
             }),
         );
+    });
+
+    it("carries the plan's forecast on, without what the earlier scan did, and notes the lens runs it arrives with", async () => {
+        const { scans, start } = useCaseWith({
+            ...stopped,
+            progress: [
+                { unitId: 'a', state: 'done', findings: 1 },
+                {
+                    unitId: 'b',
+                    state: 'skipped_budget',
+                    findings: 0,
+                    lensesRun: ['authz'],
+                    lensesExamined: ['authz'],
+                },
+                { unitId: 'c', state: 'skipped_budget', findings: 0 },
+            ],
+            coverage: {
+                ...stopped.coverage,
+                forecast: {
+                    plan: 3,
+                    hitBearing: 3,
+                    lensRuns: 3,
+                    hitBearingLensRuns: 3,
+                    lensCounts: '111',
+                    basis: 'default',
+                    actual: { lensRuns: 2, usd: 0.4 },
+                },
+            },
+        });
+
+        await start();
+
+        const forecast = scans.create.mock.calls[0][0].coverage.forecast;
+        expect(forecast.plan).toBe(3);
+        // Unit a finished (1 lens) and b ran 1 of its lenses: 2 are not this scan's.
+        expect(forecast.inheritedLensRuns).toBe(2);
+        expect(forecast.actual).toBeUndefined();
+    });
+
+    it('carries no forecast when the earlier scan made none', async () => {
+        const { scans, start } = useCaseWith(stopped);
+        await start();
+        expect(scans.create.mock.calls[0][0].coverage.forecast).toBeUndefined();
     });
 
     it('starts its own plan when asked to read everything again, or on another model', async () => {
@@ -664,5 +717,69 @@ describe('StartSecurityScanUseCase — a unit the limit stopped halfway', () => 
             },
         ]);
         expect(created.coverage.unitsDone).toBe(1);
+    });
+});
+
+describe('StartSecurityScanUseCase: Cloud without a repository', () => {
+    const connection = 'c_' + 'a'.repeat(32);
+    const cloud = {
+        repositoryId: undefined,
+        analyses: ['cloud'],
+        contextProfile: connection,
+        requestedBy: { userId: 'u' },
+    };
+    const withConnections = () => {
+        const ctx = useCaseWith(null);
+        const resolve = jest.fn(async () => ({ id: connection }));
+        (ctx.useCase as any).cloudConnections = { resolve };
+        return { ...ctx, resolve };
+    };
+
+    it("scans the team's cloud accounts and asks no Git provider", async () => {
+        const { start, scans, codeManagement, resolve } = withConnections();
+        await start(cloud);
+        expect(scans.create.mock.calls[0][0].repository).toEqual({
+            platform: 'cloud',
+            host: 'cloud',
+            id: 'cloud-t',
+            name: 'Cloud accounts',
+            fullName: 'Cloud accounts',
+            defaultBranch: '',
+        });
+        expect(resolve).toHaveBeenCalledWith(
+            { organizationId: 'org-1', teamId: 't' },
+            connection,
+        );
+        expect(codeManagement.findTypeIntegration).not.toHaveBeenCalled();
+        expect(codeManagement.getDefaultBranch).not.toHaveBeenCalled();
+    });
+
+    it.each([['code'], ['supply'], ['infrastructure']])(
+        'refuses %s without a repository',
+        async (analysis) => {
+            const { start, scans } = withConnections();
+            await expect(
+                start({ ...cloud, analyses: ['cloud', analysis] }),
+            ).rejects.toThrow('Choose a repository.');
+            expect(scans.create).not.toHaveBeenCalled();
+        },
+    );
+
+    it('never reads an empty repository id as none', async () => {
+        const { start } = withConnections();
+        await expect(start({ ...cloud, repositoryId: '' })).rejects.toThrow(
+            'not connected to the team',
+        );
+    });
+
+    it('runs one at a time per team', async () => {
+        const { start, scans } = withConnections();
+        scans.findActive.mockResolvedValue({ uuid: 'other' } as never);
+        await expect(start(cloud)).rejects.toThrow('cloud accounts');
+        expect(scans.findActive).toHaveBeenCalledWith('org-1', {
+            platform: 'cloud',
+            host: 'cloud',
+            id: 'cloud-t',
+        });
     });
 });

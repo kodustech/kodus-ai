@@ -183,7 +183,11 @@ describe('KodyIssuesManagementService', () => {
     // #2097: a finding the repeat check kept off the PR is stored not sent,
     // with the schema's default implementationStatus; the earlier comment
     // already tracks it, so it never becomes an issue.
-    it.each([PriorityStatus.DISCARDED_BY_REPEAT, PriorityStatus.DISCARDED_BY_REVERSAL, PriorityStatus.WITHHELD_BY_REPEAT_CHECK])('leaves a %s suggestion out of the issues', async (priorityStatus) => {
+    it.each([
+        PriorityStatus.DISCARDED_BY_REPEAT,
+        PriorityStatus.DISCARDED_BY_REVERSAL,
+        PriorityStatus.WITHHELD_BY_REPEAT_CHECK,
+    ])('leaves a %s suggestion out of the issues', async (priorityStatus) => {
         const valid = await (
             service as any
         ).filterValidSuggestionsFromPrByStatus([
@@ -330,26 +334,38 @@ describe('KodyIssuesManagementService', () => {
             ]);
         });
 
-        it('shows no security-scan issue when the PR\'s instance is unknown', async () => {
-            issuesServiceMock.findByFileAndStatus = jest.fn().mockResolvedValue([
-                {
-                    uuid: 'scan-issue',
-                    title: 'IDOR on order lookup',
-                    description: 'Any user can read any order.',
-                    filePath: 'src/main.ts',
-                    language: 'typescript',
-                    contributingSuggestions: [],
-                    source: IssueSource.SECURITY_SCAN,
-                    repository: { ...mockRepository, host: 'gitlab-a.example' },
-                },
-            ]);
+        it("shows no security-scan issue when the PR's instance is unknown", async () => {
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([
+                    {
+                        uuid: 'scan-issue',
+                        title: 'IDOR on order lookup',
+                        description: 'Any user can read any order.',
+                        filePath: 'src/main.ts',
+                        language: 'typescript',
+                        contributingSuggestions: [],
+                        source: IssueSource.SECURITY_SCAN,
+                        repository: {
+                            ...mockRepository,
+                            host: 'gitlab-a.example',
+                        },
+                    },
+                ]);
             const createNewIssues = jest
                 .spyOn(service as any, 'createNewIssues')
                 .mockResolvedValue(undefined);
 
-            await service.mergeSuggestionsIntoIssues(baseParams, 'src/main.ts', [mockSuggestion], undefined);
+            await service.mergeSuggestionsIntoIssues(
+                baseParams,
+                'src/main.ts',
+                [mockSuggestion],
+                undefined,
+            );
 
-            expect(kodyIssuesAnalysisServiceMock.mergeSuggestionsIntoIssues).not.toHaveBeenCalled();
+            expect(
+                kodyIssuesAnalysisServiceMock.mergeSuggestionsIntoIssues,
+            ).not.toHaveBeenCalled();
             expect(createNewIssues).toHaveBeenCalled();
         });
 
@@ -365,7 +381,10 @@ describe('KodyIssuesManagementService', () => {
                         language: 'typescript',
                         contributingSuggestions: [],
                         source: IssueSource.SECURITY_SCAN,
-                        repository: { ...mockRepository, host: 'gitlab-a.example' },
+                        repository: {
+                            ...mockRepository,
+                            host: 'gitlab-a.example',
+                        },
                     },
                     // The same id and file on another server of the platform.
                     {
@@ -376,7 +395,10 @@ describe('KodyIssuesManagementService', () => {
                         language: 'typescript',
                         contributingSuggestions: [],
                         source: IssueSource.SECURITY_SCAN,
-                        repository: { ...mockRepository, host: 'gitlab-b.example' },
+                        repository: {
+                            ...mockRepository,
+                            host: 'gitlab-b.example',
+                        },
                     },
                     // The same id and file on another platform: another repository.
                     {
@@ -387,7 +409,10 @@ describe('KodyIssuesManagementService', () => {
                         language: 'typescript',
                         contributingSuggestions: [],
                         source: IssueSource.SECURITY_SCAN,
-                        repository: { ...mockRepository, platform: 'other-platform' },
+                        repository: {
+                            ...mockRepository,
+                            platform: 'other-platform',
+                        },
                     },
                 ]);
             kodyIssuesAnalysisServiceMock.mergeSuggestionsIntoIssues.mockResolvedValue(
@@ -395,7 +420,10 @@ describe('KodyIssuesManagementService', () => {
             );
 
             await service.mergeSuggestionsIntoIssues(
-                { ...baseParams, repository: { ...mockRepository, host: 'gitlab-a.example' } } as any,
+                {
+                    ...baseParams,
+                    repository: { ...mockRepository, host: 'gitlab-a.example' },
+                } as any,
                 'src/main.ts',
                 [mockSuggestion],
                 undefined,
@@ -420,38 +448,146 @@ describe('KodyIssuesManagementService', () => {
     });
 
     describe('resolveExistingIssues', () => {
-        it('leaves scan findings to the next scan when a closed pull request removes their file', async () => {
-            jest.spyOn(service as any, 'getChangedFiles').mockResolvedValue([]);
+        beforeEach(() => {
+            pullRequestManagerServiceMock.getChangedFilesMetadata = jest
+                .fn()
+                .mockResolvedValue([{ filename: 'src/main.ts' }]);
+            pullRequestManagerServiceMock.enrichFilesWithContent = jest
+                .fn()
+                .mockResolvedValue([]);
+            issuesServiceMock.resolveOpenReviewIssues = jest.fn();
+        });
+        it('uses one lookup and no Git or AI calls for a 500-file PR without matching issues', async () => {
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([]);
+            const read = pullRequestManagerServiceMock.getChangedFilesMetadata;
+            await service.resolveExistingIssues(
+                baseParams,
+                Array.from({ length: 500 }, (_, i) => ({
+                    path: 'src/' + i + '.ts',
+                })),
+                undefined,
+            );
+            expect(issuesServiceMock.findByFileAndStatus).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(read).not.toHaveBeenCalled();
+        });
+        it('only requests matching contents and groups verdicts per file for a large PR', async () => {
+            const files = Array.from({ length: 500 }, (_, i) => ({
+                path: 'src/' + i + '.ts',
+            }));
+            const filePath = 'src/77.ts';
             issuesServiceMock.findByFileAndStatus = jest
                 .fn()
                 .mockResolvedValue([
-                    { uuid: 'scan-1', source: 'security_scan' },
-                    { uuid: 'review-1' },
+                    { filePath, uuid: 'one' },
+                    { filePath, uuid: 'two' },
                 ]);
-            issuesServiceMock.updateStatusByIds = jest
-                .fn()
-                .mockResolvedValue([]);
-
-            await service.resolveExistingIssues(
-                baseParams,
-                [{ path: 'src/main.ts', status: 'removed', suggestions: [] }],
-                undefined,
+            pullRequestManagerServiceMock.getChangedFilesMetadata.mockResolvedValue(
+                files.map(({ path }) => ({ filename: path })),
             );
-
-            // The pull request may be closed without a merge, or merged into
-            // another branch than the one the scan read.
-            expect(issuesServiceMock.updateStatusByIds).toHaveBeenCalledTimes(1);
-            expect(issuesServiceMock.updateStatusByIds).toHaveBeenCalledWith(
-                ['review-1'],
-                'dismissed',
+            pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
+                [{ filename: filePath, fileContent: 'updated' }],
             );
+            const resolve = jest.fn().mockResolvedValue({
+                issueVerificationResults: [
+                    { issueId: 'one', isIssuePresentInCode: false },
+                    { issueId: 'two', isIssuePresentInCode: true },
+                ],
+            });
+            kodyIssuesAnalysisServiceMock.resolveExistingIssues = resolve;
+            await service.resolveExistingIssues(baseParams, files, undefined);
+            expect(
+                pullRequestManagerServiceMock.enrichFilesWithContent.mock
+                    .calls[0][3],
+            ).toEqual([{ filename: filePath }]);
+            expect(resolve).toHaveBeenCalledTimes(1);
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['one']);
         });
-
-        it('never asks the model whether a scan finding is still in the pull request', async () => {
-            jest.spyOn(service as any, 'getChangedFiles').mockResolvedValue([]);
+        it('does not resolve issues on close without merge, even when issue creation is disabled', async () => {
+            parametersServiceMock.findByKey.mockResolvedValue({
+                configValue: false,
+            });
+            const verify = jest
+                .spyOn(service, 'resolveExistingIssues')
+                .mockResolvedValue(undefined);
+            await service.processClosedPr({
+                ...baseParams,
+                pullRequest: { ...mockPullRequest, merged: false },
+            });
+            expect(verify).not.toHaveBeenCalled();
+            await service.processClosedPr({
+                ...baseParams,
+                pullRequest: { ...mockPullRequest, merged: true },
+            });
+            expect(verify).toHaveBeenCalledTimes(1);
+        });
+        it('only fetches matching files and leaves unreadable files open', async () => {
             issuesServiceMock.findByFileAndStatus = jest
                 .fn()
-                .mockResolvedValue([{ uuid: 'scan-1', source: 'security_scan' }]);
+                .mockResolvedValue([{ filePath: 'a', uuid: 'i' }]);
+            pullRequestManagerServiceMock.getChangedFilesMetadata.mockResolvedValue(
+                [{ filename: 'a' }, { filename: 'b' }],
+            );
+            await service.resolveExistingIssues(
+                baseParams,
+                [{ path: 'a', status: 'removed' }, { path: 'b' }],
+                undefined,
+            );
+            expect(
+                pullRequestManagerServiceMock.enrichFilesWithContent.mock
+                    .calls[0][3],
+            ).toEqual([{ filename: 'a' }]);
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).not.toHaveBeenCalled();
+        });
+        it('resolves removed review files from Git even without a stored review, without sending them to the model', async () => {
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([
+                    {
+                        filePath: 'src/main.ts',
+                        uuid: 'scan-1',
+                        source: 'security_scan',
+                    },
+                    { filePath: 'src/main.ts', uuid: 'review-1' },
+                ]);
+            pullRequestManagerServiceMock.getChangedFilesMetadata.mockResolvedValue(
+                [{ filename: 'src/main.ts', status: 'removed' }],
+            );
+            await service.processClosedPr({
+                ...baseParams,
+                prFiles: [],
+                pullRequest: { ...mockPullRequest, merged: true },
+            });
+            expect(
+                pullRequestManagerServiceMock.getChangedFilesMetadata,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                pullRequestManagerServiceMock.enrichFilesWithContent,
+            ).not.toHaveBeenCalled();
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['review-1']);
+        });
+        it('never asks the model whether a scan finding is still in the pull request', async () => {
+            pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
+                [{ filename: 'src/main.ts', fileContent: 'fixed' }],
+            );
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([
+                    {
+                        filePath: 'src/main.ts',
+                        uuid: 'scan-1',
+                        source: 'security_scan',
+                    },
+                ]);
             const resolve = jest.fn();
             (service as any).kodyIssuesAnalysisService.resolveExistingIssues =
                 resolve;
@@ -466,18 +602,28 @@ describe('KodyIssuesManagementService', () => {
         });
 
         it('resolves only an issue the model was shown', async () => {
-            jest.spyOn(service as any, 'getChangedFiles').mockResolvedValue([]);
+            pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
+                [{ filename: 'src/main.ts', fileContent: 'fixed' }],
+            );
             issuesServiceMock.findByFileAndStatus = jest
                 .fn()
-                .mockResolvedValue([{ uuid: 'review-1' }]);
-            issuesServiceMock.updateStatus = jest.fn().mockResolvedValue(null);
-            (service as any).kodyIssuesAnalysisService.resolveExistingIssues = jest.fn(async () => ({
-                issueVerificationResults: [
-                    { issueId: 'review-1', isIssuePresentInCode: false },
-                    // An id the model made up, or read from the PR.
-                    { issueId: 'another-org-issue', isIssuePresentInCode: false },
-                ],
-            }));
+                .mockResolvedValue([
+                    { filePath: 'src/main.ts', uuid: 'review-1' },
+                ]);
+            issuesServiceMock.resolveOpenReviewIssues = jest
+                .fn()
+                .mockResolvedValue(null);
+            (service as any).kodyIssuesAnalysisService.resolveExistingIssues =
+                jest.fn(async () => ({
+                    issueVerificationResults: [
+                        { issueId: 'review-1', isIssuePresentInCode: false },
+                        // An id the model made up, or read from the PR.
+                        {
+                            issueId: 'another-org-issue',
+                            isIssuePresentInCode: false,
+                        },
+                    ],
+                }));
 
             await service.resolveExistingIssues(
                 baseParams,
@@ -485,8 +631,12 @@ describe('KodyIssuesManagementService', () => {
                 undefined,
             );
 
-            expect(issuesServiceMock.updateStatus).toHaveBeenCalledTimes(1);
-            expect(issuesServiceMock.updateStatus).toHaveBeenCalledWith('review-1', 'resolved');
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['review-1']);
         });
     });
 
@@ -634,5 +784,15 @@ describe('KodyIssuesManagementService', () => {
                 pullRequestsServiceMock.updateSyncedWithIssuesFlag,
             ).not.toHaveBeenCalled();
         });
+    });
+
+    it.each([
+        [20 * 60_000, 'today'],
+        [23 * 3_600_000, 'today'],
+        [25 * 3_600_000, '1 day ago'],
+        [71 * 3_600_000, '2 days ago'],
+    ])('says an issue made %i ms ago is from %s', async (ms, age) => {
+        const createdAt = new Date(Date.now() - ms).toISOString();
+        expect(await service.ageCalculation({ createdAt } as never)).toBe(age);
     });
 });

@@ -1,3 +1,7 @@
+import { scanFixEvent } from './scan-fix-event';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { ScanFixJob } from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { createLogger } from '@libs/core/log/logger';
 import {
     getMappedPlatform,
@@ -38,6 +42,8 @@ export class SavePullRequestUseCase {
         private readonly pullRequestsService: IPullRequestsService,
 
         private readonly codeManagement: CodeManagementService,
+        @InjectModel(ScanFixJob.name)
+        private readonly fixes?: Model<ScanFixJob>,
     ) {}
 
     public async execute(params: {
@@ -295,6 +301,59 @@ export class SavePullRequestUseCase {
                             },
                         );
 
+                    if (this.fixes) {
+                        const job = scanFixEvent(
+                            sanitizedPayload,
+                            platformType,
+                            organizationAndTeamData,
+                            String(repository.id ?? ''),
+                            Number(pullRequest.number),
+                        );
+                        if (job) {
+                            const { _id, ...data } = job;
+                            // A late open or duplicate delivery must not supersede a merge.
+                            try {
+                                const queue = (upsert: boolean) =>
+                                    this.fixes!.updateOne(
+                                        {
+                                            _id,
+                                            state: { $ne: 'merged' },
+                                            ...(job.state === 'merged'
+                                                ? {}
+                                                : job.state === 'closed'
+                                                  ? {
+                                                        eventAt: {
+                                                            $lte: job.eventAt,
+                                                        },
+                                                    }
+                                                  : {
+                                                        eventAt: {
+                                                            $lt: job.eventAt,
+                                                        },
+                                                    }),
+                                        },
+                                        {
+                                            $set: data,
+                                            $unset: { claim: 1, cursor: 1 },
+                                        },
+                                        { upsert },
+                                    );
+                                await queue(true).catch((error) => {
+                                    if (error?.code !== 11000) throw error;
+                                    // The row exists: a newer event stays, or
+                                    // two arrived at once and this one lost
+                                    // the insert. The filter tells which.
+                                    return queue(false);
+                                });
+                            } catch {
+                                this.logger.warn({
+                                    context: SavePullRequestUseCase.name,
+                                    message:
+                                        'Could not queue scan fix verification',
+                                });
+                            }
+                        }
+                    }
                     return result;
                 } catch (error) {
                     this.logger.error({

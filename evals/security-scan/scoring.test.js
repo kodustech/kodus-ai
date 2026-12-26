@@ -69,3 +69,51 @@ test('saved scoring labels cannot override a source judgment or certify a stale 
     const engineReport = {...finding, title: report.title, description: report.description};
     assert.equal(judgmentFor('repo', engineReport, withRecords({...record(engineReport), findingSha256: '0'.repeat(64)})), undefined);
 });
+
+test('a class the advisory also names is a hit; any other class is not', () => {
+    const at = (vulnerabilityClass) => ({ vulnerabilityClass, filePath: 'routes.ts', startLine: 222 });
+    const adv = { id: 'A', class: 'llm', alsoClasses: ['authz'], locations: [{ file: 'routes.ts', line: '222' }] };
+    assert.equal(assignAdvisories([at('authz')], [adv]).assignments.filter(Boolean).length, 1);
+    assert.equal(assignAdvisories([at('ssrf')], [adv]).assignments.filter(Boolean).length, 0);
+});
+
+const { scoreDecoys, hitsDecoy, skippedRealSpots } = require('./scoring');
+const real = { id: 'real', class: 'authz', locations: [{ file: 'docs.ts', line: 4 }] };
+const decoy = { id: 'decoy', file: 'docs.ts', lines: [5, 5], class: 'authz' };
+const at = (line, extra = {}) => ({ vulnerabilityClass: 'authz', filePath: 'docs.ts', startLine: line, endLine: line, title: 'x', description: 'y', ...extra });
+test('a finding at a decoy of the decoy class is a decoy hit and not a hit for the real advisory beside it', () => {
+    // Line 5 is inside the 15-line window of the real spot at line 4.
+    const scored = scoreDecoys([at(5)], [real], [decoy]);
+    assert.equal(scored.consumed.size, 0);
+    assert.equal(scored.decoyOf[0], decoy);
+    // The old rule alone would have credited the real advisory.
+    assert.equal(assignAdvisories([at(5)], [real]).consumed.size, 1);
+});
+test('a finding at the real spot still matches when the decoy sits in the same file within 15 lines', () => {
+    const scored = scoreDecoys([at(4), at(5)], [real], [decoy]);
+    assert.equal(scored.consumed.size, 1);
+    assert.equal(scored.decoyOf[0], undefined);
+    assert.equal(scored.decoyOf[1], decoy);
+});
+test('the decoy never consumes the advisory: a finding on both still counts for the real spot', () => {
+    const wide = at(4, { endLine: 5 });
+    const scored = scoreDecoys([wide], [real], [decoy]);
+    assert.equal(scored.consumed.size, 1);
+    assert.equal(scored.decoyOf[0], undefined);
+});
+test('decoy hits depend on location and class only, never on the finding text', () => {
+    const base = scoreDecoys([at(5)], [real], [decoy]).decoyOf.map(Boolean);
+    const reworded = scoreDecoys([at(5, { title: 'Totally different words', description: 'Another claim.', symbol: 'other' })], [real], [decoy]).decoyOf.map(Boolean);
+    assert.deepEqual(reworded, base);
+    assert.equal(hitsDecoy(at(5, { vulnerabilityClass: 'injection' }), decoy), false);
+    assert.equal(hitsDecoy(at(6), decoy), false);
+});
+test('a decoy that tolerates a lower severity is hit only above it', () => {
+    const listed = { ...decoy, maxSeverity: 'low' };
+    assert.equal(hitsDecoy(at(5, { severity: 'low' }), listed), false);
+    assert.equal(hitsDecoy(at(5, { severity: 'high' }), listed), true);
+});
+test('a real spot in a file no lens read is reported as skipped', () => {
+    assert.deepEqual(skippedRealSpots([real], ['other.ts']).map((a) => a.id), ['real']);
+    assert.deepEqual(skippedRealSpots([real], ['docs.ts']), []);
+});

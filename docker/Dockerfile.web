@@ -59,6 +59,32 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     shows the next run with the same nextRunAt the scheduler uses. Its imports
 #     are type-only (erased, and the build skips type checks), so only the file
 #     is copied.
+#   - libs/security-scan/domain/outcome-summary.ts — what happened to earlier
+#     findings on the overview; it reads fix-queue.ts and repository-checks.ts.
+#   - libs/security-scan/domain/fix-queue.ts, repository-checks.ts,
+#     read-gaps.ts, report-changes.ts and cloud-sign-in.ts — the deep-scan fix queue, repository
+#     checks, partly-read notice, since-last-scan changes and cloud sign-in causes use the same rules
+#     as the scan. Their imports are type-only or among these copied files
+#     (fix-queue.ts reads repository-checks.ts, read-gaps.ts reads
+#     plan-forecast.ts, repository-checks.ts reads dev-place.ts, a pure
+#     path-rule leaf, and fix-queue.ts and repository-checks.ts read
+#     advice-guard.ts, the pure check that keeps an order from going out
+#     without evidence; fix-queue.ts and outcome-summary.ts read
+#     class-words.ts, the plain words per finding kind, whose only import is
+#     type-only; fix-queue.ts reads proof-age.ts, which tells a proof made on
+#     code that has changed since, and imports nothing), so only the files
+#     are copied.
+#   - libs/security-scan/domain/cloud-groups.ts, guardduty-copy.ts — the cloud account check
+#     groups findings by check, orders them and words each group with the
+#     same rules the scoreboard scores. Its one import is advice-guard.ts,
+#     copied above, so only the file is copied.
+#   - libs/security-scan/domain/cloud-target.ts — tells a scan or schedule of
+#     the team's cloud accounts from one of a repository
+#   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
+#     banner say what a spending limit reaches with the rules the scan made the
+#     forecast with. It imports nothing.
+#   - libs/ee/linked-repositories/domain/linked-repository.types.ts — the linked
+#     repositories screen applies the same limits as the API. Import-free.
 #   - libs/runtime/run/run-diagnosis.ts and browser-refusal-words.ts — a Run's
 #     page explains why it stopped with the same diagnosis the hub records. Their
 #     other imports are type-only or copied files, so only those files are copied.
@@ -89,6 +115,21 @@ COPY libs/common/utils/glob-pattern-validation.ts ./libs/common/utils/glob-patte
 COPY libs/common/utils/csv.ts ./libs/common/utils/csv.ts
 COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/infrastructure/config/types/general/risk-rule-ids.ts
 COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
+COPY libs/security-scan/domain/fix-queue.ts ./libs/security-scan/domain/fix-queue.ts
+COPY libs/security-scan/domain/class-words.ts ./libs/security-scan/domain/class-words.ts
+COPY libs/security-scan/domain/proof-age.ts ./libs/security-scan/domain/proof-age.ts
+COPY libs/security-scan/domain/outcome-summary.ts ./libs/security-scan/domain/outcome-summary.ts
+COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/repository-checks.ts
+COPY libs/security-scan/domain/dev-place.ts ./libs/security-scan/domain/dev-place.ts
+COPY libs/security-scan/domain/advice-guard.ts ./libs/security-scan/domain/advice-guard.ts
+COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
+COPY libs/security-scan/domain/cloud-sign-in.ts ./libs/security-scan/domain/cloud-sign-in.ts
+COPY libs/security-scan/domain/cloud-groups.ts ./libs/security-scan/domain/cloud-groups.ts
+COPY libs/security-scan/domain/cloud-target.ts ./libs/security-scan/domain/cloud-target.ts
+COPY libs/security-scan/domain/guardduty-copy.ts ./libs/security-scan/domain/guardduty-copy.ts
+COPY libs/security-scan/domain/report-changes.ts ./libs/security-scan/domain/report-changes.ts
+COPY libs/security-scan/domain/plan-forecast.ts ./libs/security-scan/domain/plan-forecast.ts
+COPY libs/ee/linked-repositories/domain/linked-repository.types.ts ./libs/ee/linked-repositories/domain/linked-repository.types.ts
 COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts
 COPY libs/runtime/contracts/blocker-signatures.ts ./libs/runtime/contracts/blocker-signatures.ts
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts

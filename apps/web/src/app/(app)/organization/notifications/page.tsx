@@ -72,9 +72,7 @@ const fromFormKey = (key: string) => key.replaceAll("__", ".");
  * any role is freely configurable.
  */
 const isDefaultRole = (ev: EventDef, roleValue: string) =>
-    roleValue === "*" ||
-    !ev.defaultRoles ||
-    ev.defaultRoles.includes(roleValue);
+    !ev.defaultRoles || ev.defaultRoles.includes(roleValue);
 
 const buildDefaults = (
     rules: RoutingRule[],
@@ -222,7 +220,7 @@ function NotificationsForm({
     const originalOverrides = useMemo(() => {
         const set = new Set<string>();
         for (const r of rules) {
-            if (r.role !== "*") set.add(`${r.role}|${r.event}`);
+            set.add(`${r.role}|${r.event}`);
         }
         return set;
     }, [rules]);
@@ -260,7 +258,11 @@ function NotificationsForm({
                         }
 
                         const wildcardChannels = data.rules["*"]?.[key];
+                        // A missing wildcard falls back to each role's catalog
+                        // defaults. Deleting an Owner override would turn it back on.
                         const matchesWildcard =
+                            (originalOverrides.has(`*|${event}`) ||
+                                dirtyRules["*"]?.[key]) &&
                             wildcardChannels &&
                             channels.every(
                                 (ch) =>
@@ -421,6 +423,7 @@ function RolePanel({
 }
 
 function CategorySection({
+    categoryValue,
     role,
     categoryLabel,
     events,
@@ -437,6 +440,13 @@ function CategorySection({
     return (
         <section className="flex flex-col gap-3">
             <Heading variant="h3">{categoryLabel}</Heading>
+            {categoryValue === "deep_scan" && (
+                <p className="text-text-secondary text-sm">
+                    The scan initiator or schedule creator always gets both
+                    alerts while they have access. Choose who else to notify by
+                    role.
+                </p>
+            )}
 
             <div className="bg-card-lv2 divide-y rounded-xl">
                 <CategoryHeaderRow

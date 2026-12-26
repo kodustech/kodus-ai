@@ -14,7 +14,7 @@ const LITELLM_URL =
  * kimi-k2.6 is the issue's motivating case: bare id under a provider key.
  */
 const modelsDevFixture = {
-    moonshotai: {
+    'moonshotai': {
         id: 'moonshotai',
         models: {
             'kimi-k2.6': {
@@ -35,7 +35,7 @@ const modelsDevFixture = {
             },
         },
     },
-    google: {
+    'google': {
         id: 'google',
         models: {
             'gemini-2.5-pro': {
@@ -61,7 +61,7 @@ const modelsDevFixture = {
             },
         },
     },
-    openrouter: {
+    'openrouter': {
         id: 'openrouter',
         models: {
             'shared-model': {
@@ -70,7 +70,7 @@ const modelsDevFixture = {
             },
         },
     },
-    zhipuai: {
+    'zhipuai': {
         id: 'zhipuai',
         models: {
             'shared-model': {
@@ -80,7 +80,7 @@ const modelsDevFixture = {
         },
     },
     // Multi-tier model: two context breakpoints, each with its own rate.
-    aihubmix: {
+    'aihubmix': {
         id: 'aihubmix',
         models: {
             'doubao-seed': {
@@ -357,6 +357,35 @@ describe('TokenPricingUseCase', () => {
         const urls = mockedAxios.get.mock.calls.map((c) => c[0]);
         expect(urls.filter((u) => u === MODELS_DEV_URL)).toHaveLength(1);
         expect(urls.filter((u) => u === LITELLM_URL)).toHaveLength(1);
+    });
+
+    it('fetches each catalog once for callers that miss the cache together', async () => {
+        mockCatalogs();
+
+        // Before the first fetch lands: many scans starting at once.
+        await Promise.all(
+            Array.from({ length: 50 }, (_, i) =>
+                useCase.execute(i % 2 ? 'kimi-k2.6' : 'legacy-only-model'),
+            ),
+        );
+
+        const urls = mockedAxios.get.mock.calls.map((c) => c[0]);
+        expect(urls.filter((u) => u === MODELS_DEV_URL)).toHaveLength(1);
+        expect(urls.filter((u) => u === LITELLM_URL)).toHaveLength(1);
+    });
+
+    it('fetches again after a fetch that failed, instead of holding its failure', async () => {
+        mockCatalogs({ modelsDevFails: true });
+        await Promise.all(
+            [useCase.getModelsDevCatalog(), useCase.getModelsDevCatalog()].map(
+                (p) => p.catch(() => undefined),
+            ),
+        );
+        mockCatalogs();
+
+        await expect(useCase.getModelsDevCatalog()).resolves.toBeDefined();
+        const urls = mockedAxios.get.mock.calls.map((c) => c[0]);
+        expect(urls.filter((u) => u === MODELS_DEV_URL)).toHaveLength(2);
     });
 
     describe('tieredInputThresholds', () => {

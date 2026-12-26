@@ -1,3 +1,4 @@
+import { ScanFixJobSchema } from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 /**
  * What a pull request webhook costs the PR document, measured against a REAL
  * MongoDB through the real save path (SavePullRequestUseCase →
@@ -187,6 +188,7 @@ let available = false;
                 } as any,
                 service as any,
                 codeManagement as any,
+                connection.model('ScanFixJob', ScanFixJobSchema),
             );
             for (const target of [service, useCase] as any[]) {
                 target.logger = { log() {}, warn() {}, error() {}, debug() {} };
@@ -256,6 +258,16 @@ let available = false;
 
             const closed = await measure(() => webhook('closed'));
             const afterClose = await stored();
+            expect(
+                await connection!
+                    .collection('scan_fix_jobs')
+                    .findOne({ organizationId: ORG, number: 7 }),
+            ).toMatchObject({
+                state: 'closed',
+                branch: 'main',
+                host: 'github.com',
+                teamId: 'team-it',
+            });
             const resync = await measure(() => webhook('synchronize'));
 
             filesFromApi = filesFromApi.map((f, i) =>

@@ -17,6 +17,74 @@ const surface = (files: SurfaceMap['files']): SurfaceMap => ({
 });
 
 describe('rankCandidates', () => {
+    it('does not rank a route above the others for calling a model', () => {
+        const hit = (file: string, vulnClass: 'llm' | 'injection') => ({
+            file,
+            line: 1,
+            text: '',
+            patternId: 'x',
+            role: 'sink' as const,
+            language: 'typescript',
+            vulnClass,
+        });
+        const ranked = rankCandidates({
+            ...surface({
+                'src/chat.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['llm'],
+                },
+                'src/users.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['injection'],
+                },
+            }),
+            hits: [hit('src/chat.ts', 'llm'), hit('src/users.ts', 'injection')],
+        });
+        expect(ranked.map((c) => c.file)).toEqual([
+            'src/users.ts',
+            'src/chat.ts',
+        ]);
+    });
+
+    it('reads AI features only where a model or MCP call was seen', () => {
+        const ranked = rankCandidates(
+            surface({
+                'src/chat.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['llm'],
+                },
+                'src/routes.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 0,
+                    classes: [],
+                },
+            }),
+            undefined,
+            ['src/chat.ts', 'src/routes.ts', 'src/lib/util.ts'],
+        );
+        const classesOf = (file: string) =>
+            ranked.find((c) => c.file === file)?.classes;
+        expect(classesOf('src/chat.ts')).toContain('llm');
+        expect(classesOf('src/routes.ts')).not.toContain('llm');
+        // A source file the patterns did not map reads every other lens.
+        expect(classesOf('src/lib/util.ts')).toEqual([
+            'authz',
+            'injection',
+            'ssrf',
+            'data_exposure',
+            'secret_identity',
+            'misconfiguration',
+            'resource_exhaustion',
+        ]);
+    });
+
     it('puts outside input meeting a dangerous operation first', () => {
         const ranked = rankCandidates(
             surface({
@@ -195,6 +263,52 @@ describe('mergeMapPlan', () => {
             'misconfiguration',
             'resource_exhaustion',
         ]);
+    });
+
+    it('takes the planner classes on a file the pattern scan saw nothing in', () => {
+        const withSource = rankCandidates(
+            surface({}),
+            Number.POSITIVE_INFINITY,
+            ['app/models.py'],
+        );
+        expect(withSource[0].unknownClasses).toBe(true);
+
+        const units = mergeMapPlan({
+            plan: [
+                {
+                    file: 'app/models.py',
+                    classes: ['data_exposure'],
+                    priority: 40,
+                },
+            ],
+            candidates: withSource,
+            existingFiles: new Set(['app/models.py']),
+            maxUnits: 1,
+        });
+
+        expect(units[0].classes).toEqual(['data_exposure']);
+    });
+
+    it('keeps every class on a file the pattern scan saw nothing in when the planner names none', () => {
+        const withSource = rankCandidates(
+            surface({}),
+            Number.POSITIVE_INFINITY,
+            ['app/models.py'],
+        );
+        const units = mergeMapPlan({
+            plan: [
+                {
+                    file: 'app/models.py',
+                    classes: ['not-a-class'],
+                    priority: 40,
+                },
+            ],
+            candidates: withSource,
+            existingFiles: new Set(['app/models.py']),
+            maxUnits: 1,
+        });
+
+        expect(units[0].classes).toHaveLength(7);
     });
 
     it('lets the planner add a file the pattern scan missed, and says so', () => {

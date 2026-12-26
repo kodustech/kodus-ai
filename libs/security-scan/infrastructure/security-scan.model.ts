@@ -1,3 +1,5 @@
+import type { ReadGap } from '../domain/read-gaps';
+import type { RefutedRecord } from '../domain/refuted-findings';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
 import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongodb';
@@ -81,6 +83,12 @@ export class SecurityScanModel extends CoreDocument {
     @Prop({ type: Object })
     public outcome?: SecurityScanOutcomeCounts;
 
+    @Prop({ type: [Object], default: undefined })
+    public refutedFindings?: RefutedRecord[];
+
+    @Prop({ type: [String], default: undefined })
+    public readGaps?: ReadGap[];
+
     @Prop({ type: String })
     public modelName?: string;
 
@@ -89,9 +97,27 @@ export class SecurityScanModel extends CoreDocument {
 
     @Prop({ type: Boolean })
     public includeLinkedRepositories?: boolean;
+    @Prop({ type: String })
+    public contextProfile?: string;
+
+    @Prop({ type: String, maxlength: 2000 })
+    public customInstructions?: string;
+    @Prop({ type: [String], default: undefined })
+    public businessPolicies?: string[];
 
     @Prop({ type: Object })
-    public contractReport?: import('../domain/rabbit-contract').RabbitContractReport;
+    public dataManifest?: import('../domain/data-manifest').DataManifest;
+    @Prop({ type: Object })
+    public instructionReview?: import('../domain/security-scan.types').SecurityScanRecord['instructionReview'];
+    @Prop({ type: [String], default: undefined })
+    public analyses?: import('../domain/scan-analyses').Analysis[];
+
+    @Prop({ type: Object })
+    public applicationReport?: import('../domain/application-report').ApplicationReport;
+    @Prop({ type: [Object], default: undefined })
+    public cloudProgress?: import('../domain/security-scan.types').CloudAccountProgress[];
+    @Prop({ type: Object })
+    public contractReport?: import('../domain/service-contracts').ContractReport;
 
     @Prop({ type: String })
     public mode?: SecurityScanMode;
@@ -126,6 +152,14 @@ export class SecurityScanModel extends CoreDocument {
 
     @Prop({ type: Date })
     public leaseExpiresAt?: Date;
+
+    /**
+     * The queued scan's next job, seen unstarted while the scan queue held
+     * nothing waiting, and when. Seen again unstarted later, it will never
+     * run. Written without touching `updatedAt`.
+     */
+    @Prop({ type: Object })
+    public unstartedJobSeen?: { jobId: string; at: Date };
 }
 
 export const SecurityScanSchema =

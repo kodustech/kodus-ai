@@ -119,6 +119,10 @@ services:
             # the API runs without a store and the Secrets screen says so.
             - path: ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao/api.env
               required: false
+            # Deep Scan's OpenBao AppRole (signs cloud connection assertions), written by scripts/runtime/dev-openbao.sh;
+            # absent: Plugins refuses cloud connections.
+            - path: ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao-deep-scan/deep-scan.env
+              required: false
         # An init reaps zombies: a restart never leaves one the daemon cannot kill.
         init: true
         depends_on:
@@ -331,6 +335,13 @@ services:
     worker-security-scan:
         <<: *app-service-defaults
         container_name: kodus_security_scan_worker
+        env_file:
+            - path: ${ENV_FILE:-.env}
+            - path: .env.local
+              required: false
+            # Deep Scan signs cloud connection assertions during a scan: its own AppRole, nothing of the Runtime's.
+            - path: ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao-deep-scan/deep-scan.env
+              required: false
         profiles:
             - security-scan
             - extras
@@ -347,6 +358,8 @@ services:
             - node_modules_cache:/usr/src/app/node_modules:nocopy
             - pnpm_store:/usr/src/app/.pnpm-store
             - logs_data:/usr/src/app/logs
+            # Only Deep Scan's OpenBao material (deep-scan.env names /certs/openbao-deep-scan/...).
+            - ${RUNTIME_CERTS_DIR:-./.runtime-certs}/openbao-deep-scan:/certs/openbao-deep-scan:ro
         ports:
             # Same image as the code-review worker; host ports offset so all
             # workers can run side by side.
@@ -356,10 +369,10 @@ services:
         deploy:
             resources:
                 limits:
-                    # The consumer and each slice child are separate Node
-                    # heaps (#2601), on top of the watch tooling: at 2G the
-                    # first slice got the container OOM-killed, parent too.
-                    memory: 4G
+                    # The compiler, the consumer and two slice hosts are about
+                    # 1 GB each in dev: at 4G a full scan got its host
+                    # OOM-killed, and the work it had paid for was lost.
+                    memory: 6G
                 reservations:
                     memory: 256M
         healthcheck:

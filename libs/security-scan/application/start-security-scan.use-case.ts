@@ -1,3 +1,7 @@
+import { CloudConnections, resolveCloud } from './cloud-connections';
+import { CLOUD_TARGET_NAME, cloudTargetKey } from '../domain/cloud-target';
+import { selection } from '../domain/scan-analyses';
+
 import {
     BadRequestException,
     ConflictException,
@@ -33,7 +37,8 @@ import {
 } from '@libs/issues/domain/scan-fingerprint';
 
 import { validateBudget } from '../domain/budget-meter';
-import { boundedEnvInt } from '../domain/env-limits';
+import { boundedEnvInt, LENS_PASSES } from '../domain/env-limits';
+import { lensRunsOf } from '../domain/plan-forecast';
 import type { SecurityScanMode } from '../domain/coverage-ledger';
 import type { VulnClass } from '../domain/surface/surface.types';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
@@ -56,6 +61,12 @@ import {
 const ALREADY_RUNNING =
     'A security scan of this repository is already running. Cancel it to start another.';
 
+const CLOUD_ALREADY_RUNNING =
+    "A scan of this team's cloud accounts is already running. Cancel it to start another.";
+
+export const REPOSITORY_REQUIRED_MESSAGE =
+    'Choose a repository. Only a scan of Cloud alone runs without one.';
+
 interface ConfiguredRepository {
     id: string;
     name: string;
@@ -68,7 +79,11 @@ interface ConfiguredRepository {
 
 export interface StartSecurityScanInput {
     organizationAndTeamData: OrganizationAndTeamData;
-    repositoryId: string;
+    /**
+     * Left out, a Cloud-only scan runs on the team's cloud accounts. The
+     * caller checks that the person manages the cloud connections.
+     */
+    repositoryId?: string;
     budget: SecurityScanBudget;
     requestedBy?: { userId?: string; email?: string };
     /**
@@ -81,6 +96,10 @@ export interface StartSecurityScanInput {
     /** The schedule starting it, when one does. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -108,6 +127,12 @@ export const TOO_MANY_ACTIVE_SCANS_MESSAGE = `This organization already has ${MA
 export const SCAN_QUEUE_UNAVAILABLE_MESSAGE =
     'The deep scan worker is not taking jobs right now. Try again in a moment.';
 
+const fullNameOf = (repository: ConfiguredRepository) =>
+    repository.full_name ||
+    (repository.name.includes('/')
+        ? repository.name
+        : `${repository.organizationName ?? ''}/${repository.name}`);
+
 @Injectable()
 export class StartSecurityScanUseCase {
     constructor(
@@ -123,6 +148,7 @@ export class StartSecurityScanUseCase {
         private readonly spendLimitConfig: SpendLimitConfigService,
         @Inject(SECURITY_SCAN_QUEUE_PROBE_TOKEN)
         private readonly queueProbe: ISecurityScanQueueProbe,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     /**
@@ -163,21 +189,26 @@ export class StartSecurityScanUseCase {
     async execute(input: StartSecurityScanInput): Promise<SecurityScanRecord> {
         const orgTeam = input.organizationAndTeamData;
 
-        const repository = await this.configuredRepository(
-            orgTeam,
-            input.repositoryId,
-        );
-
+        const { code, inventory, contextProfile } = selection(input);
+        const repository =
+            input.repositoryId === undefined
+                ? undefined
+                : await this.configuredRepository(orgTeam, input.repositoryId);
+        if (!repository && (code || inventory)) {
+            throw new BadRequestException(REPOSITORY_REQUIRED_MESSAGE);
+        }
         const { model, rates } = await this.scanModelFor(
             orgTeam,
             input.budget,
             input.modelId,
         );
 
-        const { platform, repositoryKey } = await this.keyOf(
-            orgTeam,
-            repository,
-        );
+        const git = repository && (await this.keyOf(orgTeam, repository));
+        const repositoryKey =
+            git?.repositoryKey ?? cloudTargetKey(orgTeam.teamId);
+        const alreadyRunning = repository
+            ? ALREADY_RUNNING
+            : CLOUD_ALREADY_RUNNING;
 
         await this.assertQueueAvailable();
 
@@ -187,7 +218,7 @@ export class StartSecurityScanUseCase {
             repositoryKey,
         );
         if (active) {
-            throw new ConflictException(ALREADY_RUNNING);
+            throw new ConflictException(alreadyRunning);
         }
         // One organization's scans take a bounded share of the scan workers.
         if (
@@ -204,18 +235,16 @@ export class StartSecurityScanUseCase {
         // starts its own plan: carrying on would keep the areas the last
         // scan's model already concluded.
         const resumed =
-            input.mode === 'full'
+            !code || input.mode === 'full'
                 ? null
                 : await this.resumablePlan(
                       orgTeam.organizationId,
                       repositoryKey,
                       model.modelName,
                   );
-        const fullName =
-            repository.full_name ||
-            (repository.name.includes('/')
-                ? repository.name
-                : `${repository.organizationName ?? ''}/${repository.name}`);
+        const fullName = repository
+            ? fullNameOf(repository)
+            : CLOUD_TARGET_NAME;
         // The branch the provider serves as default now: the one stored when
         // the repository was connected can have been renamed or replaced
         // since, and a guess would scan an old branch to a clean finish.
@@ -223,38 +252,61 @@ export class StartSecurityScanUseCase {
         // repository has none (Bitbucket's empty repository), or a provider
         // that answers empty on errors (Bitbucket Cloud does), so its message
         // names both.
-        const defaultBranch = await this.codeManagementService
-            .getDefaultBranch(
-                {
-                    organizationAndTeamData: orgTeam,
-                    repository: { id: repository.id, name: repository.name },
-                    // A fallback name ("main", "master") would be scanned
-                    // as the default; only a confirmed branch is.
-                    strict: true,
-                },
-                platform,
-            )
-            .catch(() => {
-                throw new ServiceUnavailableException(
-                    DEFAULT_BRANCH_UNREADABLE_MESSAGE,
-                );
-            });
-        if (!defaultBranch) {
+        const defaultBranch =
+            !git || (!code && !inventory)
+                ? (repository?.default_branch ?? '')
+                : await this.codeManagementService
+                      .getDefaultBranch(
+                          {
+                              organizationAndTeamData: orgTeam,
+                              repository: {
+                                  id: repository.id,
+                                  name: repository.name,
+                              },
+                              // A fallback name ("main", "master") would be scanned
+                              // as the default; only a confirmed branch is.
+                              strict: true,
+                          },
+                          git.platform,
+                      )
+                      .catch(() => {
+                          throw new ServiceUnavailableException(
+                              DEFAULT_BRANCH_UNREADABLE_MESSAGE,
+                          );
+                      });
+        if (!defaultBranch && (code || inventory)) {
             throw new ServiceUnavailableException(NO_DEFAULT_BRANCH_MESSAGE);
         }
 
+        await resolveCloud(
+            contextProfile,
+            orgTeam,
+            repositoryKey,
+            input.requestedBy?.userId,
+            this.cloudConnections,
+        );
         const scan = await this.scans
             .create({
                 organizationId: orgTeam.organizationId,
                 teamId: orgTeam.teamId,
                 repository: {
                     id: repositoryKey.id,
-                    name: repository.name,
+                    name: repository?.name ?? CLOUD_TARGET_NAME,
                     fullName,
                     platform: repositoryKey.platform,
                     host: repositoryKey.host,
                     defaultBranch,
                 },
+                ...(input.businessPolicies?.length && {
+                    businessPolicies: input.businessPolicies.map((p) =>
+                        p.trim(),
+                    ),
+                }),
+                ...(input.customInstructions?.trim() && {
+                    customInstructions: input.customInstructions.trim(),
+                }),
+                ...(contextProfile && { contextProfile }),
+                ...(input.analyses && { analyses: input.analyses }),
                 ...(input.includeLinkedRepositories && {
                     includeLinkedRepositories: true,
                 }),
@@ -294,7 +346,7 @@ export class StartSecurityScanUseCase {
                         repositoryKey,
                     ))
                 ) {
-                    throw new ConflictException(ALREADY_RUNNING);
+                    throw new ConflictException(alreadyRunning);
                 }
                 throw error;
             });
@@ -366,6 +418,23 @@ export class StartSecurityScanUseCase {
             repositoryId,
         );
         return (await this.keyOf(orgTeam, repository)).repositoryKey;
+    }
+
+    /** The repository as a scan stores it, for a setting saved before any scan. */
+    async repositoryOf(
+        orgTeam: OrganizationAndTeamData,
+        repositoryId: string,
+    ): Promise<SecurityScanRecord['repository']> {
+        const repository = await this.configuredRepository(
+            orgTeam,
+            repositoryId,
+        );
+        return {
+            ...(await this.keyOf(orgTeam, repository)).repositoryKey,
+            name: repository.name,
+            fullName: fullNameOf(repository),
+            defaultBranch: repository.default_branch ?? '',
+        };
     }
 
     private async configuredRepository(
@@ -550,16 +619,22 @@ export class StartSecurityScanUseCase {
                     lensesInherited: read,
                 };
             });
+        const carriedProgress = [
+            ...progress.map(
+                ({ examinedByClass: _carried, ...carried }) => carried,
+            ),
+            ...halfway,
+        ];
+        // The plan's forecast goes with it, without what the earlier scan did:
+        // the lens runs it finished are not this scan's, and the forecast of
+        // the next scan must not take them for work this one paid for.
+        const { actual: _earlier, ...forecast } =
+            last.coverage?.forecast ?? ({} as never);
         return {
             units: last.units,
             // Done, but not read by this scan: what they examined is
             // inherited below, never a miss of this scan's own.
-            progress: [
-                ...progress.map(
-                    ({ examinedByClass: _carried, ...carried }) => carried,
-                ),
-                ...halfway,
-            ],
+            progress: carriedProgress,
             planCommitSha,
             reported,
             coverage: {
@@ -579,6 +654,16 @@ export class StartSecurityScanUseCase {
                 // The same plan, with the same holes.
                 mapFailedLanguages: last.coverage?.mapFailedLanguages ?? [],
                 filesBeyondPlan: last.coverage?.filesBeyondPlan ?? 0,
+                ...(last.coverage?.forecast && {
+                    forecast: {
+                        ...forecast,
+                        inheritedLensRuns: lensRunsOf(
+                            last.units,
+                            carriedProgress,
+                            LENS_PASSES,
+                        ),
+                    },
+                }),
             },
         };
     }

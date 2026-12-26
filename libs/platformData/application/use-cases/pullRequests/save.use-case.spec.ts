@@ -556,3 +556,68 @@ describe('SavePullRequestUseCase on GitLab saves under the instance that sent th
         ).not.toHaveBeenCalled();
     });
 });
+
+describe('SavePullRequestUseCase queues the check of a scan fix', () => {
+    const run = async (updateOne: jest.Mock) => {
+        const useCase = new SavePullRequestUseCase(
+            {
+                findIntegrationConfigWithTeams: jest.fn().mockResolvedValue([
+                    {
+                        team: { uuid: 't', organization: { uuid: 'o' } },
+                        integration: { authIntegration: { authDetails: {} } },
+                        configValue: [{ id: '12', name: 'acme/app' }],
+                    },
+                ]),
+            } as any,
+            {
+                aggregateAndSaveDataStructure: jest.fn().mockResolvedValue({}),
+            } as any,
+            {
+                getFilesByPullRequestId: jest.fn().mockResolvedValue([]),
+                getCommitsForPullRequestForCodeReview: jest
+                    .fn()
+                    .mockResolvedValue([]),
+            } as any,
+            { updateOne } as any,
+        );
+        await useCase.execute({
+            payload: {
+                action: 'closed',
+                repository: { id: 12, name: 'app', full_name: 'acme/app' },
+                pull_request: {
+                    number: 9,
+                    title: 'Fix',
+                    html_url: 'https://github.com/acme/app/pull/9',
+                    user: { id: 1, login: 'dev' },
+                    head: { ref: 'fix', sha: 'a'.repeat(40) },
+                    base: { ref: 'main' },
+                    merged: true,
+                    state: 'closed',
+                    merge_commit_sha: 'b'.repeat(40),
+                    updated_at: '2026-12-18T00:00:00Z',
+                },
+            },
+            platformType: PlatformType.GITHUB,
+            event: 'pull_request',
+        });
+        return updateOne.mock.calls;
+    };
+
+    it('writes a merge that lost the insert to an event that arrived with it', async () => {
+        const calls = await run(
+            jest
+                .fn()
+                .mockRejectedValueOnce(
+                    Object.assign(new Error('E11000'), { code: 11000 }),
+                )
+                .mockResolvedValue({}),
+        );
+        expect(calls).toHaveLength(2);
+        expect(calls.map(([, , options]) => options.upsert)).toEqual([
+            true,
+            false,
+        ]);
+        expect(calls[1][0]).toEqual(calls[0][0]);
+        expect(calls[1][1].$set.state).toBe('merged');
+    });
+});

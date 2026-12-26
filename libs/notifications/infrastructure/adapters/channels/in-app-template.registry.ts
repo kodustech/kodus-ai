@@ -1,3 +1,4 @@
+import { scanNotice } from '../../../domain/catalog/deep-scan';
 import {
     APP_LINKS,
     autoPauseHistoryLink,
@@ -92,6 +93,16 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
         ctaUrl: m.prUrl as string | undefined,
     }),
 
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: (metadata) =>
+        scanNotice('advisories', metadata),
+    [NotificationEvent.DEEP_SCAN_COMPLETED]: (metadata) =>
+        scanNotice('completed', metadata),
+    [NotificationEvent.DEEP_SCAN_FAILED]: (metadata) =>
+        scanNotice('failed', metadata),
+    [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: (metadata) =>
+        scanNotice('budget_reached', metadata),
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: (metadata) =>
+        scanNotice('owned', metadata),
     [NotificationEvent.REVIEW_FAILED]: (m) => ({
         title: 'Code review failed',
         body: `Kody could not review ${m.repoName ?? 'a pull request'}: ${m.reason ?? 'unknown error'}.`,

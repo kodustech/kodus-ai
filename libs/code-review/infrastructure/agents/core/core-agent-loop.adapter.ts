@@ -447,6 +447,7 @@ export async function runAgentLoopViaCore(
             finderSpec,
             skipHeavyPasses,
             skipSynthesisRescue,
+            skipVerify: input.skipVerify,
             teamSystemTools: input.teamSystemTools,
             laneFocus: input.laneFocus,
             ...(heavyLenses && { heavyLenses }),

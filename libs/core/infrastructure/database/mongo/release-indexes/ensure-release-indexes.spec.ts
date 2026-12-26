@@ -1,3 +1,4 @@
+import { ScanFixJobSchema } from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { Schema } from 'mongoose';
 
 import { AgentSessionSchema } from '@libs/agents/infrastructure/persistence/schemas/agent-session.model';
@@ -5,6 +6,7 @@ import { KodusCreditChargeModelSchema } from '@libs/analytics/infrastructure/ada
 import { IssuesSchema } from '@libs/issues/infrastructure/adapters/repositories/schemas/issues.model';
 import { KodyRuleAutoPauseSchema } from '@libs/kodyRules/infrastructure/adapters/repositories/schemas/kodyRuleAutoPause.model';
 import { PullRequestsSchema } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
+import { AdvisoryMonitorSchema } from '@libs/security-scan/infrastructure/advisory-monitor.model';
 import { SecurityScanSchema } from '@libs/security-scan/infrastructure/security-scan.model';
 import { SecurityScanCoverageSchema } from '@libs/security-scan/infrastructure/security-scan-coverage.model';
 import { SecurityScanScheduleSchema } from '@libs/security-scan/infrastructure/security-scan-schedule.model';
@@ -21,6 +23,8 @@ const SCHEMAS: Schema[] = [
     IssuesSchema,
     KodyRuleAutoPauseSchema,
     PullRequestsSchema,
+    ScanFixJobSchema,
+    AdvisoryMonitorSchema,
     SecurityScanSchema,
     SecurityScanCoverageSchema,
     SecurityScanScheduleSchema,
@@ -49,6 +53,14 @@ const EXPECTED_RULES: Record<string, Record<string, unknown>> = {
     organization_fingerprint_aliases: {
         partialFilterExpression: { fingerprintAliases: { $exists: true } },
     },
+    scan_fix_issues_by_repo: {
+        partialFilterExpression: { source: 'security_scan' },
+    },
+    scan_fix_watches_by_repo: {},
+    open_issues_by_file: { partialFilterExpression: { status: 'open' } },
+    scan_fix_due: {},
+    scan_fix_expiry: { expireAfterSeconds: 0 },
+    next_advisory_check: {},
     enabled_next_run: {},
     one_schedule_per_repository: { unique: true },
     organization_rule_paused_at_unique: { unique: true },

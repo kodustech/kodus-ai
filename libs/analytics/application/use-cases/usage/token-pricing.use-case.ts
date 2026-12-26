@@ -166,6 +166,25 @@ export class TokenPricingUseCase {
     private lastGoodModelsDev?: PricingCatalog;
     private lastGoodLiteLLM?: PricingCatalog;
 
+    // One fetch per source at a time: callers that miss the cache while it is
+    // in flight wait for it. Without this, every call that starts before the
+    // first fetch lands (and every one at each expiry) downloads and parses
+    // the multi-MB catalog itself: 1,000 deep scans starting together fetched
+    // it ~1,000 times and ~2,700 of those fetches timed out (2026-12-21,
+    // evals/security-scan/load.js).
+    private readonly inFlight = new Map<string, Promise<PricingCatalog>>();
+
+    private once(
+        key: string,
+        load: () => Promise<PricingCatalog>,
+    ): Promise<PricingCatalog> {
+        const pending = this.inFlight.get(key);
+        if (pending) return pending;
+        const started = load().finally(() => this.inFlight.delete(key));
+        this.inFlight.set(key, started);
+        return started;
+    }
+
     constructor(private readonly cacheService: CacheService) {}
 
     async execute(model: string, provider?: string): Promise<ModelPricingInfo> {
@@ -278,7 +297,10 @@ export class TokenPricingUseCase {
                 MODELS_DEV_CACHE_KEY,
             );
         if (cached) return cached;
+        return this.once(MODELS_DEV_CACHE_KEY, () => this.loadModelsDev());
+    }
 
+    private async loadModelsDev(): Promise<PricingCatalog> {
         try {
             const raw =
                 await this.fetchJson<Record<string, ModelsDevProvider>>(
@@ -315,7 +337,10 @@ export class TokenPricingUseCase {
                 LITELLM_CACHE_KEY,
             );
         if (cached) return cached;
+        return this.once(LITELLM_CACHE_KEY, () => this.loadLiteLLM());
+    }
 
+    private async loadLiteLLM(): Promise<PricingCatalog> {
         try {
             const raw =
                 await this.fetchJson<Record<string, LiteLLMModel>>(

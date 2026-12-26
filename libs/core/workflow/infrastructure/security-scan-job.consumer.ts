@@ -19,6 +19,7 @@ import { WORKFLOW_JOB_QUEUE_ARGUMENTS } from './workflow-queue-arguments';
 import {
     isSliceChildNonZeroExit,
     isSliceChildPreemptedExit,
+    isSliceHostLostExit,
     runSecurityScanSliceChild,
 } from './security-scan-slice.runner';
 import {
@@ -126,6 +127,10 @@ export class SecurityScanJobConsumer extends WorkflowJobConsumerBase {
         if (isSliceChildPreemptedExit(error)) {
             throw this.sliceAbortedError(abortReason ?? 'child preempted');
         }
+        // The host died under it: the scan goes on from its last unit.
+        if (isSliceHostLostExit(error)) {
+            throw this.sliceAbortedError(abortReason ?? 'slice host lost');
+        }
         await this.failJobIfStillProcessing(jobId, error);
         throw error;
     }
@@ -157,8 +162,8 @@ export class SecurityScanJobConsumer extends WorkflowJobConsumerBase {
     }
 
     /**
-     * Deep-scan slices run in a child process so CPU stalls cannot block
-     * the parent's AMQP heartbeats or the ECS health probe. The parent
+     * Deep-scan slices run in the slice host child so CPU stalls cannot
+     * block the parent's AMQP heartbeats or the ECS health probe. The parent
      * heartbeats the inbox claim while it waits; a dead parent is
      * stealable after SECURITY_SCAN_CLAIM_TIMEOUT_MINUTES.
      */
@@ -234,8 +239,8 @@ export class SecurityScanJobConsumer extends WorkflowJobConsumerBase {
     /**
      * Security scan slices (#2451). One slice per sandbox lifetime; a scan
      * that needs more re-enqueues itself. The parent only claims and waits;
-     * the engine runs in a child so AMQP and ECS health stay on a free
-     * event loop. Prefetch defaults to 1: each slice forks a Nest heap.
+     * the engine runs in one slice host child, shared by every slice this
+     * worker holds, so AMQP and ECS health stay on a free event loop.
      */
     @RabbitSubscribe({
         name: 'security-scan',

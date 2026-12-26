@@ -4,8 +4,14 @@
  */
 
 import {
+    MAX_LINKED_REPOSITORIES,
+    MAX_SCAN_LINKED_REPOSITORIES,
+} from '../../../libs/ee/linked-repositories/domain/linked-repository.types';
+import {
     addLinkedRepository,
+    MAX_LINKED_REPOSITORIES_UI,
     normalizeLinkedRepositories,
+    REVIEWED_LINKED_REPOSITORIES_UI,
 } from '../../../apps/web/src/features/ee/linked-repositories/linked-repositories-state';
 
 describe('linked-repositories UI invariants', () => {
@@ -24,17 +30,15 @@ describe('linked-repositories UI invariants', () => {
     });
 
     it('adds a link until the soft cap, then no-ops', () => {
-        let links = addLinkedRepository([], 'org/a');
-        links = addLinkedRepository(links, 'org/b');
-        links = addLinkedRepository(links, 'org/c');
-        expect(links).toHaveLength(3);
-        const atCap = addLinkedRepository(links, 'org/d');
-        expect(atCap).toHaveLength(3);
-        expect(atCap.map((l) => l.repository)).toEqual([
-            'org/a',
-            'org/b',
-            'org/c',
-        ]);
+        const names = Array.from({ length: 10 }, (_, i) => `org/r${i}`);
+        const links = names.reduce(addLinkedRepository, []);
+        expect(links.map((l) => l.repository)).toEqual(names);
+        expect(addLinkedRepository(links, 'org/more')).toEqual(links);
+    });
+
+    it('mirrors the limits the backend reads with', () => {
+        expect(MAX_LINKED_REPOSITORIES_UI).toBe(MAX_SCAN_LINKED_REPOSITORIES);
+        expect(REVIEWED_LINKED_REPOSITORIES_UI).toBe(MAX_LINKED_REPOSITORIES);
     });
 
     it('dedupes case-insensitively when adding', () => {

@@ -107,6 +107,20 @@ kodus pr business-validation --branch main --task-id KC-1441
 kodus pr business-validation src/service.ts src/use-case.ts --task-id KC-1441
 ```
 
+### Deep Scan Issues
+
+List what the deep scan found and hand it to your coding agent (private alpha, `kodus auth login`):
+
+```bash
+kodus issues list --security            # Findings in your code, most severe first
+kodus issues show <id> --prompt-only    # Fix prompt for one or more findings
+kodus issues checks                     # AI agent files, containers and images of this repository
+kodus issues checks --prompt-only       # One fix prompt for them, for your agent
+kodus issues checks --key agent:mcp-unpinned --prompt-only
+```
+
+`checks` reads the latest finished scan of the repository behind `origin` (or `--repo owner/name`, or `--repo all`): MCP configs, agent hooks, skills and commands, CI jobs that run an agent, Dockerfiles, Compose files and Kubernetes manifests.
+
 ### Kodus Trace
 
 Diffs show _what_ changed. Trace records _why_ it changed.

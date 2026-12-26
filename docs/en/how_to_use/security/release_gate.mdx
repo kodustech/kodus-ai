@@ -1,0 +1,70 @@
+---
+title: 'Deep Scan release gate'
+description: 'Ask from a pipeline whether a repository may ship, as far as its Deep Scan knows, for code only.'
+---
+
+The release gate answers one question for a pipeline: may this repository ship? It reads the latest Deep Scan of the default branch, so use it before a deploy or a release, not on pull requests.
+
+Create a team key with **Read the deep scan release gate** (`securityGate:read`) in the CLI keys screen, pick the repositories it reaches, then call `GET /cli/security-gate?repository=<owner/name>&failOn=high`.
+
+| Parameter    | Meaning                                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repository` | Repository id or `owner/name`, among the key's repositories. Use the id when two of them share a name. Required.                                         |
+| `failOn`     | Lowest severity that fails: `critical`, `high` (default), `medium` or `low`.                                                                             |
+| `commit`     | Optional. The commit you release, 7 to 40 hex characters. The latest code scan must be of it.                                                            |
+| `maxAge`     | Optional. The longest age the latest code scan may have: seconds, or a number with `s`, `m`, `h` or `d` (for example `24h`). From 60 seconds to 90 days. |
+
+An invalid `commit` or `maxAge` answers 400. The route allows 1000 calls an hour for each team, counted apart from code reviews. Past that it answers 429, with `resetAt` in the error details.
+
+## What each result means
+
+| Result    | Meaning                                                                                                                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fail`    | Open issues the independent check verified, at or above `failOn` (default `high`). They are listed in `blocking`.                                                                                        |
+| `pass`    | No such issue, the latest code scan read its whole plan, and the latest report has no concern.                                                                                                           |
+| `unknown` | Never scanned (`never-scanned`), the latest code scan is older than `maxAge` or not of `commit` (`stale-scan`), the scan was partial (`partial-scan`), or the report has a concern (`report-not-clean`). |
+
+The order is: `fail`, then `never-scanned`, then `stale-scan`, then `partial-scan`, then `report-not-clean`, then `pass`. `fail` stays first on purpose: a stale scan with open verified issues still fails, and the answer adds `scan.staleness`.
+
+Treat `unknown` as not passing, and treat an `unknown` result with a reason you do not know the same way.
+
+Pass covers verified code issues only. Every answer carries `scope: "code"`.
+
+## Concerns
+
+`concerns` lists what the latest report with an application report knows of beyond code. It can come from a different scan than the code scan: see `report.scanId`. Each entry has a `code`, a `note` and sometimes a `count`. The gate never lists names or paths.
+
+- `live-aws-key`: a leaked AWS key is active in a connected account. Accepted-risk marks do not hide it.
+- `agent-risk`: the agent files have critical or high risks.
+- `cloud-account-failed`: a connected cloud account was not read. A partly read account does not raise this.
+- `dependencies-unchecked`: dependencies were not checked for vulnerabilities.
+
+- `schedule-failing`: the repository's enabled schedule did not start its last run. A run that only waited for room does not raise it.
+- `findings-to-recheck`: verified issues at or above `failOn` were proven on an older version of the code, and a file that proof was made on has changed since. They are not counted as verified (`counts.recheck` holds them) and never fail the gate, but the gate cannot pass until each one is checked again. This concern comes from the code scan's own issues, not from the report.
+
+The gate does not raise a concern, and so can still pass, when the credential search stopped early, some AI agent files were not read, or a cloud account was only partly read (some buckets or Security Hub pages not read). Open the Deep Scan overview to see those. The generic "files not read in full" gap of the report raises no concern. A partial code scan is different: it is `unknown`, never `pass` (see below). Concerns never turn an answer into `fail`; they turn a `pass` into `unknown` and ride along on `fail`. If your pipeline checks the `reason` against a fixed list, add `report-not-clean` and `stale-scan`.
+
+## A partial scan is unknown
+
+A code scan that did not read all of its plan is `unknown` with reason `partial-scan`, never `pass`. `scan.partialCause` says why: `stopped-by-budget`, `failed`, `unit-failures`, `files-beyond-plan`, `not-examined`, `map-failed`, `unfinished-plan` or `no-coverage`. `scan.coverage` says how much it read: `read` of `total` files, and `filesBeyondPlan` when files fell past the plan's limit.
+
+## Compare with your release
+
+Pass `commit` and `maxAge` and the gate compares for you. Equality, not ancestry: the gate has no git history, so a scan of a later commit than the one you release also reads as `stale-scan`. `scan.staleness` carries `olderThanMaxAge`, `commitMatches` and `ageSeconds`. Without them, compare `scan.commitSha` with your commit, and `scan.finishedAt` or `scan.ageSeconds` (seconds since the scan finished) with your own freshness limit. `report.finishedAt`, `report.commitSha` and `report.ageSeconds` say the same for the report the concerns come from.
+
+## From the CLI
+
+```bash
+export KODUS_TEAM_KEY=kodus_...
+kodus security gate --repo acme/api --commit HEAD --max-age 24h
+```
+
+It prints one status line, the reasons, up to 10 blocking issues and what to do next. `--json` prints the raw answer with an `exitCode` field. `--fail-on` sets the severity and `--repo` defaults to the origin remote of the current directory.
+
+| Exit code | Meaning                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | pass                                                                                                                                   |
+| 1         | fail                                                                                                                                   |
+| 2         | could not decide: `unknown`, a missing key, an HTTP error (401, 403, 404, 429, 5xx), a network error, or an answer the CLI cannot read |
+
+See [Deep Scan: security and data](/en/how_to_use/security/deep_scan_data) for what a scan sends out and stores.

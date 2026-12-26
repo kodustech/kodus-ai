@@ -1,26 +1,29 @@
 /**
  * Deep-scan worker runtime: the parent process owns AMQP and the ECS
- * health probe; a child process runs one slice. Constants shared by the
+ * health probe; one long-lived child process (the slice host) runs every
+ * slice this worker holds, side by side. Constants shared by the
  * consumer, the inbox claim, and the worker entry.
  */
 
 export const SECURITY_SCAN_JOB_QUEUE = 'workflow.jobs.security_scan.queue';
 
-/** Set on the child that runs `processor.process(jobId)`. */
-export const SECURITY_SCAN_SLICE_JOB_ID_ENV = 'SECURITY_SCAN_SLICE_JOB_ID';
+/** Set on the slice host child; the parent sends it slices over IPC. */
+export const SECURITY_SCAN_SLICE_HOST_ENV = 'SECURITY_SCAN_SLICE_HOST';
 
 export function isSecurityScanSliceProcess(
     env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-    const jobId = env[SECURITY_SCAN_SLICE_JOB_ID_ENV];
-    return typeof jobId === 'string' && jobId.length > 0;
+    return env[SECURITY_SCAN_SLICE_HOST_ENV] === '1';
 }
 
-export function securityScanSliceJobId(
+/** The deep scan worker's consumer process, not its slice host. */
+export function isSecurityScanParent(
     env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-    const jobId = env[SECURITY_SCAN_SLICE_JOB_ID_ENV];
-    return typeof jobId === 'string' && jobId.length > 0 ? jobId : undefined;
+): boolean {
+    return (
+        env.WORKER_ROLE?.toLowerCase() === 'security-scan' &&
+        !isSecurityScanSliceProcess(env)
+    );
 }
 
 /**
@@ -42,10 +45,17 @@ export const SECURITY_SCAN_CLAIM_HEARTBEAT_MS = 30_000;
 export const SECURITY_SCAN_HEARTBEAT_STALE_MS = 2 * 60 * 1000;
 
 /**
- * Child exit when the slice was preempted (SIGTERM / lost claim). sysexits
+ * Slice result when it was preempted (SIGTERM / lost claim). sysexits
  * EX_TEMPFAIL, so the parent requeues instead of writing job FAILED.
  */
 export const SECURITY_SCAN_SLICE_EXIT_PREEMPTED = 75;
+
+/**
+ * Slice result when the host it ran in died under it (sysexits
+ * EX_SOFTWARE). The slice goes back to its queue: the scan goes on from
+ * its last unit, and the slice runs alone next time (slice runner).
+ */
+export const SECURITY_SCAN_SLICE_EXIT_HOST_LOST = 70;
 
 export { CLAIM_CONFLICT_REQUEUE_DELAY_MS } from '../domain/errors/claim-conflict.error';
 

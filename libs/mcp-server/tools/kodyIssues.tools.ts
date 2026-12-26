@@ -19,6 +19,7 @@ import {
     IIssue,
     IssueSource,
 } from '@libs/issues/domain/interfaces/issues.interface';
+import { issueForAgent } from '@libs/issues/domain/scan-issue-for-agent';
 
 import {
     McpToolDefinition,
@@ -31,6 +32,13 @@ import { McpRepositoryReach } from '../auth/mcp-repository-scope';
 // A repository id is stored as the code host sent it: text, or a number.
 const storedIds = (ids: readonly string[]): Array<string | number> =>
     ids.flatMap((id) => (/^\d{1,15}$/.test(id) ? [id, Number(id)] : [id]));
+
+/**
+ * A deep scan finding is dismissed in the app, with a category, a reason
+ * and an entry in the decision log: this tool leaves none of those.
+ */
+const isScanIssue = (issue: IIssue) =>
+    issue.source === IssueSource.SECURITY_SCAN;
 
 @Injectable()
 export class KodyIssuesTools {
@@ -265,7 +273,7 @@ export class KodyIssuesTools {
                 readOnlyHint: true,
             },
             description:
-                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
+                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries a readiness tier: proven, assumes (holds under the stated assumption), recheck (proven on an older version of the code, which has changed since; confirm it is still there before acting on it) or blocked (only its open question is given; read the code at its place before changing anything). Otherwise it carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
             inputSchema,
             outputSchema: z.object({
                 success: z.boolean(),
@@ -306,7 +314,7 @@ export class KodyIssuesTools {
                 return {
                     success: true,
                     count: issues.length,
-                    data: issues,
+                    data: issues.map((issue) => issueForAgent(issue)),
                 };
             }),
         };
@@ -340,7 +348,7 @@ export class KodyIssuesTools {
                     : null;
                 return {
                     success: !!issue,
-                    data: issue,
+                    data: issue ? issueForAgent(issue) : null,
                 };
             }),
         };
@@ -371,13 +379,17 @@ export class KodyIssuesTools {
                 data: z.looseObject({}).nullable(),
             }),
             execute: wrapToolHandler(async (args: InputType, extra) => {
-                if (
-                    !args.organizationId ||
-                    !(await this.ownsIssue(
+                const issue =
+                    args.organizationId &&
+                    (await this.findOwnIssue(
                         args.issueId,
                         args.organizationId,
                         await repositoryReach(args, extra),
-                    ))
+                    ));
+                if (!issue) return { success: false, data: null };
+                if (
+                    args.status === IssueStatus.DISMISSED &&
+                    isScanIssue(issue)
                 ) {
                     return { success: false, data: null };
                 }
@@ -387,7 +399,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -434,7 +446,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };
@@ -460,14 +472,14 @@ export class KodyIssuesTools {
                 data: z.looseObject({}).nullable(),
             }),
             execute: wrapToolHandler(async (args: InputType, extra) => {
-                if (
-                    !args.organizationId ||
-                    !(await this.ownsIssue(
+                const issue =
+                    args.organizationId &&
+                    (await this.findOwnIssue(
                         args.issueId,
                         args.organizationId,
                         await repositoryReach(args, extra),
-                    ))
-                ) {
+                    ));
+                if (!issue || isScanIssue(issue)) {
                     return { success: false, data: null };
                 }
                 const updated = await this.issuesService.updateStatus(
@@ -476,7 +488,7 @@ export class KodyIssuesTools {
                 );
                 return {
                     success: !!updated,
-                    data: updated,
+                    data: updated ? issueForAgent(updated) : null,
                 };
             }),
         };

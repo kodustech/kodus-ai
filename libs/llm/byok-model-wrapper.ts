@@ -72,8 +72,34 @@ const logger = createLogger('ByokModelWrapper');
  */
 function estimatePromptTokens(prompt: unknown): number {
     if (prompt == null) return 0;
-    const text = typeof prompt === 'string' ? prompt : safeSerialize(prompt);
-    return estimateTextTokens(text);
+    if (typeof prompt === 'string') return estimateTextTokens(prompt);
+    // One message, or one tool, at a time: an agent's conversation only grows,
+    // so every message but the newest is a memo hit (token-estimate). Counted
+    // whole, the serialized conversation was a new text on every step and
+    // was tokenized in full each time.
+    if (Array.isArray(prompt)) {
+        let total = 0;
+        for (const part of prompt) total += estimatePromptTokens(part);
+        return total;
+    }
+    if (isRequestShape(prompt)) {
+        return (
+            estimatePromptTokens(prompt.prompt) +
+            estimatePromptTokens(prompt.tools)
+        );
+    }
+    return estimateTextTokens(safeSerialize(prompt));
+}
+
+/** The `{ prompt, tools }` the admission measures. */
+function isRequestShape(
+    value: unknown,
+): value is { prompt?: unknown; tools?: unknown } {
+    if (typeof value !== 'object' || value === null) return false;
+    const keys = Object.keys(value);
+    return (
+        keys.length > 0 && keys.every((k) => k === 'prompt' || k === 'tools')
+    );
 }
 
 /**
@@ -465,6 +491,16 @@ export function wrapByokModel(
                     ) {
                         attempt.stoppedBeforeDispatch = true;
                         reachedProvider = false;
+                    }
+                    const status = extractHttpStatus(err);
+                    if (
+                        !cancelled &&
+                        (status === 429 ||
+                            (typeof status === 'number' &&
+                                status >= 500 &&
+                                status < 600))
+                    ) {
+                        admission.onProviderFailure?.();
                     }
                     settle(
                         billed ??

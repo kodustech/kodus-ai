@@ -279,7 +279,7 @@ async function main() {
                             c.coverage?.done > 0 &&
                             Object.entries(c.coverage.modelCalls ?? {}).some(
                                 ([name, count]) =>
-                                    /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion)$/.test(
+                                    /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion|llm)$/.test(
                                         name,
                                     ) && count > 0,
                             ),

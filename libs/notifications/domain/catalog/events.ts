@@ -26,6 +26,11 @@ export enum NotificationEvent {
 
     // ── Code review ────────────────────────────────────────────
     REVIEW_AUTO_APPROVED = 'review.auto_approved',
+    DEEP_SCAN_ADVISORIES = 'deep_scan.advisories',
+    DEEP_SCAN_COMPLETED = 'deep_scan.completed',
+    DEEP_SCAN_FAILED = 'deep_scan.failed',
+    DEEP_SCAN_BUDGET_REACHED = 'deep_scan.budget_reached',
+    DEEP_SCAN_OWNED_FINDINGS = 'deep_scan.owned_findings',
     REVIEW_FAILED = 'review.failed',
     REVIEW_SKIPPED_NO_LICENSE = 'review.skipped_no_license',
 
@@ -95,6 +100,39 @@ export interface KodyRuleAutoPauseEntry {
     /** Digest only: the rule was resumed before the digest went out. */
     resumed?: boolean;
 }
+
+export type DeepScanPayload = {
+    scanId: string;
+    repoName: string;
+    scheduled: boolean;
+    partial?: boolean;
+    /** How many counts went up since the last scan; numbers only, never findings. */
+    wentUp?: number;
+    /** How many serious cloud checks are new or worse; a number only. */
+    cloudNew?: number;
+    /** New findings per owner (names only, no finding text), most first. */
+    owners?: { name: string; count: number }[];
+};
+
+/**
+ * New findings in files one member owns. Email shows the counts only; the
+ * in-app body carries each line (what can happen, how sure, next step),
+ * an unproven finding only as its open question.
+ */
+export type DeepScanOwnedPayload = DeepScanPayload & {
+    owner: string;
+    total: number;
+    tiers: {
+        proven: number;
+        assumes: number;
+        questions: number;
+        /** Proven on code that has changed since; absent on older events. */
+        recheck?: number;
+    };
+    lines: string[];
+    /** The finding the link opens when there is one. */
+    issueId?: string;
+};
 
 export interface NotificationPayloadMap {
     [NotificationEvent.AUTH_EMAIL_CONFIRMATION]: {
@@ -192,6 +230,16 @@ export interface NotificationPayloadMap {
         approvedAt: string;
     };
 
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: DeepScanPayload & {
+        count: number;
+        ids: string[];
+        /** How many of them are used in real attacks. */
+        attacked?: number;
+    };
+    [NotificationEvent.DEEP_SCAN_COMPLETED]: DeepScanPayload;
+    [NotificationEvent.DEEP_SCAN_FAILED]: DeepScanPayload;
+    [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: DeepScanPayload;
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: DeepScanOwnedPayload;
     [NotificationEvent.REVIEW_FAILED]: {
         prUrl: string;
         repoName: string;

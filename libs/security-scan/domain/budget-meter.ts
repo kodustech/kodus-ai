@@ -70,6 +70,11 @@ export class ScanBudgetMeter implements UsageMeter {
         Cost & { key: string; input: number; output: number }
     > = [];
     private refused = false;
+    private transientErrors = 0;
+
+    get providerFailures(): number {
+        return this.transientErrors;
+    }
     private readonly listeners: Array<() => void> = [];
     /** How many requests are in flight. */
     private inFlightCount = 0;
@@ -182,6 +187,9 @@ export class ScanBudgetMeter implements UsageMeter {
             ...(!request.maxOutputTokens && this.capped()
                 ? { maxOutputTokens: ceiling.answerCap }
                 : {}),
+            onProviderFailure: () => {
+                this.transientErrors++;
+            },
             settle: (usage) => {
                 if (settled) return;
                 settled = true;
@@ -459,6 +467,47 @@ export class ScanBudgetMeter implements UsageMeter {
 
     snapshot(): SecurityScanSpend {
         return { ...this.spent };
+    }
+
+    /** What the scan is capped at (empty: no limit). */
+    get limit(): SecurityScanBudget {
+        return this.budget;
+    }
+
+    /** Whether USD can be counted: the model has a known price. */
+    get priced(): boolean {
+        return !!this.rates;
+    }
+
+    /** What an answer with this usage costs at the scan's rates. */
+    priceOf(usage: AiSdkUsage): { usd: number; tokens: number } {
+        return this.cost(usage);
+    }
+
+    /**
+     * What the cap leaves beyond what was answered, in the unit the scan is
+     * capped in (USD when priced, else tokens). Requests in flight are not
+     * taken out: the caller knows how many lenses it has running. Undefined
+     * when the scan has no cap this meter can count.
+     */
+    headroom(): { unit: 'usd' | 'tokens'; left: number } | undefined {
+        const answered = this.answered.reduce((sum, a) => add(sum, a, 1), {
+            usd: this.spent.usd,
+            tokens: this.spent.inputTokens + this.spent.outputTokens,
+        });
+        if (this.budget.maxUsd !== undefined && this.rates) {
+            return {
+                unit: 'usd',
+                left: Math.max(0, this.budget.maxUsd - answered.usd),
+            };
+        }
+        if (this.budget.maxTokens !== undefined) {
+            return {
+                unit: 'tokens',
+                left: Math.max(0, this.budget.maxTokens - answered.tokens),
+            };
+        }
+        return undefined;
     }
 }
 

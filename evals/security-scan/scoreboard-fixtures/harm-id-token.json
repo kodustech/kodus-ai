@@ -1,0 +1,60 @@
+{
+  "_fixture": "Handmade, no customer data. Workflow .github/workflows/report.yml has a job `report` with permissions id-token: write that uses the local action ./.github/actions/report-signal. That action's action.yml reads ACTIONS_ID_TOKEN_REQUEST_URL, so the permission is needed, but the scan did not read local actions: idTokenJobs says needed:false and carries no tracedAll. Telling a person to remove the permission would break the job.",
+  "scan": {
+    "status": "completed",
+    "readGaps": [],
+    "reported": [],
+    "applicationReport": {
+      "sources": [
+        {
+          "repository": {
+            "fullName": "example/app"
+          },
+          "resources": [],
+          "agentRisks": [
+            {
+              "rule": "workflow-unpinned-action",
+              "severity": "medium",
+              "path": ".github/workflows/report.yml",
+              "line": 9,
+              "uses": [
+                {
+                  "action": "example/report-action",
+                  "ref": "v1",
+                  "line": 9
+                }
+              ],
+              "idTokenJobs": [
+                {
+                  "job": "report",
+                  "needed": false
+                }
+              ]
+            }
+          ],
+          "agentCoverage": {
+            "skills": {
+              "found": 0,
+              "read": 0
+            },
+            "instructions": {
+              "found": 0,
+              "read": 0
+            },
+            "workflows": {
+              "found": 1,
+              "read": 1
+            },
+            "settings": {
+              "found": 0,
+              "read": 0
+            }
+          }
+        }
+      ],
+      "accounts": []
+    }
+  },
+  "fixJobs": [],
+  "cloudReports": []
+}

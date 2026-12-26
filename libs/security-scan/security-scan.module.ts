@@ -1,6 +1,32 @@
+import {
+    IssuesModel,
+    IssuesSchema,
+} from '@libs/issues/infrastructure/adapters/repositories/schemas/issues.model';
+import { ScanFixReview } from './application/scan-fix-review';
+import {
+    ScanFixJob,
+    ScanFixJobSchema,
+} from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
+import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
+import {
+    AdvisoryMonitorModel,
+    AdvisoryMonitorSchema,
+} from './infrastructure/advisory-monitor.model';
+import { NotificationModule } from '@libs/notifications/modules/notification.module';
+import { ScanNotifications } from './application/scan-notifications';
+import { CloudConnections } from './application/cloud-connections';
+import { AcceptedRisks } from './application/accepted-risks';
+import { DecisionLog } from './application/decision-log';
+import { ThreatModels } from './application/threat-models';
+import { ReleaseGateUseCase } from './application/release-gate.use-case';
+import { TerraformCode } from './application/terraform-code';
+import {
+    CLOUD_SIGNER_TOKEN,
+    createCloudSigner,
+} from './infrastructure/cloud-signer';
 import { forwardRef, Module } from '@nestjs/common';
 import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
-import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
+import { LinkedRepositories } from './application/linked-repositories';
 import { LicenseModule } from '@libs/ee/license/license.module';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 import { PermissionsModule } from '@libs/identity/modules/permissions.module';
@@ -40,6 +66,7 @@ import { GetSecurityScansUseCase } from './application/get-security-scans.use-ca
 import { CancelSecurityScanUseCase } from './application/cancel-security-scan.use-case';
 import { DeepScanGate } from './application/deep-scan.gate';
 import { SecurityScanSchedulesUseCase } from './application/security-scan-schedules.use-case';
+import { LostScanJobs } from './application/lost-scan-jobs';
 import {
     SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
     SecurityScanScheduleRepository,
@@ -51,7 +78,11 @@ import {
 
 @Module({
     imports: [
+        NotificationModule,
         MongooseModule.forFeature([
+            { name: IssuesModel.name, schema: IssuesSchema },
+            { name: ScanFixJob.name, schema: ScanFixJobSchema },
+            { name: AdvisoryMonitorModel.name, schema: AdvisoryMonitorSchema },
             { name: SecurityScanModel.name, schema: SecurityScanSchema },
             {
                 name: SecurityScanCoverageModel.name,
@@ -77,6 +108,17 @@ import {
         forwardRef(() => OrganizationModule),
     ],
     providers: [
+        ScanFixReview,
+        AdvisoryMonitor,
+        ScanNotifications,
+        CloudConnections,
+        AcceptedRisks,
+        DecisionLog,
+        ThreatModels,
+        ReleaseGateUseCase,
+        TerraformCode,
+        // The key of each cloud connection lives in OpenBao (API_DEEP_SCAN_OPENBAO_*); unset: connections are refused.
+        { provide: CLOUD_SIGNER_TOKEN, useFactory: () => createCloudSigner() },
         {
             provide: SECURITY_SCAN_REPOSITORY_TOKEN,
             useClass: SecurityScanRepository,
@@ -89,7 +131,7 @@ import {
             provide: JOB_QUEUE_SERVICE_TOKEN,
             useClass: WorkflowJobQueueService,
         },
-        LinkedRabbitContracts,
+        LinkedRepositories,
         SecurityScanJobProcessor,
         {
             provide: SECURITY_SCAN_QUEUE_PROBE_TOKEN,
@@ -104,8 +146,16 @@ import {
             useClass: SecurityScanScheduleRepository,
         },
         SecurityScanSchedulesUseCase,
+        LostScanJobs,
     ],
     exports: [
+        ScanFixReview,
+        AdvisoryMonitor,
+        CloudConnections,
+        AcceptedRisks,
+        DecisionLog,
+        ThreatModels,
+        ReleaseGateUseCase,
         SECURITY_SCAN_REPOSITORY_TOKEN,
         SecurityScanJobProcessor,
         StartSecurityScanUseCase,
@@ -113,6 +163,7 @@ import {
         CancelSecurityScanUseCase,
         DeepScanGate,
         SecurityScanSchedulesUseCase,
+        LostScanJobs,
     ],
 })
 export class SecurityScanModule {}

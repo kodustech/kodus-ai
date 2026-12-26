@@ -1,5 +1,6 @@
 import {
     cweUrl,
+    findingProof,
     formatOwner,
     formatScanCoverage,
     formatScanOutcome,
@@ -8,6 +9,8 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
     reproductionStatus,
+    VULNERABILITY_CLASS_LABEL,
+    VULNERABILITY_CLASS_TECHNICAL,
 } from "./format";
 
 const spend = {
@@ -18,6 +21,20 @@ const spend = {
 };
 
 describe("formatScanSpend", () => {
+    it("writes cents in full", () => {
+        expect(
+            formatScanSpend({
+                budget: { maxUsd: 0.5 },
+                spend: {
+                    usd: 0.4,
+                    inputTokens: 1,
+                    outputTokens: 1,
+                    requests: 1,
+                },
+            }),
+        ).toBe("$0.40 of $0.50");
+    });
+
     it("shows tokens for a model with no known price, never $0", () => {
         expect(
             formatScanSpend({
@@ -56,7 +73,7 @@ describe("formatScanCoverage", () => {
                 unitsFailed: 0,
                 unitsSkippedByBudget: 2,
             }),
-        ).toBe("38/40 areas examined · 2 skipped at the limit");
+        ).toBe("38 of 40 files read · 2 not finished at the limit");
     });
 
     it("says what the plan could not hold, so a completed scan is not read as full", () => {
@@ -71,9 +88,7 @@ describe("formatScanCoverage", () => {
                 filesBeyondPlan: 1,
                 mapFailedLanguages: ["python"],
             }),
-        ).toBe(
-            "2000/2000 areas examined · 1 file past the plan's limit not examined · could not map python files",
-        );
+        ).toBe("2000 of 2001 files read · could not map python files");
     });
 
     it("says nothing before the scan has planned its areas", () => {
@@ -254,7 +269,7 @@ describe("deep scan v2 wording", () => {
                 unchangedFiles: 42,
             }),
         ).toBe(
-            "10/10 areas examined · 42 files unchanged since an earlier scan",
+            "10 of 10 files read · 42 files unchanged since an earlier scan",
         );
     });
 
@@ -269,7 +284,9 @@ describe("deep scan v2 wording", () => {
                 refuted: 5,
                 consolidated: 2,
             }),
-        ).toBe("3 new · 5 refuted on verification · 2 folded as duplicates");
+        ).toBe(
+            "3 new · 5 ruled out by a second check · 2 merged as duplicates",
+        );
     });
 
     it("reads a test that never reached the code as a test to run, not a verdict", () => {
@@ -284,4 +301,105 @@ describe("deep scan v2 wording", () => {
             tone: "neutral",
         });
     });
+});
+
+describe("findingProof", () => {
+    const base = { attackPath: [] };
+
+    it("says nothing for findings stored before the check's outcome was", () => {
+        expect(findingProof(base)).toBeUndefined();
+        expect(findingProof(undefined)).toBeUndefined();
+    });
+
+    it("warns when the independent check could not judge the finding", () => {
+        expect(findingProof({ ...base, verified: false })?.tone).toBe(
+            "warning",
+        );
+    });
+
+    it("names the fact a confirmed finding depends on", () => {
+        expect(findingProof({ ...base, verified: true })?.label).toBe(
+            "Confirmed in the code by an independent check",
+        );
+        expect(
+            findingProof({ ...base, verified: true, assumption: "port open" })
+                ?.label,
+        ).toMatch(/if the fact below holds/);
+    });
+
+    it("no longer calls proven a finding whose code changed after the proof", () => {
+        const provenAt = {
+            commitSha: "c1",
+            files: [{ path: "src/a.ts", blob: "b1" }],
+        };
+        const reproduced = {
+            ...base,
+            verified: true,
+            reproduction: {
+                path: "t.ts",
+                content: "",
+                command: "npx jest t.ts",
+                executed: true,
+                reproduced: true,
+            },
+            provenAt,
+        };
+        expect(
+            findingProof({
+                ...reproduced,
+                seenAt: { ...provenAt, commitSha: "c2" },
+            })?.label,
+        ).toMatch(/^Proven: reproduced/);
+        const outdated = findingProof({
+            ...reproduced,
+            seenAt: {
+                commitSha: "c2",
+                files: [{ path: "src/a.ts", blob: "b2" }],
+            },
+        });
+        expect(outdated?.tone).toBe("warning");
+        expect(outdated?.label).toBe(
+            "Proven on an older version of this code, which has changed since. Check that the problem is still there before acting on it.",
+        );
+    });
+
+    it("puts a sandbox reproduction above the check", () => {
+        expect(
+            findingProof({
+                ...base,
+                verified: false,
+                reproduction: {
+                    path: "t.ts",
+                    content: "",
+                    command: "npx jest t.ts",
+                    executed: true,
+                    reproduced: true,
+                },
+            })?.label,
+        ).toMatch(/^Proven/);
+    });
+});
+
+describe("VULNERABILITY_CLASS_LABEL", () => {
+    const classes = [
+        "authz",
+        "injection",
+        "ssrf",
+        "data_exposure",
+        "secret_identity",
+        "misconfiguration",
+        "resource_exhaustion",
+        "llm",
+    ] as const;
+
+    it.each(classes)(
+        "names %s by what can happen, with the technical name apart",
+        (c) => {
+            expect(VULNERABILITY_CLASS_LABEL[c]).toMatch(/\bmay\b/);
+            expect(VULNERABILITY_CLASS_LABEL[c]).not.toMatch(
+                /\b(SSRF|CWE|IAM|authorization|injection|misconfiguration|exhaustion)\b/i,
+            );
+            expect(VULNERABILITY_CLASS_TECHNICAL[c]).toBeTruthy();
+        },
+    );
 });

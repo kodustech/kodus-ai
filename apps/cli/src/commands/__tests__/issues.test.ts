@@ -6,11 +6,17 @@ vi.mock('../../services/issues.service.js', () => ({
         list: vi.fn(),
         fixPrompt: vi.fn(),
         fixPromptEnabled: vi.fn(),
+        checks: vi.fn(),
     },
 }));
 
 import { issuesService } from '../../services/issues.service.js';
-import { issuesListAction, issuesShowAction } from '../issues.js';
+import {
+    issuesChecksAction,
+    issuesListAction,
+    issuesShowAction,
+    plain,
+} from '../issues.js';
 
 const service = vi.mocked(issuesService);
 
@@ -116,5 +122,93 @@ describe('issues command actions', () => {
         expect(outside).not.toContain('kodus issues show');
         // Guard, as before the fix: inside the alpha the hint stays.
         expect(await printedFor(true)).toContain('kodus issues show');
+    });
+});
+
+describe('issues checks', () => {
+    let stdout: string;
+    let logged: string[];
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        stdout = '';
+        logged = [];
+        vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+            stdout += String(chunk);
+            return true;
+        });
+        vi.spyOn(console, 'log').mockImplementation((line) => {
+            logged.push(String(line));
+        });
+        vi.spyOn(console, 'error').mockImplementation((line) => {
+            logged.push(String(line));
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    const repo = (fullName: string, prompt = 'Fix a security issue') => ({
+        repository: { id: '1', name: 'r', fullName },
+        scanId: 's1',
+        partial: false,
+        prompt,
+        issues: [
+            {
+                key: 'agent:mcp-unpinned',
+                title: 'MCP server not pinned to a version',
+                severity: 'medium' as const,
+                source: 's',
+                fix: { text: 'Pin it.' },
+                resources: [
+                    {
+                        id: '.mcp.json:3\u001b]8;;http://evil\u0007x\u202Eyy',
+                        title: 't',
+                    },
+                ],
+            },
+        ],
+    });
+
+    it('prints the prompt of the one repository with --prompt-only', async () => {
+        service.checks.mockResolvedValue([repo('acme/api')]);
+        await issuesChecksAction({
+            promptOnly: true,
+            key: ['agent:mcp-unpinned'],
+        });
+        expect(service.checks).toHaveBeenCalledWith({
+            repo: undefined,
+            keys: ['agent:mcp-unpinned'],
+        });
+        expect(stdout).toBe('Fix a security issue\n');
+    });
+
+    it('asks for --repo when several repositories have a prompt', async () => {
+        service.checks.mockResolvedValue([repo('acme/api'), repo('acme/web')]);
+        // Exits non-zero, with the reason on stderr.
+        await expect(
+            issuesChecksAction({ promptOnly: true }),
+        ).rejects.toThrow();
+        expect(stdout).toBe('');
+        expect(logged.join('\n')).toContain('--repo');
+    });
+
+    it('never writes a control sequence from a path to the terminal', async () => {
+        service.checks.mockResolvedValue([repo('acme/api')]);
+        await issuesChecksAction({});
+        const out = logged.join('\n');
+        expect(out).toContain('.mcp.json:3');
+        expect(out).not.toContain('\u001b]8;;');
+        expect(out).not.toContain('\u0007');
+        expect(out).not.toContain('\u202E');
+    });
+
+    it('drops escape, bidi and tag characters', () => {
+        expect(plain('a\u001b[31mb\u200Bc\u{E0041}d')).toBe('a[31mbcd');
+    });
+});
+
+describe('plain', () => {
+    it('does not leave half an emoji at the cut', () => {
+        expect(plain('ab\u{1F600}', 3)).toBe('ab');
+        expect(plain('ab\u{1F600}', 4)).toBe('ab\u{1F600}');
     });
 });

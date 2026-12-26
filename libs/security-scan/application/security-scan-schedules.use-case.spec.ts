@@ -59,7 +59,7 @@ function setup() {
     const start = {
         repositoryKeyOf: jest.fn(async () => repositoryKey),
         scanModelFor: jest.fn(async () => ({ model: {}, rates: {} })),
-        execute: jest.fn(async () => ({ uuid: 'scan-9' })),
+        execute: jest.fn(async (_input: unknown) => ({ uuid: 'scan-9' })),
     };
     const gate = { isEnabledFor: jest.fn(async () => true) };
     // The visible repositories, as the scans listing resolves them.
@@ -81,18 +81,121 @@ function setup() {
 
 const now = new Date('2026-11-24T03:01:00Z');
 
+describe('creator access re-check', () => {
+    const owner = { toObject: () => ({ uuid: 'owner' }) };
+    const withAccess = (user: unknown, allowed: boolean | Error) => {
+        const ctx = setup();
+        const users = { findOne: jest.fn(async () => user) };
+        const authorization = {
+            check: jest.fn(async () => {
+                if (allowed instanceof Error) throw allowed;
+                return allowed;
+            }),
+        };
+        const useCase = new SecurityScanSchedulesUseCase(
+            ctx.schedules as any,
+            ctx.start as any,
+            ctx.gate as any,
+            ctx.scans as any,
+            undefined,
+            users as any,
+            authorization as any,
+        );
+        ctx.schedules.findDue.mockResolvedValue([
+            schedule({ createdBy: { userId: 'owner' } }),
+        ]);
+        return { ...ctx, useCase, users, authorization };
+    };
+    it.each([
+        ['the creator is gone', null, true],
+        ['the creator no longer passes the check', owner, false],
+    ])('skips the run when %s', async (_name, user, allowed) => {
+        const { useCase, schedules, start, authorization } = withAccess(
+            user,
+            allowed,
+        );
+        expect(await useCase.runDue(now)).toBe(0);
+        expect(start.execute).not.toHaveBeenCalled();
+        expect(schedules.recordRun).toHaveBeenCalledWith(
+            'sch-1',
+            expect.objectContaining({
+                lastError: expect.stringContaining(
+                    'no longer has access to scan this repository',
+                ),
+                lastErrorCode: 'creator-access-lost',
+            }),
+        );
+        if (user)
+            expect(authorization.check).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    action: 'create',
+                    resource: 'security_scan',
+                    repoIds: ['repo-1'],
+                }),
+            );
+    });
+    it('starts the run when the creator still has the grant', async () => {
+        const { useCase, start, users } = withAccess(owner, true);
+        expect(await useCase.runDue(now)).toBe(1);
+        expect(start.execute).toHaveBeenCalledTimes(1);
+        expect(users.findOne).toHaveBeenCalledWith({
+            uuid: 'owner',
+            organization: { uuid: 'org-1' },
+        });
+    });
+    it('keeps the old behavior for a schedule without a recorded creator', async () => {
+        const { useCase, schedules, start, users } = withAccess(owner, false);
+        schedules.findDue.mockResolvedValue([schedule()]);
+        expect(await useCase.runDue(now)).toBe(1);
+        expect(users.findOne).not.toHaveBeenCalled();
+        expect(start.execute).toHaveBeenCalledTimes(1);
+    });
+    it('marks any other failure as start-failed and a busy wait with no code', async () => {
+        const failed = withAccess(owner, new Error('db down'));
+        await failed.useCase.runDue(now);
+        expect(failed.schedules.recordRun).toHaveBeenCalledWith(
+            'sch-1',
+            expect.objectContaining({ lastErrorCode: 'start-failed' }),
+        );
+        const busy = withAccess(owner, true);
+        busy.start.execute.mockRejectedValue(new ConflictException('x'));
+        await busy.useCase.runDue(now);
+        expect(busy.schedules.recordError).toHaveBeenCalled();
+        expect(busy.schedules.recordRun).not.toHaveBeenCalled();
+    });
+});
+
 describe('SecurityScanSchedulesUseCase', () => {
+    it('never starts an older inventory schedule with an uncapped model', async () => {
+        const { useCase, schedules, start } = setup();
+        schedules.findDue.mockResolvedValue([
+            schedule({
+                analyses: ['supply'],
+                contextProfile: 'repository',
+                budget: {},
+            }),
+        ]);
+        expect(await useCase.runDue(now)).toBe(0);
+        expect(start.execute).not.toHaveBeenCalled();
+    });
     it('uses the schedule owner for opt-in contract review when the cron fires', async () => {
         const { useCase, schedules, start } = setup();
         const createdBy = { userId: 'owner' };
         schedules.findDue.mockResolvedValue([
-            schedule({ includeLinkedRepositories: true, createdBy }),
+            schedule({
+                includeLinkedRepositories: true,
+                createdBy,
+                customInstructions: 'Summarize orders',
+                businessPolicies: ['Retention'],
+            }),
         ]);
         expect(await useCase.runDue(now)).toBe(1);
         expect(start.execute).toHaveBeenCalledWith(
             expect.objectContaining({
                 includeLinkedRepositories: true,
                 requestedBy: createdBy,
+                customInstructions: 'Summarize orders',
+                businessPolicies: ['Retention'],
             }),
         );
     });
@@ -202,6 +305,7 @@ describe('SecurityScanSchedulesUseCase', () => {
             lastRunAt: now.toISOString(),
             lastError:
                 'The model picked for this scan is not in your AI providers any more.',
+            lastErrorCode: 'start-failed',
         });
     });
 
@@ -442,6 +546,27 @@ describe('SecurityScanSchedulesUseCase', () => {
         );
     });
 
+    it('runs a new schedule a cadence after the scan it repeats, not again the next night', async () => {
+        const { useCase, schedules } = setup();
+        const input = {
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repositoryId: 'repo-1',
+            budget: { maxUsd: 20 },
+            cadence: 'weekly' as const,
+        };
+        await useCase.save({ ...input, afterScan: true }, now);
+        await useCase.save(input, now);
+        const [repeated, fresh] = schedules.save.mock.calls.map(
+            (c) => +new Date(c[2].nextRunAt!) - +now,
+        );
+        const day = 24 * 60 * 60 * 1000;
+        expect(fresh).toBeLessThanOrEqual(day);
+        expect(repeated).toBeGreaterThan(6 * day);
+    });
+
     it('refuses a schedule without a spend limit', async () => {
         const { useCase, schedules } = setup();
 
@@ -493,5 +618,142 @@ describe('SecurityScanSchedulesUseCase', () => {
         const got = await useCase.list('org-1');
 
         expect(got.map((s) => s.uuid)).toEqual(['sch-1', 'sch-2']);
+    });
+});
+
+it('starts application context only for an opted-in schedule with its owner', async () => {
+    const { useCase, schedules, start } = setup();
+    const createdBy = { userId: 'owner' };
+    schedules.findDue.mockResolvedValue([
+        schedule({ contextProfile: 'dev', createdBy }),
+    ]);
+    expect(await useCase.runDue(now)).toBe(1);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+            contextProfile: 'dev',
+            requestedBy: createdBy,
+        }),
+    );
+});
+
+it('skips an ownerless context schedule and keeps ordinary scans out of context', async () => {
+    const { useCase, schedules, start } = setup();
+    schedules.findDue.mockResolvedValue([
+        schedule({ contextProfile: 'dev' }),
+        schedule({ uuid: 'ordinary' }),
+    ]);
+    expect(await useCase.runDue(now)).toBe(1);
+    expect(start.execute).toHaveBeenCalledTimes(1);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+            scheduleId: 'ordinary',
+            requestedBy: { email: 'schedule' },
+        }),
+    );
+    expect(start.execute.mock.calls[0][0]).not.toHaveProperty('contextProfile');
+});
+
+it('keeps the creator for ordinary scheduled scan notifications', async () => {
+    const { useCase, schedules, start } = setup();
+    schedules.findDue.mockResolvedValue([
+        schedule({ createdBy: { userId: 'creator' } }),
+    ]);
+    await useCase.runDue(now);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ requestedBy: { userId: 'creator' } }),
+    );
+});
+
+describe("a schedule of the team's cloud accounts", () => {
+    const connection = 'c_' + 'a'.repeat(32);
+    const cloudKey = { platform: 'cloud', host: 'cloud', id: 'cloud-team-1' };
+    const cloudSchedule = schedule({
+        repository: cloudKey,
+        analyses: ['cloud'],
+        contextProfile: connection,
+        createdBy: { userId: 'owner' },
+    });
+    const withUsers = (allowed: boolean) => {
+        const ctx = setup();
+        const authorization = { check: jest.fn(async () => allowed) };
+        const useCase = new SecurityScanSchedulesUseCase(
+            ctx.schedules as any,
+            ctx.start as any,
+            ctx.gate as any,
+            ctx.scans as any,
+            { resolve: jest.fn(async () => ({})) } as any,
+            {
+                findOne: jest.fn(async () => ({ toObject: () => ({}) })),
+            } as any,
+            authorization as any,
+        );
+        ctx.schedules.findDue.mockResolvedValue([cloudSchedule as never]);
+        return { ...ctx, useCase, authorization };
+    };
+    const orgTeam = { organizationId: 'org-1', teamId: 'team-1' };
+
+    it('is saved, paused and removed without any repository', async () => {
+        const { useCase, schedules, start } = withUsers(true);
+        await useCase.save({
+            organizationAndTeamData: orgTeam,
+            cadence: 'weekly',
+            budget: { maxUsd: 5 },
+            analyses: ['cloud'],
+            contextProfile: connection,
+            requestedBy: { userId: 'owner' },
+        });
+        expect(schedules.save.mock.calls[0][1]).toEqual(cloudKey);
+        schedules.find.mockResolvedValue(cloudSchedule);
+        await useCase.setEnabled(orgTeam, 'cloud-team-1', false);
+        expect(schedules.setEnabled.mock.calls[0][1]).toEqual(cloudKey);
+        await useCase.remove(orgTeam, 'cloud-team-1');
+        expect(schedules.remove).toHaveBeenCalledWith('org-1', cloudKey);
+        expect(start.repositoryKeyOf).not.toHaveBeenCalled();
+    });
+
+    it('is refused with an analysis that reads code', async () => {
+        const { useCase } = withUsers(true);
+        await expect(
+            useCase.save({
+                organizationAndTeamData: orgTeam,
+                cadence: 'weekly',
+                budget: { maxUsd: 5 },
+                analyses: ['cloud', 'code'],
+                contextProfile: connection,
+                requestedBy: { userId: 'owner' },
+            }),
+        ).rejects.toThrow('Choose a repository.');
+    });
+
+    it('is listed only for who manages the connections', async () => {
+        const { useCase, schedules } = withUsers(true);
+        schedules.list.mockResolvedValue([cloudSchedule as never]);
+        await expect(useCase.list('org-1')).resolves.toEqual([]);
+        await expect(useCase.list('org-1', ['r'], true)).resolves.toEqual([
+            cloudSchedule,
+        ]);
+    });
+
+    it('starts without a repository while its creator manages the connections', async () => {
+        const { useCase, start, authorization } = withUsers(true);
+        await expect(useCase.runDue(now)).resolves.toBe(1);
+        expect(authorization.check).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action: 'manage',
+                resource: 'plugin_settings',
+            }),
+        );
+        expect(start.execute.mock.calls[0][0]).not.toHaveProperty(
+            'repositoryId',
+        );
+        const lost = withUsers(false);
+        await expect(lost.useCase.runDue(now)).resolves.toBe(0);
+        expect(lost.schedules.recordRun).toHaveBeenCalledWith(
+            'sch-1',
+            expect.objectContaining({
+                lastError: expect.stringContaining('cloud connections'),
+                lastErrorCode: 'creator-access-lost',
+            }),
+        );
     });
 });

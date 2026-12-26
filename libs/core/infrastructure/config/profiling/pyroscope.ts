@@ -1,4 +1,4 @@
-import Pyroscope from '@pyroscope/nodejs';
+import type PyroscopeModule from '@pyroscope/nodejs';
 import { createLogger } from '@libs/core/log/logger';
 
 const logger = createLogger('Pyroscope');
@@ -11,6 +11,11 @@ export interface PyroscopeConfig {
 }
 
 let isInitialized = false;
+/**
+ * Loaded on first init, not at import: the native profiler costs ~23 MB in
+ * every process (measured on the worker, 2026-12-21), wanted or not.
+ */
+let Pyroscope: typeof PyroscopeModule | undefined;
 
 export function initPyroscope(config: PyroscopeConfig): void {
     const serverAddress =
@@ -36,6 +41,10 @@ export function initPyroscope(config: PyroscopeConfig): void {
     }
 
     try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        Pyroscope ??= (
+            require('@pyroscope/nodejs') as { default: typeof PyroscopeModule }
+        ).default;
         Pyroscope.init({
             serverAddress,
             appName: config.appName,
@@ -80,7 +89,7 @@ export function initPyroscope(config: PyroscopeConfig): void {
 }
 
 export async function stopPyroscope(): Promise<void> {
-    if (isInitialized) {
+    if (isInitialized && Pyroscope) {
         await Pyroscope.stopHeapProfiling();
         await Pyroscope.stop();
         isInitialized = false;

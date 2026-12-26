@@ -530,5 +530,32 @@ const TEST_DB = 'issues_scan_prune_it';
                     .duplicateOf,
             ).toBe('fp-holder');
         });
+
+        it('keeps one thumbs up per person and takes back only that person’s', async () => {
+            const _id = new mongoose.Types.ObjectId();
+            await model.collection.insertOne({
+                ...issue('unused', 'org-1', []),
+                _id,
+            } as any);
+            const agreed = async () =>
+                (
+                    ((await model.collection.findOne({ _id })) as any)
+                        .agreements ?? []
+                ).map((a: any) => a.userId);
+            const uuid = _id.toString();
+            const at = '2026-12-22T00:00:00.000Z';
+
+            await issues.agreeScanIssue(uuid, {
+                userId: 'u1',
+                email: 'u1@example.com',
+                at,
+            });
+            await issues.agreeScanIssue(uuid, { userId: 'u1', at });
+            await issues.agreeScanIssue(uuid, { userId: 'u2', at });
+            expect(await agreed()).toEqual(['u1', 'u2']);
+
+            await issues.withdrawScanIssueAgreement(uuid, 'u1');
+            expect(await agreed()).toEqual(['u2']);
+        });
     },
 );

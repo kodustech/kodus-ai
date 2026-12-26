@@ -2,7 +2,11 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
-import type { SecurityScanSchedule } from '../domain/scan-schedule';
+import {
+    SCHEDULE_ERROR_CODES,
+    type ScheduleErrorCode,
+    type SecurityScanSchedule,
+} from '../domain/scan-schedule';
 import { SecurityScanScheduleModel } from './security-scan-schedule.model';
 import type { ScanRepositoryKey } from './security-scan.repository';
 
@@ -17,6 +21,10 @@ export type SecurityScanScheduleSettings = Pick<
     | 'mode'
     | 'modelId'
     | 'teamId'
+    | 'contextProfile'
+    | 'businessPolicies'
+    | 'customInstructions'
+    | 'analyses'
     | 'includeLinkedRepositories'
 > & {
     /**
@@ -64,7 +72,12 @@ export interface ISecurityScanScheduleRepository {
     claim(uuid: string, dueAt: string, nextRunAt: Date): Promise<boolean>;
     recordRun(
         uuid: string,
-        run: { lastRunAt: string; lastScanId?: string; lastError?: string },
+        run: {
+            lastRunAt: string;
+            lastScanId?: string;
+            lastError?: string;
+            lastErrorCode?: ScheduleErrorCode;
+        },
     ): Promise<void>;
     /** Says why a due run has not started yet, leaving its last run as is. */
     recordError(uuid: string, lastError: string): Promise<void>;
@@ -114,6 +127,18 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                                 id: repository.id,
                             },
                             teamId: settings.teamId,
+                            ...(settings.analyses && {
+                                analyses: settings.analyses,
+                            }),
+                            ...(settings.businessPolicies && {
+                                businessPolicies: settings.businessPolicies,
+                            }),
+                            ...(settings.customInstructions && {
+                                customInstructions: settings.customInstructions,
+                            }),
+                            ...(settings.contextProfile !== undefined && {
+                                contextProfile: settings.contextProfile,
+                            }),
                             cadence: settings.cadence,
                             budget: settings.budget,
                             mode: settings.mode,
@@ -141,9 +166,17 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             ? {}
                             : { $setOnInsert: { enabled: true } }),
                         // Back to the Deep scan routing when no model is picked.
-                        ...(settings.modelId
-                            ? {}
-                            : { $unset: { modelId: '' } }),
+                        $unset: {
+                            ...(settings.customInstructions === '' && {
+                                customInstructions: '',
+                            }),
+                            ...(!settings.modelId && { modelId: '' }),
+                            // An explicit legacy profile replaces a previous multi-analysis selection.
+                            ...(!settings.analyses &&
+                                settings.contextProfile !== undefined && {
+                                    analyses: '',
+                                }),
+                        },
                     },
                     { upsert: true, returnDocument: 'after' },
                 )
@@ -244,12 +277,21 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
     }
 
     async recordError(uuid: string, lastError: string): Promise<void> {
-        await this.model.updateOne({ _id: uuid }, { $set: { lastError } });
+        // A wait for room is not a failure: it clears the code.
+        await this.model.updateOne(
+            { _id: uuid },
+            { $set: { lastError }, $unset: { lastErrorCode: '' } },
+        );
     }
 
     async recordRun(
         uuid: string,
-        run: { lastRunAt: string; lastScanId?: string; lastError?: string },
+        run: {
+            lastRunAt: string;
+            lastScanId?: string;
+            lastError?: string;
+            lastErrorCode?: ScheduleErrorCode;
+        },
     ): Promise<void> {
         await this.model.updateOne(
             { _id: uuid },
@@ -258,14 +300,20 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                       $set: {
                           lastRunAt: run.lastRunAt,
                           lastError: run.lastError,
+                          ...(run.lastErrorCode
+                              ? { lastErrorCode: run.lastErrorCode }
+                              : {}),
                       },
+                      ...(run.lastErrorCode
+                          ? {}
+                          : { $unset: { lastErrorCode: '' } }),
                   }
                 : {
                       $set: {
                           lastRunAt: run.lastRunAt,
                           lastScanId: run.lastScanId,
                       },
-                      $unset: { lastError: '' },
+                      $unset: { lastError: '', lastErrorCode: '' },
                   },
         );
     }
@@ -283,6 +331,14 @@ function toSchedule(doc: any): SecurityScanSchedule {
         budget: doc.budget ?? {},
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
+        ...(doc.analyses?.length && { analyses: doc.analyses }),
+        ...(doc.businessPolicies?.length && {
+            businessPolicies: doc.businessPolicies,
+        }),
+        ...(doc.customInstructions && {
+            customInstructions: doc.customInstructions,
+        }),
+        ...(doc.contextProfile && { contextProfile: doc.contextProfile }),
         ...(doc.includeLinkedRepositories && {
             includeLinkedRepositories: true,
         }),
@@ -291,6 +347,11 @@ function toSchedule(doc: any): SecurityScanSchedule {
         ...(doc.lastRunAt ? { lastRunAt: doc.lastRunAt } : {}),
         ...(doc.lastScanId ? { lastScanId: doc.lastScanId } : {}),
         ...(doc.lastError ? { lastError: doc.lastError } : {}),
+        ...(SCHEDULE_ERROR_CODES.includes(
+            doc.lastErrorCode as ScheduleErrorCode,
+        )
+            ? { lastErrorCode: doc.lastErrorCode as ScheduleErrorCode }
+            : {}),
         ...(doc.createdBy ? { createdBy: doc.createdBy } : {}),
     };
 }

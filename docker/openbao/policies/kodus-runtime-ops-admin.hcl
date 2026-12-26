@@ -13,6 +13,12 @@ path "sys/mounts/runtime-kv" {
   capabilities = ["create", "update"]
 }
 
+# Deep Scan's transit mount (cloud connection signing keys). No path under it:
+# ops-admin cannot sign, read or delete a key.
+path "sys/mounts/deep-scan-transit" {
+  capabilities = ["create", "update"]
+}
+
 # The mount's settings (versions kept per secret), never a secret: no data or metadata path is here.
 path "runtime-kv/config" {
   capabilities = ["read", "update"]
@@ -28,6 +34,10 @@ path "sys/policies/acl/kodus-runtime-api" {
 }
 
 path "sys/policies/acl/kodus-runtime-hub" {
+  capabilities = ["create", "read", "update"]
+}
+
+path "sys/policies/acl/kodus-deep-scan" {
   capabilities = ["create", "read", "update"]
 }
 
@@ -67,6 +77,26 @@ path "auth/approle/role/kodus-runtime-api" {
 
 path "auth/approle/role/kodus-runtime-hub" {
   capabilities = ["create", "read", "update"]
+}
+
+path "auth/approle/role/kodus-deep-scan" {
+  capabilities = ["create", "read", "update"]
+}
+
+path "auth/approle/role/kodus-deep-scan/role-id" {
+  capabilities = ["read", "update"]
+}
+
+path "auth/approle/role/kodus-deep-scan/custom-secret-id" {
+  capabilities = ["update"]
+}
+
+path "auth/approle/role/kodus-deep-scan/secret-id" {
+  capabilities = ["list"]
+}
+
+path "auth/approle/role/kodus-deep-scan/secret-id-accessor/*" {
+  capabilities = ["update"]
 }
 
 path "auth/approle/role/kodus-runtime-api/role-id" {

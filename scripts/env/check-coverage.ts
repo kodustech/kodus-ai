@@ -33,6 +33,12 @@ const KODUS_PREFIX_RE =
 // the right next step.
 const ALLOWLIST: Array<{ pattern: RegExp; reason: string }> = [
     {
+        // Runs a Deep Scan with one investigator per area, for the eval that
+        // compares it with one agent per class. Goes away once that is decided.
+        pattern: /^API_SECURITY_SCAN_INVESTIGATOR$/,
+        reason: 'security-scan measurement switch (not a service setting)',
+    },
+    {
         // apps/cli is a standalone CLI tool with its own config story —
         // not part of the api/worker/web/webhooks/mcp-manager runtime.
         // KODUS_LICENSE_KEY is the one exception (real EE feature flag).

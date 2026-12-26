@@ -41,6 +41,8 @@ export interface EventDefaults {
      * declared — set explicitly for actionable critical events.
      */
     readonly actionLabel?: string;
+    /** Resolve explicit users from active repository readers, even for directed notices. */
+    readonly directedReadersOnly?: boolean;
     /**
      * The role(s) this event is actually delivered to, for events that fan
      * out purely by role (their emitter uses `kind: 'role'` recipients).
@@ -174,6 +176,72 @@ export const EVENT_DEFAULTS: Readonly<
             NotificationChannel.IN_APP,
         ]),
         icon: 'bell',
+    },
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'deep_scan',
+        label: 'New dependency advisories',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'info',
+        actionLabel: 'View scan',
+        defaultRoles: [Role.OWNER],
+        directedReadersOnly: true,
+    },
+    [NotificationEvent.DEEP_SCAN_COMPLETED]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'deep_scan',
+        label: 'Completed',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'info',
+        actionLabel: 'View scan',
+        defaultRoles: [Role.OWNER],
+        directedReadersOnly: true,
+    },
+    [NotificationEvent.DEEP_SCAN_FAILED]: {
+        criticality: Criticality.TRANSACTIONAL,
+        category: 'deep_scan',
+        label: 'Failed',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        actionLabel: 'View scan',
+        defaultRoles: [Role.OWNER],
+        directedReadersOnly: true,
+    },
+    [NotificationEvent.DEEP_SCAN_OWNED_FINDINGS]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'deep_scan',
+        label: 'New findings in code you own',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        actionLabel: 'View findings',
+        // Only the owner it names, and only while they can read the
+        // repository: no role audience. Every role may switch it off.
+        directedReadersOnly: true,
+    },
+    [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: {
+        criticality: Criticality.TRANSACTIONAL,
+        category: 'deep_scan',
+        label: 'Usage limit reached',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        actionLabel: 'View scan',
+        defaultRoles: [Role.OWNER],
+        directedReadersOnly: true,
     },
     [NotificationEvent.REVIEW_FAILED]: {
         criticality: Criticality.TRANSACTIONAL,
@@ -406,6 +474,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
     sso: 'SSO',
     cockpit: 'Cockpit',
     billing: 'Billing',
+    deep_scan: 'Deep Scan',
     review: 'Code Review',
     byok: 'BYOK',
     spend_limit: 'Spend Limit',

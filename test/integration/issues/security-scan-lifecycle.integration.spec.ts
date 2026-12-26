@@ -59,13 +59,40 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test', false);
             connection = await createConnection(mongoUri, {
                 dbName: 'kodus_test',
             }).asPromise();
-            model = connection.model(
+            model = connection.model<IssuesModel>(
                 'ScanLifecycle',
                 IssuesSchema.clone(),
                 `scan_lifecycle_${process.pid}_${Date.now()}`,
             );
             await model.init();
             repository = new IssuesRepository(model as any);
+        });
+        it('resolves only open review issues in the requested repository in a single update', async () => {
+            const docs = [
+                { status: 'open' },
+                { status: 'dismissed' },
+                { status: 'open', source: 'security_scan' },
+                { status: 'open', organizationId: 'another-org' },
+            ].map((row) => ({
+                organizationId: 'test-batch',
+                repository: { id: 'r' },
+                filePath: 'path.ts',
+                ...row,
+            }));
+            const saved = await model.collection.insertMany(docs);
+            const ids = Object.values(saved.insertedIds).map(String);
+            await repository.resolveOpenReviewIssues('test-batch', 'r', ids);
+            expect(
+                await model.countDocuments({
+                    _id: { $in: ids },
+                    status: IssueStatus.RESOLVED,
+                }),
+            ).toBe(1);
+            expect(await model.findById(ids[0]).lean()).toMatchObject({
+                status: 'resolved',
+                resolvedAt: expect.any(String),
+            });
+            await model.deleteMany({ _id: { $in: ids } });
         });
         afterAll(async () => {
             await model?.collection.drop();

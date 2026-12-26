@@ -1,11 +1,25 @@
 "use client";
 
-import type { PropsWithChildren, ReactNode } from "react";
 import {
+    useEffect,
+    useState,
+    type PropsWithChildren,
+    type ReactNode,
+} from "react";
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
+import { signInText } from "@services/security-scans/cloud-sign-in";
+import { forecastOneLine } from "@services/security-scans/plan-forecast";
+import {
+    accountState,
+    codeReadGap,
+    coverageHeadline,
+} from "@services/security-scans/read-gaps";
+import {
+    analysisLabel,
     isSecurityScanActive,
     type SecurityScan,
 } from "@services/security-scans/types";
-import { formatDistanceToNow } from "date-fns";
+import { formatDistance, formatDistanceToNow } from "date-fns";
 import {
     ShieldAlertIcon,
     ShieldCheckIcon,
@@ -19,6 +33,7 @@ import {
     formatScanSpend,
 } from "../../issues/_components/security-scan/format";
 import { CancelScanButton } from "./cancel-scan-button";
+import { RerunCloudAccount } from "./rerun-cloud-account";
 
 const ago = (iso?: string) =>
     iso ? formatDistanceToNow(new Date(iso), { addSuffix: true }) : "";
@@ -34,23 +49,20 @@ export const ScanStatusBanner = ({
     filtered = false,
 }: {
     scans: SecurityScan[];
-    /** `scans` holds one repository's share of the recent scans only. */
+    /** `scans` holds one repository's scans only. */
     filtered?: boolean;
 }) => {
     const running = scans.filter(isSecurityScanActive);
     const last = scans[0];
 
-    // The list holds the most recent scans only: an older scan of this
-    // repository may exist, so it is not "never scanned".
     if (!last && filtered) {
         return (
             <Banner tone="neutral" icon={<ShieldIcon />}>
                 <p className="text-text-primary text-sm font-medium">
-                    No recent scan of this repository
+                    No scan of this repository yet
                 </p>
                 <p className="text-text-secondary text-sm">
-                    Its findings are listed below. Run a deep scan to look at it
-                    again.
+                    Run a deep scan to look for vulnerabilities in it.
                 </p>
             </Banner>
         );
@@ -73,31 +85,50 @@ export const ScanStatusBanner = ({
 
     if (running.length > 0) {
         return (
-            <Banner tone="info" icon={<ShieldIcon />}>
-                {running.length > 1 && (
-                    <p className="text-text-primary mb-1 text-sm font-medium">
-                        {running.length} scans running
-                    </p>
-                )}
-                <ul className="divide-info/15 flex flex-col divide-y">
-                    {running.map((scan) => (
-                        <RunningScan key={scan.uuid} scan={scan} />
-                    ))}
-                </ul>
-            </Banner>
+            <ul
+                aria-label="Scans running"
+                className="bg-card-lv1 divide-card-lv2 flex flex-col divide-y rounded-xl px-4">
+                {running.map((scan) => (
+                    <RunningScan key={scan.uuid} scan={scan} />
+                ))}
+            </ul>
         );
     }
 
     // Completed, but areas failed (a provider refused a lens): not a clean
     // pass, and running it again retries them.
-    const failedAreas =
-        last.status === "completed" ? (last.coverage?.unitsFailed ?? 0) : 0;
+    const ended = ["completed", "stopped_by_budget", "failed"].includes(
+        last.status,
+    );
+    const failedAreas = ended ? (last.coverage?.unitsFailed ?? 0) : 0;
+    // A scan that read only part of the code is not a clean pass, whatever
+    // its status: the headline says how much was read.
+    const readGap = ended && codeReadGap(last.coverage);
+    const stopped = last.status === "stopped_by_budget";
+    const readHeadline =
+        last.status === "completed" || stopped
+            ? coverageHeadline(last)
+            : undefined;
+    // What the plan itself could not hold: a clean pass over the rest is
+    // still not full coverage.
+    const planGaps =
+        last.coverage && ended
+            ? [
+                  last.coverage?.filesBeyondPlan && !stopped
+                      ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} left out of the scan`
+                      : "",
+                  last.coverage?.mapFailedLanguages?.length
+                      ? `could not map ${last.coverage.mapFailedLanguages.join(", ")} files`
+                      : "",
+              ].filter(Boolean)
+            : [];
+    const partial = failedAreas > 0 || planGaps.length > 0 || readGap;
     const tone =
         last.status === "failed"
             ? "danger"
             : last.status === "cancelled"
               ? "neutral"
-              : last.status === "stopped_by_budget" || failedAreas > 0
+              : last.status === "stopped_by_budget" || partial
                 ? "warning"
                 : "success";
     const icon =
@@ -105,47 +136,85 @@ export const ScanStatusBanner = ({
             <ShieldXIcon />
         ) : last.status === "cancelled" ? (
             <ShieldIcon />
-        ) : last.status === "stopped_by_budget" || failedAreas > 0 ? (
+        ) : last.status === "stopped_by_budget" || partial ? (
             <ShieldAlertIcon />
         ) : (
             <ShieldCheckIcon />
         );
+    const outcome = formatScanOutcome(last.outcome);
     const headline =
         last.status === "failed"
             ? `The last scan of ${last.repository.fullName} failed`
             : last.status === "cancelled"
               ? `The last scan of ${last.repository.fullName} was cancelled`
-              : last.status === "stopped_by_budget"
-                ? `The last scan of ${last.repository.fullName} stopped at its spend limit`
-                : `${last.repository.fullName} was scanned ${ago(last.finishedAt ?? last.updatedAt)}`;
+              : stopped
+                ? `${last.repository.fullName}: ${readHeadline ?? "the last scan stopped at its spend limit"}`
+                : readHeadline
+                  ? `${last.repository.fullName}: ${readHeadline}, ${ago(last.finishedAt ?? last.updatedAt)}`
+                  : `${last.repository.fullName} was scanned ${ago(last.finishedAt ?? last.updatedAt)}`;
     const detail =
         last.status === "failed"
-            ? last.error
+            ? [last.error, ...planGaps].filter(Boolean).join(" · ")
             : last.status === "cancelled"
               ? undefined
-              : [
-                    formatScanOutcome(last.outcome),
-                    formatScanSpend(last),
-                    last.status === "stopped_by_budget" &&
-                    last.coverage?.unitsSkippedByBudget
-                        ? `${last.coverage.unitsSkippedByBudget} areas not reached; run it again to continue`
-                        : "",
-                    failedAreas > 0
-                        ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
-                        : "",
-                ]
-                    .filter(Boolean)
-                    .join(" · ");
+              : stopped
+                ? // Two lines: what was read, and what to do. The counts of
+                  // checks and the forecast are in Coverage. "No findings"
+                  // over files nobody read would sound like a clean pass.
+                  [
+                      `Stopped at its spend limit, ${formatScanSpend(last)}. Raise the limit to read more.`,
+                      outcome && outcome !== "No findings" && `${outcome}.`,
+                      ...planGaps,
+                  ]
+                      .filter(Boolean)
+                      .join(" ")
+                : [
+                      last.analyses?.includes("code") !== false && outcome,
+                      analysisLabel(last),
+                      formatScanSpend(last),
+                      failedAreas > 0
+                          ? `${failedAreas} ${failedAreas === 1 ? "file was" : "files were"} not read to the end; run it again to retry`
+                          : "",
+                      ...planGaps,
+                  ]
+                      .filter(Boolean)
+                      .join(" · ");
 
     return (
         <Banner tone={tone} icon={icon}>
-            <p className="text-text-primary text-sm font-medium">{headline}</p>
-            {detail && (
-                <p className="text-text-secondary line-clamp-1 text-sm">
-                    {detail}
-                </p>
-            )}
+            <p className="text-text-primary text-sm font-medium wrap-anywhere">
+                {headline}
+            </p>
+            {detail && <ClampedText text={detail} />}
         </Banner>
+    );
+};
+
+/** Long values wrap and stop at three lines; the whole text is one click or hover away. */
+const ClampedText = ({ text }: { text: string }) => {
+    const [open, setOpen] = useState(false);
+    const long = text.length > 160;
+
+    return (
+        <>
+            <p
+                title={text}
+                className={cn(
+                    "text-text-secondary min-w-0 text-sm wrap-anywhere",
+                    !open && "line-clamp-3",
+                )}>
+                {text}
+            </p>
+            {long && (
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    className="text-primary-light text-xs font-medium hover:underline"
+                    onClick={() => setOpen((v) => !v)}>
+                    {open ? "Show less" : "Show more"}
+                </button>
+            )}
+        </>
     );
 };
 
@@ -153,42 +222,106 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
     const total = scan.coverage?.unitsTotal ?? 0;
     const done =
         (scan.coverage?.unitsDone ?? 0) + (scan.coverage?.unitsFailed ?? 0);
+    // A file ends only after all its checks, and the first take minutes:
+    // the checks done so far say the scan is moving.
+    const forecast = scan.coverage?.forecast;
+    const checks = Math.min(
+        forecast?.refinedAfter ?? 0,
+        forecast?.lensRuns ?? 0,
+    );
+    const progress = Math.max(
+        total ? done / total : 0,
+        forecast?.lensRuns ? checks / forecast.lensRuns : 0,
+    );
+    // The scan's data may not change for minutes: the elapsed time still does.
+    // The time is a value the text is made from: the React compiler keeps a
+    // text whose inputs did not change, whatever else renders again.
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 30_000);
+        return () => clearInterval(timer);
+    }, []);
+
+    const waiting = scan.status === "queued" && !scan.startedAt;
+    const step =
+        scan.analyses?.includes("code") === false
+            ? isCloudTarget(scan.repository)
+                ? "reading the accounts"
+                : "reading the repository"
+            : !total
+              ? "mapping the repository"
+              : forecast?.lensRuns
+                ? `at least ${checks} of ${forecast.lensRuns} checks`
+                : `${done} of ${total} ${total === 1 ? "file" : "files"}`;
 
     return (
-        <li className="flex items-start gap-3 py-2 first:pt-0 last:pb-0">
-            <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <p className="text-text-primary text-sm font-medium">
-                        {/* Queued again between two jobs: already started. */}
-                        {scan.status === "queued" && !scan.startedAt
-                            ? `Starting a scan of ${scan.repository.fullName}`
-                            : `Scanning ${scan.repository.fullName}`}
-                    </p>
-                    <span className="text-text-secondary text-xs">
-                        {[
-                            total
-                                ? `${done} of ${total} areas`
-                                : "mapping the repository",
-                            formatScanSpend(scan),
-                            formatScanOutcome(scan.outcome),
-                            `started ${ago(scan.startedAt ?? scan.createdAt)}`,
-                        ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                    </span>
-                </div>
+        <li className="py-2.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <p className="text-text-primary min-w-0 text-sm font-medium wrap-anywhere">
+                    {/* Queued again between two jobs: already started. */}
+                    {waiting ? "Starting a scan of " : "Scanning "}
+                    {scan.repository.fullName}
+                </p>
                 <ScanProgressBar
-                    percent={total ? Math.round((done / total) * 100) : 0}
+                    percent={
+                        total
+                            ? Math.min(100, Math.round(progress * 100))
+                            : undefined
+                    }
                 />
+                <span
+                    className="text-text-secondary text-xs tabular-nums"
+                    title={
+                        forecast && total > 0
+                            ? forecastOneLine(forecast, scan.budget?.maxUsd)
+                            : undefined
+                    }>
+                    {[
+                        step,
+                        formatScanSpend(scan),
+                        formatDistance(
+                            new Date(scan.startedAt ?? scan.createdAt),
+                            now,
+                        ),
+                    ].join(" · ")}
+                </span>
+                <CancelScanButton scan={scan} size="xs" />
             </div>
-            <CancelScanButton scan={scan} />
+            <FailedAccounts scan={scan} />
         </li>
+    );
+};
+
+/**
+ * The cloud accounts the read has already given up on, from the moment it
+ * records them: the cause is known long before the scan ends.
+ */
+const FailedAccounts = ({ scan }: { scan: SecurityScan }) => {
+    const failed = (scan.cloudProgress ?? []).filter(
+        (a) => accountState(a) === "failed",
+    );
+    if (!failed.length) return null;
+
+    return (
+        <ul aria-label="Cloud accounts not read" className="mt-2 space-y-2">
+            {failed.map((a) => (
+                <li
+                    key={a.connectionId}
+                    className="text-warning min-w-0 text-xs wrap-anywhere">
+                    {a.name} was not read:{" "}
+                    {signInText(a.cause ?? "unknown", a.error, a.stage)}
+                    <RerunCloudAccount
+                        scan={scan}
+                        connectionId={a.connectionId}
+                    />
+                </li>
+            ))}
+        </ul>
     );
 };
 
 const toneClassnames = {
     neutral: "border-card-lv3/60 [--tone:var(--color-text-secondary)]",
-    info: "border-info/30 bg-info/5 [--tone:var(--color-info)]",
     success: "border-success/30 bg-success/5 [--tone:var(--color-success)]",
     warning: "border-warning/30 bg-warning/5 [--tone:var(--color-warning)]",
     danger: "border-danger/30 bg-danger/5 [--tone:var(--color-danger)]",
@@ -215,16 +348,20 @@ const Banner = ({
 );
 
 /** Thin and calm: the scan runs for minutes, the bar only says how far. */
-const ScanProgressBar = ({ percent }: { percent: number }) => (
+const ScanProgressBar = ({ percent }: { percent?: number }) => (
     <div
         role="progressbar"
+        aria-label="Scan progress"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className="bg-card-lv3 mt-2.5 h-1 w-full max-w-md overflow-hidden rounded-full">
+        className="bg-card-lv3 h-1 min-w-24 flex-1 overflow-hidden rounded-full">
         <div
-            className="bg-info h-full rounded-full transition-[width] duration-500"
-            style={{ width: `${Math.max(percent, 2)}%` }}
+            className={cn(
+                "bg-info h-full rounded-full duration-500 motion-safe:transition-[width]",
+                percent === undefined && "opacity-40 motion-safe:animate-pulse",
+            )}
+            style={{ width: `${percent ?? 100}%` }}
         />
     </div>
 );

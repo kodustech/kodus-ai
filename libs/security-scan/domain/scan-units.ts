@@ -29,6 +29,11 @@ export interface MapCandidate {
     authChecks: number;
     sinks: number;
     classes: VulnClass[];
+    /**
+     * The classes are every class because the pattern scan saw nothing in
+     * the file to pick them by: a default, not evidence the planner must keep.
+     */
+    unknownClasses?: boolean;
     sample: string[];
     score: number;
 }
@@ -59,6 +64,13 @@ export function isNonProductionPath(file: string): boolean {
         /\.sh$/i.test(p)
     );
 }
+
+/**
+ * The lenses a file gets when the pattern scan saw no class in it. The AI
+ * lens is not one of them: it runs only where the patterns saw a model or
+ * MCP call, or where the planner asks for it.
+ */
+const UNMAPPED_LENSES = VULN_CLASSES.filter((c) => c !== 'llm');
 
 /** Below every production candidate, whatever its pattern hits. */
 const NON_PRODUCTION_PENALTY = 200;
@@ -99,8 +111,15 @@ export function rankCandidates(
             // Work an outside caller can make the server do without bound.
             classes.add('resource_exhaustion');
         }
+        // A model or MCP call is where the AI lens starts, not a dangerous
+        // operation: it does not lift a route file above the others.
+        const dangerous =
+            f.sinks -
+            (hitsByFile.get(file) ?? []).filter(
+                (h) => h.role === 'sink' && h.vulnClass === 'llm',
+            ).length;
         const score =
-            (f.entryPoints > 0 && f.sinks > 0 ? 50 : 0) +
+            (f.entryPoints > 0 && dangerous > 0 ? 50 : 0) +
             Math.min(f.sinks, 10) * 4 +
             Math.min(f.entryPoints, 10) * 2 -
             (f.authChecks > 0 && f.sinks === 0 ? 5 : 0) -
@@ -120,8 +139,11 @@ export function rankCandidates(
             classes: classes.size
                 ? VULN_CLASSES.filter((c) => classes.has(c))
                 : sourceSet.has(file)
-                  ? [...VULN_CLASSES]
+                  ? [...UNMAPPED_LENSES]
                   : [],
+            ...(!classes.size && sourceSet.has(file)
+                ? { unknownClasses: true }
+                : {}),
             sample,
             score,
         };
@@ -135,7 +157,8 @@ export function rankCandidates(
             entryPoints: 0,
             authChecks: 0,
             sinks: 0,
-            classes: [...VULN_CLASSES],
+            classes: [...UNMAPPED_LENSES],
+            unknownClasses: true,
             sample: [],
             score:
                 -10 - (isNonProductionPath(file) ? NON_PRODUCTION_PENALTY : 0),
@@ -207,10 +230,18 @@ export function mergeMapPlan(params: {
             continue;
         }
         // The model adds classes; it never drops what the pattern scan saw.
-        // VULN_CLASSES keeps the order.
+        // On a file the pattern scan saw nothing in, the planner's classes
+        // are the only reading there is: every class there ran seven lenses
+        // on a models file or a settings module. VULN_CLASSES keeps the order.
+        const candidate = candidateByFile.get(file);
+        const planned = (item.classes ?? []).filter((c) =>
+            (VULN_CLASSES as string[]).includes(c),
+        );
         const wanted = new Set<string>([
-            ...(item.classes ?? []),
-            ...(candidateByFile.get(file)?.classes ?? []),
+            ...planned,
+            ...(candidate?.unknownClasses && planned.length
+                ? []
+                : (candidate?.classes ?? [])),
         ]);
         const finalClasses = VULN_CLASSES.filter((c) => wanted.has(c));
         if (!finalClasses.length) {

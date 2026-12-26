@@ -1,3 +1,4 @@
+import { KNOWN_KEY_FORMAT } from '../../credential-shapes';
 import { SurfacePattern, VulnClass } from '../surface.types';
 
 // Every regex here must compile both as Rust regex (ripgrep) and as a JS
@@ -77,7 +78,7 @@ const HARDCODED_NAME = String.raw`(?:[Pp]ass(?:word|wd)|PASS(?:WORD|WD)|[Ss]ecre
  */
 export const HARDCODED_SECRET = String.raw`${HARDCODED_NAME}\w*["']?(?:\s*:\s*&?'?\w+(?:\s+\w+)?|\s+string)?\s*(?:=|:=|=>|:)\s*["'][^"'\s{}$<>%]{8,}["']`;
 
-export const KNOWN_KEY_FORMAT = String.raw`AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bsk_live_[0-9a-zA-Z]{24,}|\bxox[baprs]-[0-9A-Za-z-]{10,}`;
+export { KNOWN_KEY_FORMAT };
 
 /** Words that make a log line or a response carry a secret or PII. */
 export const SENSITIVE_WORD = String.raw`(?:[Pp]ass(?:word|wd)|PASS(?:WORD|WD)|[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Aa]pi_?[Kk]ey|API_?KEY|[Aa]uthorization|AUTHORIZATION|[Cc]redential|CREDENTIAL|[Pp]rivate_?[Kk]ey|PRIVATE_?KEY|\b[Ss]sn\b|\bSSN\b|[Cc]redit_?[Cc]ard|[Cc]ard_?[Nn]umber|\b[Cc]vv\b|\bCVV\b)`;

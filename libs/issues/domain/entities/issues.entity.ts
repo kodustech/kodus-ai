@@ -44,11 +44,17 @@ export class IssuesEntity implements Entity<IIssue> {
     public evidence?: IIssueEvidence;
     public lastSeenScanId?: string;
     public lastSeenCommitSha?: string;
+    public candidateFixes?: IIssue['candidateFixes'];
+    public verifiedFixes?: IIssue['verifiedFixes'];
+    public fixChecks?: IIssue['fixChecks'];
     public lastSeenAt?: string;
     public resolvedAt?: string;
+    public lastMissedScanId?: string;
     public occurrences?: IIssueOccurrence[];
     public fingerprintAliases?: string[];
     public duplicateOf?: string;
+    public dismissal?: IIssue['dismissal'];
+    public agreements?: IIssue['agreements'];
 
     constructor(issue: IIssue) {
         this.uuid = issue.uuid;
@@ -77,10 +83,16 @@ export class IssuesEntity implements Entity<IIssue> {
         this.lastSeenScanId = issue.lastSeenScanId;
         this.lastSeenCommitSha = issue.lastSeenCommitSha;
         this.lastSeenAt = issue.lastSeenAt;
+        this.candidateFixes = issue.candidateFixes;
+        this.verifiedFixes = issue.verifiedFixes;
+        this.fixChecks = issue.fixChecks;
         this.resolvedAt = issue.resolvedAt;
+        this.lastMissedScanId = issue.lastMissedScanId;
         this.occurrences = issue.occurrences;
         this.fingerprintAliases = issue.fingerprintAliases;
         this.duplicateOf = issue.duplicateOf;
+        this.dismissal = issue.dismissal;
+        this.agreements = issue.agreements;
     }
 
     public static create(issue: IIssue): IssuesEntity {
@@ -115,10 +127,15 @@ export class IssuesEntity implements Entity<IIssue> {
             lastSeenScanId: this.lastSeenScanId,
             lastSeenCommitSha: this.lastSeenCommitSha,
             lastSeenAt: this.lastSeenAt,
+            candidateFixes: this.candidateFixes,
+            verifiedFixes: this.verifiedFixes,
+            fixChecks: this.fixChecks,
             resolvedAt: this.resolvedAt,
             occurrences: this.occurrences,
             fingerprintAliases: this.fingerprintAliases,
             duplicateOf: this.duplicateOf,
+            dismissal: this.dismissal,
+            agreements: this.agreements,
         };
     }
 
@@ -150,10 +167,15 @@ export class IssuesEntity implements Entity<IIssue> {
             lastSeenScanId: this.lastSeenScanId,
             lastSeenCommitSha: this.lastSeenCommitSha,
             lastSeenAt: this.lastSeenAt,
+            candidateFixes: this.candidateFixes,
+            verifiedFixes: this.verifiedFixes,
+            fixChecks: this.fixChecks,
             resolvedAt: this.resolvedAt,
             occurrences: this.occurrences,
             fingerprintAliases: this.fingerprintAliases,
             duplicateOf: this.duplicateOf,
+            dismissal: this.dismissal,
+            agreements: this.agreements,
         };
     }
 }

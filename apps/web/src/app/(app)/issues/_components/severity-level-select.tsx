@@ -18,8 +18,8 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { SeverityLevel } from "src/core/types";
-import { cn } from "src/core/utils/components";
 import { apiProxyPath } from "src/core/utils/api-proxy";
+import { cn } from "src/core/utils/components";
 import { generateQueryKey } from "src/core/utils/reactQuery";
 
 const SEVERITY_OPTIONS = [

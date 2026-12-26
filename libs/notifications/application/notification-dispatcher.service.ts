@@ -123,9 +123,7 @@ const repositoriesOfPayload = (
  */
 @Injectable()
 export class NotificationDispatcherService {
-    private readonly logger = createLogger(
-        NotificationDispatcherService.name,
-    );
+    private readonly logger = createLogger(NotificationDispatcherService.name);
     private readonly adapterMap: Map<NotificationChannel, IChannelAdapter>;
 
     constructor(
@@ -184,29 +182,65 @@ export class NotificationDispatcherService {
         //
         // A user present in both keeps the directed entry (listed first, so
         // dedup wins) and is never gated off for not being a default role.
-        const directed = message.recipients?.length
-            ? (await this.resolveRecipients(message, organizationId)).map(
-                  (r) => ({ ...r, directed: true }),
-              )
-            : [];
-        // Only members of a role the event reaches are checked for access.
-        const audience = defaults.defaultRoles
-            ? await this.readersOf(
-                  (await this.resolveAllOrgMembers(organizationId)).filter(
-                      (member) =>
-                          this.resolveEnabledChannels(
-                              ruleByKey,
-                              event,
-                              member.role,
-                              defaults,
-                          ).length > 0,
+        // Scan initiators still need active membership and current repo access.
+        // Fold them into the same permission lookup as the configured audience.
+        const readerIds = defaults.directedReadersOnly
+            ? new Set(
+                  (message.recipients ?? []).flatMap((r) =>
+                      r.kind === 'user' ? [r.userId] : [],
                   ),
-                  organizationId,
-                  message.repository
-                      ? [message.repository]
-                      : repositoriesOfPayload(payload),
               )
-            : [];
+            : undefined;
+        // An address (a code owner's) reaches only the active member it
+        // belongs to, under the same access check; never a bare inbox.
+        const readerEmails = defaults.directedReadersOnly
+            ? new Set(
+                  (message.recipients ?? []).flatMap((r) =>
+                      r.kind === 'email' && r.email
+                          ? [r.email.trim().toLowerCase()]
+                          : [],
+                  ),
+              )
+            : undefined;
+        const isReader = (member: ResolvedRecipient) =>
+            !!readerIds?.has(member.userId) ||
+            (!!member.email &&
+                !!readerEmails?.has(member.email.trim().toLowerCase()));
+        const directed =
+            !readerIds && message.recipients?.length
+                ? (await this.resolveRecipients(message, organizationId)).map(
+                      (r) => ({ ...r, directed: true }),
+                  )
+                : [];
+        // Only members of a role the event reaches are checked for access.
+        // An event for named readers only (no role audience) still checks
+        // its named readers here.
+        const audience =
+            defaults.defaultRoles || readerIds
+                ? await this.readersOf(
+                      (await this.resolveAllOrgMembers(organizationId))
+                          .map((member) =>
+                              isReader(member)
+                                  ? { ...member, directed: true }
+                                  : member,
+                          )
+                          .filter(
+                              (member) =>
+                                  member.directed ||
+                                  (!!defaults.defaultRoles &&
+                                      this.resolveEnabledChannels(
+                                          ruleByKey,
+                                          event,
+                                          member.role,
+                                          defaults,
+                                      ).length > 0),
+                          ),
+                      organizationId,
+                      message.repository
+                          ? [message.repository]
+                          : repositoriesOfPayload(payload),
+                  )
+                : [];
         const recipients = this.dedupeByUser([...directed, ...audience]);
 
         // Per-recipient try/catch so a thrown error (DB outage, adapter
@@ -252,9 +286,7 @@ export class NotificationDispatcherService {
      * listed before the config audience — take precedence over the same user
      * resolved as an audience member.
      */
-    private dedupeByUser(
-        recipients: ResolvedRecipient[],
-    ): ResolvedRecipient[] {
+    private dedupeByUser(recipients: ResolvedRecipient[]): ResolvedRecipient[] {
         const byKey = new Map<string, ResolvedRecipient>();
         for (const r of recipients) {
             const key = r.userId ? r.userId : `EMAIL:${r.email}`;
@@ -318,10 +350,7 @@ export class NotificationDispatcherService {
             // fallback (e.g. signup confirmation to a not-yet-registered
             // address), there is no user to attach to — skip in-app and
             // let the email channel handle it.
-            if (
-                channel === NotificationChannel.IN_APP &&
-                !recipient.userId
-            ) {
+            if (channel === NotificationChannel.IN_APP && !recipient.userId) {
                 this.logger.warn({
                     message:
                         'Skipping in-app delivery: recipient has no user uuid',
@@ -698,10 +727,7 @@ export class NotificationDispatcherService {
         for (const r of message.recipients) {
             switch (r.kind) {
                 case 'user':
-                    remember(
-                        await this.resolveByUserId(r.userId),
-                        r.channels,
-                    );
+                    remember(await this.resolveByUserId(r.userId), r.channels);
                     break;
                 case 'email':
                     remember(
