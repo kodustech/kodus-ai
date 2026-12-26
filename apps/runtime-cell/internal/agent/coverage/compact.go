@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,7 +59,8 @@ type CompactStats struct {
 // the pid, younger than minAge (or dated in the future), past the pass's
 // bounds, unreadable, not plain V8 coverage (or half written), a script of
 // another length or source map than the ones already folded, or a later
-// flush (a script without its top-level function, so of no known length).
+// flush (a script without its top-level function, so of no known length)
+// with no whole script of its URL to take the length from.
 type KeptWhy struct {
 	NoStart, Young, Bound, Unreadable, Unparsed, Conflict, Partial int
 }
@@ -72,6 +74,10 @@ type scriptAcc struct {
 	size int
 	ran  []interval
 	smc  json.RawMessage // the source map cache entry; nil: none
+	// partial: read from a later flush, which lists no top-level function,
+	// so size is only a bound (its widest range); it joins a script of the
+	// same URL and source map whose length a whole flush gave, never alone.
+	partial bool
 }
 
 // Compact folds the coverage files of dir written by a process the preload
@@ -148,6 +154,12 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 	now := time.Now()
 	acc := map[string]*scriptAcc{} // by script URL
 	var folded []string
+	type pending struct {
+		name  string
+		local map[string]*scriptAcc
+		size  int64
+	}
+	var later []pending // files with a later flush's scripts
 	var read int64
 	for _, n := range names {
 		if err := ctx.Err(); err != nil {
@@ -175,14 +187,14 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 			continue
 		}
 		local, ok, partial := scriptsOf(raw)
-		if partial {
-			st.Kept++
-			st.Why.Partial++
-			continue
-		}
 		if !ok {
 			st.Kept++
 			st.Why.Unparsed++
+			continue
+		}
+		if partial {
+			// After every whole file: its scripts take their length from one.
+			later = append(later, pending{n, local, int64(len(raw))})
 			continue
 		}
 		if !fits(acc, local) {
@@ -190,15 +202,19 @@ func compactPass(ctx context.Context, dir string, minAge time.Duration) (st Comp
 			st.Why.Conflict++
 			continue
 		}
-		for url, s := range local {
-			if prev := acc[url]; prev != nil {
-				prev.ran = union(prev.ran, s.ran)
-				continue
-			}
-			acc[url] = s
-		}
+		fold(acc, local)
 		folded = append(folded, n)
 		read += int64(len(raw))
+	}
+	for _, l := range later {
+		if !fits(acc, l.local) {
+			st.Kept++
+			st.Why.Partial++
+			continue
+		}
+		fold(acc, l.local)
+		folded = append(folded, l.name)
+		read += l.size
 	}
 	if len(folded) < 2 {
 		st.Kept += len(folded)
@@ -293,10 +309,13 @@ func pidOf(name, prefix string) string {
 // scriptsOf reads one coverage file as the scripts it ran, by URL; ok is
 // false for anything that is not plain V8 coverage the merge reproduces.
 // partial: a script lists no top-level function (a process's later flush,
-// exercised fitsTheScript), so its widest range is not its length and the
-// merge, which writes each script with a top-level range, would give it a
-// wrong one; the file stays as written. A process flushes again only at a
-// count or a reset, so these are a few files a Run.
+// exercised fitsTheScript), so its widest range is not its length. The
+// merge writes each script with a top-level range, so such a script folds
+// only into a whole one of the same URL and source map that is at least as
+// long (the process's first flush, which ran its top level), and keeps that
+// length; with none, the file stays as written. Each flush of a built app
+// carries its whole source map cache (11.7 MB on kodus-ai's API), so later
+// flushes left as written would pass the reader's byte bound in a few counts.
 func scriptsOf(raw []byte) (out map[string]*scriptAcc, ok, partial bool) {
 	var f struct {
 		Result         []exercised.Script         `json:"result"`
@@ -315,11 +334,12 @@ func scriptsOf(raw []byte) (out map[string]*scriptAcc, ok, partial bool) {
 		if size > exercised.MaxScriptUnits {
 			continue // the reader paints none of it
 		}
-		if len(s.Functions) > 0 && !exercised.HasTopLevel(s.Functions, size) {
-			return nil, false, true
+		if !readable(s.URL, f.SourceMapCache) {
+			continue // the reader reads none of it (node:internal and friends)
 		}
+		later := len(s.Functions) > 0 && !exercised.HasTopLevel(s.Functions, size)
 		smc := f.SourceMapCache[s.URL]
-		if prev := out[s.URL]; prev != nil && (prev.size != size || !bytes.Equal(prev.smc, smc)) {
+		if prev := out[s.URL]; prev != nil && (later || prev.partial || prev.size != size || !bytes.Equal(prev.smc, smc)) {
 			return nil, false, false
 		}
 		ran := ranOf(s.Functions, size, &scratch)
@@ -327,20 +347,50 @@ func scriptsOf(raw []byte) (out map[string]*scriptAcc, ok, partial bool) {
 			prev.ran = union(prev.ran, ran)
 			continue
 		}
-		out[s.URL] = &scriptAcc{size: size, ran: ran, smc: smc}
+		out[s.URL] = &scriptAcc{size: size, ran: ran, smc: smc, partial: later}
+		partial = partial || later
 	}
-	return out, true, false
+	return out, true, partial
+}
+
+// readable: the reader may read the script, a file: or schemeless URL or
+// one with a source map (exercised relevant and noteOpaque). Node's own
+// scripts (node:internal/...) come from its startup snapshot and never list
+// a top-level function, so keeping them would leave every file of a
+// process unfolded as a later flush.
+func readable(scriptURL string, smc map[string]json.RawMessage) bool {
+	if _, has := smc[scriptURL]; has {
+		return true
+	}
+	u, err := url.Parse(scriptURL)
+	return err != nil || u.Scheme == "" || u.Scheme == "file"
 }
 
 // fits: every script of local can join acc, the same length and the same
 // source map cache entry as the one already there.
 func fits(acc, local map[string]*scriptAcc) bool {
 	for url, s := range local {
-		if prev := acc[url]; prev != nil && (prev.size != s.size || !bytes.Equal(prev.smc, s.smc)) {
+		prev := acc[url]
+		switch {
+		case s.partial && (prev == nil || s.size > prev.size || !bytes.Equal(prev.smc, s.smc)):
+			return false // a later flush with no whole script of its length
+		case !s.partial && prev != nil && (prev.size != s.size || !bytes.Equal(prev.smc, s.smc)):
 			return false
 		}
 	}
 	return true
+}
+
+// fold adds local's scripts to acc (fits said they join it): a later
+// flush's script keeps the whole one's length.
+func fold(acc, local map[string]*scriptAcc) {
+	for url, s := range local {
+		if prev := acc[url]; prev != nil {
+			prev.ran = union(prev.ran, s.ran)
+			continue
+		}
+		acc[url] = s
+	}
 }
 
 // ranOf is the units of a script of size that its innermost range says ran:
