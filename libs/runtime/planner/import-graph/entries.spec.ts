@@ -427,6 +427,15 @@ describe('entries reaching a changed function', () => {
             expect(new Set(yes)).toEqual(new Set(['POST /parameters/update-review-settings', 'POST /parameters/through-helper', 'POST /parameters/hands-it-around']));
         });
 
+        it.each([
+            ['destructures this', '        const { updateReviewSettingsUseCase } = this;\n        return updateReviewSettingsUseCase.execute(body);'],
+            ['reads it by a computed name', "        return this['updateReviewSettingsUseCase'].execute(body);"],
+        ])('never loses a handler that %s: it can reach anything the class holds', async (_, body) => {
+            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', body, '    }'];
+            const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
+            expect(yes).toContain('POST /parameters/other-reach');
+        });
+
         it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
             const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
             const got = await run(ctrl);

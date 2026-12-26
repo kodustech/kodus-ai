@@ -136,12 +136,18 @@ const stringOf = (n: ts.Node | undefined): string | undefined => (n && ts.isStri
 
 const BARE = '@bare:';
 const THIS = '@this:';
+/** `this` used other than as `this.x` (`const { save } = this`, `this['save']`, passed around): it can reach anything the class holds. */
+const THIS_ANY = '@this:*';
 
 /** Every identifier under `node` (property names included): the names its code mentions. */
 function refsOf(node: ts.Node | undefined, into: Set<string> = new Set(), budget = { left: ENTRY_FINDER_LIMITS.nodesPerFile }): Set<string> {
     if (!node) return into;
     const visit = (n: ts.Node) => {
         if (budget.left-- <= 0) return;
+        if (n.kind === ts.SyntaxKind.ThisKeyword) {
+            const p = n.parent;
+            if (!(p && ts.isPropertyAccessExpression(p) && p.expression === n)) into.add(THIS_ANY);
+        }
         if (ts.isIdentifier(n)) {
             into.add(n.text);
             // `X.y` is also kept as one name; a use of `X` that is not `X.y` (passed around, `new X()`, a type) is `@bare:X`: it can reach any member.
@@ -452,7 +458,10 @@ function useOf(local: string, got: Reached, into: Set<string>, held?: ReadonlySe
         if (held?.size) for (const prop of held) into.add(`${THIS}${prop}.${m}`);
         else into.add(m);
     }
-    if (got.instance) for (const prop of held ?? []) into.add(`${THIS}${prop}`);
+    if (got.instance && held?.size) {
+        for (const prop of held) into.add(`${THIS}${prop}`);
+        into.add(THIS_ANY);
+    }
 }
 
 type Resolve = (spec: string, from: string) => string | undefined;
