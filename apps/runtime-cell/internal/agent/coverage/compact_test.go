@@ -571,3 +571,190 @@ func TestAFullMountThatNothingFoldsSaysWhy(t *testing.T) {
 		t.Fatalf("reason not named: %s", logs.String())
 	}
 }
+
+// A process's later flush (v8.takeCoverage resets the counters) lists only
+// what ran since, often without the script's top-level function, so its
+// widest range is not the script's length. Folded beside another process's
+// file, it would be written with a top-level range of that wrong length,
+// and the reader would refuse the whole answer. It stays as written, and
+// the count after the compaction is the count before it.
+func TestCompactLeavesALaterFlushAsWrittenAndItStillCounts(t *testing.T) {
+	dir := t.TempDir()
+	typed := string(fixture(t, "coverage-typed.json"))
+	later := strings.Replace(typed, `{
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 255,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+`, "", 1)
+	if later == typed {
+		t.Fatal("the fixture's top-level function was not removed")
+	}
+	if err := writeAsStarted(dir, "coverage-1-1700000000000-1.json", []byte(later)); err != nil {
+		t.Fatal(err)
+	}
+	writeProcess(t, dir, 2, string(fixture(t, "coverage-plain.json")))
+	writeProcess(t, dir, 3, flipped(t))
+	want, err := answerOf(t, dir, "src/typed.ts", 2)
+	if err != nil || want != (exercised.Result{Path: "src/typed.ts", Changed: 1, Exercised: 1, Measured: true}) {
+		t.Fatalf("before: %+v %v, want its line run", want, err)
+	}
+	st, err := Compact(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Merged != 2 || st.Why.Partial != 1 {
+		t.Fatalf("stats %+v, want the two whole files merged and the later flush kept", st)
+	}
+	if got, err := answerOf(t, dir, "src/typed.ts", 2); err != nil || got != want {
+		t.Fatalf("after: %+v %v, want %+v", got, err, want)
+	}
+	if got, err := answerOf(t, dir, "src/plain.js", 2, 6, 7); err != nil || !got.Measured || got.Exercised != 3 {
+		t.Fatalf("plain after: %+v %v, want 3 of 3", got, err)
+	}
+}
+
+// Node's own scripts (node:internal/...) come from its startup snapshot and
+// list no top-level function in any flush. The reader never reads them, so
+// they must not leave a process's file unfolded as a later flush: on a live
+// API every file has dozens of them, and nothing folded until this test.
+func TestCompactFoldsFilesThatCarryNodesOwnScripts(t *testing.T) {
+	dir := t.TempDir()
+	internal := `{
+   "scriptId": "9",
+   "url": "node:internal/bootstrap/realm",
+   "functions": [
+    {"functionName": "f", "ranges": [{"startOffset": 40, "endOffset": 90, "count": 1}], "isBlockCoverage": true}
+   ]
+  },
+  `
+	plain := string(fixture(t, "coverage-plain.json"))
+	withNode := strings.Replace(plain, `"result": [
+  `, `"result": [
+  `+internal, 1)
+	if withNode == plain {
+		t.Fatal("the node script was not added")
+	}
+	writeProcess(t, dir, 2, withNode)
+	writeProcess(t, dir, 3, withNode)
+	want, err := answerOf(t, dir, "src/plain.js", 2, 6, 7)
+	if err != nil || !want.Measured {
+		t.Fatalf("before: %+v %v, want measured", want, err)
+	}
+	st, err := Compact(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Merged != 2 || st.Why.Partial != 0 {
+		t.Fatalf("stats %+v, want both files folded", st)
+	}
+	if got, err := answerOf(t, dir, "src/plain.js", 2, 6, 7); err != nil || got != want {
+		t.Fatalf("after: %+v %v, want %+v", got, err, want)
+	}
+}
+
+// A long-lived process flushes at every count; its later flushes list no
+// top-level function. They fold into its first flush, which gave each
+// script's length, and the answer stays the one the files gave. A later
+// flush that reaches past that length is another script: kept as written.
+func TestCompactFoldsALaterFlushIntoItsWholeScript(t *testing.T) {
+	dir := t.TempDir()
+	plain := string(fixture(t, "coverage-plain.json"))
+	later := strings.Replace(plain, `{
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 132,`, `{
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 1,
+       "endOffset": 131,`, 1)
+	if later == plain {
+		t.Fatal("the fixture's top-level function was not changed")
+	}
+	writeProcess(t, dir, 2, plain)
+	if err := os.WriteFile(filepath.Join(dir, "coverage-2-1700000009999-0.json"), []byte(later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := answerOf(t, dir, "src/plain.js", 2, 6, 7)
+	if err != nil || !want.Measured {
+		t.Fatalf("before: %+v %v, want measured", want, err)
+	}
+	st, err := Compact(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Merged != 2 || st.Why.Partial != 0 {
+		t.Fatalf("stats %+v, want the later flush folded into the first", st)
+	}
+	if got, err := answerOf(t, dir, "src/plain.js", 2, 6, 7); err != nil || got != want {
+		t.Fatalf("after: %+v %v, want %+v", got, err, want)
+	}
+
+	past := strings.Replace(later, `"endOffset": 131,`, `"endOffset": 500,`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "coverage-2-1700000019999-0.json"), []byte(past), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = Compact(context.Background(), dir, 0); err != nil || st.Why.Partial != 1 {
+		t.Fatalf("stats %+v %v, want the longer later flush kept", st, err)
+	}
+}
+
+// A merged file is read again at the next count, beside the later flush a
+// long-lived process wrote since. Its source map cache entry must still be
+// the same bytes: a map holding & < > (a sourcesContent, a name) written
+// HTML-escaped by json.Marshal, or Node's file indented where the merge
+// compacts, would never match, and the later flush would never fold.
+func TestCompactFoldsALaterFlushIntoAMergedFileWhoseMapHoldsHTMLCharacters(t *testing.T) {
+	dir := t.TempDir()
+	typed := strings.Replace(string(fixture(t, "coverage-typed.json")), `"file": "typed.js",`, `"file": "typed.js",
+    "x_note": "a && b < c > d",`, 1)
+	if !strings.Contains(typed, "x_note") {
+		t.Fatal("the map was not changed")
+	}
+	writeProcess(t, dir, 2, typed)
+	writeProcess(t, dir, 3, typed)
+	if st, err := Compact(context.Background(), dir, 0); err != nil || st.Merged != 2 {
+		t.Fatalf("first: %+v %v, want both merged", st, err)
+	}
+	later := strings.Replace(typed, `{
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 255,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+`, "", 1)
+	if later == typed {
+		t.Fatal("the fixture's top-level function was not removed")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "coverage-2-1700000009999-0.json"), []byte(later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := answerOf(t, dir, "src/typed.ts", 2)
+	if err != nil || !want.Measured {
+		t.Fatalf("before: %+v %v, want measured", want, err)
+	}
+	st, err := Compact(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Merged != 1 || st.Why.Partial != 0 || st.Why.Conflict != 0 {
+		t.Fatalf("second: %+v, want the later flush folded into the merged file", st)
+	}
+	if got, err := answerOf(t, dir, "src/typed.ts", 2); err != nil || got != want {
+		t.Fatalf("after: %+v %v, want %+v", got, err, want)
+	}
+}

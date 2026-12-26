@@ -37,9 +37,12 @@ var ErrCoverageTooLarge = errors.New("exercised: coverage past the bound")
 // Answer turns a request into results from the coverage files
 // (coverage-*.json, regular files only, no link followed) a claim's Node
 // services wrote to dir. A missing or empty dir is no coverage; a file
-// that does not parse is skipped. Only the scripts that map to a changed
-// file are decoded (internal/exercised measure.go): the rest of a file is
-// scanned, never kept. The error says why the answer is not a count:
+// that does not parse is skipped. Every file read is held until the count
+// ends (at most MaxCoverageBytes in all): a first pass notes the length each
+// plain script's whole flushes give, a second paints, so a later flush is
+// paired with its whole flush wherever its file sorts. Only the scripts that
+// map to a changed file are decoded (internal/exercised measure.go); the
+// rest of each file is scanned. The error says why the answer is not a count:
 // ErrCoverageTooLarge (more than the bounds, MaxPaint, or ctx ended: every
 // JS file coverage_too_large) or ErrUntrusted (coverage no V8 writes:
 // Untrusted, every JS file measured with none of its lines run).
@@ -53,10 +56,15 @@ func Answer(ctx context.Context, files []File, dir string, read Source) ([]Resul
 		return m.results(false), err
 	}
 	left := int64(MaxCoverageBytes)
-	read1 := 0
+	var raws [][]byte
 	for _, n := range names {
 		if !starts[pidOf(n, "coverage-")] {
 			continue // no process the preload started wrote it
+		}
+		// An ended ctx reads nothing more: a count whose wait expired runs
+		// without the cell's mapping slot (coverage.Counter).
+		if err := ctx.Err(); err != nil {
+			return m.failed(ErrBudget), errors.Join(ErrCoverageTooLarge, ErrBudget, err)
 		}
 		raw, err := readBounded(filepath.Join(dir, n), left)
 		if err != nil {
@@ -66,15 +74,25 @@ func Answer(ctx context.Context, files []File, dir string, read Source) ([]Resul
 			return m.results(false), err
 		}
 		left -= int64(len(raw))
-		ok, err := m.addFile(raw)
-		if err != nil {
-			if errors.Is(err, ErrUntrusted) {
-				return m.failed(err), err
+		raws = append(raws, raw)
+	}
+	// Two passes, as Measure: the lengths the whole flushes give first, so a
+	// later flush is painted wherever its file sorts.
+	m.whole = map[string]int{}
+	read1 := 0
+	for _, sizing := range []bool{true, false} {
+		m.sizing = sizing
+		for _, raw := range raws {
+			ok, err := m.addFile(raw)
+			if err != nil {
+				if errors.Is(err, ErrUntrusted) {
+					return m.failed(err), err
+				}
+				return m.failed(ErrBudget), errors.Join(ErrCoverageTooLarge, err)
 			}
-			return m.failed(ErrBudget), errors.Join(ErrCoverageTooLarge, err)
-		}
-		if ok {
-			read1++
+			if ok && !sizing {
+				read1++
+			}
 		}
 	}
 	return m.results(read1 > 0), nil
@@ -211,6 +229,10 @@ func (m *measurer) addFile(raw []byte) (ok bool, err error) {
 				return true, err
 			}
 			if !relevant {
+				continue
+			}
+			if m.sizing {
+				m.noteWhole(s, head.SourceMapCache)
 				continue
 			}
 			if err := m.add(s, head.SourceMapCache); err != nil {
