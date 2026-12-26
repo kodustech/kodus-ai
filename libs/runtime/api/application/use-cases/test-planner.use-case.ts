@@ -20,7 +20,9 @@ import {
     RUNTIME_GIT_PORT,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_RUN_PROJECTION_STORE,
+    RUNTIME_LLM_PAYER,
     RUNTIME_SETTINGS_STORE,
+    type RuntimeLlmPayerResolver,
     type Clock,
     type RunProjectionReader,
     type RuntimeAgentRunnerFactory,
@@ -85,6 +87,9 @@ export class RuntimeTestPlannerUseCase {
         @Optional()
         @Inject(RUNTIME_SETTINGS_STORE)
         private readonly settings?: Pick<RuntimeSettingsStore, 'getOrganization'>,
+        @Optional()
+        @Inject(RUNTIME_LLM_PAYER)
+        private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     async execute(input: { authorization?: string; body: unknown; signal?: AbortSignal }): Promise<RunPlanResponse> {
@@ -125,7 +130,7 @@ export class RuntimeTestPlannerUseCase {
         if (!agent) throw new ServiceUnavailableException('No LLM is configured for the Kody Runtime of this organization');
 
         // Reserve the round's tokens up front under the Run's scopes; the round never spends past it.
-        const limits = await orgLlmBudget(this.config, this.settings, claims.organizationId);
+        const limits = await orgLlmBudget(this.config, this.settings, claims.organizationId, this.payer);
         let refused: BudgetRefusal | undefined;
         const decide = (spend: Parameters<ReservationRequest['decide']>[0]) => {
             const d = decideBudget(spend, limits, claims.maxTokens);

@@ -68,6 +68,7 @@ Imported by:
 
 - [`libs/runtime-publish/domain`](../../../runtime-publish/domain/AGENTS.md)
 - [`libs/runtime/api`](../AGENTS.md)
+- [`libs/runtime/api/application/e2e-repair`](e2e-repair/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](use-cases/AGENTS.md)
 - [`libs/runtime/api/infrastructure`](../infrastructure/AGENTS.md)
 - [`libs/runtime/api/infrastructure/a2a`](../infrastructure/a2a/AGENTS.md)

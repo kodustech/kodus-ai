@@ -32,7 +32,7 @@ import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { setupLearnScopeId } from '@libs/runtime/run';
 
-import { decideBudget, setupBudgetLimits, startOfUtcDay, tightestBudgetScope, withOrgBudget } from '../../domain/budget';
+import { decideBudget, setupBudgetLimits, startOfUtcDay, tightestBudgetScope } from '../../domain/budget';
 import {
     LlmBudgetBusyError,
     RUNTIME_AGENT_RUNNER_FACTORY,
@@ -44,7 +44,9 @@ import {
     RUNTIME_LESSON_READER,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
+    RUNTIME_LLM_PAYER,
     RUNTIME_SETTINGS_STORE,
+    type RuntimeLlmPayerResolver,
     type Clock,
     type EnvironmentRepository,
     type ProductEnvironment,
@@ -61,7 +63,7 @@ import {
 import type { SetupTokenClaims } from '../../domain/run-token';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, type RecipeAuthorOutcome, type RecipeAuthorReceipts, type RecipeAuthorReservation } from '../../domain/setup-calls';
 import { providerQuotaExhaustion } from '../../domain/provider-quota';
-import { llmBudgetExceeded, llmQuotaExhausted } from '../llm-run-budget';
+import { llmBudgetExceeded, llmQuotaExhausted, orgLlmBudget } from '../llm-run-budget';
 import { openSetupToken, setupNamedBy } from '../setup-token';
 import { type AuthoredFile, checkAuthoredSubmission } from '../recipe-author/authored-files-policy';
 import { GitRepoReader } from '../recipe-author/git-repo-reader';
@@ -200,6 +202,9 @@ export class RuntimeRecipeAuthorUseCase {
         @Optional()
         @Inject(RUNTIME_LESSON_READER)
         private readonly lessons?: RuntimeLessonReader,
+        @Optional()
+        @Inject(RUNTIME_LLM_PAYER)
+        private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     /**
@@ -479,9 +484,8 @@ export class RuntimeRecipeAuthorUseCase {
         if (!agent) throw new ServiceUnavailableException('No LLM is configured for the Kody Runtime of this organization');
 
         const now = this.now();
-        const org = await this.settings?.getOrganization(claims.organizationId);
         // A setup is no pull request: its prNumber 0 counter is the repository's, for good (setupBudgetLimits).
-        const limits = setupBudgetLimits(withOrgBudget(this.config.llmBudget, org?.tokenBudgetPerDay));
+        const limits = setupBudgetLimits(await orgLlmBudget(this.config, this.settings, claims.organizationId, this.payer));
         let refused: { exhausted: string; spent: number; limit: number } | undefined;
         const reservation = ledger?.reservation ?? await this.usage
             .reserve({

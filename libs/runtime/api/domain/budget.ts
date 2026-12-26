@@ -4,6 +4,7 @@
 import type { BudgetCause } from '@libs/runtime/contracts/enums';
 
 import { forkDayLimit } from './fork-policy';
+import type { LlmPaidBy } from './llm-spend';
 
 export interface RuntimeLlmBudgetLimits {
     perRun: number;
@@ -16,6 +17,12 @@ export interface RuntimeLlmBudgetLimits {
      * raise it to. Absent or below perOrgPerDay, perOrgPerDay (an org may only lower it).
      */
     maxOrgPerDay?: number;
+    /**
+     * The most an org that runs the Runtime on its own key (an LLM_TASK.runtime BYOK slot)
+     * may set (API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY): it pays its provider. Absent,
+     * maxOrgPerDay holds for it too.
+     */
+    maxOrgPerDayOwnKey?: number;
     /**
      * The ceiling of one setup (Kody's learn loop, the recipe author), in
      * place of perRun: writing a recipe reads far more of a repository than a
@@ -94,19 +101,25 @@ export function planLlmCall(
     return { allowed: true, reserve: input.inputTokens + maxOutputTokens, maxOutputTokens, remaining: decision.remaining };
 }
 
-/** The most an org may set as its own day: the operator's maximum, never below the default. */
-export function orgDayBudgetMax(limits: Pick<RuntimeLlmBudgetLimits, 'perOrgPerDay' | 'maxOrgPerDay'>): number {
-    return Math.max(limits.perOrgPerDay, limits.maxOrgPerDay ?? 0);
+/**
+ * The most an org may set as its own day, never below the default: the own-key
+ * maximum when the org pays its provider, else (Kodus pays, or who pays is not
+ * known) the managed one.
+ */
+export function orgDayBudgetMax(limits: Pick<RuntimeLlmBudgetLimits, 'perOrgPerDay' | 'maxOrgPerDay' | 'maxOrgPerDayOwnKey'>, paidBy?: LlmPaidBy): number {
+    const max = paidBy === 'customer' && limits.maxOrgPerDayOwnKey ? limits.maxOrgPerDayOwnKey : limits.maxOrgPerDay;
+    return Math.max(limits.perOrgPerDay, max ?? 0);
 }
 
 /**
  * The org's day: its own budget (Settings) when it set one, above or below the
  * default, bounded by the operator's maximum (a value stored above it, before
- * the maximum existed, gets the maximum); none, the default.
+ * the maximum existed, gets the maximum); none, the default. The maximum is
+ * the one of who pays for the call (orgDayBudgetMax).
  */
-export function withOrgBudget(limits: RuntimeLlmBudgetLimits, tokenBudgetPerDay: number | null | undefined): RuntimeLlmBudgetLimits {
+export function withOrgBudget(limits: RuntimeLlmBudgetLimits, tokenBudgetPerDay: number | null | undefined, paidBy?: LlmPaidBy): RuntimeLlmBudgetLimits {
     return tokenBudgetPerDay && tokenBudgetPerDay > 0
-        ? { ...limits, perOrgPerDay: Math.min(orgDayBudgetMax(limits), tokenBudgetPerDay) }
+        ? { ...limits, perOrgPerDay: Math.min(orgDayBudgetMax(limits, paidBy), tokenBudgetPerDay) }
         : limits;
 }
 

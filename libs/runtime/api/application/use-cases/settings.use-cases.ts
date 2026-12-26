@@ -12,6 +12,7 @@ import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contrac
 import { DEFAULT_MACHINE_MINUTES_PER_ORG_DAY, MAX_ORG_MACHINE_MINUTES_PER_DAY } from '@libs/runtime/environment/machine-minutes';
 
 import { orgDayBudgetMax } from '../../domain/budget';
+import { llmPayerOf } from '../llm-run-budget';
 import { machineMinutesToday, type RuntimeMachineMinutesToday } from '../../domain/machine-minutes-today';
 import { MAX_USD_PER_HOST_HOUR } from '../../domain/run-cost';
 import {
@@ -20,7 +21,9 @@ import {
     RUNTIME_CLOCK,
     RUNTIME_MACHINE_USAGE_READER,
     RUNTIME_ORG_REPOSITORIES,
+    RUNTIME_LLM_PAYER,
     RUNTIME_SETTINGS_STORE,
+    type RuntimeLlmPayerResolver,
     type RuntimeApiConfig,
     type RuntimeMachineUsageReader,
     RUNTIME_WHO_CAN_ASK,
@@ -80,22 +83,26 @@ export class GetRuntimeSettingsUseCase {
         @Optional()
         @Inject(RUNTIME_EXTERNAL_STOP_READER)
         private readonly stops?: ExternalStopReader,
+        @Optional()
+        @Inject(RUNTIME_LLM_PAYER)
+        private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     async execute(input: { user: Partial<IUser> }): Promise<RuntimeSettingsView> {
         const organizationId = orgOf(input.user);
-        const [org, stored, connected, stopState] = await Promise.all([
+        const [org, stored, connected, stopState, paidBy] = await Promise.all([
             this.settings.getOrganization(organizationId),
             this.settings.listRepositories(organizationId),
             this.repositories.list(organizationId),
             this.stopStateOf(organizationId),
+            llmPayerOf(this.payer, organizationId),
         ]);
         const byId = new Map(stored.map((s) => [s.repositoryId, s]));
         return {
             ...(stopState ? { stopState } : {}),
             tokenBudgetPerDay: org?.tokenBudgetPerDay ?? null,
             tokenBudgetPerDayDefault: this.config.llmBudget.perOrgPerDay,
-            tokenBudgetPerDayMax: orgDayBudgetMax(this.config.llmBudget),
+            tokenBudgetPerDayMax: orgDayBudgetMax(this.config.llmBudget, paidBy),
             exercisedLinesThresholdPercent: org?.exercisedLinesThresholdPercent ?? null,
             exercisedLinesThresholdDefaultPercent: this.config.exercisedLinesThresholdPercent ?? DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT,
             machineUsdPerHostHour: org?.machineUsdPerHostHour ?? null,
@@ -186,6 +193,9 @@ export class UpdateRuntimeOrgSettingsUseCase {
         private readonly read: GetRuntimeSettingsUseCase,
         @Inject(RUNTIME_API_CONFIG)
         private readonly config: Pick<RuntimeApiConfig, 'llmBudget'>,
+        @Optional()
+        @Inject(RUNTIME_LLM_PAYER)
+        private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     async execute(input: { user: Partial<IUser>; body: unknown }): Promise<RuntimeSettingsView> {
@@ -199,7 +209,7 @@ export class UpdateRuntimeOrgSettingsUseCase {
             throw new BadRequestException('tokenBudgetPerDay, exercisedLinesThresholdPercent, machineUsdPerHostHour or partlyTestedCheck is required');
         }
         const budget = body.tokenBudgetPerDay;
-        const maxBudget = orgDayBudgetMax(this.config.llmBudget);
+        const maxBudget = hasBudget && budget !== null ? orgDayBudgetMax(this.config.llmBudget, await llmPayerOf(this.payer, organizationId)) : 0;
         if (hasBudget && budget !== null && !(typeof budget === 'number' && Number.isInteger(budget) && budget > 0 && budget <= maxBudget)) {
             throw new BadRequestException(`tokenBudgetPerDay must be a whole number from 1 to ${maxBudget}, or null for the default (${this.config.llmBudget.perOrgPerDay})`);
         }

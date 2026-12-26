@@ -18,6 +18,7 @@ import {
     type RuntimeAgentRunnerFactory,
     type RuntimeLlmCompletion,
     type RuntimeLlmMessage,
+    type RuntimeLlmPayerResolver,
     type RuntimeLlmProvider,
     type RuntimeSpanAttribution,
 } from '../domain/ports';
@@ -174,6 +175,29 @@ export class ByokRuntimeAgentRunnerFactory implements RuntimeAgentRunnerFactory 
         };
     }
 }
+
+/**
+ * Who pays for the org's Runtime calls, from the same slot the gateway and the
+ * agent runner resolve (LLM_TASK.runtime of the org's BYOK, an org-wide
+ * setting): a slot is the org's own key, none falls to the managed model. It
+ * reads the slot only, without the permission gate (a refused org makes no
+ * call to budget). A lookup that fails answers kodus: the managed maximum is
+ * the safe one.
+ */
+export const slotPayerResolver = (svc: Pick<PermissionValidationService, 'resolveTaskSlot'>): RuntimeLlmPayerResolver => {
+    const logger = createLogger('RuntimeLlmPayer');
+    return {
+        async paidBy(organizationId) {
+            try {
+                const slot = await svc.resolveTaskSlot({ organizationId } as Parameters<PermissionValidationService['resolveTaskSlot']>[0], LLM_TASK.runtime);
+                return slot ? 'customer' : 'kodus';
+            } catch (error) {
+                logger.warn({ message: 'Runtime LLM slot could not be read; the managed maximum applies', context: 'RuntimeLlmPayer', error: error instanceof Error ? error : undefined, metadata: { organizationId } });
+                return 'kodus';
+            }
+        },
+    };
+};
 
 /** How long an org's allowed verdict is reused: a Run makes many model calls, the license is read once a minute. */
 export const RUNTIME_LLM_PERMISSION_TTL_MS = 60_000;

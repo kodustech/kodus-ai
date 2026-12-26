@@ -3,12 +3,14 @@ import { ConflictException, ForbiddenException, HttpException, HttpStatus, NotFo
 import { createLogger } from '@libs/core/log/logger';
 import { isTerminal } from '@libs/runtime/run';
 
+import type { LlmPaidBy } from '../domain/llm-spend';
 import type { ProviderQuotaExhaustion } from '../domain/provider-quota';
 import { startOfUtcDay, withOrgBudget, type RuntimeLlmBudgetLimits } from '../domain/budget';
 import {
     LlmBudgetBusyError,
     type RunProjectionReader,
     type RuntimeApiConfig,
+    type RuntimeLlmPayerResolver,
     type RuntimeLlmUsageStore,
     type RuntimeRunProjection,
     type RuntimeSettingsStore,
@@ -44,14 +46,25 @@ export async function liveRunFor(runs: RunProjectionReader, claims: RunTokenClai
     return run;
 }
 
-/** The gateway's budget limits, lowered by the org's own daily budget (Settings) when it has one. */
+/** Who pays for the org's calls now; no resolver, or one that fails, is the managed model (its maximum is the safe one). */
+export async function llmPayerOf(payer: RuntimeLlmPayerResolver | undefined, organizationId: string): Promise<LlmPaidBy> {
+    return (await payer?.paidBy(organizationId).catch(() => 'kodus' as const)) ?? 'kodus';
+}
+
+/**
+ * The gateway's budget limits with the org's own daily budget (Settings) when
+ * it has one, bounded by the maximum of who pays for the call, read on every
+ * call: a slot removed or degraded to the managed key mid-day takes the
+ * managed maximum from the next call on.
+ */
 export async function orgLlmBudget(
     config: Pick<RuntimeApiConfig, 'llmBudget'>,
     settings: Pick<RuntimeSettingsStore, 'getOrganization'> | undefined,
     organizationId: string,
+    payer?: RuntimeLlmPayerResolver,
 ): Promise<RuntimeLlmBudgetLimits> {
-    const org = await settings?.getOrganization(organizationId);
-    return withOrgBudget(config.llmBudget, org?.tokenBudgetPerDay);
+    const [org, paidBy] = await Promise.all([settings?.getOrganization(organizationId), llmPayerOf(payer, organizationId)]);
+    return withOrgBudget(config.llmBudget, org?.tokenBudgetPerDay, paidBy);
 }
 
 /** The budget scopes one call is counted under: its Run, PR, org day and task. */

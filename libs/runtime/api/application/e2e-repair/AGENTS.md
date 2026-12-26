@@ -32,6 +32,7 @@ Files (4, tests apart): `e2e-repair.agent.ts`, `e2e-repair.service.ts`, `repair-
 
 Imports these Runtime modules:
 
+- [`libs/runtime/api/application`](../AGENTS.md)
 - [`libs/runtime/api/domain`](../../domain/AGENTS.md)
 - [`libs/runtime/contracts`](../../../contracts/AGENTS.md)
 - [`libs/runtime/planner`](../../../planner/AGENTS.md)

@@ -46,7 +46,7 @@ The same statement is what `dev-up.sh` runs (`scripts/runtime/dev-up.sh`). Rever
 { "partlyTestedCheck": "neutral" }
 ```
 
-Optional, same body, same route: `"tokenBudgetPerDay": <int>` sets the org's day budget in place of the deployment's 5,000,000, below it or above it up to `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX` (unset: 5,000,000, so only lower); `null` goes back to the default (`knobs.md`, `tokenBudgetPerDay`).
+Optional, same body, same route: `"tokenBudgetPerDay": <int>` sets the org's day budget in place of the deployment's 5,000,000, below it or above it up to `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX` on the managed model (unset: 5,000,000, so only lower) or `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY` on its own key; `null` goes back to the default (`knobs.md`, `tokenBudgetPerDay`).
 
 ## 3. Stop switches
 

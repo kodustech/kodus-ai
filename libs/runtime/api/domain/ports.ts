@@ -1,3 +1,4 @@
+import type { LlmPaidBy } from './llm-spend';
 import type { EnvironmentScope } from './environment-scope';
 import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
@@ -1258,6 +1259,17 @@ export interface RuntimeAgentRunnerFactory {
 }
 
 export const RUNTIME_AGENT_RUNNER_FACTORY = Symbol.for('RuntimeApi.AgentRunnerFactory');
+
+/**
+ * Who pays for an org's Runtime model calls, read before a budget is decided:
+ * the org (an LLM_TASK.runtime BYOK slot) or Kodus (the managed model). A
+ * lookup that fails answers kodus, so the managed maximum holds.
+ */
+export interface RuntimeLlmPayerResolver {
+    paidBy(organizationId: string): Promise<LlmPaidBy>;
+}
+
+export const RUNTIME_LLM_PAYER = Symbol.for('RuntimeApi.LlmPayer');
 
 /** runtime_lessons (ADR-018), written by the runtime-worker; the API only reads them. */
 export interface RuntimeLessonReader {

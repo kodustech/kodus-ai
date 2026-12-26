@@ -40,7 +40,9 @@ import {
     RUNTIME_CLOCK,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_RUN_PROJECTION_STORE,
+    RUNTIME_LLM_PAYER,
     RUNTIME_SETTINGS_STORE,
+    type RuntimeLlmPayerResolver,
     type RuntimeApiConfig,
     type Clock,
     type RuntimeLlmUsageStore,
@@ -191,6 +193,9 @@ export class RuntimeModelTurnGatewayUseCase {
             RuntimeSettingsStore,
             'getOrganization'
         >,
+        @Optional()
+        @Inject(RUNTIME_LLM_PAYER)
+        private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     async execute(input: {
@@ -272,6 +277,7 @@ export class RuntimeModelTurnGatewayUseCase {
             this.config,
             this.settings,
             claims.organizationId,
+            this.payer,
         );
         const scope: LlmCallScope = {
             runId: run.runId,

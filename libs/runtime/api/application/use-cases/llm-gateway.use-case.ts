@@ -30,7 +30,9 @@ import {
     RUNTIME_LLM_PROVIDER,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_RUN_PROJECTION_STORE,
+    RUNTIME_LLM_PAYER,
     RUNTIME_SETTINGS_STORE,
+    type RuntimeLlmPayerResolver,
     LlmProviderUnavailableError,
     type Clock,
     type RunProjectionReader,
@@ -97,6 +99,9 @@ export class RuntimeLlmGatewayUseCase {
         @Optional()
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
         private readonly setups?: RuntimeEnvironmentSetupReader,
+        @Optional()
+        @Inject(RUNTIME_LLM_PAYER)
+        private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     async execute(input: { authorization?: string; body: unknown }) {
@@ -147,7 +152,7 @@ export class RuntimeLlmGatewayUseCase {
         // all pass on the same total. The org's own daily budget (Settings)
         // can only lower the gateway's.
         const now = this.now();
-        const orgLimits = await orgLlmBudget(this.config, this.settings, claims.organizationId);
+        const orgLimits = await orgLlmBudget(this.config, this.settings, claims.organizationId, this.payer);
         // A setup is no pull request: its prNumber 0 counter is the repository's, for good (setupBudgetLimits).
         const limits = setupClaims ? setupBudgetLimits(orgLimits) : orgLimits;
         const inputTokensEstimate = estimateInputTokens(messages.reduce((n, m) => n + m.content.length, 0));

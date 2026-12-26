@@ -1,11 +1,12 @@
 import { randomUUID } from 'crypto';
 
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
 import { nulJoinedHex } from '@libs/runtime/contracts/derive-id';
 
-import { decideBudget, setupBudgetLimits, startOfUtcDay, withOrgBudget } from '../../domain/budget';
+import { decideBudget, setupBudgetLimits, startOfUtcDay } from '../../domain/budget';
+import { orgLlmBudget } from '../llm-run-budget';
 import {
     type E2eRepairCandidate,
     type E2eRepairConfig,
@@ -33,7 +34,9 @@ import {
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
     RUNTIME_RELEASE_GATE,
+    RUNTIME_LLM_PAYER,
     RUNTIME_SETTINGS_STORE,
+    type RuntimeLlmPayerResolver,
     type RuntimeAgentRunnerFactory,
     type RuntimeApiConfig,
     type RuntimeGitPort,
@@ -93,6 +96,7 @@ export class RuntimeE2eRepair {
         @Inject(RUNTIME_SETUP_CALL_COUNTER) private readonly counter: SetupCallCounter,
         @Inject(RUNTIME_RELEASE_GATE) private readonly release: RuntimeReleaseGate,
         @Inject(RUNTIME_CLOCK) private readonly now: Clock,
+        @Optional() @Inject(RUNTIME_LLM_PAYER) private readonly payer?: RuntimeLlmPayerResolver,
     ) {}
 
     get enabled(): boolean {
@@ -242,8 +246,7 @@ export class RuntimeE2eRepair {
     /** The organization's own token budget, as a setup's: one attempt, within the day. */
     private async reserve(environment: ProductEnvironment, runId: string) {
         const at = this.now();
-        const org = await this.settings.getOrganization(environment.organizationId);
-        const limits = setupBudgetLimits(withOrgBudget(this.api.llmBudget, org?.tokenBudgetPerDay));
+        const limits = setupBudgetLimits(await orgLlmBudget(this.api, this.settings, environment.organizationId, this.payer));
         return this.usage.reserve({
             usage: { runId, organizationId: environment.organizationId, repositoryId: environment.repositoryId, prNumber: 0, task: E2E_REPAIR_TASK, at },
             orgDayStart: startOfUtcDay(at),

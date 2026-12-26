@@ -103,6 +103,8 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
             perOrgPerDay,
             // The most an org may set as its own day (Settings); unset, blank or malformed, the day above (an org may only lower it).
             maxOrgPerDay: int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX, perOrgPerDay),
+            // The same for an org on its own key (it pays its provider); unset, the ceiling the API always took.
+            maxOrgPerDayOwnKey: int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX_OWN_KEY, 1_000_000_000_000),
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
             perSetup: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000),
