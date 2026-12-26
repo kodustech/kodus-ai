@@ -160,7 +160,7 @@ describe('several environments of one repository', () => {
         it('is answered when no environment ran, even when another one skipped first for its own reason', async () => {
             const w = await pushed(['env-legacy']);
             expect(w.requested()).toEqual([]);
-            expect(w.replies.answer.mock.calls.map(([r]) => r)).toEqual([expect.objectContaining({ reason: 'base_environment_changed', changedFile: '.kodus/runtime/compose.yml', oncePerPullRequest: true })]);
+            expect(w.replies.answer.mock.calls.map(([r]) => r)).toEqual([{ organizationId: 'org-a', teamId: 'team-a', repositoryId: 'repo-1', prNumber: 7, headSha: 'a'.repeat(40), reason: 'base_environment_changed', oncePerPullRequest: true, changedFile: '.kodus/runtime/compose.yml' }]);
         });
 
         it('is not answered when another environment ran: the PR has its Proof, and "did not run" would be wrong', async () => {
