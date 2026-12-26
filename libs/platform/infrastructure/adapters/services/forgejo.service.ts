@@ -827,6 +827,7 @@ export class ForgejoService implements Omit<
                       }
                     : undefined;
 
+            const attemptUpload = async (): Promise<boolean> => {
             const branchAlreadyExists =
                 resolvedBranchName === resolvedBaseBranch
                     ? true
@@ -842,23 +843,25 @@ export class ForgejoService implements Omit<
 
             const fileExistsEntries = await Promise.all(
                 files.map(async (file) => {
-                    const exists = await this.checkForgejoFileExists(
+                    const info = await this.checkForgejoFileExists(
                         client,
                         repoInfo,
                         fileExistsReferenceBranch,
                         file.path,
                     );
 
-                    return [file.path, exists] as const;
+                    return [file.path, info] as const;
                 }),
             );
 
-            const fileExistsByPath = new Map(fileExistsEntries);
+            const fileInfoByPath = new Map(fileExistsEntries);
 
             const changes = files
                 .map((file) => {
                     const operation = file.operation || 'upsert';
-                    const fileExists = fileExistsByPath.get(file.path) === true;
+                    const fileInfo = fileInfoByPath.get(file.path);
+                    const fileExists = fileInfo?.exists === true;
+                    const shaField = fileInfo?.sha ? { sha: fileInfo.sha } : {};
 
                     if (operation === 'delete') {
                         if (!fileExists) {
@@ -868,6 +871,7 @@ export class ForgejoService implements Omit<
                         return {
                             operation: 'delete' as const,
                             path: file.path,
+                            ...shaField,
                         } as any;
                     }
 
@@ -884,6 +888,7 @@ export class ForgejoService implements Omit<
                         path: file.path,
                         // Forgejo's change-files API requires base64 content.
                         content: Buffer.from(file.content).toString('base64'),
+                        ...(fileExists ? shaField : {}),
                     } as any;
                 })
                 .filter((change): change is NonNullable<typeof change> =>
@@ -891,10 +896,29 @@ export class ForgejoService implements Omit<
                 );
 
             if (changes.length === 0) {
+                // Nothing to write, so the requested branch was never created;
+                // reporting success would let callers open a PR from a missing head.
+                if (!branchAlreadyExists) {
+                    this.logger.warn({
+                        message:
+                            'Forgejo upload had no changes; source branch was not created',
+                        context: ForgejoService.name,
+                        metadata: {
+                            organizationAndTeamData,
+                            repositoryId: repository?.id,
+                            repositoryName: repository?.name,
+                            branchName: resolvedBranchName,
+                            baseBranch: resolvedBaseBranch,
+                            filesCount: files.length,
+                        },
+                    });
+                    return false;
+                }
+
                 return true;
             }
 
-            const res = await repoChangeFiles({
+            await repoChangeFiles({
                 client,
                 path: repoInfo,
                 body: {
@@ -916,19 +940,49 @@ export class ForgejoService implements Omit<
                           }
                         : {}),
                 },
+                throwOnError: true,
             });
 
-            if (!res || res.status >= 300) {
-                throw new Error(`Failed to upload files: ${res.status}`);
-            }
-
             return true;
+            };
+
+            try {
+                return await attemptUpload();
+            } catch (error) {
+                if (!this.isForgejoConflictError(error)) {
+                    throw error;
+                }
+
+                // The branch moved between the existence checks and the write.
+                this.logger.warn({
+                    message: 'Forgejo write conflict while uploading files, retrying once',
+                    context: ForgejoService.name,
+                    metadata: {
+                        statusCode: this.getForgejoErrorStatus(error),
+                        organizationAndTeamData,
+                        repositoryId: repository?.id,
+                        repositoryName: repository?.name,
+                        branchName: resolvedBranchName,
+                        baseBranch: resolvedBaseBranch,
+                        filesCount: files.length,
+                    },
+                });
+
+                return await attemptUpload();
+            }
         } catch (error) {
             this.logger.error({
                 message: 'Error uploading files to Forgejo',
                 context: ForgejoService.name,
-                error,
-                metadata: { params },
+                metadata: {
+                    statusCode: this.getForgejoErrorStatus(error),
+                    organizationAndTeamData,
+                    repositoryId: repository?.id,
+                    repositoryName: repository?.name,
+                    branchName,
+                    baseBranch,
+                    filesCount: files?.length,
+                },
             });
             return false;
         }
@@ -940,17 +994,15 @@ export class ForgejoService implements Omit<
         branchName: string,
     ): Promise<boolean> {
         try {
-            await getTree({
+            await repoGetBranch({
                 client,
                 path: {
                     owner: repoInfo.owner,
                     repo: repoInfo.repo,
-                    sha: branchName,
+                    branch: branchName,
                 },
-                query: {
-                    recursive: false,
-                },
-            });
+                throwOnError: true,
+            })
 
             return true;
         } catch (error) {
@@ -988,30 +1040,40 @@ export class ForgejoService implements Omit<
               }
             : undefined;
 
-        const res = await repoChangeFiles({
-            client,
-            path: repoInfo,
-            body: {
-                files: [
-                    {
-                        operation: 'create',
-                        path: EMPTY_REPO_SEED_PATH,
-                        // Forgejo's change-files API requires base64 content.
-                        content: Buffer.from(EMPTY_REPO_SEED_CONTENT).toString(
-                            'base64',
-                        ),
-                    },
-                ] as any,
-                message: EMPTY_REPO_SEED_COMMIT_MESSAGE,
-                branch: baseBranch,
-                ...(identity ? { author: identity, committer: identity } : {}),
-            },
-        });
+        try {
+            await repoChangeFiles({
+                client,
+                path: repoInfo,
+                body: {
+                    files: [
+                        {
+                            operation: 'create',
+                            path: EMPTY_REPO_SEED_PATH,
+                            // Forgejo's change-files API requires base64 content.
+                            content: Buffer.from(EMPTY_REPO_SEED_CONTENT).toString('base64'),
+                        },
+                    ] as any,
+                    message: EMPTY_REPO_SEED_COMMIT_MESSAGE,
+                    branch: baseBranch,
+                    ...(identity
+                        ? { author: identity, committer: identity }
+                        : {}),
+                },
+                throwOnError: true,
+            });
+        } catch (error) {
+            // A concurrent run may have seeded the repo first; that's fine.
+            const nowExists = await this.checkForgejoBranchExists(
+                client,
+                repoInfo,
+                baseBranch,
+            ).catch(() => false);
 
-        if (!res || res.status >= 300) {
-            throw new Error(
-                `Failed to initialize empty repository: ${res?.status}`,
-            );
+            if (!nowExists) {
+                throw error;
+            }
+
+            return;
         }
 
         this.logger.log({
@@ -1027,9 +1089,9 @@ export class ForgejoService implements Omit<
         repoInfo: { owner: string; repo: string },
         branchName: string,
         filePath: string,
-    ): Promise<boolean> {
+    ): Promise<{ exists: boolean; sha?: string }> {
         try {
-            await repoGetContents({
+            const { data } = await repoGetContents({
                 client,
                 path: {
                     owner: repoInfo.owner,
@@ -1039,16 +1101,44 @@ export class ForgejoService implements Omit<
                 query: {
                     ref: branchName,
                 },
+                throwOnError: true,
             });
 
-            return true;
+            const sha = Array.isArray(data)
+                ? undefined
+                : (data as { sha?: string } | undefined)?.sha;
+
+            return { exists: true, sha };
         } catch (error) {
             if (this.isForgejoNotFoundError(error)) {
-                return false;
+                return { exists: false };
             }
 
             throw error;
         }
+    }
+
+    private getForgejoErrorStatus(error: unknown): number | undefined {
+        const candidate = error as
+            | {
+                  status?: number;
+                  code?: number;
+                  response?: { status?: number };
+              }
+            | undefined;
+
+        const status =
+            candidate?.status ?? candidate?.response?.status ?? candidate?.code;
+
+        return typeof status === 'number' && Number.isInteger(status)
+            ? status
+            : undefined;
+    }
+
+    private isForgejoConflictError(error: unknown): boolean {
+        const status = this.getForgejoErrorStatus(error);
+
+        return status === 409 || status === 422;
     }
 
     private isForgejoNotFoundError(error: unknown): boolean {
