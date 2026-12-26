@@ -357,6 +357,83 @@ describe('entries reaching a changed function', () => {
         });
     });
 
+    describe('a Nest controller given several use cases that all expose execute()', () => {
+        // One controller, many injected use cases, every handler calls `this.<useCase>.execute()`: only the handlers that call it on the changed use case reach the change.
+        const useCase = (body: string) =>
+            [
+                "import { Injectable } from '@nestjs/common';",
+                '@Injectable()',
+                'export class UpdateReviewSettingsUseCase {',
+                '    async execute(input: { key: string }) {',
+                `        return ${body};`,
+                '    }',
+                '}',
+            ].join('\n');
+        const target = 'src/params/update-review-settings.use-case.ts';
+        const others = ['FindParameter', 'CreateParameter', 'DeleteParameter', 'ListLabels', 'PreviewSummary', 'GetDefaults', 'GetScopes', 'SyncConfig', 'DownloadConfig'];
+        const camel = (n: string) => n[0].toLowerCase() + n.slice(1);
+        const controller = (extra: string[] = [], ctor = '        private readonly updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,') =>
+            [
+                "import { Body, Controller, Get, Post } from '@nestjs/common';",
+                "import { UpdateReviewSettingsUseCase } from './update-review-settings.use-case';",
+                ...others.map((n) => `import { ${n}UseCase } from './${camel(n)}.use-case';`),
+                "@Controller('parameters')",
+                'export class ParametersController {',
+                '    constructor(',
+                ...others.map((n) => `        private readonly ${camel(n)}UseCase: ${n}UseCase,`),
+                ctor,
+                '    ) {}',
+                ...others.flatMap((n) => [`    @Get('/${camel(n)}')`, `    ${camel(n)}(@Body() body: any) {`, `        return this.${camel(n)}UseCase.execute(body);`, '    }']),
+                "    @Post('/update-review-settings')",
+                '    updateReviewSettings(@Body() body: any) {',
+                '        return this.updateReviewSettingsUseCase.execute(body);',
+                '    }',
+                ...extra,
+                '}',
+            ].join('\n');
+        const app = (ctrl: string) => ({
+            [target]: useCase('input.key'),
+            ...Object.fromEntries(others.map((n) => [`src/params/${camel(n)}.use-case.ts`, `export class ${n}UseCase {\n    async execute(input: unknown) {\n        return input;\n    }\n}`])),
+            'src/params/parameters.controller.ts': ctrl,
+        });
+        const changed = useCase('input.key.trim()');
+        const run = async (ctrl: string) => {
+            const files = app(ctrl);
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: changed }) }, [target], [target], () => lines(changed, 'trim()'));
+            return entries[target].map((e) => [e.route, e.calls]);
+        };
+
+        it('answers yes only for the handler that runs the changed use case, so the cut to the first candidates keeps it', async () => {
+            const got = await run(controller());
+            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
+            expect(got.slice(1).every(([, calls]) => calls === 'no')).toBe(true);
+        });
+
+        it('never loses a handler that reaches it through a helper method or hands the instance around', async () => {
+            const extra = [
+                "    @Post('/through-helper')",
+                '    throughHelper(@Body() body: any) {',
+                '        return this.save(body);',
+                '    }',
+                '    private save(body: any) {',
+                '        return this.updateReviewSettingsUseCase.execute(body);',
+                '    }',
+                "    @Post('/hands-it-around')",
+                '    handsItAround(@Body() body: any) {',
+                '        return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));',
+                '    }',
+            ];
+            const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
+            expect(new Set(yes)).toEqual(new Set(['POST /parameters/update-review-settings', 'POST /parameters/through-helper', 'POST /parameters/hands-it-around']));
+        });
+
+        it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
+            const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
+            const got = await run(ctrl);
+            expect(got.every(([, calls]) => calls === 'yes')).toBe(true);
+        });
+    });
+
     describe('a NestJS app that injects by token (the class is imported only by the module that binds it)', () => {
         // Consumers import the token from a contract file and @Inject it; only the module imports the implementations.
         const repo = (pick: string) =>
