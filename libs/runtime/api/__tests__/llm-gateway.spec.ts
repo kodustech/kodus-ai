@@ -175,8 +175,12 @@ describe('Runtime LLM gateway', () => {
         await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 10_000, outputTokens: 0, at: NOW });
         const r = run({ state: 'testing' });
         const cfg = config({ llmBudget: { ...config().llmBudget, maxOrgPerDay: 30_000 } });
-        const raised = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), cfg, clock, { getOrganization: async () => ({ tokenBudgetPerDay: 20_000 }) });
-        await expect(raised.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toBeDefined();
+        const provider = new FakeProvider();
+        const raised = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, provider, cfg, clock, { getOrganization: async () => ({ tokenBudgetPerDay: 20_000 }) });
+        await expect(raised.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toMatchObject({ text: 'plan' });
+        // Past the default, the call reached the provider, with an output cap that fits the org's 20,000.
+        expect(provider.calls).toHaveLength(1);
+        expect(provider.calls[0].maxOutputTokens).toBeLessThanOrEqual(10_000);
 
         // Unset, the default applies; above the maximum (a value stored before it), the maximum does.
         const unset = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), cfg, clock, { getOrganization: async () => ({ tokenBudgetPerDay: null }) });

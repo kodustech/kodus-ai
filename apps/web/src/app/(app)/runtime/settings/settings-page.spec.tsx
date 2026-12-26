@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom";
 
 import { usePermission } from "@services/permissions/hooks";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { RuntimeOrgSettingsPage } from "./_page-component";
 
@@ -146,7 +146,7 @@ describe("the Runtime settings page", () => {
             );
         });
 
-        it("shows the org's own value as the one that applies, above the default", () => {
+        it("shows the org's own value above the default in the field, and the maximum it may reach", () => {
             mockBudget = { ...mockBudget, tokenBudgetPerDay: 20_000_000 };
             render(<RuntimeOrgSettingsPage />);
             expect(
@@ -157,6 +157,21 @@ describe("the Runtime settings page", () => {
             expect(section()).toHaveTextContent(
                 "You can set up to 25,000,000.",
             );
+        });
+
+        it("says what to enter when the draft is not a whole number up to the maximum", () => {
+            render(<RuntimeOrgSettingsPage />);
+            const field = within(section()).getByRole("spinbutton", {
+                name: "Tokens per day",
+            });
+            fireEvent.change(field, { target: { value: "30000000" } });
+            expect(field).toHaveAttribute("aria-invalid", "true");
+            expect(section()).toHaveTextContent(
+                "Enter a whole number from 1 to 25,000,000, or leave it empty for the default.",
+            );
+            fireEvent.change(field, { target: { value: "20000000" } });
+            expect(field).toHaveAttribute("aria-invalid", "false");
+            expect(section()).not.toHaveTextContent("Enter a whole number");
         });
 
         it("says the maximum applies to a value stored above it", () => {

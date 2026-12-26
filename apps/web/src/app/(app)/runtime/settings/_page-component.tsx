@@ -70,6 +70,12 @@ const TokenBudget = ({
             parsed > 0 &&
             (maxPerDay === undefined || parsed <= maxPerDay));
     const hint = tokenBudgetHint(value, defaultPerDay, maxPerDay);
+    // What the draft needs, while it cannot be saved (the hint speaks of the saved value).
+    const invalidDraft = valid
+        ? null
+        : maxPerDay !== undefined
+          ? `Enter a whole number from 1 to ${tokens(maxPerDay)}, or leave it empty for the default.`
+          : "Enter a whole number from 1, or leave it empty for the default.";
     const dirty = (value ?? null) !== parsed;
 
     const commit = () => {
@@ -127,6 +133,11 @@ const TokenBudget = ({
                     tokens per day
                 </span>
             </form>
+            {invalidDraft && (
+                <p className="text-danger text-sm" role="alert">
+                    {invalidDraft}
+                </p>
+            )}
             {hint && <p className="text-text-secondary text-sm">{hint}</p>}
         </div>
     );
