@@ -2,7 +2,7 @@
 //   node --test evals/runtime-test-planner/live/local-env.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const { LocalComposeEnv } = require('./local-env');
+const { LocalComposeEnv, PINNED_IMAGE_ID } = require('./local-env');
 
 const stack = (project) => ({ project, dir: `/work/${project}`, files: ['docker-compose.dev.yml', '.kodus/runtime/compose.yml'], publicService: 'kodus-api' });
 
@@ -74,4 +74,11 @@ test('a command runs in the public service unless the request names one', async 
     assert.ok(docker.calls[0].endsWith('exec -T kodus-api sh -c ls /'));
     await env.exec('base', { stepId: 'e', command: 'id', timeoutMs: 1_000, service: 'worker' });
     assert.ok(docker.calls[1].endsWith('exec -T worker sh -c id'));
+});
+
+test('both sides answer on the image the replay pins: another one makes every verdict inconclusive', async () => {
+    const docker = fakeDocker();
+    const env = new LocalComposeEnv({ base: stack('kodus-live-base'), pr: stack('kodus-live-pr') }, { run: docker.run, fetch: async () => new Response('', { status: 200 }) });
+    assert.strictEqual(PINNED_IMAGE_ID, 'local');
+    assert.deepStrictEqual([(await env.probe('base', httpProbe('/x'), 's')).imageId, (await env.probe('pr', httpProbe('/x'), 's')).imageId], [PINNED_IMAGE_ID, PINNED_IMAGE_ID]);
 });

@@ -19,6 +19,8 @@ const { execFile } = require('child_process');
 const BODY_MAX = 1_048_576; // ProbeResultSchema http.body
 const OUT_MAX = 64 * 1024;
 const PROBE_TIMEOUT_MS = 30_000;
+/** The image both sides run on, as the Run pins one cell image for its two claims: replay refuses a step on any other. */
+const PINNED_IMAGE_ID = 'local';
 
 /** Runs a command; never throws for a non-zero exit. */
 function runCommand(file, args, { timeoutMs = 600_000, input } = {}) {
@@ -79,7 +81,7 @@ class LocalComposeEnv {
         if (spec.kind !== 'http') return { code: 'transport_lost', stepId };
         const ip = await this.address(claimId, spec.target.service);
         const started = Date.now();
-        const base = { stepId, executor: 'observer', imageId: `local-${claimId}`, vmHealth: 'ok' };
+        const base = { stepId, executor: 'observer', imageId: PINNED_IMAGE_ID, vmHealth: 'ok' };
         // No answer at all (the service is gone or not listening): the observer's `lost`.
         if (!ip) return { ...base, requests: [], durationMs: 0, transport: 'lost' };
         let res;
@@ -173,4 +175,4 @@ class LocalComposeEnv {
     async release() {}
 }
 
-module.exports = { LocalComposeEnv, runCommand, useRouteShape };
+module.exports = { LocalComposeEnv, PINNED_IMAGE_ID, runCommand, useRouteShape };

@@ -44,7 +44,7 @@ process.env.API_LOG_LEVEL = process.env.EVAL_LOG_LEVEL || 'warn';
 const { orgRouteOrExit, evalPermissionService, EVAL_ORG } = require('../shared/model-route');
 const { countTokens, tokensUsed } = require('../shared/eval-kit');
 const { gitSource, codeManagementOver } = require('./sources');
-const { LocalComposeEnv, useRouteShape } = require('./live/local-env');
+const { LocalComposeEnv, PINNED_IMAGE_ID, useRouteShape } = require('./live/local-env');
 const { headOf, checkout, bootSide, downSide } = require('./live/stacks');
 
 const engine = (p) => require(path.join(ROOT, p));
@@ -135,7 +135,7 @@ async function planOn(env, c, sides, deps) {
     const now = clock();
     await deps.projections.upsert(runId, {
         runId, attempt: 1, correlationId: `eval-${runId}`, ...orgTeam, repositoryId, repositoryName, prNumber,
-        headSha: shas.head, baseSha: shas.base, environmentId: 'eval-live-env', imageId: 'local', state: 'testing',
+        headSha: shas.head, baseSha: shas.base, environmentId: 'eval-live-env', imageId: PINNED_IMAGE_ID, state: 'testing',
         requestedAt: now.toISOString(), updatedAt: now.toISOString(),
     });
     const token = signRunToken({ runId, attempt: 1, ...orgTeam, repositoryId, prNumber, maxTokens: CONFIG.llmBudget.perRun, exp: Math.floor(now.getTime() / 1000) + 7_200 }, CONFIG.runTokenSecret);
@@ -195,7 +195,7 @@ async function replayAll(env, runId, plan) {
             run: { runId, attempt: 1 }, index, probe: p.probe,
             ...(p.assertions ? { assertions: p.assertions } : {}),
             ...(p.given ? { given: p.given } : {}),
-            claims: { base: 'base', pr: 'pr' }, pinnedImageId: 'local', env,
+            claims: { base: 'base', pr: 'pr' }, pinnedImageId: PINNED_IMAGE_ID, env,
             step: (_name, fn) => fn(),
             canaries: [],
         });
