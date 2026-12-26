@@ -248,15 +248,17 @@ services:
                     memory: 1024M
         # The API is what most PRs change, and it must boot and be tested
         # whatever the web app does: `up --wait` (how the cell starts the
-        # project) fails on any unhealthy or exited service. So the web app has
-        # no healthcheck and its container outlives a server that exits: a
+        # project) fails on any unhealthy or exited service, and on a service
+        # whose healthcheck is disabled. So the container outlives a server
+        # that exits, and is healthy once the server answers (any status) or
+        # has exited: a
         # probe of a page then fails on the side where it exited (both sides:
         # inconclusive; the PR only: the PR broke the page). A web build that
         # fails still fails the side's boot, like any service's.
         command:
             - sh
             - -c
-            - 'node --env-file=/run/preview/preview.env --max-old-space-size=768 apps/web/server.js; echo "web: the server exited ($$?)"; exec sleep 2147483647'
+            - 'rm -f /tmp/server-ended; node --env-file=/run/preview/preview.env --max-old-space-size=768 apps/web/server.js; echo "web: the server exited ($$?)"; touch /tmp/server-ended; exec sleep 2147483647'
         environment:
             - WEB_HOSTNAME_API=kodus-api
             - WEB_PORT_API=3001
@@ -269,7 +271,11 @@ services:
             kodus-api:
                 condition: service_healthy
         healthcheck: !override
-            disable: true
+            test: ['CMD', 'node', '-e', "require('fs').existsSync('/tmp/server-ended')?process.exit(0):fetch('http://localhost:3000/api/health').then(()=>process.exit(0)).catch(()=>process.exit(1))"]
+            interval: 10s
+            timeout: 10s
+            retries: 3
+            start_period: 2m
     # The test account a browser probe signs in as (.kodus/runtime/seed-proof-identity.mjs):
     # an organization owner made through the product's own sign-up, with
     # onboarding marked done. The values are test-only and public on purpose:
