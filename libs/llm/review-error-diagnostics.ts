@@ -63,9 +63,10 @@ const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
     // A key named in a JSON body or prose: {"api_key":"..."}, "authorization":
     // "...", token=..., password: ...
     /("?(?:api[_-]?key|authorization|access[_-]?token|secret|token|password|passwd)"?\s*[:=]\s*"?)[^"\s,}]+/gi,
-    // An e-mail address (an account owner named in a billing error).
-    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b/g,
 ];
+
+/** An e-mail address (an account owner named in a billing error). */
+const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b/g;
 
 /**
  * Strip anything credential-shaped from text bound for a public comment.
@@ -75,7 +76,14 @@ const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
  * long enough to contain a prompt or a source file gets truncated before any
  * of it is read.
  */
-export const redactSecrets = (text: string): string => {
+export const redactSecrets = (text: string): string =>
+    redactKeys(text).replace(EMAIL, '[redacted]');
+
+/**
+ * Only the credentials: for text whose e-mail addresses are its content, such
+ * as a member asking Kody to invite someone.
+ */
+export const redactKeys = (text: string): string => {
     let out = text;
     for (const pattern of SECRET_PATTERNS) {
         out = out.replace(pattern, (match, prefix?: string) =>

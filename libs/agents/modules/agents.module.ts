@@ -13,6 +13,11 @@ import {
     MongoConversationStore,
 } from '../infrastructure/persistence/mongo-conversation-store';
 
+import { PendingActionModelInstance } from '../infrastructure/persistence/schemas/pending-action.model';
+import { PendingActionRepository } from '../infrastructure/persistence/pending-action.repository';
+import { OperationCatalogService } from '../infrastructure/services/agents/operations/operation-catalog.service';
+import { AnswerPendingActionUseCase } from '../application/use-cases/answer-pending-action.use-case';
+import { ChatWithMemberUseCase } from '../application/use-cases/chat-with-member.use-case';
 import { ConversationAgentUseCase } from '../application/use-cases/conversation-agent.use-case';
 import { ConversationAgentProvider } from '../infrastructure/services/agents/conversation/conversationAgent';
 import { SkillLoaderService } from '../skills/skill-loader.service';
@@ -33,10 +38,15 @@ import { BusinessLogicInsightsService } from '../business-validation/runs/insigh
         forwardRef(() => NotificationModule),
         MongooseModule.forFeature([
             AgentSessionModelInstance,
+            PendingActionModelInstance,
             BusinessValidationRunModelInstance,
         ]),
     ],
     providers: [
+        PendingActionRepository,
+        OperationCatalogService,
+        ChatWithMemberUseCase,
+        AnswerPendingActionUseCase,
         ConversationAgentUseCase,
         ConversationAgentProvider,
         SkillLoaderService,
@@ -49,6 +59,9 @@ import { BusinessLogicInsightsService } from '../business-validation/runs/insigh
         },
     ],
     exports: [
+        OperationCatalogService,
+        ChatWithMemberUseCase,
+        AnswerPendingActionUseCase,
         ConversationAgentUseCase,
         ConversationAgentProvider,
         SkillLoaderService,

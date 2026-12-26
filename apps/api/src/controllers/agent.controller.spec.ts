@@ -17,6 +17,8 @@ describe('AgentController.conversation — teamId is optional', () => {
         };
         const controller = new AgentController(
             conversationAgentUseCase as any,
+            {} as any,
+            {} as any,
             {
                 user: {
                     organization: { uuid: 'org-1' },
@@ -71,6 +73,8 @@ describe('AgentController.conversation — what travels on to the agent', () => 
         const execute = jest.fn().mockResolvedValue('ok');
         const controller = new AgentController(
             { execute } as any,
+            {} as any,
+            {} as any,
             {
                 user: { organization: { uuid: 'org-1' }, uuid: 'user-1' },
             } as any,
@@ -102,5 +106,61 @@ describe('AgentController.conversation — what travels on to the agent', () => 
             teamId: 'team-1',
         });
         expect(sent.organizationAccess).toEqual({});
+    });
+});
+
+describe('AgentController.chat — whose conversation it is', () => {
+    const request = {
+        user: { organization: { uuid: 'org-1' }, uuid: 'user-1' },
+        headers: { authorization: 'Bearer member' },
+        ip: '10.0.0.9',
+    };
+    const make = (user = request.user) => {
+        const chat = { execute: jest.fn().mockResolvedValue({}) };
+        const answer = { execute: jest.fn().mockResolvedValue({}) };
+        const controller = new AgentController(
+            {} as any,
+            chat as any,
+            answer as any,
+            { ...request, user } as any,
+        );
+        return { controller, chat, answer };
+    };
+    const body = { message: 'hi', teamId: 'team-1', conversationId: 'c1' };
+
+    it('talks as the session, with its own token and address', async () => {
+        const { controller, chat } = make();
+        await controller.chat(body);
+        expect(chat.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                userId: 'user-1',
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                session: { authorization: 'Bearer member', ip: '10.0.0.9' },
+            }),
+        );
+    });
+
+    it('never shares a thread between two people using the same id', async () => {
+        const one = make();
+        const other = make({ ...request.user, uuid: 'user-2' });
+        await one.controller.chat(body);
+        await other.controller.chat(body);
+        expect(one.chat.execute.mock.calls[0][0].threadId).not.toBe(
+            other.chat.execute.mock.calls[0][0].threadId,
+        );
+    });
+
+    it('answers an action as the session, whatever its id', async () => {
+        const { controller, answer } = make();
+        await controller.answerAction('a1', { answer: 'confirm' });
+        expect(answer.execute).toHaveBeenCalledWith({
+            id: 'a1',
+            answer: 'confirm',
+            owner: { organizationId: 'org-1', userId: 'user-1' },
+            session: { authorization: 'Bearer member', ip: '10.0.0.9' },
+        });
     });
 });

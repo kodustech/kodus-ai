@@ -1,3 +1,5 @@
+import type { Tool } from 'ai';
+
 import type { McpRepositoryScope } from '@libs/mcp-server/auth/mcp-repository-scope';
 
 /**
@@ -12,4 +14,11 @@ export interface ConversationOrganizationAccess {
      * repository of the organization.
      */
     repositories?: McpRepositoryScope[];
+}
+
+/** The API as the member talking to Kody can use it (`../operations`). */
+export interface ConversationMemberOperations {
+    tools: Record<string, Tool>;
+    /** How the agent works with them, for the prompt. */
+    guidance: string;
 }

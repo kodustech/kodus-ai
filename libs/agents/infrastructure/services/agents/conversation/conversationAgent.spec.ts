@@ -37,6 +37,7 @@ jest.mock('@langfuse/tracing', () => ({
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { openOnFirstUse } from '@libs/sandbox/domain/open-on-first-use';
+import { jsonSchema, tool } from 'ai';
 import { MockLanguageModelV3 } from 'ai/test';
 
 import { ConversationAgentProvider } from './conversationAgent';
@@ -655,5 +656,125 @@ describe('ConversationAgentProvider — fail-safe & return-shape contract (execu
         } as any);
 
         expect(res).toBe('answer without ids');
+    });
+});
+
+describe('ConversationAgentProvider with member operations', () => {
+    it('offers those tools instead of the decision tool, and answers after using one', async () => {
+        const seen: any[] = [];
+        let call = 0;
+        modelRef.model = new MockLanguageModelV3({
+            doGenerate: async (options: any) => {
+                seen.push(options);
+                const first = call++ === 0;
+                return {
+                    content: first
+                        ? [
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: 'c1',
+                                  toolName: 'kodusCallOperation',
+                                  input: '{"operation":"x"}',
+                              },
+                          ]
+                        : [{ type: 'text', text: 'Two are open.' }],
+                    finishReason: first
+                        ? { unified: 'tool-calls', raw: 'tool-calls' }
+                        : { unified: 'stop', raw: 'stop' },
+                    usage: {
+                        inputTokens: {
+                            total: 10,
+                            noCache: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                        },
+                        outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                } as any;
+            },
+        });
+        const execute = jest.fn().mockResolvedValue('[1,2]');
+        const { provider } = build();
+
+        const reply = await provider.execute('which PRs are open?', {
+            ...ctx,
+            memberOperations: {
+                guidance: 'GUIDANCE-MARK',
+                tools: {
+                    kodusCallOperation: tool({
+                        description: 'call',
+                        inputSchema: jsonSchema({
+                            type: 'object',
+                            properties: { operation: { type: 'string' } },
+                        }),
+                        execute,
+                    }),
+                },
+            },
+        });
+
+        expect(reply).toContain('Two are open.');
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(seen[0].tools.map((t: any) => t.name)).toEqual([
+            'kodusCallOperation',
+        ]);
+        expect(JSON.stringify(seen[0].prompt)).toContain('GUIDANCE-MARK');
+    });
+
+    it('never answers from nothing when the run reads until its last step', async () => {
+        const calls: any[] = [];
+        modelRef.model = new MockLanguageModelV3({
+            doGenerate: async (options: any) => {
+                calls.push(options);
+                return {
+                    content: [
+                        {
+                            type: 'tool-call',
+                            toolCallId: `c${calls.length}`,
+                            toolName: 'kodusCallOperation',
+                            input: `{"operation":"x${calls.length}"}`,
+                        },
+                    ],
+                    finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                    usage: {
+                        inputTokens: {
+                            total: 10,
+                            noCache: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                        },
+                        outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                } as any;
+            },
+        });
+        const { provider } = build();
+
+        const reply = await provider.execute('how did it go?', {
+            ...ctx,
+            memberOperations: {
+                guidance: '',
+                tools: {
+                    kodusCallOperation: tool({
+                        description: 'call',
+                        inputSchema: jsonSchema({
+                            type: 'object',
+                            properties: { operation: { type: 'string' } },
+                        }),
+                        execute: async () => '[]',
+                    }),
+                },
+            },
+        });
+
+        expect(reply).toContain(CONVERSATION_FALLBACK_MESSAGE);
+        // The last step is told to answer, and has no tool to call.
+        expect(JSON.stringify(calls.at(-1).prompt)).toContain(
+            'your answer to the person',
+        );
+        expect(calls.at(-1).tools ?? []).toEqual([]);
+        expect(JSON.stringify(calls[0].prompt)).not.toContain('Forgejo');
     });
 });

@@ -461,3 +461,19 @@ function estimateTokens(text: string): number {
         worstCase: true,
     });
 }
+
+describe('a conversation outside any pull request', () => {
+    it('keeps its earlier turns', () => {
+        const prompt = userPrompt({
+            prompt: 'Did that work?',
+            prepareContext: undefined,
+            priorTurns: [
+                { role: 'user', content: 'Pause the console.log rule' },
+                { role: 'assistant', content: 'It will be paused.' },
+            ],
+        });
+        expect(prompt).toContain('Developer: Pause the console.log rule');
+        expect(prompt).toContain('You: It will be paused.');
+        expect(prompt).not.toContain('Pull request #');
+    });
+});
