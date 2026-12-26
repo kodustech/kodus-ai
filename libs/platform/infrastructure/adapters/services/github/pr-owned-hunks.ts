@@ -188,9 +188,10 @@ function overlapsAny(span: LineRange, spans: LineRange[]): boolean {
  * the PR diff. Such an addition becomes context, and a deletion is dropped
  * unless the PR diff deletes the same text in an overlapping block, or it
  * deletes a line the PR had added at the reviewed commit while the block
- * still keeps a PR addition or overlaps a PR deletion (a reworked or
- * removed PR line; a plain revert to base is neither). New-file numbering is
- * unchanged; old-file numbering shifts by `oldShift` onward.
+ * still keeps a PR addition, overlaps a PR deletion, or only deletes next to
+ * a PR addition (a reworked or removed PR line; a plain revert to base is
+ * none of these). New-file numbering is unchanged; old-file numbering shifts
+ * by `oldShift` onward.
  */
 function keepOwnChanges(
     entries: HunkEntry[],
@@ -202,7 +203,12 @@ function keepOwnChanges(
         const span = blockSpan(block);
         const prChangesHere =
             block.some((e) => e.kind === 'add' && owned.added.has(e.newLine)) ||
-            overlapsAny(span, owned.deletionSpans);
+            overlapsAny(span, owned.deletionSpans) ||
+            // A deletion-only block next to a line the PR still adds is a push
+            // deleting part of a PR addition. With an addition that is not
+            // the PR's, the block is a revert or a merge instead.
+            (block.every((e) => e.kind === 'del') &&
+                (owned.added.has(span[0] - 1) || owned.added.has(span[1])));
         for (const entry of block) {
             if (entry.kind !== 'del') {
                 continue;
