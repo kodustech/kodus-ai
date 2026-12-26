@@ -63,11 +63,13 @@ Kody shows the status of a review as a reaction in your Git provider and replace
 
 ### Turn off skip and block feedback
 
-**Code review → General → Review feedback → Show status feedback** controls the 👀 and 👎 reactions and the subscription comments. With it off, Kody still shows 🚀, 🎉 and 😕. With **Automated code review** off, Kody does not react to the PRs it skips.
+**Code review → General → Review feedback → Show status feedback** controls the 👀 and 👎 reactions, the skip comments and the subscription comments. With it off, Kody still shows 🚀, 🎉 and 😕. With **Automated code review** off, Kody does not react to or comment on the PRs it skips.
 
 ## When Kody skips
 
 Unless status feedback is off, Kody shows 👀 on a skipped review. It records the reason either way. The reason appears in the **Kody Code Review** check (GitHub App and Forgejo). PRs blocked by configuration (license, manual or paused cadence, ignored author) are listed on the **Pull Requests** page under **Kody skipped**.
+
+For the skips you can act on, Kody also comments on the PR with the reason and what to do: Only Merge Commits, Rebase Without Changes, Rebase Only Removed Changes, Provider Rate Limited, Changes Unreadable, No Files Changed, No changed files in this pull request, All Files Ignored, Too Many Files, Draft PR Skipped, Title Ignored, Branch Mismatch and Manual mode requires @kody start-review. It comments once per PR for each reason, and every time a review command is skipped. On Azure DevOps and Bitbucket, this comment takes the place of the 👀.
 
 | Reason | Why | What to do |
 | --- | --- | --- |
@@ -78,7 +80,7 @@ Unless status feedback is off, Kody shows 👀 on a skipped review. It records t
 | PR is Closed, PR is Locked | Automatic reviews skip closed and merged PRs, and so does `@kody review --force`. A plain `@kody review` reviews a closed or merged PR. Locked PRs are not reviewed. | Reopen or unlock the PR, or comment `@kody review` on a closed one. |
 | No New Commits | The latest commits were already reviewed. | Comment `@kody review --force`. |
 | Only Merge Commits | The new commits only merge another branch. | Push a code change, or comment `@kody review --force`. |
-| Rebase Without Changes | A rebase changed nothing in the code already reviewed. | Comment `@kody review --force`. |
+| Rebase Without Changes, Rebase Only Removed Changes | A rebase changed nothing in the code already reviewed, or only took reviewed changes out. | Comment `@kody review --force`. |
 | No Files Changed, No changed files in this pull request, All Files Ignored | No changed files are eligible for this review. Deleted files are excluded. Ignored files are eligible only when a custom agent in this run explicitly includes them. A review command on a PR with no commits since the last review can also end here. | Check **Ignored files**, or comment `@kody review --force` to review the whole PR. |
 | Too Many Files | More than 2,000 files are eligible for the main review and custom agents combined. | Split the PR. |
 | Changes Unreadable, Provider Rate Limited | The Git provider did not return the diff in full, or throttled the request. | Run the review again later. |

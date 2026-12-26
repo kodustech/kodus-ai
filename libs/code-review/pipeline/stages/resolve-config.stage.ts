@@ -32,6 +32,7 @@ import {
 import { IPullRequestMessages } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
+import { SkipReason } from '../constants/skip-reason';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import type { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { approvalPathsOf } from '@libs/code-review/domain/approval/approval-decision';
@@ -146,6 +147,7 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
                     draft.statusInfo = {
                         status: AutomationStatus.SKIPPED,
                         message: AutomationMessage.NO_FILES_IN_PR,
+                        reasonKey: SkipReason.NO_CHANGED_FILES_IN_PR,
                     };
                 });
             }
@@ -316,6 +318,7 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
                             PipelineReasons.FILES.UNREADABLE,
                             error.message,
                         ),
+                        reasonKey: SkipReason.CHANGES_UNREADABLE,
                     };
                 });
             }
@@ -340,6 +343,7 @@ export class ResolveConfigStage extends BasePipelineStage<CodeReviewPipelineCont
                             PipelineReasons.COMMITS.PROVIDER_RATE_LIMITED,
                             'Provider rate-limited the diff fetch (HTTP 429)',
                         ),
+                        reasonKey: SkipReason.PROVIDER_RATE_LIMITED,
                     };
                 });
             }

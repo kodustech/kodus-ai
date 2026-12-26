@@ -32,6 +32,7 @@ import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/sta
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import { isSkipReason, SkipReason } from '../constants/skip-reason';
 import {
     mergeBaseBranches,
     processExpression,
@@ -235,6 +236,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                         reviewCadence:
                             context.codeReviewConfig?.reviewCadence?.type ||
                             ReviewCadenceType.AUTOMATIC,
+                        reasonKey: cadenceResult.reasonKey,
                     },
                 });
 
@@ -242,6 +244,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     draft.statusInfo = {
                         status: AutomationStatus.SKIPPED,
                         message: cadenceResult.reason,
+                        reasonKey: cadenceResult.reasonKey,
                     };
 
                     if (cadenceResult.shouldSaveSkipped) {
@@ -595,6 +598,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                         draft.statusInfo = {
                             status: AutomationStatus.SKIPPED,
                             message: cadence.reason,
+                            reasonKey: cadence.reasonKey,
                         };
                         if (cadence.shouldSaveSkipped) {
                             draft.automaticReviewStatus =
@@ -784,6 +788,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
     ): Promise<{
         shouldProcess: boolean;
         reason: string;
+        reasonKey?: SkipReason;
         shouldSaveSkipped: boolean;
         automaticReviewStatus?: AutomaticReviewStatus;
     }> {
@@ -810,6 +815,9 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
             return {
                 shouldProcess: false,
                 reason: message,
+                reasonKey: isSkipReason(basicValidation.details?.reasonKey)
+                    ? basicValidation.details.reasonKey
+                    : undefined,
                 shouldSaveSkipped: false,
             };
         }
@@ -856,6 +864,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
     ): Promise<{
         shouldProcess: boolean;
         reason: string;
+        reasonKey?: SkipReason;
         shouldSaveSkipped: boolean;
         automaticReviewStatus?: AutomaticReviewStatus;
     }> {
@@ -875,6 +884,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
     ): Promise<{
         shouldProcess: boolean;
         reason: string;
+        reasonKey?: SkipReason;
         shouldSaveSkipped: boolean;
         automaticReviewStatus?: AutomaticReviewStatus;
     }> {
@@ -898,6 +908,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
         return {
             shouldProcess: false,
             reason: AutomationMessage.MANUAL_REQUIRED_TO_START,
+            reasonKey: SkipReason.MANUAL_CADENCE,
             shouldSaveSkipped: true,
             automaticReviewStatus: {
                 previousStatus: currentStatus,
@@ -912,6 +923,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
     ): Promise<{
         shouldProcess: boolean;
         reason: string;
+        reasonKey?: SkipReason;
         shouldSaveSkipped: boolean;
         automaticReviewStatus?: AutomaticReviewStatus;
     }> {
@@ -1225,6 +1237,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                         `Title matches ignored keyword: "${matchedKeyword}"`,
                     ),
                     reasonCode: AutomationMessage.SKIPPED_BY_BASIC_RULES,
+                    reasonKey: SkipReason.TITLE_IGNORED,
                 },
             };
         }
@@ -1251,6 +1264,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                         'runOnDraft=false',
                     ),
                     reasonCode: AutomationMessage.SKIPPED_BY_BASIC_RULES,
+                    reasonKey: SkipReason.DRAFT,
                 },
             };
         }
@@ -1325,6 +1339,7 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
                     reason,
                 ),
                 reasonCode: AutomationMessage.SKIPPED_BY_BASIC_RULES,
+                reasonKey: SkipReason.BRANCH_MISMATCH,
             },
         };
     }

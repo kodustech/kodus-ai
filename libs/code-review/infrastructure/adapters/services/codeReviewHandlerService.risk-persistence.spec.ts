@@ -61,6 +61,7 @@ it.each(['success', 'partial', 'error'] as const)(
             {} as any,
             {} as any,
             { consumeTrialReviewCreditOnSuccess: jest.fn() } as any,
+            { notify: jest.fn() } as any,
         );
         const result = await handler.handlePullRequest(
             { organizationId: 'org', teamId: 'team' },
@@ -108,6 +109,7 @@ it('returns the base commit of the reviewed PR snapshot to the automation', asyn
         {} as any,
         {} as any,
         { consumeTrialReviewCreditOnSuccess: jest.fn() } as any,
+        { notify: jest.fn() } as any,
     );
 
     const result = await handler.handlePullRequest(
