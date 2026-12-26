@@ -51,12 +51,16 @@ let mockScans: unknown[] = [];
 const mockAsked: unknown[] = [];
 let mockScansQuery = {};
 let mockScannedRepositories: unknown[] = [];
+let mockRepositoriesFetched = true;
 jest.mock("@services/security-scans/hooks", () => ({
     useSecurityScans: (repository?: unknown) => {
         mockAsked.push(repository);
         return { data: mockScans, isFetched: true, ...mockScansQuery };
     },
-    useScannedRepositories: () => ({ data: mockScannedRepositories }),
+    useScannedRepositories: () => ({
+        data: mockScannedRepositories,
+        isFetched: mockRepositoriesFetched,
+    }),
 }));
 let mockNoIssues = false;
 jest.mock("@services/issues/hooks", () => ({
@@ -292,6 +296,22 @@ const anyRepositoryScan = (id: string, status: string) => ({
         host: "example.test",
     },
     createdAt: "2026-12-17",
+});
+
+it("does not say a repository was never scanned before it knows which one a bare id names", () => {
+    mockRepositoriesFetched = false;
+    mockNoIssues = true;
+    try {
+        render(
+            <NuqsTestingAdapter searchParams={{ repository: "42" }} hasMemory>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(screen.queryByText("scan status banner")).toBeNull();
+    } finally {
+        mockRepositoriesFetched = true;
+        mockNoIssues = false;
+    }
 });
 
 it("asks for the picked repository's own scans, one outside the recent list included", async () => {

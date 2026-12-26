@@ -81,7 +81,8 @@ export default function DeepScanPage() {
         isRefetchError: recentStale,
         refetch: refetchRecent,
     } = useSecurityScans();
-    const { data: scannedRepositories } = useScannedRepositories();
+    const { data: scannedRepositories, isFetched: repositoriesFetched } =
+        useScannedRepositories();
     const allScans = useMemo(
         () =>
             recentScans.filter(
@@ -148,7 +149,11 @@ export default function DeepScanPage() {
         repositoryOfKey(selectedRepository),
     );
     const isFetched = selectedRepository
-        ? repositoryScans.isFetched && !repositoryScans.isPlaceholderData
+        ? repositoryScans.isFetched &&
+          !repositoryScans.isPlaceholderData &&
+          // A link with the bare id matches no scan until the list says whose
+          // it is: until then it is loading, never "not scanned yet".
+          repositoriesFetched
         : recentFetched;
     const scansError = selectedRepository
         ? repositoryScans.isLoadingError
