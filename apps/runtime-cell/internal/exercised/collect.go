@@ -37,9 +37,12 @@ var ErrCoverageTooLarge = errors.New("exercised: coverage past the bound")
 // Answer turns a request into results from the coverage files
 // (coverage-*.json, regular files only, no link followed) a claim's Node
 // services wrote to dir. A missing or empty dir is no coverage; a file
-// that does not parse is skipped. Only the scripts that map to a changed
-// file are decoded (internal/exercised measure.go): the rest of a file is
-// scanned, never kept. The error says why the answer is not a count:
+// that does not parse is skipped. Every file read is held until the count
+// ends (at most MaxCoverageBytes in all): a first pass notes the length each
+// plain script's whole flushes give, a second paints, so a later flush is
+// paired with its whole flush wherever its file sorts. Only the scripts that
+// map to a changed file are decoded (internal/exercised measure.go); the
+// rest of each file is scanned. The error says why the answer is not a count:
 // ErrCoverageTooLarge (more than the bounds, MaxPaint, or ctx ended: every
 // JS file coverage_too_large) or ErrUntrusted (coverage no V8 writes:
 // Untrusted, every JS file measured with none of its lines run).
