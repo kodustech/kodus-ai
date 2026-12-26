@@ -102,20 +102,30 @@ export const useSetNoticeChannel = (platform: ChatPlatform, teamId: string) => {
     });
 };
 
-export const useSetNoticeEvent = (platform: ChatPlatform, teamId: string) => {
+export interface NoticeEventsChange {
+    platform: ChatPlatform;
+    events: string[];
+    to: ChatNoticeEvent["to"];
+    channel?: string;
+}
+
+export const useSetNoticeEvents = (teamId: string) => {
     const queryClient = useQueryClient();
-    return useMutation<
-        void,
-        Error,
-        { event: string; to: ChatNoticeEvent["to"]; channel?: string }
-    >({
-        mutationFn: async ({ event, ...change }) => {
-            await axiosAuthorized.put(url(platform, "/destinations"), {
-                teamId,
-                events: [event],
-                ...change,
-            });
+    return useMutation<void, Error, NoticeEventsChange[]>({
+        mutationFn: async (changes) => {
+            // One at a time: each rewrites the choices of its platform.
+            for (const { platform, ...change } of changes) {
+                await axiosAuthorized.put(url(platform, "/destinations"), {
+                    teamId,
+                    ...change,
+                });
+            }
         },
-        onSettled: () => refresh(queryClient, platform, teamId),
+        onSettled: (_data, _error, changes) =>
+            Promise.all(
+                [...new Set(changes.map(({ platform }) => platform))].map(
+                    (platform) => refresh(queryClient, platform, teamId),
+                ),
+            ),
     });
 };

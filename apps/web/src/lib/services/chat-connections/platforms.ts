@@ -15,5 +15,11 @@ export const HOW_TO_TALK: Record<ChatPlatform, string> = {
     discord: "Mention Kody in any channel it can see.",
 };
 
+/** How a channel gets in the list of those Kody can post in. */
+export const HOW_TO_LIST_A_CHANNEL: Record<ChatPlatform, string> = {
+    slack: "Is a channel missing? Write /invite @Kody in it.",
+    discord: "Is a channel missing? Give Kody access to it.",
+};
+
 export const isChatPlatform = (value: unknown): value is ChatPlatform =>
     typeof value === "string" && Object.hasOwn(CHAT_PLATFORMS, value);
