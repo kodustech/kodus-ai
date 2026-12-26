@@ -472,6 +472,53 @@ describe('fixed Runtime model-turn gateway', () => {
         await expect(probe.uc.execute(probe.input)).rejects.toMatchObject({ status: 429, response: { details: { scope: 'org_day', limit: 40_000 } } });
         expect(rawCalls).toEqual(['first']);
     });
+    it('inside one turn who pays only moves towards Kodus: credits at the start and an own key before the second attempt keep the managed maximum', async () => {
+        const usage = new InMemoryLlmUsage();
+        let paidBy: 'customer' | 'kodus' = 'kodus';
+        const org = {
+            settings: { getOrganization: async () => ({ tokenBudgetPerDay: 60_000 }) },
+            payer: { paidBy: async () => paidBy },
+            llmBudget: { maxOrgPerDayOwnKey: 100_000 },
+        };
+        const probe = await setup(20_000, {}, usage, org);
+        // The org already spent 30,000 today; after the first attempt it is at 39,900: a second attempt fits under the own-key maximum (60,000), not under the managed one (40,000).
+        await usage.record({ runId: 'earlier', organizationId: probe.r.organizationId, repositoryId: probe.r.repositoryId, prNumber: 1, task: 'runtime.plan', inputTokens: 30_000, outputTokens: 0, at: NOW });
+        const rawCalls: string[] = [];
+        probe.provider.complete.mockImplementationOnce(async (input: any) => {
+            const raw = { prompt: input.request.call.prompt, tools: input.request.call.tools, maxOutputTokens: 1 };
+            const first = await input.modelCallBudget.before(raw);
+            rawCalls.push('first');
+            await first.finish({ outcome: 'completed', usage: { inputTokens: { total: 9_899 }, outputTokens: { total: 1 } } });
+            paidBy = 'customer';
+            await input.modelCallBudget.before(raw);
+            rawCalls.push('second');
+            throw Error('should not reach');
+        });
+        await expect(probe.uc.execute(probe.input)).rejects.toMatchObject({ status: 429, response: { details: { scope: 'org_day', limit: 40_000 } } });
+        expect(rawCalls).toEqual(['first']);
+    });
+    it('what is left after the turn is judged by the limits of its last attempt, not those of its start', async () => {
+        const usage = new InMemoryLlmUsage();
+        let paidBy: 'customer' | 'kodus' = 'customer';
+        const org = {
+            settings: { getOrganization: async () => ({ tokenBudgetPerDay: 60_000 }) },
+            payer: { paidBy: async () => paidBy },
+            llmBudget: { maxOrgPerDayOwnKey: 100_000 },
+        };
+        const probe = await setup(20_000, {}, usage, org);
+        await usage.record({ runId: 'earlier', organizationId: probe.r.organizationId, repositoryId: probe.r.repositoryId, prNumber: 1, task: 'runtime.plan', inputTokens: 30_000, outputTokens: 0, at: NOW });
+        probe.provider.complete.mockImplementationOnce(async (input: any) => {
+            const raw = { prompt: input.request.call.prompt, tools: input.request.call.tools, maxOutputTokens: input.maxOutputTokens };
+            const outcome = { outcome: 'completed', usage: { inputTokens: { total: 30 }, outputTokens: { total: 5 } } };
+            await (await input.modelCallBudget.before(raw)).finish(outcome);
+            paidBy = 'kodus';
+            await (await input.modelCallBudget.before(raw)).finish(outcome);
+            return { generation: generation() };
+        });
+        const response = await probe.uc.execute(probe.input);
+        // The managed maximum (40,000) less the 30,000 spent earlier and the 70 of this turn.
+        expect(response.budget.remainingTokens).toBe(40_000 - 30_000 - 70);
+    });
     it('denies a later raw attempt before it starts when an unknown earlier attempt consumed the scope budget', async () => {
         const h = await setup(1800);
         const rawCalls: string[] = [];
