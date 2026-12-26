@@ -59,6 +59,7 @@ import {
     type LlmCallScope,
     type LlmReservation,
     llmBudgetExceeded,
+    llmPayerOf,
     llmQuotaExhausted,
     orgLlmBudget,
     reservationFor,
@@ -79,6 +80,7 @@ interface ModelTurn {
     run: RuntimeRunProjection;
     scope: LlmCallScope;
     limits: RuntimeLlmBudgetLimits;
+    payer: RuntimeLlmPayerResolver;
     canaries: ReturnType<HmacCanaryVault['forRun']>;
     receiptKey: string;
     fingerprint: string;
@@ -273,11 +275,23 @@ export class RuntimeModelTurnGatewayUseCase {
                 });
             return parseModelTurnResponse(receipt.response, request);
         }
+        // Inside one turn who pays only moves towards Kodus: the provider resolves
+        // its slot once, at turn start, so a later own-key read keeps the managed
+        // maximum. The next turn starts fresh.
+        let kodusPaysThisTurn = false;
+        const payer: RuntimeLlmPayerResolver = {
+            paidBy: async (organizationId) => {
+                if (kodusPaysThisTurn) return 'kodus';
+                const paidBy = await llmPayerOf(this.payer, organizationId);
+                if (paidBy === 'kodus') kodusPaysThisTurn = true;
+                return paidBy;
+            },
+        };
         const limits = await orgLlmBudget(
             this.config,
             this.settings,
             claims.organizationId,
-            this.payer,
+            payer,
         );
         const scope: LlmCallScope = {
             runId: run.runId,
@@ -304,7 +318,7 @@ export class RuntimeModelTurnGatewayUseCase {
             // it and reserves what that attempt asks.
             (reservation) =>
                 this.runTurn(
-                    { input, request, claims, run, scope, limits, canaries, receiptKey, fingerprint },
+                    { input, request, claims, run, scope, limits, payer, canaries, receiptKey, fingerprint },
                     reservation,
                     allowed!,
                 ),
@@ -323,7 +337,9 @@ export class RuntimeModelTurnGatewayUseCase {
         reservation: LlmReservation,
         allowed: Extract<CallPlan, { allowed: true }>,
     ) {
-        const { input, request, claims, run, scope, limits, canaries, receiptKey, fingerprint } = t;
+        const { input, request, claims, run, scope, payer, canaries, receiptKey, fingerprint } = t;
+        // What is left is judged by the limits of the last attempt (who pays may have moved to Kodus).
+        let limits = t.limits;
         let preflightReleased: Promise<void> | undefined;
         let attempts = 0,
             additionalUsageUnknown = false,
@@ -379,8 +395,9 @@ export class RuntimeModelTurnGatewayUseCase {
                     this.config,
                     this.settings,
                     claims.organizationId,
-                    this.payer,
+                    payer,
                 );
+                limits = attemptLimits;
                 let attemptPlan: CallPlan | undefined;
                 const held = await this.usage.reserve(
                     reservationFor(scope, this.now(), (spend) => {
