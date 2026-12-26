@@ -1898,6 +1898,11 @@ export class SuiteEngine {
 
     private async runCommand(ctx: RunCtx, col: Collector, specs: readonly string[], key: string, timeoutMs: number): Promise<DetachedOutcome> {
         const { config } = ctx.inputs;
+        // Keeps the capacity asked for and the specs' lease: a sibling shard takes over specs whose lease ran out.
+        const stillRunning = async () => {
+            await this.keepDemand(ctx);
+            await col.beat?.();
+        };
         const out = await runDetached({
             env: this.d.env,
             claimId: col.claimId,
@@ -1915,9 +1920,9 @@ export class SuiteEngine {
             sleep: this.d.clock.sleep,
             onPoll: async (p) => {
                 await this.ingest(ctx, col, p.resultFiles, key);
-                await this.keepDemand(ctx);
-                await col.beat?.();
+                await stillRunning();
             },
+            onRefused: stillRunning,
         });
         // What the command wrote last, between the final poll and its end.
         if (out.outcome !== 'infra') await this.ingest(ctx, col, out.resultFiles, key);

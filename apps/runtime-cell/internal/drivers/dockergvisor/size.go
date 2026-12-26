@@ -117,6 +117,40 @@ func (d *Driver) limits(machine string) (mem, cpus string) {
 	return mem, cpus
 }
 
+// minPids is the task cap of a claim of up to 8 GiB, and mbPerPid the memory
+// a larger one brings per task of its cap.
+const (
+	minPids  = 2048
+	mbPerPid = 4
+)
+
+// pidsFor is the most tasks a claim of memMB may hold: Config.PidsLimit when
+// set, else its memory over mbPerPid, never under minPids. A fixed 2048 was
+// the cap of a 28 GiB claim too: an environment that runs its emulators and
+// its test runner in one container filled it, and docker exec could not start
+// in there ("nsexec: unable to spawn stage-1: Resource temporarily
+// unavailable"), so the suite engine lost a runner that was alive.
+func (d *Driver) pidsFor(memMB int) int {
+	if d.cfg.PidsLimit > 0 {
+		return d.cfg.PidsLimit
+	}
+	return max(minPids, memMB/mbPerPid)
+}
+
+// pidsOf is the task cap of one container of the machine's claim: the one its
+// limit group holds (read back from the holder, so a restarted cell keeps it),
+// else, without claim limits, pidsFor the size the claim asked.
+func (d *Driver) pidsOf(machine string, g limitGroup) int {
+	if g.limits.Pids > 0 {
+		return int(g.limits.Pids)
+	}
+	mem := d.defaultMemMB
+	if s := d.peek(machine).size; s.MemoryMB > 0 {
+		mem = s.MemoryMB
+	}
+	return d.pidsFor(mem)
+}
+
 // defaultReadyMB is the least ceiling SettleReady leaves a ready claim under
 // claim limits when -gvisor-mem-ready is unset.
 const defaultReadyMB = 2048
