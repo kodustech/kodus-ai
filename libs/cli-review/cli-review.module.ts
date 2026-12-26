@@ -62,6 +62,7 @@ import { AutomationModule } from '@libs/automation/modules/automation.module';
 import { CodeReviewCoreModule } from '@libs/code-review/modules/code-review-core.module';
 import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
 import { CodeReviewPipelineModule } from '@libs/code-review/pipeline/code-review-pipeline.module';
+import { ByokConcurrencyGateModule } from '@libs/code-review/workflow/byok-concurrency-gate.module';
 import { GlobalCacheModule } from '@libs/core/cache/cache.module';
 import { LicenseModule } from '@libs/ee/license/license.module';
 import { PermissionValidationModule } from '@libs/ee/shared/permission-validation.module';
@@ -108,6 +109,9 @@ import { OutboxMessageModel } from '@libs/core/workflow/infrastructure/repositor
             OutboxMessageModel,
         ]),
         forwardRef(() => CodeReviewPipelineModule), // For reusing stages
+        // #2234/F1: CLI reviews make BYOK calls like PR reviews do — admit
+        // them through the same concurrency gate.
+        ByokConcurrencyGateModule,
         forwardRef(() => CodeReviewCoreModule), // For CODE_REVIEW_EXECUTION_SERVICE
         forwardRef(() => ParametersModule), // For config loading
         forwardRef(() => TeamModule), // For Team CLI Key validation

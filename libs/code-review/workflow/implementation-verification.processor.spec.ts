@@ -29,6 +29,7 @@ describe('ImplementationVerificationProcessor', () => {
         resolveImplementedSuggestionsOnPlatform: jest.Mock;
     };
     let eventEmitter: { emit: jest.Mock };
+    let byokGate: { tryEnter: jest.Mock; deferJob: jest.Mock };
 
     const job = {
         id: 'job-1',
@@ -94,6 +95,11 @@ describe('ImplementationVerificationProcessor', () => {
 
         eventEmitter = { emit: jest.fn() };
 
+        byokGate = {
+            tryEnter: jest.fn().mockResolvedValue({ kind: 'unlimited' }),
+            deferJob: jest.fn().mockResolvedValue(undefined),
+        };
+
         processor = new ImplementationVerificationProcessor(
             suggestionService as any,
             jobRepository as any,
@@ -112,6 +118,7 @@ describe('ImplementationVerificationProcessor', () => {
                 ]),
             } as any,
             eventEmitter as any,
+            byokGate as any,
         );
     });
 
@@ -642,6 +649,57 @@ describe('ImplementationVerificationProcessor', () => {
                 processor.process('job-1', controller.signal),
             ).rejects.toThrow(/aborted before start/);
             expect(pullRequestsService.findOne).not.toHaveBeenCalled();
+        });
+    });
+
+    // #2234/F1: the implementation check admits through the BYOK
+    // concurrency gate like every other BYOK-origination job.
+    describe('BYOK concurrency gate', () => {
+        it('defers the job when no slot is free, without doing the check', async () => {
+            byokGate.tryEnter.mockResolvedValue({
+                kind: 'deferred',
+                delayMs: 15_000,
+                deferredCount: 1,
+            });
+
+            await processor.process('job-1');
+
+            expect(byokGate.deferJob).toHaveBeenCalledTimes(1);
+            expect(
+                suggestionService.checkImplementedSuggestions,
+            ).not.toHaveBeenCalled();
+            expect(jobRepository.update).not.toHaveBeenCalled();
+        });
+
+        it('fails the job when the gate exhausts, without doing the check', async () => {
+            byokGate.tryEnter.mockResolvedValue({
+                kind: 'exhausted',
+                deferredCount: 11,
+            });
+
+            await processor.process('job-1');
+
+            expect(
+                suggestionService.checkImplementedSuggestions,
+            ).not.toHaveBeenCalled();
+            expect(jobRepository.update).toHaveBeenCalledWith('job-1', {
+                status: JobStatus.FAILED,
+                errorClassification: ErrorClassification.PERMANENT,
+                lastError: expect.stringContaining('No BYOK concurrency slot'),
+                failedAt: expect.any(Date),
+            });
+        });
+
+        it('releases the slot when the check completes', async () => {
+            const release = jest.fn().mockResolvedValue(undefined);
+            byokGate.tryEnter.mockResolvedValue({
+                kind: 'acquired',
+                lock: { release, isReleased: () => false },
+            });
+
+            await processor.process('job-1');
+
+            expect(release).toHaveBeenCalledTimes(1);
         });
     });
 });

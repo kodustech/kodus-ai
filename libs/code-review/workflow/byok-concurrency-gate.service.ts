@@ -2,9 +2,10 @@ import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
 
-import { LLM_TASK } from '@libs/llm/byok-config';
+import { LLM_TASK, isByokConfig } from '@libs/llm/byok-config';
 import type { BYOKConfig, NormalizedModel } from '@libs/llm/byok-config';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
+import { resolveModelSlot } from '@libs/llm/resolve-model-slot';
 import { overrideContext } from '@libs/llm/routing-strategy';
 import {
     isHeavyReview,
@@ -31,6 +32,7 @@ import {
     OUTBOX_MESSAGE_REPOSITORY_TOKEN,
 } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
+import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 import { IWorkflowJob } from '@libs/core/workflow/domain/interfaces/workflow-job.interface';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 import {
@@ -51,6 +53,14 @@ export class ByokConcurrencyGateService {
     private static readonly BASE_DELAY_MS = 15_000;
     private static readonly MAX_DELAY_MS = 5 * 60_000;
     private static readonly MAX_DEFERRALS = 10;
+    // Scans yield to waiting reviews (see tryEnter), so one can be deferred
+    // far longer than a review: 100 deferrals ≈ 8 h at the MAX_DELAY_MS cap.
+    // Counted per slice job (a deferred job re-publishes itself; the counter
+    // resets only when a slice runs and queues its continuation), so a scan
+    // that never gets a slot fails visibly after ~8 h - the limit is too low
+    // anyway - while scans that do run slices are never failed for yielding.
+    // TUNABLE (#3192 review, 2026-12-23: ~100 ≈ 8 h).
+    private static readonly SECURITY_SCAN_MAX_DEFERRALS = 100;
 
     constructor(
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
@@ -74,19 +84,34 @@ export class ByokConcurrencyGateService {
         | { kind: 'deferred'; delayMs: number; deferredCount: number }
         | { kind: 'exhausted'; deferredCount: number }
     > {
-        const slotConfig = await this.getLimitedMainConfig(job);
-        if (!slotConfig) {
+        const gated = await this.getLimitedMainConfig(job);
+        if (!gated) {
             return { kind: 'unlimited' };
         }
+        const { slot: slotConfig, accountLimit } = gated;
 
         const scopeKey = this.buildScopeKey(job, slotConfig);
-        const maxConcurrentRequests = slotConfig.maxConcurrentRequests!;
 
-        for (
-            let slotIndex = 0;
-            slotIndex < maxConcurrentRequests;
-            slotIndex++
-        ) {
+        // Scans yield to waiting reviews (#3192 review). A scan slice
+        // queues its continuation before the slot is released, so it re-acquires
+        // within seconds — at limit 1 a scan would hold the only slot for its
+        // whole run and a deferred review would exhaust its ~33-min budget and
+        // fail (pre-fix, scans bypassed the gate and reviews ran). When a review
+        // is queued, a scan caps at accountLimit - 1 slots: at limit 1 that is 0,
+        // so the scan defers entirely and the review goes first; at limit >= 2 it
+        // reserves the last slot. Scans carry a far larger deferral budget
+        // (SECURITY_SCAN_MAX_DEFERRALS) so yielding never becomes a failed scan.
+        const isScan = job.workflowType === WorkflowType.SECURITY_SCAN;
+        let effectiveLimit = accountLimit;
+        if (isScan && (await this.hasWaitingReview(job))) {
+            effectiveLimit = Math.max(0, accountLimit - 1);
+        }
+
+        // Sized by the ACCOUNT's limit, not the routed model's: the slot set
+        // is shared by every alias of the account, so a per-model size let a
+        // high-limit alias hold every slot and starve a low-limit one until
+        // its jobs exhausted the gate (accountWideLimit).
+        for (let slotIndex = 0; slotIndex < effectiveLimit; slotIndex++) {
             const lock = await this.distributedLockService.acquire(
                 `${scopeKey}:slot:${slotIndex}`,
             );
@@ -100,7 +125,7 @@ export class ByokConcurrencyGateService {
                         jobId: job.id,
                         scopeKey,
                         slotIndex,
-                        maxConcurrentRequests,
+                        accountLimit,
                     },
                 });
 
@@ -109,43 +134,42 @@ export class ByokConcurrencyGateService {
         }
 
         const deferredCount = this.getDeferredCount(job) + 1;
+        const maxDeferrals = isScan
+            ? ByokConcurrencyGateService.SECURITY_SCAN_MAX_DEFERRALS
+            : ByokConcurrencyGateService.MAX_DEFERRALS;
 
-        if (deferredCount > ByokConcurrencyGateService.MAX_DEFERRALS) {
+        if (deferredCount > maxDeferrals) {
             this.logger.error({
                 message:
-                    '[BYOK-CONCURRENCY-GATE] max deferrals exceeded — forcing acquisition, then giving up if it fails',
+                    '[BYOK-CONCURRENCY-GATE] max deferrals exceeded — giving up',
                 context: ByokConcurrencyGateService.name,
                 metadata: {
                     jobId: job.id,
                     scopeKey,
                     deferredCount,
-                    maxDeferrals: ByokConcurrencyGateService.MAX_DEFERRALS,
+                    maxDeferrals,
                 },
             });
 
-            const lock = await this.distributedLockService.acquire(
-                `${scopeKey}:slot:0`,
-                { ttl: 30_000 },
-            );
-
-            if (lock) {
-                return { kind: 'acquired', lock };
-            }
-
-            // Deferring again here made MAX_DEFERRALS a label rather than a
-            // limit: the forced acquisition targets `slot:0`, so when that
-            // slot is the one that leaked, this branch could never succeed
-            // and the job came straight back to it. Production showed
-            // `deferredCount` at 452 against a cap of 10, across 315 jobs
-            // and 4 organizations -- 1416 error lines in 24h from one
-            // service, and four customers whose reviews never ran and who
-            // were never told.
+            // This branch used to force-acquire `slot:0` with a 30 s TTL
+            // when no slot came free. The TTL auto-released the lock while
+            // the review (6-40 min) was still running: the next job entered
+            // on the freed slot and two reviews ran concurrently — the
+            // limit the gate exists to enforce, defeated by the gate's own
+            // exhaustion path (#2234). A TTL bought no crash-safety: a
+            // session advisory lock releases when its session dies and a
+            // lease expires on its own, so the only thing the TTL ever did
+            // was leak the slot. Give up instead, and let the caller answer
+            // the person who asked.
             //
-            // A cap that does not stop anything is worse than no cap: it
-            // spends the retry budget forever and reports the fact at
-            // `error` on every turn, which trains everyone to ignore the
-            // log. Give up instead, and let the caller answer the person
-            // who asked.
+            // Deferring again here made MAX_DEFERRALS a label rather than a
+            // limit: production showed `deferredCount` at 452 against a cap
+            // of 10, across 315 jobs and 4 organizations -- 1416 error lines
+            // in 24h from one service, and four customers whose reviews never
+            // ran and who were never told. A cap that does not stop anything
+            // is worse than no cap: it spends the retry budget forever and
+            // reports the fact at `error` on every turn, which trains
+            // everyone to ignore the log.
             return { kind: 'exhausted', deferredCount };
         }
 
@@ -157,7 +181,7 @@ export class ByokConcurrencyGateService {
             metadata: {
                 jobId: job.id,
                 scopeKey,
-                maxConcurrentRequests,
+                accountLimit,
                 deferredCount,
                 delayMs,
             },
@@ -229,7 +253,7 @@ export class ByokConcurrencyGateService {
 
     private async getLimitedMainConfig(
         job: IWorkflowJob,
-    ): Promise<MainByokSlotConfig | null> {
+    ): Promise<{ slot: MainByokSlotConfig; accountLimit: number } | null> {
         const organizationAndTeamData = job.organizationAndTeamData;
         if (!organizationAndTeamData?.organizationId) {
             return null;
@@ -277,7 +301,13 @@ export class ByokConcurrencyGateService {
                 return null;
             }
 
-            return mainConfig;
+            return {
+                slot: mainConfig,
+                accountLimit: this.accountWideLimit(
+                    byokParameter?.configValue as BYOKConfig | null | undefined,
+                    mainConfig,
+                ),
+            };
         } catch (error) {
             this.logger.warn({
                 message:
@@ -378,25 +408,66 @@ export class ByokConcurrencyGateService {
         job: IWorkflowJob,
         slotConfig: MainByokSlotConfig,
     ): string {
-        const accountFingerprint = createHash('sha256')
-            .update(
-                [
-                    slotConfig.provider,
-                    slotConfig.apiKey,
-                    slotConfig.baseURL || '',
-                ].join('::'),
-            )
-            .digest('hex')
-            .slice(0, 16);
-
+        // Account-scoped, not model-scoped: the same provider account reached
+        // through a different alias/model must contend on ONE slot set. The
+        // per-call limiter states its own intent — limits are "account-wide
+        // rather than call-type-specific" (byok-limiter.ts) — and a per-model
+        // slot key let a repo override or a heavy-mode alias bypass the gate
+        // entirely by resolving to a different model (#2234). The resolved
+        // slot supplies the account identity; neither the model nor its own
+        // limit sizes the shared set (accountWideLimit).
         return [
             'byok-concurrency',
             job.organizationAndTeamData?.organizationId || 'global',
             slotConfig.provider,
-            accountFingerprint,
+            this.accountFingerprint(slotConfig),
             slotConfig.baseURL || '',
-            slotConfig.model || '',
         ].join('::');
+    }
+
+    /** The provider account's identity: provider + key ciphertext + baseURL —
+     *  the same tuple the scope key carries, hashed so the slot set's key
+     *  never shows the account's raw material. */
+    private accountFingerprint(slot: MainByokSlotConfig): string {
+        return createHash('sha256')
+            .update(
+                [slot.provider, slot.apiKey, slot.baseURL || ''].join('::'),
+            )
+            .digest('hex')
+            .slice(0, 16);
+    }
+
+    /**
+     * The size of the account's slot set: the maximum `maxConcurrentRequests`
+     * across every model that resolves to the SAME provider account as
+     * `slot` (same fingerprint). The slot set is shared by every alias of the
+     * account, so sizing it by the routed model alone let a high-limit alias
+     * occupy every slot while a low-limit alias's jobs deferred until they
+     * exhausted the gate and failed terminally. Each model's own limit is
+     * still enforced on its calls by the per-call limiter; this only sizes
+     * the shared admission set — its total is the account's largest configured
+     * limit, never more.
+     */
+    private accountWideLimit(
+        config: BYOKConfig | null | undefined,
+        slot: MainByokSlotConfig,
+    ): number {
+        let limit = slot.maxConcurrentRequests ?? 0;
+        if (!isByokConfig(config)) {
+            return limit;
+        }
+        const target = this.accountFingerprint(slot);
+        for (const model of config.models ?? []) {
+            const candidate = resolveModelSlot(config, model?.id);
+            if (!candidate || this.accountFingerprint(candidate) !== target) {
+                continue;
+            }
+            const candidateLimit = candidate.maxConcurrentRequests ?? 0;
+            if (candidateLimit > limit) {
+                limit = candidateLimit;
+            }
+        }
+        return limit;
     }
 
     private getDeferredCount(job: IWorkflowJob): number {
@@ -406,6 +477,53 @@ export class ByokConcurrencyGateService {
         return typeof currentValue?.deferredCount === 'number'
             ? currentValue.deferredCount
             : 0;
+    }
+
+    /**
+     * Whether a review is queued in this org (#3192 review): a scan yields
+     * to reviews, so before a scan takes a slot it checks for any PENDING review
+     * job (CODE_REVIEW / CLI_CODE_REVIEW). A queued review will want a slot —
+     * gated or not — so its existence is the yield signal. Two type-scoped
+     * existence queries keep the check bounded no matter how many other PENDING
+     * jobs the org has. Fails open (false) on a query error, matching the gate's
+     * other error paths: the scan proceeds rather than the gate silently
+     * swallowing it.
+     */
+    private async hasWaitingReview(job: IWorkflowJob): Promise<boolean> {
+        const organizationId = job.organizationAndTeamData?.organizationId;
+        if (!organizationId) {
+            return false;
+        }
+        try {
+            for (const workflowType of [
+                WorkflowType.CODE_REVIEW,
+                WorkflowType.CLI_CODE_REVIEW,
+            ]) {
+                const { data } = await this.jobRepository.findMany({
+                    status: JobStatus.PENDING,
+                    workflowType,
+                    organizationId,
+                    limit: 1,
+                });
+                if (data.length > 0) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    '[BYOK-CONCURRENCY-GATE] failed to check for waiting reviews, scan proceeds',
+                context: ByokConcurrencyGateService.name,
+                metadata: {
+                    jobId: job.id,
+                    organizationId,
+                    error:
+                        error instanceof Error ? error.message : String(error),
+                },
+            });
+            return false;
+        }
     }
 
     private calculateDelayMs(deferredCount: number): number {

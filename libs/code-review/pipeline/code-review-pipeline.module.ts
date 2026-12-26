@@ -73,7 +73,7 @@ import { DocumentationContextModule } from '../modules/documentation-context.mod
 import { PullRequestsModule } from '../modules/pull-requests.module';
 import { PullRequestMessagesModule } from '../modules/pullRequestMessages.module';
 import { CodeReviewJobProcessorService } from '../workflow/code-review-job-processor.service';
-import { ByokConcurrencyGateService } from '../workflow/byok-concurrency-gate.service';
+import { ByokConcurrencyGateModule } from '../workflow/byok-concurrency-gate.module';
 import { PrReviewDeferralService } from '../workflow/pr-review-deferral.service';
 import { GitHubRateLimitGateService } from '@libs/platform/infrastructure/adapters/services/github/github-rate-limit-gate.service';
 import { RATE_LIMIT_GATE_SERVICE_TOKEN } from '@libs/core/workflow/domain/contracts/rate-limit-gate.service.contract';
@@ -149,6 +149,9 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         forwardRef(() => PromptsModule),
         // UpdateCommentsAndGenerateSummaryStage posts the selected Trace pack.
         TraceContextModule,
+        // #2234/F1: the BYOK concurrency gate lives in its own module so the
+        // CLI-review and security-scan processors admit through it too.
+        ByokConcurrencyGateModule,
     ],
     providers: [
         {
@@ -161,7 +164,6 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
 
         // Job Processor
         CodeReviewJobProcessorService,
-        ByokConcurrencyGateService,
         PrReviewDeferralService,
         DistributedLockService,
         // GitHub rate-limit gate — pre-check before burning slot on a
