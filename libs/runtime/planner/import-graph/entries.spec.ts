@@ -418,6 +418,17 @@ describe('entries reaching a changed function', () => {
             expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
         });
 
+        it('does not count a handler that passes this along as a match: a crowd of them cannot push the right route out of the cut', async () => {
+            const passThis = Array.from({ length: 9 }, (_, i) => [`    @Get('/n${i + 1}')`, `    n${i + 1}(@Body() body: any) {`, '        return this.findParameterUseCase.execute(body, this);', '    }']).flat();
+            const right = ["    @Get('/a-right')", '    aRight(@Body() body: any) {', '        const s = this.updateReviewSettingsUseCase.withRetry();', '        return s.execute(body);', '    }'];
+            expect(await run({ others: ['FindParameter'], extra: [...passThis, ...right] })).toEqual([
+                ['POST /parameters/update-review-settings', 'yes'],
+                ['GET /parameters/a-right', 'yes'],
+                ['GET /parameters/findParameter', 'yes'],
+                ...[1, 2, 3, 4, 5].map((i) => [`GET /parameters/n${i}`, 'yes']),
+            ]);
+        });
+
         // Every way a handler can reach the instance that the reviews found. None may lose its place: the route stays a
         // candidate with the broad answer's verdict, and only a handler matched on the holding property moves ahead.
         const through = (body: string, fields: string[] = []) => ["    @Post('/through')", '    through(@Body() body: any) {', `        ${body}`, '    }', ...fields];
@@ -453,8 +464,9 @@ describe('entries reaching a changed function', () => {
             ['a property assigned to itself', { ctorBody: 'this.updateReviewSettingsUseCase = this.updateReviewSettingsUseCase;', extra: through('return this.updateReviewSettingsUseCase.execute(body);') }, true],
             ['a helper method', { extra: [...through('return this.save(body);'), '    private save(body: any) {', '        return this.updateReviewSettingsUseCase.execute(body);', '    }'] }, true],
             ['the instance handed around', { extra: through('return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));') }, true],
-            ['destructuring in the handler', { extra: through('const { updateReviewSettingsUseCase } = this; return updateReviewSettingsUseCase.execute(body);') }, true],
-            ['a computed name', { extra: through("return this['updateReviewSettingsUseCase'].execute(body);") }, true],
+            // A bare `this` is no match: these keep the broad order.
+            ['destructuring in the handler', { extra: through('const { updateReviewSettingsUseCase } = this; return updateReviewSettingsUseCase.execute(body);') }, false],
+            ['a computed name', { extra: through("return this['updateReviewSettingsUseCase'].execute(body);") }, false],
             // The ninth review's forms.
             ['a fluent call on the property', { extra: through('const s = this.updateReviewSettingsUseCase.withRetry(); return s.execute(body);') }, false],
             ['a fluent call in a constructor alias', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase.withRetry();', extra: through('return this.settings.execute(body);', settings) }, false],
