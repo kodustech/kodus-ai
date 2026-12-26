@@ -668,7 +668,7 @@ describe('Runtime PR trigger (PR 2)', () => {
                 const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha: SHA, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
                 expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
                 expect(s.platform.comments).toHaveLength(1);
-                expect(s.platform.comments[0].body).toContain("the environment's compose files changed in `main` since this branch");
+                expect(s.platform.comments[0].body).toContain('`.kodus/runtime/compose.yml`, a compose file of the environment, changed in `main` since this branch');
                 expect(s.git.readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA, path: '.kodus/runtime/compose.yml' }));
             });
 
@@ -687,8 +687,36 @@ describe('Runtime PR trigger (PR 2)', () => {
                 expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
             });
 
+            it('a cut patch does not turn it off: the provider counts as many changed files as the list holds', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, truncated: true, changedFilesCount: 1 });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+            });
+
+            it("runs on a fork's PR whose head has no compose file to read there: a fork's file the token cannot read is unknown", async () => {
+                const fork = { headSha: SHA, baseSha: BASE_SHA, fork: true, state: 'open' as const };
+                const missing = await setup({ canWrite: true, forkPullRequests: 'run', recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: { 'docker-compose.yml': 'services: {}\n' }, head: fork });
+                expect(await missing.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+                // A file the fork's head does answer, and that differs, still stops it.
+                const differs = await setup({ canWrite: true, forkPullRequests: 'run', recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: fork });
+                expect(await differs.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+            });
+
+            it('a push in automatic mode is answered too, once per pull request, not on every push', async () => {
+                const platform = fakePlatform();
+                const publications = new InMemoryPublicationStore();
+                const pushed = async (headSha: string) => {
+                    const s = await setup({ platform, publications, settings: [rules({ runOnNewPushes: true })], runs: [run({ state: 'no_regressions', headSha: SHA })], recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
+                    return s.useCase.execute(event({ event: 'synchronize', headSha }));
+                };
+                expect(await pushed(NEW_SHA)).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(platform.comments).toHaveLength(1);
+                expect(platform.comments[0].body).toContain('Update this branch with `main`');
+                expect(await pushed('d'.repeat(40))).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(platform.comments).toHaveLength(1);
+            });
+
             it.each([
-                ['the diff was cut', { truncated: true }],
+                ['the diff was cut and the provider gives no count', { truncated: true }],
                 ['the provider counts more changed files than the list holds', { changedFilesCount: 2 }],
             ])('runs when the changed-files list may be incomplete: %s', async (_, more) => {
                 const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, ...more });

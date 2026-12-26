@@ -113,8 +113,9 @@ export class BasePredatesRecipeException extends ConflictException {
  * reason (`base_environment_changed`).
  */
 export class BaseEnvironmentChangedException extends ConflictException {
-    constructor() {
-        super("The base's environment changed since this branch; update the branch");
+    /** @param path The compose file that differs, as the repository names it. */
+    constructor(readonly path: string) {
+        super(`The base's environment changed since this branch (${path}); update the branch`);
     }
 }
 
@@ -235,8 +236,9 @@ export class RuntimeRunRequestBuilder {
         }
         const members = await this.membersOf(env, own.repositoryId);
         const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha, baseSha: head.baseSha }));
-        if (input.trigger !== 'simulate' && own.repositoryId === env.repositoryId && (await this.environmentChangedOnBase({ ...orgTeam, ...repo }, head, diff, environment.servingRecipe?.recipe))) {
-            throw new BaseEnvironmentChangedException();
+        const changedOnBase = input.trigger !== 'simulate' && own.repositoryId === env.repositoryId ? await this.environmentChangedOnBase({ ...orgTeam, ...repo }, head, diff, environment.servingRecipe?.recipe) : undefined;
+        if (changedOnBase) {
+            throw new BaseEnvironmentChangedException(changedOnBase);
         }
         const now = this.now();
         const maxTokens = this.maxTokensFor(head.fork);
@@ -560,20 +562,22 @@ export class RuntimeRunRequestBuilder {
     }
 
     /**
-     * Whether a compose file the serving recipe names differs between the PR's base and head commits (text, or present
-     * at one only) while the PR does not change it. Files the claim lays itself are the same on both sides and are
-     * skipped. False whenever it cannot be told: no recipe, a changed-files list that may be incomplete (a cut diff, or
-     * fewer files than the provider counts), a platform that cannot read a file, a Git failure. The Run goes on as before.
+     * The first compose file the serving recipe names that differs between the PR's base and head commits (text, or
+     * present at one only) while the PR does not change it. Files the claim lays itself are the same on both sides and are
+     * skipped. Undefined whenever it cannot be told: no recipe, a changed-files list that may be incomplete (fewer files
+     * than the provider counts; with no count, a cut diff, though a cut patch alone keeps every path), a fork's head that
+     * answers no file (its commits may not be readable with the base repository's token), a platform that cannot read a
+     * file, a Git failure. The Run goes on as before.
      */
     private async environmentChangedOnBase(
         target: OrgTeam & { repositoryId: string; repositoryName: string },
-        head: Pick<PullRequestHead, 'baseSha' | 'headSha' | 'changedFilesCount'>,
+        head: Pick<PullRequestHead, 'baseSha' | 'headSha' | 'changedFilesCount' | 'fork'>,
         diff: PullRequestDiff,
         recipe: Pick<EnvironmentRecipeRecord, 'state' | 'content' | 'files' | 'buildFiles'> | undefined,
-    ): Promise<boolean> {
+    ): Promise<string | undefined> {
         const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
-        if (!parsed?.ok) return false;
-        if (diff.truncated || (head.changedFilesCount !== undefined && head.changedFilesCount > diff.files.length)) return false;
+        if (!parsed?.ok) return undefined;
+        if (head.changedFilesCount !== undefined ? head.changedFilesCount > diff.files.length : diff.truncated) return undefined;
         const changed = new Set([...diff.files.map((f) => repoPath(f.path)), ...(diff.removedFiles ?? []).map(repoPath)]);
         const laidFiles = recipe?.state === 'found' ? (recipe.files?.length ? recipe.files : (recipe.buildFiles ?? [])) : [];
         const laid = new Set(laidFiles.map((f) => repoPath(f.path)));
@@ -582,14 +586,15 @@ export class RuntimeRunRequestBuilder {
                 const path = repoPath(file);
                 if (laid.has(path) || changed.has(path)) continue;
                 const [base, atHead] = await Promise.all([head.baseSha, head.headSha].map((sha) => this.git.readFileAtCommit({ ...target, sha, path, maxBytes: RECIPE_COMPOSE_MAX_BYTES })));
-                if (base === 'unsupported_platform' || atHead === 'unsupported_platform') return false;
-                if (base !== atHead) return true;
+                if (base === 'unsupported_platform' || atHead === 'unsupported_platform') return undefined;
+                if (atHead === null && head.fork) continue;
+                if (base !== atHead) return path;
             }
         } catch (error) {
             this.logger.warn({ message: "Runtime: the recipe's compose files could not be compared at the base and head; the Run goes on", context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
-            return false;
+            return undefined;
         }
-        return false;
+        return undefined;
     }
 
     private ensureTokenConfig(): void {

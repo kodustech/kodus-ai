@@ -35,9 +35,10 @@ function basePredatesRecipeLine(baseBranch?: string): string {
  * The answer when a compose file of the recipe changed on the base branch since this branch was made: the sides would
  * boot different environments, so the branch is updated with its base before anything is compared.
  */
-function baseEnvironmentChangedLine(baseBranch?: string): string {
+function baseEnvironmentChangedLine(baseBranch?: string, changedFile?: string): string {
     const branch = baseBranch?.trim() ? code(baseBranch) : undefined;
-    return `Kody Proof did not run because the environment's compose files changed in ${branch ?? 'the base branch'} since this branch was made, so the base and this pull request would boot different environments. Update this branch with ${branch ?? 'its base branch'}, then ${AGAIN}.`;
+    const what = changedFile?.trim() ? `${code(changedFile)}, a compose file of the environment,` : "the environment's compose files";
+    return `Kody Proof did not run because ${what} changed in ${branch ?? 'the base branch'} since this branch was made, so the base and this pull request would boot different environments. Update this branch with ${branch ?? 'its base branch'}, then ${AGAIN}.`;
 }
 
 /**
@@ -120,6 +121,8 @@ const LINKED_PHRASE: Partial<Record<string, readonly [phrase: string, link: keyo
 export interface SkippedTriggerFacts {
     /** The branch the PR targets, for `base_predates_recipe` and `base_environment_changed`. */
     baseBranch?: string;
+    /** For `base_environment_changed`: the compose file that differs, as the repository names it. */
+    changedFile?: string;
 }
 
 export function renderSkippedTriggerReply(reason: string, setup?: SkippedSetupState, links: SkippedTriggerLinks = {}, facts: SkippedTriggerFacts = {}): string | null {
@@ -129,7 +132,7 @@ export function renderSkippedTriggerReply(reason: string, setup?: SkippedSetupSt
             : reason === 'base_predates_recipe'
               ? basePredatesRecipeLine(facts.baseBranch)
               : reason === 'base_environment_changed'
-                ? baseEnvironmentChangedLine(facts.baseBranch)
+                ? baseEnvironmentChangedLine(facts.baseBranch, facts.changedFile)
               : (SKIPPED_TRIGGER_REPLIES as Record<string, string | null>)[reason];
     if (!line) return null;
     const linked = LINKED_PHRASE[reason];
