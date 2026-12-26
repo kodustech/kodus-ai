@@ -1,6 +1,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+// The root's TypeScript: the one this app installs has no compiler API.
+import * as ts from "../../../../../../node_modules/typescript";
+
 // The web build resolves packages from apps/web only: backend lib code the
 // page imports as a value must not import any package (zod, mongoose...),
 // directly or through the lib files it imports. Types are erased.
@@ -17,12 +20,53 @@ const files = (dir: string): string[] =>
             : [];
     });
 
+// Parsed, not matched: an import inside a comment or a string is no import.
 const valueImports = (source: string) =>
-    [
-        ...source.matchAll(
-            /^import\s+(?!type\b)[^;]*?from\s+["']([^"']+)["']/gm,
+    ts
+        .createSourceFile("a.tsx", source, ts.ScriptTarget.Latest)
+        .statements.flatMap((s) => {
+            if (ts.isImportDeclaration(s)) {
+                const clause = s.importClause;
+                const named = clause?.namedBindings;
+                const erased =
+                    clause?.isTypeOnly ||
+                    (!!named &&
+                        !clause?.name &&
+                        ts.isNamedImports(named) &&
+                        named.elements.length > 0 &&
+                        named.elements.every((e) => e.isTypeOnly));
+                return erased ? [] : [s.moduleSpecifier];
+            }
+            // `export … from` loads the other file too.
+            if (ts.isExportDeclaration(s) && s.moduleSpecifier && !s.isTypeOnly)
+                return [s.moduleSpecifier];
+            return [];
+        })
+        .filter(ts.isStringLiteral)
+        .map((m) => m.text);
+
+it("reads the imports of the code, not of its comments and strings", () => {
+    expect(
+        valueImports(
+            [
+                'import a from "a";',
+                'import type { B } from "b";',
+                'import { type C } from "c";',
+                "import {",
+                "    d,",
+                '} from "d";',
+                "/*",
+                'import e from "e";',
+                "*/",
+                "const text = `",
+                'import f from "f";',
+                "`;",
+                'export { g } from "g";',
+                'import "h";',
+            ].join("\n"),
         ),
-    ].map((m) => m[1]);
+    ).toEqual(["a", "d", "g", "h"]);
+});
 
 const resolveLib = (spec: string, from: string) => {
     const base = spec.startsWith("@libs/")

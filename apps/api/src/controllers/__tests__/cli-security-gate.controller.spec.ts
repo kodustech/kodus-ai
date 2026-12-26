@@ -187,17 +187,19 @@ describe('CliSecurityGateController', () => {
             both.controller.gate('kodus_good', undefined, 'acme/api'),
         ).rejects.toThrow(/use the repository id/);
         await both.controller.gate('kodus_good', undefined, 'g1');
-        expect(both.scans.findLatestCodeScan).toHaveBeenCalledWith(
-            ORG,
-            expect.objectContaining({ id: 'g1', platform: 'GITLAB' }),
-        );
+        expect(both.scans.findLatestCodeScan).toHaveBeenCalledWith(ORG, {
+            id: 'g1',
+            platform: 'GITLAB',
+            host: 'gitlab.com',
+        });
         // A key that reaches only one of them is not ambiguous.
         const one = setup({ repositoryIds: ['g1'] });
         await one.controller.gate('kodus_good', undefined, 'acme/api');
-        expect(one.scans.findLatestCodeScan).toHaveBeenCalledWith(
-            ORG,
-            expect.objectContaining({ id: 'g1' }),
-        );
+        expect(one.scans.findLatestCodeScan).toHaveBeenCalledWith(ORG, {
+            id: 'g1',
+            platform: 'GITLAB',
+            host: 'gitlab.com',
+        });
     });
 
     it('answers not found for a repository outside the key list, or with no list', async () => {
@@ -292,7 +294,14 @@ describe('CliSecurityGateController', () => {
         const { controller } = setup({ repositoryIds: ['r1'] });
         await expect(
             controller.gate('kodus_good', undefined, 'r1', 'urgent'),
-        ).rejects.toThrow('failOn must be one of');
+        ).rejects.toThrow(
+            new BadRequestException(
+                'failOn must be one of critical, high, medium, low',
+            ),
+        );
+        await expect(
+            controller.gate('kodus_good', undefined, 'r1', 'urgent'),
+        ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     describe('freshness params', () => {

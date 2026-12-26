@@ -51,7 +51,9 @@ it('still dismisses a code review issue', async () => {
     );
     const old = build({});
     await old.useCase.execute('i1', 'status', IssueStatus.DISMISSED);
-    expect(old.issuesService.updateStatus).toHaveBeenCalled();
+    expect(old.issuesService.updateStatus.mock.calls).toEqual([
+        ['i1', IssueStatus.DISMISSED],
+    ]);
 });
 
 it('reopens a dismissed deep scan finding through the log, with who did it', async () => {

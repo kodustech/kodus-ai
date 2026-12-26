@@ -256,8 +256,33 @@ let available = false;
             const reviewed = await stored();
             expect(reviewed.doc.files).toHaveLength(FILES);
 
+            // Another pull request of this team, and the same number in
+            // another organization: the close may touch neither.
+            const jobs = connection!.collection<any>('scan_fix_jobs');
+            const others = [
+                { _id: 'sibling', organizationId: ORG, number: 8 },
+                { _id: 'other-org', organizationId: 'org-other', number: 7 },
+            ].map((job) => ({
+                ...job,
+                teamId: 'team-it',
+                platform: PlatformType.GITHUB,
+                host: 'github.com',
+                repositoryId: '4242',
+                branch: 'main',
+                state: 'open',
+                eventAt: new Date('2026-11-01T00:00:00Z'),
+                claim: 'held',
+            }));
+            await jobs.insertMany(others);
+
             const closed = await measure(() => webhook('closed'));
             const afterClose = await stored();
+            expect(
+                await jobs
+                    .find({ _id: { $in: others.map((o) => o._id) } })
+                    .sort({ _id: -1 })
+                    .toArray(),
+            ).toEqual(others);
             expect(
                 await connection!
                     .collection('scan_fix_jobs')
@@ -315,15 +340,13 @@ let available = false;
         // A PR's second event, before any review wrote to it: the files the
         // provider sends are the ones the first event stored, so none of them
         // may be rewritten. Same for a file a later event added.
-        it("the next event of a new pull request rewrites none of the files the previous one stored", async () => {
+        it('the next event of a new pull request rewrites none of the files the previous one stored', async () => {
             const NUMBER = 21;
             // The next case runs on the files the first case left.
             const previous = filesFromApi;
             filesFromApi = Array.from({ length: FILES }, (_, i) => file(i));
             await measure(() => webhook('opened', NUMBER));
-            const second = await measure(() =>
-                webhook('synchronize', NUMBER),
-            );
+            const second = await measure(() => webhook('synchronize', NUMBER));
 
             filesFromApi = [...filesFromApi, file(FILES)];
             const added = await measure(() => webhook('synchronize', NUMBER));
@@ -363,8 +386,15 @@ let available = false;
                 if (i % 3 === 0) files.push(file(2000 + i, `@@ small-${i}\n`));
                 if (i % 7 === 0) files.push(file(3000 + i, undefined as any));
             }
-            files.push({ ...file(4000, 'GIT binary patch\nzcmV\n'), filename: 'assets/logo.png' });
-            files.push({ ...file(4001, '@@ renamed\n'), status: 'renamed', previous_filename: 'src/old-name.ts' });
+            files.push({
+                ...file(4000, 'GIT binary patch\nzcmV\n'),
+                filename: 'assets/logo.png',
+            });
+            files.push({
+                ...file(4001, '@@ renamed\n'),
+                status: 'renamed',
+                previous_filename: 'src/old-name.ts',
+            });
             files.push(file(4002, '+'.repeat(250_000)));
             filesFromApi = files;
 
@@ -383,9 +413,14 @@ let available = false;
             console.log(
                 '[pr-webhook-it] ' +
                     JSON.stringify({
-                        rawBytes: files.reduce((n, f) => n + Buffer.byteLength(f.patch ?? ''), 0),
+                        rawBytes: files.reduce(
+                            (n, f) => n + Buffer.byteLength(f.patch ?? ''),
+                            0,
+                        ),
                         embedded,
-                        truncated: doc.files.filter((f: any) => f.patchTruncated).length,
+                        truncated: doc.files.filter(
+                            (f: any) => f.patchTruncated,
+                        ).length,
                         second,
                         third,
                     }),

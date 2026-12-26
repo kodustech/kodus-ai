@@ -60,6 +60,22 @@ function modelWith(existing: Record<string, unknown> | null) {
     };
 }
 
+/** The gate's read: one repository of one organization, open or lapsed. */
+const openVerdictsFilter = {
+    'organizationId': 'org-1',
+    'repository.platform': PlatformType.GITHUB,
+    'repository.host': 'github.com',
+    'repository.id': 'repo-1',
+    'source': IssueSource.SECURITY_SCAN,
+    '$or': [
+        { status: IssueStatus.OPEN },
+        {
+            'status': IssueStatus.DISMISSED,
+            'dismissal.until': { $exists: true },
+        },
+    ],
+};
+
 describe('IssuesRepository — security-scan findings', () => {
     it('counts a dismissal past its review date as open for the gate', async () => {
         const row = (id: string, status: IssueStatus, until?: string) => ({
@@ -87,6 +103,9 @@ describe('IssuesRepository — security-scan findings', () => {
             repositoryId: 'repo-1',
         } as any);
         expect(out.map((o) => o.uuid)).toEqual(['open', 'lapsed']);
+        expect((model.find.mock.calls[0] as unknown as any[])[0]).toEqual(
+            openVerdictsFilter,
+        );
     });
 
     it('gives the gate the code each proof was made on and last seen at', async () => {
@@ -120,16 +139,31 @@ describe('IssuesRepository — security-scan findings', () => {
             repositoryId: 'repo-1',
         } as any);
         expect(out).toEqual(expect.objectContaining({ provenAt, seenAt }));
-        const [, projection] = model.find.mock.calls[0] as unknown as [
-            any,
-            any,
-        ];
-        expect(projection).toEqual(
-            expect.objectContaining({
-                'evidence.provenAt': 1,
-                'evidence.seenAt': 1,
-            }),
-        );
+        expect(model.find.mock.calls).toEqual([
+            [
+                openVerdictsFilter,
+                {
+                    '_id': 1,
+                    'status': 1,
+                    'dismissal.until': 1,
+                    'title': 1,
+                    'severity': 1,
+                    'filePath': 1,
+                    'startLine': 1,
+                    'evidence.verified': 1,
+                    'owner': 1,
+                    'evidence.foothold': 1,
+                    'evidence.assumption': 1,
+                    'evidence.attackPath.file': 1,
+                    'evidence.attackPath.line': 1,
+                    'evidence.attackPath.note': 1,
+                    'evidence.reproduction.executed': 1,
+                    'evidence.reproduction.reproduced': 1,
+                    'evidence.provenAt': 1,
+                    'evidence.seenAt': 1,
+                },
+            ],
+        ]);
     });
 
     it('points a sighted issue at the commit the sighting scan read', async () => {
@@ -401,10 +435,17 @@ describe('IssuesRepository — security-scan findings', () => {
 
         expect(result.outcome).toBe('reopened');
         expect(result.dismissalLapsed).toEqual({ until });
-        const [filter, update] = model.findOneAndUpdate.mock
-            .calls[0] as unknown as [any, any];
+        expect(model.findOneAndUpdate).toHaveBeenCalledTimes(1);
+        const [filter, update, options] = model.findOneAndUpdate.mock
+            .calls[0] as unknown as [any, any, any];
         // Lands only while it is still the dismissed issue that was read.
-        expect(filter.status).toBe(IssueStatus.DISMISSED);
+        expect(filter).toEqual({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            lastSeenScanId: null,
+            occurrences: { $in: [null, []] },
+        });
+        expect(options).toEqual({ returnDocument: 'after' });
         expect(update.$set).toMatchObject({
             status: IssueStatus.OPEN,
             consecutiveScanMisses: 0,
@@ -434,9 +475,19 @@ describe('IssuesRepository — security-scan findings', () => {
 
         await repository.reopenScanIssue('i-1');
 
-        const update = (findByIdAndUpdate.mock.calls[0] as any[])[1];
-        expect(update.$set).toMatchObject({ status: IssueStatus.OPEN });
-        expect(update.$unset).toEqual({ resolvedAt: '', dismissal: '' });
+        expect(findByIdAndUpdate.mock.calls).toEqual([
+            [
+                'i-1',
+                {
+                    $set: {
+                        status: IssueStatus.OPEN,
+                        consecutiveScanMisses: 0,
+                    },
+                    $unset: { resolvedAt: '', dismissal: '' },
+                },
+                { returnDocument: 'after' },
+            ],
+        ]);
     });
 
     it('updates the issue another worker created first instead of failing', async () => {

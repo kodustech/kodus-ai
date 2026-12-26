@@ -113,12 +113,13 @@ describe('ScanIssueDecisions', () => {
             by: who,
         });
         expect(fake.decisions()[0].until).toBeInstanceOf(Date);
-        const [, stored] = issues.dismissScanIssue.mock.calls[0] as unknown as [
-            string,
-            any,
-        ];
+        expect(issues.dismissScanIssue).toHaveBeenCalledTimes(1);
+        const [uuid, stored] = issues.dismissScanIssue.mock
+            .calls[0] as unknown as [string, any];
+        expect(uuid).toBe('i1');
         expect(stored).toMatchObject({
             category: 'mitigated-elsewhere',
+            reason: 'The gateway checks it',
             by: who,
         });
         expect(stored.until).toBe(fake.decisions()[0].until.toISOString());

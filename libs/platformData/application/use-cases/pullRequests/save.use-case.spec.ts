@@ -617,7 +617,21 @@ describe('SavePullRequestUseCase queues the check of a scan fix', () => {
             true,
             false,
         ]);
+        // One job, by its own id, and never over a merge already stored.
+        expect(calls[0][0]).toEqual({
+            _id: expect.stringMatching(/^[0-9a-f]{64}$/),
+            state: { $ne: 'merged' },
+        });
         expect(calls[1][0]).toEqual(calls[0][0]);
-        expect(calls[1][1].$set.state).toBe('merged');
+        expect(calls[1][1]).toEqual(calls[0][1]);
+        expect(calls[1][1].$set).toMatchObject({
+            organizationId: 'o',
+            teamId: 't',
+            platform: PlatformType.GITHUB,
+            host: 'github.com',
+            repositoryId: '12',
+            number: 9,
+            state: 'merged',
+        });
     });
 });

@@ -31,6 +31,9 @@ describe('IssuesRepository.find', () => {
 
         const [issue] = await repository.find('org-1');
 
+        expect(issuesModel.find.mock.calls).toEqual([
+            [{ organizationId: 'org-1' }],
+        ]);
         expect(select).toHaveBeenCalledWith(
             expect.objectContaining({
                 'resolvedAt': 1,
@@ -78,20 +81,29 @@ describe('IssuesRepository.findNewScanFindingOwners', () => {
             Record<string, unknown>,
             Record<string, unknown>,
         ];
-        expect(filter).toMatchObject({
-            organizationId: 'org',
-            source: 'security_scan',
-            status: 'open',
-            duplicateOf: { $exists: false },
+        expect(filter).toEqual({
+            'organizationId': 'org',
+            'repository.platform': 'github',
+            'repository.host': 'github.com',
+            'repository.id': '1',
+            'source': 'security_scan',
+            'status': 'open',
+            // Issues carry schema timestamps: a string would match nothing.
+            'createdAt': { $gte: new Date('2026-12-15T10:00:00.000Z') },
+            'duplicateOf': { $exists: false },
         });
-        // Issues carry schema timestamps: a string would match nothing.
-        expect(filter.createdAt).toEqual({
-            $gte: new Date('2026-12-15T10:00:00.000Z'),
-        });
-        expect(projection).toMatchObject({
+        expect(projection).toEqual({
+            'uuid': 1,
+            'filePath': 1,
+            'vulnerabilityClass': 1,
+            'startLine': 1,
             'owner': 1,
             'evidence.verified': 1,
+            'evidence.reproduction.executed': 1,
+            'evidence.reproduction.reproduced': 1,
+            'evidence.assumption': 1,
         });
+        expect(limit).toHaveBeenCalledWith(500);
         expect(rows).toEqual([
             expect.objectContaining({
                 uuid: 'i1',
