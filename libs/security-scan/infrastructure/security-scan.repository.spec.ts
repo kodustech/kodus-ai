@@ -606,6 +606,7 @@ describe('SecurityScanRepository look-backs', () => {
             {
                 _id: 'old',
                 createdAt: new Date('2026-12-17T00:00:00Z'),
+                analyses: ['supply', 'cloud'],
                 applicationReport: { sources: [] },
             },
         ]);
@@ -633,6 +634,7 @@ describe('SecurityScanRepository look-backs', () => {
             {
                 scanId: 'old',
                 at: '2026-12-17T00:00:00.000Z',
+                notSelected: true,
                 incomplete: false,
                 scanner: 1,
                 capped: [],

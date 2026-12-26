@@ -42,9 +42,11 @@ export function AgentChanges({
                 className="rounded-xl border px-3 py-2.5">
                 <p className="text-text-secondary text-xs">
                     Not compared: AI agents. The scan of {scanLabel(since)}{" "}
-                    {(since.scanner ?? 1) < 2
-                        ? "was made by an older scanner that could not read this."
-                        : "did not read every agent file."}
+                    {since.notSelected
+                        ? "did not include Infrastructure."
+                        : (since.scanner ?? 1) < 2
+                          ? "was made by an older scanner that could not read this."
+                          : "did not read every agent file."}
                 </p>
             </section>
         );

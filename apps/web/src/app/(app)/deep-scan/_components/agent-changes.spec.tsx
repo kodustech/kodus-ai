@@ -200,6 +200,26 @@ describe("AgentChanges with first sights and a carried baseline", () => {
         ).toBeTruthy();
     });
 
+    it("says the earlier scan left Infrastructure out, not that it was older", () => {
+        render(
+            <AgentChanges
+                source={source({
+                    agentsSince: {
+                        scanId: "6b27c342ffff",
+                        at: "2026-12-20T10:00:00Z",
+                        unavailable: true,
+                        notSelected: true,
+                        scanner: 1,
+                    },
+                })}
+            />,
+        );
+        expect(
+            screen.getByText(/\(6b27c342\) did not include Infrastructure\./),
+        ).toBeTruthy();
+        expect(screen.queryByText(/older scanner/)).toBeNull();
+    });
+
     it("says it could not compare with a scan from an older scanner", () => {
         render(
             <AgentChanges

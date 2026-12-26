@@ -4,7 +4,9 @@ export type CheckedLine = {
         | "Partly checked"
         | "Not checked"
         /** Cloud: the connection has no permission for it. */
-        | "Not granted";
+        | "Not granted"
+        /** Cloud: another scan reads it, this one never does. */
+        | "Not in this read";
     text: string;
 };
 

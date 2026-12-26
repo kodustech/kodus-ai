@@ -267,6 +267,25 @@ describe('compareAgents', () => {
         ]);
     });
 
+    it('says when the baseline did not include Infrastructure', async () => {
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: undefined,
+                    scanner: 1,
+                    coverage: undefined,
+                    notSelected: true,
+                }),
+            ]),
+        };
+        const r = report([mcp()]);
+        await compareAgents(scans, scan, r);
+        expect(r.sources[0].agentsSince).toMatchObject({
+            unavailable: true,
+            notSelected: true,
+        });
+    });
+
     it('says it could not compare when the baseline recorded no agents and none is in reach', async () => {
         const scans = {
             findAgentHistory: jest.fn().mockResolvedValue([

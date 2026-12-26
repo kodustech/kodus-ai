@@ -48,6 +48,7 @@ export async function compareAgents(
             at: baseline.at,
             unavailable: true,
             ...(earlier && { scanner: earlier.scanner }),
+            ...(earlier?.notSelected && { notSelected: true as const }),
         };
         return;
     }

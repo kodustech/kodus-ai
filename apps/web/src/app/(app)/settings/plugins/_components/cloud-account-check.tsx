@@ -34,7 +34,10 @@ import type { DecisionEntry } from "@services/security-scans/decisions";
 import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
-import { CheckedRows } from "src/app/(app)/deep-scan/_components/checked-rows";
+import {
+    CheckedRows,
+    type CheckedLine,
+} from "src/app/(app)/deep-scan/_components/checked-rows";
 import {
     DecisionHistory,
     RevokeAccepted,
@@ -629,10 +632,16 @@ export function ReadSummary({
     connection,
 }: {
     report: AccountReport;
-    connection: { region?: string; modules?: CloudModule[] };
+    connection: {
+        provider?: string;
+        region?: string;
+        modules?: CloudModule[];
+    };
 }) {
     const { posture, threats } = report;
-    const rows = (Object.keys(moduleNames) as CloudModule[]).flatMap((m) => {
+    const rows: (readonly [string, CheckedLine])[] = (
+        Object.keys(moduleNames) as CloudModule[]
+    ).flatMap((m) => {
         const state = report.modules[m];
         if (!state || state === "off") return [];
         const read = state === "read";
@@ -675,6 +684,18 @@ export function ReadSummary({
                           : "");
         return [[moduleNames[m], { status, text }] as const];
     });
+    // Google Cloud storage is not part of this read: the row says where it is.
+    if (
+        connection.provider === "gcp" &&
+        connection.modules?.includes("posture")
+    )
+        rows.push([
+            moduleNames.posture,
+            {
+                status: "Not in this read",
+                text: "Compared with the buckets your Terraform declares, in scans that include Infrastructure.",
+            },
+        ]);
     return <CheckedRows lines={rows} />;
 }
 

@@ -408,6 +408,8 @@ export type SecurityScan = {
                 carried?: true;
                 /** No scan within reach read the agents: nothing was compared. */
                 unavailable?: true;
+                /** That scan did not include Infrastructure. */
+                notSelected?: true;
                 scanner?: number;
             };
             /** The scanner version that read the agent files; absent is version 1. */

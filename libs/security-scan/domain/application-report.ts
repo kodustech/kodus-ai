@@ -127,6 +127,8 @@ export type Source = {
         incomplete?: true;
         carried?: true;
         unavailable?: true;
+        /** With `unavailable`: that scan did not include Infrastructure. */
+        notSelected?: true;
         /** The scanner version of that scan; absent is version 1. */
         scanner?: number;
     };

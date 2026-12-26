@@ -33,6 +33,23 @@ import { ReportChanges } from "./report-changes";
 import { repositoryKey } from "./repository-filter";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
+type Bucket = Report["buckets"][number];
+
+const BUCKET_RESULT: Record<Bucket["status"], string> = {
+    match: "Same as Terraform",
+    drift: "Differs from Terraform",
+    unknown: "Not compared",
+    observed: "Not compared",
+};
+
+/** Says in the closed row what differs, so nobody has to open it to know. */
+function storageTitle(buckets: Bucket[]) {
+    const differ = buckets.filter((b) => b.status === "drift").length;
+    const total = `${buckets.length} storage ${buckets.length === 1 ? "resource" : "resources"}`;
+    return differ
+        ? `${total} · ${differ} ${differ === 1 ? "differs" : "differ"} from Terraform`
+        : total;
+}
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
 
 /** The connections a selection names; none for a legacy environment's name. */
@@ -266,7 +283,7 @@ export function ScanReport({
                         )}
                     {view !== "supply" && buckets.length > 0 && (
                         <EvidenceTable
-                            title={buckets.length + " storage resources"}
+                            title={storageTitle(buckets)}
                             headers={[
                                 "Environment / resource",
                                 "Versioning",
@@ -279,8 +296,10 @@ export function ScanReport({
                                           " · ",
                                       )
                                     : b.name,
-                                b.observed,
-                                b.status,
+                                b.observed === "unknown"
+                                    ? "Not read"
+                                    : b.observed,
+                                BUCKET_RESULT[b.status],
                                 report.sources
                                     .flatMap((s) =>
                                         s.resources

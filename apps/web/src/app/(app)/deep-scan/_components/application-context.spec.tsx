@@ -622,3 +622,48 @@ it("says a linked check row is no longer in the latest scan, and opens a listed 
         screen.queryByText("This item is no longer in the latest scan."),
     ).toBeNull();
 });
+
+it("says in the closed row that a bucket differs from Terraform, in plain words", async () => {
+    const scan = {
+        uuid: "drift",
+        repository: { fullName: "org/drift" },
+        analyses: ["infrastructure", "cloud"],
+        contextProfile: "repository",
+        createdAt: "2026-12-26",
+        status: "completed",
+    } as SecurityScan;
+    const bucket = { provider: "gcp", environment: "Data" };
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            sources: [],
+            buckets: [
+                {
+                    ...bucket,
+                    name: "up",
+                    observed: "Disabled",
+                    status: "drift",
+                },
+                { ...bucket, name: "bk", observed: "Enabled", status: "match" },
+                {
+                    ...bucket,
+                    name: "ex",
+                    observed: "unknown",
+                    status: "unknown",
+                },
+            ],
+        },
+    } as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="cloud" />);
+    fireEvent.click(screen.getByText("org/drift"));
+    expect(
+        await screen.findByText(
+            /3 storage resources · 1 differs from Terraform/,
+        ),
+    ).toBeTruthy();
+    expect(screen.getByText("Differs from Terraform")).toBeTruthy();
+    expect(screen.getByText("Not read")).toBeTruthy();
+    expect(screen.queryByText("drift")).toBeNull();
+});

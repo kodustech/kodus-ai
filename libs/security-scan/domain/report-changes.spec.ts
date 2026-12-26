@@ -152,7 +152,7 @@ it('treats a capped account list that is all severe as a floor, not a count', ()
 });
 
 it('compares only what both scans chose to read', () => {
-    // Supply only: the container and cloud counts were never asked for.
+    // Supply only: the container, agent and cloud counts were never asked for.
     expect(
         compare(
             report({
@@ -165,7 +165,7 @@ it('compares only what both scans chose to read', () => {
             }),
             ['supply'],
         ),
-    ).toEqual({ changes: [], notComparable: [], unchanged: 3 });
+    ).toEqual({ changes: [], notComparable: [], unchanged: 2 });
     // An area the earlier scan did not cover has nothing to compare with.
     expect(
         reportChanges(
@@ -177,6 +177,23 @@ it('compares only what both scans chose to read', () => {
             ),
         ).changes,
     ).toEqual([]);
+});
+
+it('says agents were not selected, not older, after a scan without Infrastructure', () => {
+    const out = reportChanges(
+        reportCounts(report({ source: { agentsScanner: undefined } }), repo, [
+            'supply',
+            'cloud',
+        ]),
+        reportCounts(report({ source: { agentsScanner: 3 } }), repo, [
+            'infrastructure',
+            'cloud',
+        ]),
+        { scanId: 'abcd1234ef', at: '2026-12-19T00:00:00.000Z' },
+    );
+    expect(out.notComparable.find((n) => n.area === 'agents')?.reason).toBe(
+        'not-selected',
+    );
 });
 
 it('words every area for a developer', () => {

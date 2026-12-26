@@ -1058,6 +1058,18 @@ describe('a scan of Cloud alone on a connection that names no buckets', () => {
         expect(report.accounts).toHaveLength(1);
         expect(report.accounts![0].status).toBe('read');
     });
+
+    it('says storage was left out when the account read has no bucket to compare', async () => {
+        const both = { modules: { posture: true, governance: true } };
+        const report = await run(both);
+        expect(report.accounts![0].modules).toEqual({
+            governance: 'read',
+            posture: 'off',
+        });
+        // Access only: storage was never asked for, so nothing was left out.
+        const access = await run({ modules: { governance: true } });
+        expect(access.accounts![0].modules).toEqual({ governance: 'read' });
+    });
 });
 
 describe('a repository whose packages no lockfile pins', () => {

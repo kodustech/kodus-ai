@@ -460,6 +460,11 @@ it("shows Google Cloud governance, exposure included, and names Google Cloud whe
     ).toBeTruthy();
     // Storage is not part of this read on Google Cloud: no "not read" for it.
     expect(screen.queryByText(/Storage settings not read/)).toBeNull();
+    // It says where storage is checked instead of leaving it out in silence.
+    expect(screen.getByText("Not in this read")).toBeTruthy();
+    expect(
+        screen.getByText(/in scans that include Infrastructure/),
+    ).toBeTruthy();
     unmount();
 
     data.modules = { governance: "denied" };

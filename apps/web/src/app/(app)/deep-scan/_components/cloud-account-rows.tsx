@@ -82,6 +82,9 @@ export function readText(account: Account) {
         read.length && `Read: ${read.join(", ")}.`,
         denied.length && `Not granted: ${denied.join(", ")}.`,
         failed.length && `Failed: ${failed.join(", ")} (run the scan again).`,
+        account.modules?.posture === "off" &&
+            account.enabled?.includes("posture") &&
+            "Storage settings were left out: include Infrastructure in the scan, and they are compared with the buckets your Terraform declares.",
         regions.length &&
             `No full answer from ${regions.length === 1 ? "region" : "regions"} ${regions.join(", ")}.`,
         parts.length && `No answer for ${parts.join(", ")}.`,

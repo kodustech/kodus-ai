@@ -794,6 +794,14 @@ export async function buildReport(
             ),
         );
     const read = [...(await accounts), ...unlisted];
+    // Google Cloud storage is only compared with declared or listed buckets:
+    // with none, the summary says it was left out instead of nothing.
+    profiles.forEach((profile, i) => {
+        if (profile.provider === 'aws' || groups[i].length) return;
+        const summary = read.find((a) => a.connectionId === profile.id);
+        if (summary?.modules && modulesOf(profile).includes('posture'))
+            summary.modules = { ...summary.modules, posture: 'off' };
+    });
     signal?.throwIfAborted();
     // Interleave connections so a large environment cannot crowd others out of the AI sample.
     const buckets: ApplicationReport['buckets'] = [];

@@ -366,3 +366,25 @@ it.each([
         expect(screen.queryByText("Open the connection")).toBeNull();
     },
 );
+
+it("says Google Cloud storage was left out of the scan, and how to include it", () => {
+    render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    connectionId: "g",
+                    name: "Google",
+                    status: "read",
+                    total: 8,
+                    enabled: ["posture", "governance"],
+                    modules: { governance: "read", posture: "off" },
+                },
+            ]}
+        />,
+    );
+    expect(
+        screen.getByText(
+            /Storage settings were left out: include Infrastructure/,
+        ),
+    ).toBeTruthy();
+});

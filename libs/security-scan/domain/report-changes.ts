@@ -181,6 +181,10 @@ export function reportCounts(
                           0,
                       ),
         });
+    }
+    // Only Infrastructure reads them. Without it the area was not selected,
+    // which is not the same as an older scanner having read it.
+    if (source && has('infrastructure'))
         // Agent files are read by class and capped: a cut list is a floor.
         counts.push({
             id: 'agents',
@@ -193,7 +197,6 @@ export function reportCounts(
                           severe(r.severity),
                       ).length,
         });
-    }
     if (source && has('supply'))
         counts.push({
             id: 'vulnerable-packages',

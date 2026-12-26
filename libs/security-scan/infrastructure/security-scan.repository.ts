@@ -48,6 +48,8 @@ export type AgentHistoryEntry = {
     at: string;
     /** Absent when the scan recorded no agents for the repository. */
     agents?: AgentEntry[];
+    /** The scan did not include Infrastructure, which reads them. */
+    notSelected?: true;
     /** Agent files were not all read, or the list was cut. */
     incomplete: boolean;
     /** The scanner that read them; 1 when the scan stored no version. */
@@ -946,6 +948,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             })
             .select({
                 'createdAt': 1,
+                'analyses': 1,
                 'applicationReport.sources.repository': 1,
                 'applicationReport.sources.agents': 1,
                 'applicationReport.sources.agentsMore': 1,
@@ -1118,6 +1121,10 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                     ...(Array.isArray(source?.agents) && {
                         agents: source.agents as AgentEntry[],
                     }),
+                    ...(Array.isArray(doc.analyses) &&
+                        !doc.analyses.includes('infrastructure') && {
+                            notSelected: true as const,
+                        }),
                     incomplete: !!(
                         source?.agentsMore ||
                         source?.agentsIncomplete ||
