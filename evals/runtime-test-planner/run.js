@@ -78,7 +78,7 @@ const { diffForRun } = engine('libs/runtime/api/application/run-request-builder.
 const { InMemoryRunProjectionStore } = engine('libs/runtime/run/testing/in-memory-run-projection.store.ts');
 const { extractEntryPoints } = engine('libs/runtime/entry-points/extract.ts');
 const { checkPlanSubmission, planProblems, unmappedFilesOf } = engine('libs/runtime/contracts/run-plan.ts');
-const { SUBMIT_PLAN_TOOL } = engine('libs/runtime/api/application/test-planner/test-planner.agent.ts');
+const { SUBMIT_PLAN_TOOL } = engine('libs/runtime/planner/test-planner.agent.ts');
 const { RuntimeAgent } = engine('apps/runtime/src/worker/agent/runtime-agent.ts');
 
 // The Run token's secret for this process only; the budget is production's default (runtime-api.config.ts).
