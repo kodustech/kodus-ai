@@ -359,7 +359,8 @@ describe('entries reaching a changed function', () => {
     });
 
     describe('a Nest controller given several use cases that all expose execute()', () => {
-        // One controller, many injected use cases, every handler calls `this.<useCase>.execute()`: only the handlers that call it on the changed use case reach the change.
+        // One controller, many injected use cases, every handler calls `this.<useCase>.execute()`. The broad answer (any
+        // `.execute(`) says yes for each; the handler that calls it on the property holding the changed use case comes first.
         const useCase = (body: string) =>
             [
                 "import { Injectable } from '@nestjs/common';",
@@ -371,19 +372,22 @@ describe('entries reaching a changed function', () => {
                 '}',
             ].join('\n');
         const target = 'src/params/update-review-settings.use-case.ts';
-        const others = ['FindParameter', 'CreateParameter', 'DeleteParameter', 'ListLabels', 'PreviewSummary', 'GetDefaults', 'GetScopes', 'SyncConfig', 'DownloadConfig'];
+        const ALL = ['FindParameter', 'CreateParameter', 'DeleteParameter', 'ListLabels', 'PreviewSummary', 'GetDefaults', 'GetScopes', 'SyncConfig', 'DownloadConfig'];
         const camel = (n: string) => n[0].toLowerCase() + n.slice(1);
-        const controller = (extra: string[] = [], ctor = '        private readonly updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,') =>
+        type Shape = { others?: string[]; extra?: string[]; ctor?: string[]; ctorBody?: string; head?: string; imports?: string[]; files?: Record<string, string> };
+        const controller = ({ others = ALL, extra = [], ctor = [], ctorBody = '', head = 'export class ParametersController {', imports = [] }: Shape = {}) =>
             [
                 "import { Body, Controller, Get, Post } from '@nestjs/common';",
                 "import { UpdateReviewSettingsUseCase } from './update-review-settings.use-case';",
+                ...imports,
                 ...others.map((n) => `import { ${n}UseCase } from './${camel(n)}.use-case';`),
                 "@Controller('parameters')",
-                'export class ParametersController {',
+                head,
                 '    constructor(',
                 ...others.map((n) => `        private readonly ${camel(n)}UseCase: ${n}UseCase,`),
-                ctor,
-                '    ) {}',
+                '        private readonly updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,',
+                ...ctor,
+                `    ) {${ctorBody ? `\n        ${ctorBody}\n    ` : ''}}`,
                 ...others.flatMap((n) => [`    @Get('/${camel(n)}')`, `    ${camel(n)}(@Body() body: any) {`, `        return this.${camel(n)}UseCase.execute(body);`, '    }']),
                 "    @Post('/update-review-settings')",
                 '    updateReviewSettings(@Body() body: any) {',
@@ -392,133 +396,100 @@ describe('entries reaching a changed function', () => {
                 ...extra,
                 '}',
             ].join('\n');
-        const app = (ctrl: string) => ({
-            [target]: useCase('input.key'),
-            ...Object.fromEntries(others.map((n) => [`src/params/${camel(n)}.use-case.ts`, `export class ${n}UseCase {\n    async execute(input: unknown) {\n        return input;\n    }\n}`])),
-            'src/params/parameters.controller.ts': ctrl,
-        });
-        const changed = useCase('input.key.trim()');
-        /** The other handlers the candidate cut keeps after `before` first ones: that many, each a known one, each with `calls`. */
-        const expectOthers = (rest: string[][], calls: 'yes' | 'no', before: number) => {
-            expect(rest).toHaveLength(ENTRY_FINDER_LIMITS.candidates - before);
-            expect(rest).toEqual(rest.map(([route]) => [route, calls]));
-            const known = new Set(others.map((n) => `GET /parameters/${camel(n)}`));
-            expect(rest.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
-        };
-        /** The old answer: every `execute()` caller says yes, and the cut keeps the first ones by route. */
-        const OLD_ANSWER = ['createParameter', 'deleteParameter', 'downloadConfig', 'findParameter', 'getDefaults', 'getScopes', 'listLabels', 'previewSummary'].map((n) => [`GET /parameters/${n}`, 'yes']);
-        const run = async (ctrl: string) => {
-            const files = app(ctrl);
+        const run = async (shape: Shape = {}) => {
+            const files = {
+                [target]: useCase('input.key'),
+                ...Object.fromEntries((shape.others ?? ALL).map((n) => [`src/params/${camel(n)}.use-case.ts`, `export class ${n}UseCase {\n    async execute(input: unknown) {\n        return input;\n    }\n}`])),
+                ...(shape.files ?? {}),
+                'src/params/parameters.controller.ts': controller(shape),
+            };
+            const changed = useCase('input.key.trim()');
             const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: changed }) }, [target], [target], () => lines(changed, 'trim()'));
             return entries[target].map((e) => [e.route, e.calls]);
         };
 
-        it('answers yes only for the handler that runs the changed use case, so the cut to the first candidates keeps it', async () => {
-            const got = await run(controller());
-            expect(got[0]).toEqual(['POST /parameters/update-review-settings', 'yes']);
-            expectOthers(got.slice(1), 'no', 1);
+        it('puts the handler that runs the changed use case first, so the cut to the first candidates keeps it (3130)', async () => {
+            const got = await run();
+            // The broad answer (any `.execute(`) is still the answer: every handler says yes, as on main.
+            expect(got).toEqual([
+                ['POST /parameters/update-review-settings', 'yes'],
+                ...['createParameter', 'deleteParameter', 'downloadConfig', 'findParameter', 'getDefaults', 'getScopes', 'listLabels'].map((n) => [`GET /parameters/${n}`, 'yes']),
+            ]);
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
         });
 
-        it.each([
-            ['the constructor copies the parameter property', '        this.settings = updateReviewSettingsUseCase;'],
-            ['the constructor copies the property itself', '        this.settings = this.updateReviewSettingsUseCase;'],
-        ])('follows an alias of the injected instance (%s): its handler still answers yes', async (_, copy) => {
-            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
-            const ctrl = controller(extra).replace('    ) {}', `    ) {\n${copy}\n    }`);
-            const got = await run(ctrl);
-            expect(new Set(got.slice(0, 2))).toEqual(new Set([['POST /parameters/update-review-settings', 'yes'], ['POST /parameters/through-alias', 'yes']]));
-            expectOthers(got.slice(2), 'no', 2);
-        });
-
-        it('never loses a handler that reaches it through a helper method', async () => {
-            const extra = [
-                "    @Post('/through-helper')",
-                '    throughHelper(@Body() body: any) {',
-                '        return this.save(body);',
-                '    }',
-                '    private save(body: any) {',
-                '        return this.updateReviewSettingsUseCase.execute(body);',
-                '    }',
-            ];
-            const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
-            expect(new Set(yes)).toEqual(new Set(['POST /parameters/update-review-settings', 'POST /parameters/through-helper']));
-        });
-
-        it('never loses a handler that reads it by a computed name: it can reach anything the class holds', async () => {
-            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', "        return this['updateReviewSettingsUseCase'].execute(body);", '    }'];
-            const yes = (await run(controller(extra))).filter(([, calls]) => calls === 'yes').map(([route]) => route);
-            expect(yes).toContain('POST /parameters/other-reach');
-        });
-
-        // A handler that reads the instance as a value could store it under another name: the class gets the old answer.
-        it.each([
-            ['hands the instance around', '        return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));'],
-            ['destructures this', '        const { updateReviewSettingsUseCase } = this;\n        return updateReviewSettingsUseCase.execute(body);'],
-        ])('a handler that %s puts its class on the old answer: every execute() caller answers yes', async (_, body) => {
-            const extra = ["    @Post('/other-reach')", '    otherReach(@Body() body: any) {', body, '    }'];
-            const got = await run(controller(extra));
-            expect(got).toEqual(OLD_ANSWER);
-        });
-
-        it.each([
-            ['inside an if in the constructor', (c: string) => c.replace('    ) {}', '    ) {\n        if (updateReviewSettingsUseCase) {\n            this.settings = updateReviewSettingsUseCase;\n        }\n    }')],
-            ['inside a try in the constructor', (c: string) => c.replace('    ) {}', '    ) {\n        try {\n            this.settings = this.updateReviewSettingsUseCase;\n        } catch {}\n    }')],
-            ['in a field initializer', (c: string) => c.replace('    private readonly settings: any;', '    private readonly settings = this.updateReviewSettingsUseCase;')],
-            ['outside the constructor', (c: string) => c.replace('    private readonly settings: any;', '    private settings: any;\n    onModuleInit() {\n        this.settings = this.updateReviewSettingsUseCase;\n    }')],
-        ])('an alias made %s cannot be followed: every execute() caller keeps the old answer', async (_, alias) => {
-            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
-            const got = await run(alias(controller(extra)));
-            // Every handler answers yes (the old answer), so none is cut for a certain no.
-            expect(got).toEqual(OLD_ANSWER);
-        });
-
-        // An alias assigned more than once, or a bare `this` read as a value, can hold the instance under any name.
-        it.each([
-            ['an alias defaulted after the first assignment', 'this.settings = this.settings ?? null;', 'this.settings'],
-            ['an alias wrapped after the first assignment', 'this.settings = wrap(this.settings);', 'this.settings'],
-            ['an alias replaced by a call on itself', 'this.settings = this.settings.withRetry();', 'this.settings'],
-            ['this stored on itself', 'this.self = this;', 'this.self.updateReviewSettingsUseCase'],
-            ['this spread into an object', 'this.copy = { ...this };', 'this.copy.updateReviewSettingsUseCase'],
-            ['an alias read into a local before it is overwritten', 'const s = this.settings;\n        this.settings = this.findParameterUseCase;\n        this.kept = s;', 'this.kept'],
-        ])('a constructor with %s gives the class the old answer', async (_, more, via) => {
-            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', `        return ${via}.execute(body);`, '    }', '    private readonly settings: any;'];
-            const ctrl = controller(extra).replace('    ) {}', `    ) {\n        this.settings = this.updateReviewSettingsUseCase;\n        ${more}\n    }`);
-            expect(await run(ctrl)).toEqual(OLD_ANSWER);
-        });
-
-        it('an alias the constructor overwrites is not followed: the class gets the old answer', async () => {
-            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
-            const ctrl = controller(extra).replace('    ) {}', '    ) {\n        this.settings = this.updateReviewSettingsUseCase;\n        this.settings = this.findParameterUseCase;\n    }');
-            expect(await run(ctrl)).toEqual(OLD_ANSWER);
-        });
-
-        it('a property the constructor assigns to itself many times gets the old answer, in one pass', async () => {
-            const ctrl = controller().replace('    ) {}', `    ) {\n${'        this.updateReviewSettingsUseCase = this.updateReviewSettingsUseCase;\n'.repeat(64)}    }`);
-            expect(await run(ctrl)).toEqual(OLD_ANSWER);
-        });
-
-        // Any read of an injected property as a value (not the object of a further `.x`) can hand the instance to any name.
-        it.each([
-            ['a cast', 'this.settings = this.updateReviewSettingsUseCase as any;'],
-            ['a non-null assertion', 'this.settings = this.updateReviewSettingsUseCase!;'],
-            ['parentheses', 'this.settings = (this.updateReviewSettingsUseCase);'],
-            ['an element write', "this['settings'] = this.updateReviewSettingsUseCase;"],
-            ['Object.assign', 'Object.assign(this, { settings: this.updateReviewSettingsUseCase });'],
-            ['a local first', 'const s = this.updateReviewSettingsUseCase;\n        this.settings = s;'],
-            ['destructuring from this', 'const { updateReviewSettingsUseCase: u } = this;\n        this.settings = u;'],
-            ['a nullish default', 'this.settings = this.updateReviewSettingsUseCase ?? null;'],
-        ])('an alias made through %s cannot be followed: every execute() caller keeps the old answer', async (_, copy) => {
-            const extra = ["    @Post('/through-alias')", '    throughAlias(@Body() body: any) {', '        return this.settings.execute(body);', '    }', '    private readonly settings: any;'];
-            const got = await run(controller(extra).replace('    private readonly settings: any;', `    private settings: any;\n    onModuleInit() {\n        ${copy}\n    }`));
-            expect(got).toEqual(OLD_ANSWER);
-        });
-
-        it('keeps the old answer (every execute() caller) when the instance is not a constructor parameter property', async () => {
-            const ctrl = controller([], '        updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,').replace('    ) {}', '    ) {\n        this.update = updateReviewSettingsUseCase;\n    }\n    private readonly update: UpdateReviewSettingsUseCase;').replace('this.updateReviewSettingsUseCase.execute', 'this.update.execute');
-            const got = await run(ctrl);
-            expect(got).toEqual(OLD_ANSWER);
-            const known = new Set(['POST /parameters/update-review-settings', ...others.map((n) => `GET /parameters/${camel(n)}`)]);
-            expect(got.map(([route]) => route).filter((route) => !known.has(route))).toEqual([]);
+        // Every way a handler can reach the instance that the reviews found. None may lose its place: the route stays a
+        // candidate with the broad answer's verdict, and only a handler matched on the holding property moves ahead.
+        const through = (body: string, fields: string[] = []) => ["    @Post('/through')", '    through(@Body() body: any) {', `        ${body}`, '    }', ...fields];
+        const settings = ['    private settings: any;'];
+        const onInit = (code: string) => ['    onModuleInit() {', `        ${code}`, '    }'];
+        const FORMS: [string, Shape, boolean, ('yes' | 'no')?][] = [
+            ['a constructor alias of the parameter', { ctorBody: 'this.settings = updateReviewSettingsUseCase;', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['a constructor alias of the property', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase;', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['an alias inside an if', { ctorBody: 'if (updateReviewSettingsUseCase) this.settings = updateReviewSettingsUseCase;', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['an alias inside a try', { ctorBody: 'try { this.settings = this.updateReviewSettingsUseCase; } catch {}', extra: through('return this.settings.execute(body);', settings) }, false],
+            // A field initializer is a member whose refs reach the handler: the property match catches it.
+            ['an alias in a field initializer', { extra: through('return this.settings.execute(body);', ['    private settings = this.updateReviewSettingsUseCase;']) }, true],
+            ...[
+                ['outside the constructor', 'this.settings = this.updateReviewSettingsUseCase;'],
+                ['through a cast', 'this.settings = this.updateReviewSettingsUseCase as any;'],
+                ['through a non-null assertion', 'this.settings = this.updateReviewSettingsUseCase!;'],
+                ['through parentheses', 'this.settings = (this.updateReviewSettingsUseCase);'],
+                ['through an element write', "this['settings'] = this.updateReviewSettingsUseCase;"],
+                ['through Object.assign', 'Object.assign(this, { settings: this.updateReviewSettingsUseCase });'],
+                ['through a local', 'const s = this.updateReviewSettingsUseCase; this.settings = s;'],
+                ['through destructuring from this', 'const { updateReviewSettingsUseCase: u } = this; this.settings = u;'],
+                ['through a nullish default', 'this.settings = this.updateReviewSettingsUseCase ?? null;'],
+            ].map(([name, code]): [string, Shape, boolean] => [`an alias made ${name}`, { extra: through('return this.settings.execute(body);', [...settings, ...onInit(code)]) }, false]),
+            ...[
+                ['defaulted', 'this.settings = this.settings ?? null;'],
+                ['wrapped', 'this.settings = wrap(this.settings);'],
+                ['replaced by a call on itself', 'this.settings = this.settings.withRetry();'],
+                ['overwritten', 'this.settings = this.findParameterUseCase;'],
+            ].map(([name, code]): [string, Shape, boolean] => [`an alias ${name} after the first`, { ctorBody: `this.settings = this.updateReviewSettingsUseCase;\n        ${code}`, extra: through('return this.settings.execute(body);', settings) }, false]),
+            ['this stored on itself', { ctorBody: 'this.self = this;', extra: through('return this.self.updateReviewSettingsUseCase.execute(body);', ['    private self: any;']) }, false],
+            ['this spread into an object', { ctorBody: 'this.copy = { ...this };', extra: through('return this.copy.updateReviewSettingsUseCase.execute(body);', ['    private copy: any;']) }, false],
+            ['an alias read into a local before it is overwritten', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase;\n        const s = this.settings;\n        this.settings = this.findParameterUseCase;\n        this.kept = s;', extra: through('return this.kept.execute(body);', [...settings, '    private kept: any;']) }, false],
+            ['a property assigned to itself', { ctorBody: 'this.updateReviewSettingsUseCase = this.updateReviewSettingsUseCase;', extra: through('return this.updateReviewSettingsUseCase.execute(body);') }, true],
+            ['a helper method', { extra: [...through('return this.save(body);'), '    private save(body: any) {', '        return this.updateReviewSettingsUseCase.execute(body);', '    }'] }, true],
+            ['the instance handed around', { extra: through('return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));') }, true],
+            ['destructuring in the handler', { extra: through('const { updateReviewSettingsUseCase } = this; return updateReviewSettingsUseCase.execute(body);') }, true],
+            ['a computed name', { extra: through("return this['updateReviewSettingsUseCase'].execute(body);") }, true],
+            // The ninth review's forms.
+            ['a fluent call on the property', { extra: through('const s = this.updateReviewSettingsUseCase.withRetry(); return s.execute(body);') }, false],
+            ['a fluent call in a constructor alias', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase.withRetry();', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['a fluent call in a field initializer', { extra: through('return this.settings.execute(body);', ['    private settings = this.updateReviewSettingsUseCase.withRetry();']) }, false],
+            [
+                'a property of a base class in another file',
+                {
+                    head: 'export class ParametersController extends BaseController {',
+                    imports: ["import { BaseController } from './base.controller';"],
+                    files: { 'src/params/base.controller.ts': "import { UpdateReviewSettingsUseCase } from './update-review-settings.use-case';\nexport class BaseController {\n    constructor(protected readonly baseU: UpdateReviewSettingsUseCase) {}\n}" },
+                    extra: through('return this.baseU.execute(body);'),
+                },
+                false,
+            ],
+            // Main's broad answer already says no here (a constructor is no named member it follows); it is kept as main has it.
+            ['an arrow made in the constructor', { ctorBody: 'this.run = (b: any) => this.updateReviewSettingsUseCase.execute(b);', extra: through('return this.run(body);', ['    private run: (b: any) => unknown;']) }, false, 'no'],
+            [
+                'an instance taken from the module ref while it is also injected',
+                {
+                    imports: ["import { ModuleRef } from '@nestjs/core';"],
+                    ctor: ['        private readonly moduleRef: ModuleRef,'],
+                    ctorBody: 'this.s = this.moduleRef.get(UpdateReviewSettingsUseCase);',
+                    extra: through('return this.s.execute(body);', ['    private s: any;']),
+                },
+                false,
+            ],
+        ];
+        const OTHERS = ['FindParameter', 'CreateParameter', 'DeleteParameter'];
+        it.each(FORMS)('keeps the route of a handler reached by %s a candidate, in the broad order', async (_, shape, precise, verdict = 'yes') => {
+            const got = await run({ ...shape, others: OTHERS });
+            const rest = ['createParameter', 'deleteParameter', 'findParameter'].map((n) => [`GET /parameters/${n}`, 'yes']);
+            const own = ['POST /parameters/update-review-settings', 'yes'];
+            const handler = ['POST /parameters/through', verdict];
+            // A handler matched on the holding property goes with the first; any other keeps the place the broad answer gives it.
+            expect(got).toEqual(precise ? [handler, own, ...rest] : [own, ...rest, handler]);
         });
     });
 
