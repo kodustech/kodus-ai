@@ -39,6 +39,15 @@ function setup(opts: {
                               repo('r2', 'acme/web'),
                           ],
                       },
+                      {
+                          integration: { platform: 'GITLAB' },
+                          configValue: [
+                              {
+                                  ...repo('g1', 'acme/api'),
+                                  http_url: 'https://gitlab.com/acme/api.git',
+                              },
+                          ],
+                      },
                   ]
                 : [],
         ),
@@ -170,6 +179,25 @@ describe('CliSecurityGateController', () => {
             controller.gate('kodus_good', undefined, 'r1'),
         ).rejects.toBeInstanceOf(ForbiddenException);
         expect(issues.findOpenScanFindingVerdicts).not.toHaveBeenCalled();
+    });
+
+    it('asks for the id when two repositories the key reaches share a name', async () => {
+        const both = setup({ repositoryIds: ['r1', 'g1'] });
+        await expect(
+            both.controller.gate('kodus_good', undefined, 'acme/api'),
+        ).rejects.toThrow(/use the repository id/);
+        await both.controller.gate('kodus_good', undefined, 'g1');
+        expect(both.scans.findLatestCodeScan).toHaveBeenCalledWith(
+            ORG,
+            expect.objectContaining({ id: 'g1', platform: 'GITLAB' }),
+        );
+        // A key that reaches only one of them is not ambiguous.
+        const one = setup({ repositoryIds: ['g1'] });
+        await one.controller.gate('kodus_good', undefined, 'acme/api');
+        expect(one.scans.findLatestCodeScan).toHaveBeenCalledWith(
+            ORG,
+            expect.objectContaining({ id: 'g1' }),
+        );
     });
 
     it('answers not found for a repository outside the key list, or with no list', async () => {

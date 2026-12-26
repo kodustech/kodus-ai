@@ -1,4 +1,9 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    Inject,
+    Injectable,
+    NotFoundException,
+} from '@nestjs/common';
 
 import {
     IIssuesService,
@@ -63,14 +68,21 @@ export class ReleaseGateUseCase {
         const notFound = new NotFoundException('Repository not found');
         if (!wanted || !params.reach.length) throw notFound;
         // Only repositories one platform instance names unambiguously.
-        const named = (
-            await this.getScans.namedRepositories(
-                params.organizationId,
-                params.reach,
-            )
-        ).find((r) =>
-            [r.key.id, r.fullName].some((v) => v.toLowerCase() === wanted),
+        const reached = await this.getScans.namedRepositories(
+            params.organizationId,
+            params.reach,
         );
+        const byName = reached.filter(
+            (r) => r.fullName.toLowerCase() === wanted,
+        );
+        const byId = reached.find((r) => r.key.id.toLowerCase() === wanted);
+        // The same name on two platforms: answering for either could pass the
+        // release of the other.
+        if (!byId && byName.length > 1)
+            throw new BadRequestException(
+                'More than one repository this key reaches has that name: use the repository id.',
+            );
+        const named = byId ?? byName[0];
         if (!named) throw notFound;
         const { key } = named;
         // Asked of the repository directly: a window of recent scans of the
