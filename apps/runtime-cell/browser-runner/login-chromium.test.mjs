@@ -43,7 +43,7 @@ async function chromiumOrSkip(t) {
         const launch = (o) => chromium.launch({ ...o, ...executable, args: o.args.map((a) => a.replaceAll(DIAL_HOST, '127.0.0.1')) });
         await (await launch({ chromiumSandbox: false, args: [] })).close();
         return { launch };
-    } catch (e) { t.skip(`no chromium: ${String(e?.message).slice(0, 60)}`); return undefined; }
+    } catch (e) { t.skip(`no chromium: ${e?.code ?? e?.name}`); return undefined; }
 }
 
 async function app(t) {
