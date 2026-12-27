@@ -11,6 +11,8 @@
 //    (the path PR 3228 refuses);
 // 3. and after: submit_plan with `$.data.accessToken`.
 // A turn with no tools is the second reader: it finds no gap.
+// With `bigFirstTurn: false` the first read is small, so the budget leaves room
+// for the second reader in every planner (the stop rule does not fire).
 const { PINNED_IMAGE_ID } = require('./local-env');
 
 /** A large first turn: past what the stop policy leaves for the next step of a live plan. */
@@ -68,7 +70,7 @@ class ScriptedModelTurns {
             finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
             usage: usage(tokens, 200),
         });
-        if (this.toolTurns === 1 && names.includes('read_file')) return call('read_file', { path: this.script.changedFile }, BIG_TURN_TOKENS);
+        if (this.toolTurns === 1 && names.includes('read_file')) return call('read_file', { path: this.script.changedFile }, this.script.bigFirstTurn === false ? 4_000 : BIG_TURN_TOKENS);
         if (!names.includes('submit_plan')) return call(names[0], {}, 2_000);
         const plan = withTokenPath(this.script.plan, this.toolTurns <= 2 ? '$.json.data.accessToken' : '$.data.accessToken');
         return call('submit_plan', plan, 4_000);

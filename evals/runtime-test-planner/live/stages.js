@@ -86,6 +86,8 @@ function stats(rows, planner, caseId) {
         stopRule: acted('stopRule'),
         readerCut: acted('readerCut'),
         readerAnsweredAfterStop: acted('readerAnsweredAfterStop'),
+        stopAndReaderAsked: count((r) => actedIn(r.counters).stopRule && actedIn(r.counters).readerAsked),
+        jsonWritten: acted('jsonPathWritten'),
         medianCompared: median(ok.map((r) => r.outcome.coverage?.compared ?? 0)),
         changedRoutes: Math.max(0, ...ok.map((r) => r.outcome.coverage?.changed ?? 0)),
     };
@@ -94,6 +96,28 @@ function stats(rows, planner, caseId) {
 const stop = (why) => ({ verdict: 'STOP', why });
 const notMeasured = (why) => ({ verdict: 'STOP', notMeasured: true, why: `not measured: ${why}` });
 const go = (next, why) => ({ verdict: 'CONTINUE', next, why });
+
+/**
+ * Why a run failed for a cause outside the planner, or undefined: an error the
+ * plan never returned from (a provider status, the network, the worker's RPC),
+ * a model call that failed, or a run that never reached the model. Such a run
+ * says nothing about a planner, and the stage stops at the first one.
+ */
+function outsideCause(r) {
+    if (r.bootFailure) return undefined;
+    const failed = String(r.failed ?? '');
+    if (failed.startsWith('error:')) return failed;
+    if (/model call failed/.test(failed)) return failed;
+    if (r.providerStatus) return `the provider answered ${r.providerStatus}`;
+    if (r.model && !(r.tokens?.budget > 0)) return 'the model was never reached (0 tokens spent)';
+    return undefined;
+}
+
+/** A stage with a run failed outside the planner stops, not measured, with the first cause. */
+function failedOutside(rows) {
+    const hit = rows.find((r) => outsideCause(r));
+    return hit ? notMeasured(`a run failed outside the planner (${hit.planner} on ${hit.case} #${hit.repeat}: ${outsideCause(hit)}); fix the cause and run the stage again`) : undefined;
+}
 
 /** A stage that lost a boot is run again before anything is read from it. */
 function bootLost(rows) {
@@ -114,10 +138,18 @@ function captureRule(main, branch, nextIfPass) {
     return nextIfPass ? { verdict: 'PASS', next: nextIfPass, why: `caught ${branch.caught}/${branch.runs} against main's ${main.caught}/${main.runs}, no $.json left` } : { verdict: 'PASS', why: `caught ${branch.caught}/${branch.runs} against main's ${main.caught}/${main.runs}, no $.json left` };
 }
 
-/** No worse than main by more than MARGIN on a bug case (caught) or a clean one (tested clean, false findings). */
+/**
+ * No worse than main by more than MARGIN on a bug case (caught) or a clean one
+ * (tested clean, false findings), and never at 0 itself: the margin does not
+ * let a branch that caught nothing, or tested nothing clean, pass.
+ */
 function noRegression(main, branch, acts) {
-    if (acts) return branch.caught >= main.caught - MARGIN ? undefined : `caught ${branch.caught} against main's ${main.caught}`;
+    if (acts) {
+        if (!branch.caught) return `caught 0/${branch.runs}`;
+        return branch.caught >= main.caught - MARGIN ? undefined : `caught ${branch.caught} against main's ${main.caught}`;
+    }
     const out = [];
+    if (!branch.testedClean) out.push(`tested clean 0/${branch.runs}`);
     if (branch.testedClean < main.testedClean - MARGIN) out.push(`tested clean ${branch.testedClean} against main's ${main.testedClean}`);
     if (branch.falseFinding > main.falseFinding + MARGIN) out.push(`false findings ${branch.falseFinding} against main's ${main.falseFinding}`);
     return out.length ? out.join('; ') : undefined;
@@ -126,8 +158,10 @@ function noRegression(main, branch, acts) {
 const DECIDE = {
     'capture-1': (rows) => {
         const m = stats(rows, 'main', 'scopes-teamid-inverted');
+        // capture-path refuses a $.json path: without one written by main, it has nothing to refuse.
+        if (!m.jsonInPlan && !m.jsonWritten) return notMeasured(`main wrote no $.json path in any run (caught ${m.caught}/${m.runs}): the mechanism does not act`);
         if (!m.jsonInPlan && m.caught === m.runs) return notMeasured(`main left no $.json path in a final plan and caught ${m.caught}/${m.runs}: the mechanism does not act`);
-        return go('capture-2', `main left $.json in ${m.jsonInPlan} final plan(s) and caught ${m.caught}/${m.runs}`);
+        return go('capture-2', `main wrote $.json in ${m.jsonWritten} run(s), left it in ${m.jsonInPlan} final plan(s), and caught ${m.caught}/${m.runs}`);
     },
     'capture-2': (rows) => {
         const out = captureRule(stats(rows, 'main', 'scopes-teamid-inverted'), stats(rows, 'capture-path', 'scopes-teamid-inverted'), 'capture-3');
@@ -153,12 +187,15 @@ const DECIDE = {
         // Tested clean on one route of six says little: the pair decides only when a planner compared half the changed routes.
         const half = Math.ceil(Math.max(mc.changedRoutes, rc.changedRoutes) / 2);
         if (Math.max(mc.medianCompared ?? 0, rc.medianCompared ?? 0) < half) return notMeasured(`neither planner compared ${half} of the ${Math.max(mc.changedRoutes, rc.changedRoutes)} changed routes (median ${mc.medianCompared} main, ${rc.medianCompared} room-to-fix)`);
+        const stopAndAsked = mb.stopAndReaderAsked + rb.stopAndReaderAsked + mc.stopAndReaderAsked + rc.stopAndReaderAsked;
+        if (!stopAndAsked) return notMeasured('in no run of either planner did the stop rule fire with the reader asked: 0 against 0 says nothing about the reader');
         const reader = (x, y) => x.readerAnsweredAfterStop + y.readerAnsweredAfterStop;
         const checks = [
             [rb.readerCut + rc.readerCut === 0, `its reader was cut in ${rb.readerCut + rc.readerCut} run(s)`],
             [reader(rb, rc) >= reader(mb, mc), `its reader answered after the stop rule in ${reader(rb, rc)} run(s), main's in ${reader(mb, mc)}`],
             [(rc.medianCompared ?? 0) >= (mc.medianCompared ?? 0) - 1, `median routes compared ${rc.medianCompared} against main's ${mc.medianCompared}`],
-            [rb.caught >= mb.caught - MARGIN, `caught ${rb.caught} against main's ${mb.caught}`],
+            [!noRegression(mb, rb, true), noRegression(mb, rb, true)],
+            [rc.testedClean > 0, `tested clean 0/${rc.runs}`],
         ];
         const failed = checks.filter(([ok]) => !ok).map(([, why]) => why);
         return failed.length ? { verdict: 'FAIL', why: failed.join('; ') } : { verdict: 'PASS', why: `reader answered after the stop rule in ${reader(rb, rc)} run(s) (main ${reader(mb, mc)}), median routes compared ${rc.medianCompared} (main ${mc.medianCompared}), caught ${rb.caught} (main ${mb.caught})` };
@@ -195,7 +232,8 @@ const DECIDE = {
 
 /** The rule of `stage` on its runs and those of the stages it needs. */
 function decideStage(stage, rows) {
-    return bootLost(rows.filter((r) => r.stage === stage)) ?? DECIDE[stage](rows);
+    const own = rows.filter((r) => r.stage === stage);
+    return failedOutside(own) ?? bootLost(own) ?? DECIDE[stage](rows);
 }
 
-module.exports = { STAGES, BASELINE, MARGIN, repeatsOf, plannersFor, stats, decideStage };
+module.exports = { STAGES, BASELINE, MARGIN, repeatsOf, plannersFor, stats, decideStage, outsideCause };

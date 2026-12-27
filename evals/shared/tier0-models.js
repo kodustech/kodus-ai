@@ -68,6 +68,10 @@ const TIER0 = {
     // (finder-recall-deepseek-v4.1-flash.submission.json, runAt 2026-09-10) —
     // added to reproduce that run's config, not the trial default.
     'deepseek-v4.1-flash@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/deepseek-v4p1-flash', keyEnvs: ['API_FIREWORKS_API_KEY', 'FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
+    // The same DeepSeek V4.1 Flash through Kodus's LiteLLM gateway: since
+    // 2026-12-19 evals call models only there (key KODUS_LITELLM_API_KEY,
+    // 1Password vault "LiteLLM", item "dev").
+    'deepseek-v4.1-flash@litellm': { provider: 'openai_compatible', doModel: 'opencode_go/deepseek-v4.1-flash', keyEnvs: ['KODUS_LITELLM_API_KEY'], baseURL: 'https://litellm.kodus.io/v1' },
     // Mesmo modelo pela Together. Em 26/09 a conta do Fireworks passou a
     // devolver limite de taxa com 2+ PRs de DeepSeek em paralelo (#1821).
     // GLM 5.3 via Together (27/09), serverless.

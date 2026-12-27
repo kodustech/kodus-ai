@@ -94,37 +94,42 @@ Rules that hold in every stage:
 - **Margin:** a no-regression check allows a branch 1 run of 3 below `main`, not 2.
 - **Floor:** a pair is "not measured" when neither planner caught its bug case or neither tested its clean case clean. 0 against 0 decides nothing.
 - **One mechanism per change:** `capture-path` is judged on `$.json` paths left in final plans and on the catch that needs the token. `room-to-fix` is judged on its second reader after the stop rule, and on the routes compared within the budget. Mechanism counts are runs where it acted, not events.
+- **The branch's own floor:** the margin never lets a branch at 0 pass. Caught 0/3 on a bug case, or tested clean 0/3 on a clean one, is FAIL even when main is at 1/3.
+- **Failures outside the planner:** an error the plan never returned from (a provider status such as 401, the network, the worker's RPC), a model call that failed, or a run that spent 0 tokens. The stage stops at the first such run, without running the rest, and prints "not measured" with the cause.
 - A stage that lost a boot prints "not measured" and runs again before anything is read from it.
+- Each rule is tried in `live/stages.test.js` against the same outcome tables: all caught, none caught, nothing tested clean, every run failed outside the planner, and main at 1/3 with the branch at 0/3.
 
 | Stage | Cases (group) | Planners × runs | Rule |
 |---|---|---|---|
-| `capture-1` | `scopes-teamid-inverted` (blind) | main ×3 | STOP, not measured, if main left no `$.json` path in any final plan and caught 3/3. Otherwise CONTINUE. |
+| `capture-1` | `scopes-teamid-inverted` (blind) | main ×3 | STOP, not measured, if main wrote no `$.json` path in any run, or left none in a final plan and caught 3/3. Otherwise CONTINUE. |
 | `capture-2` | same | capture-path ×3 | Floor. PASS → `capture-3` when no final plan keeps a `$.json` path, it caught ≥ 2/3, and it caught more than main (or both caught every run). |
 | `capture-3` | `scopes-refactor` (blind) | main, capture-path ×3 | Floor. Tested clean ≥ main − 1, and false findings ≤ main + 1. |
 | `room-1` | `many-files-refactor` (blind) | main, room-to-fix ×1 | Pilot. STOP, not measured, if the stop rule fired in neither run: the case must be redesigned. |
-| `room-2` | `many-files-login-inverted` ×3, `many-files-refactor` ×2 (+ the pilot) | main, room-to-fix | Floors. Not measured when neither median compares half of the 6 changed routes. Its reader is never cut. It answers after the stop rule in at least as many runs as main's reader. Its median of routes compared on the clean case ≥ main's − 1. Caught ≥ main − 1. |
+| `room-2` | `many-files-login-inverted` ×3, `many-files-refactor` ×2 (+ the pilot) | main, room-to-fix | Floors. Not measured when neither median compares half of the 6 changed routes, or when in no run of either planner did the stop rule fire with the reader asked. Its reader is never cut. It answers after the stop rule in at least as many runs as main's reader. Its median of routes compared on the clean case ≥ main's − 1. Caught ≥ main − 1. |
 | `controls` | `login-inverted`, `login-refactor` (blind) | all three ×3 | Per branch: floors, then caught and tested clean ≥ main − 1, and false findings ≤ main + 1. |
 | `full-1` (optional) | `scopes-teamid-inverted` (full) | main ×3 | STOP if main left no `$.json` path: the shipped notes already prevent it. |
 | `full-2` (optional) | same | capture-path ×3 | As `capture-2`. |
 
 The scopes bug fires on any uuid-shaped team id, so only the token capture decides the catch; the team id the plan captures is not needed. `scopes-refactor` with the full notes is not run: a fixed plan already passes it, so it would prove nothing new.
 
-**Maximum per stage.** Tokens are bounded by the Run's cap (400k per run, `CONFIG.llmBudget.perRun`). Cost is tokens × the model's price per million; at $3 per million (almost all input), each 1M tokens is $3. Hours assume every plan runs to the deadline (45 min plus a 3 min child grace), plus about 4 min of reset per run, about 10 min of boot per case, and the slowest replay measured: 8 min for one probe and 41 min for six. Expected use is well below these limits; the earlier review put it near 7M tokens and 24 VM-hours.
+**Maximum per stage.** Tokens are bounded by the Run's cap (400k per run, `CONFIG.llmBudget.perRun`). Cost uses the public price of the model on Fireworks' Standard tier: $0.30 per 1M input tokens, $1.20 per 1M output, $0.006 per 1M cached input. Those prices come from third-party catalogs, read on 2026-12-27, not from fireworks.ai itself: [computeprices.com](https://computeprices.com/providers/fireworks-ai/models/deepseek-v4-1-flash) and [requesty.ai](https://www.requesty.ai/models/fireworks/deepseek-v4.1-flash-1017). The earlier measured mix was about 92% input, which gives about $0.37 per 1M tokens; the ceiling column prices every token as output. LiteLLM's `opencode_go` route may bill as a subscription rather than per token, so these figures are an upper reference, not an invoice. Hours assume every plan runs to the deadline (45 min plus a 3 min child grace), plus about 4 min of reset per run, about 10 min of boot per case, and the slowest replay measured: 8 min for one probe and 41 min for six. Expected use is well below these limits; the earlier review put it near 7M tokens and 24 VM-hours.
 
-| Stage | Runs | Max tokens | Max cost at $3/M | Max hours |
-|---|---|---|---|---|
-| capture-1 | 3 | 1.2M | $3.60 | 3.2 |
-| capture-2 | 3 | 1.2M | $3.60 | 3.2 |
-| capture-3 | 6 | 2.4M | $7.20 | 6.2 |
-| room-1 | 2 | 0.8M | $2.40 | 3.3 |
-| room-2 | 10 | 4.0M | $12.00 | 15.8 |
-| controls | 18 | 7.2M | $21.60 | 18.3 |
-| full-1 + full-2 (optional) | 6 | 2.4M | $7.20 | 6.3 |
-| **all** | 48 | 19.2M | $57.60 | 56.3 |
+| Stage | Runs | Max tokens | Max cost (~$0.37/M) | Ceiling (all output) | Max hours |
+|---|---|---|---|---|---|
+| capture-1 | 3 | 1.2M | $0.45 | $1.44 | 3.2 |
+| capture-2 | 3 | 1.2M | $0.45 | $1.44 | 3.2 |
+| capture-3 | 6 | 2.4M | $0.89 | $2.88 | 6.2 |
+| room-1 | 2 | 0.8M | $0.30 | $0.96 | 3.3 |
+| room-2 | 10 | 4.0M | $1.49 | $4.80 | 15.8 |
+| controls | 18 | 7.2M | $2.68 | $8.64 | 18.3 |
+| full-1 + full-2 (optional) | 6 | 2.4M | $0.89 | $2.88 | 6.3 |
+| **all** | 48 | 19.2M | $7.14 | $23.04 | 56.3 |
 
 At these maxima, `room-2` and `controls` outlast a 4 h VM stop. Run each of them on its own VM with a longer stop, or split the cases across `--cases`.
 
-**Before the first paid run:** `--stub-check` plans one case (`--stub-case`, default `scopes-teamid-inverted`) from each planner's checkout. It uses a scripted model (`live/stub-model.js`: a large read that triggers the stop rule, a submission with a `$.json` path, then one with `$.data`), a machine that answers from a table, and no key. It fails unless the counters saw tool calls, an answer, and a reader asked or skipped in each checkout.
+**Before the first paid run:** `--stub-check` plans one case (`--stub-case`, default `scopes-teamid-inverted`) from each planner's checkout. It uses a scripted model (`live/stub-model.js`: a large read that triggers the stop rule, a submission with a `$.json` path, then one with `$.data`), a machine that answers from a table, and no key. Each checkout runs two scripts. In `stop`, a large first read must make the stop rule fire. In `reader`, a small one must get the second reader asked. Each script fails unless the counters saw tool calls, an answer, and its own mechanism act.
+
+**Model and key.** The default route is `deepseek-v4.1-flash@litellm` (`evals/shared/tier0-models.js`): production's planner model (DeepSeek V4.1 Flash, `KODUS_TRIAL_MODEL` in `libs/llm/byok-defaults.ts`, served on Fireworks) through Kodus's LiteLLM gateway (`https://litellm.kodus.io/v1`, model `opencode_go/deepseek-v4.1-flash`), where evals call models. The model is the same; the host differs. The key is read only from the environment variable `KODUS_LITELLM_API_KEY` (1Password: `op://LiteLLM/dev/password`); do not pass `--load-env`. Before preparing planners or booting anything, `live.js` makes one call of at most 16 output tokens to the route. A bad key or model name stops it there with the status, and the key is never printed.
 
 ### What differs from production, and which way it biases
 
@@ -136,7 +141,7 @@ At these maxima, `room-2` and `controls` outlast a 4 h VM stop. Run each of them
 | No roles and no held values (the worker fills captures itself) | Neutral for these cases (they declare no API roles) |
 | No canaries in the planner or the replay | A leak production would stop passes here: optimistic |
 | The raw per-probe gate decision is scored; production's later rules (repository tests on both sides, the intent classifier that only downgrades findings, kept checks, intent probes) are not applied | More findings than production: catches look better and clean cases worse, for every planner |
-| One model through the eval's BYOK route | Says nothing about other models |
+| One model (production's planner model) through the LiteLLM gateway, not production's managed Fireworks route | Says nothing about other models; latency and rate limits are the gateway's |
 
 A bug case changes a status or a scalar field. The gate flattens an array to one field (`probe-fields.ts`), and a field that varies between base rounds is masked (`gate.ts`): `GET /team-members` answers rows with ids fresh at each sign-up, so a field dropped from every member cannot be a finding, and the capture-path pair uses `GET /parameters/code-review-scopes`, which answers an empty list for a new team. Fixed plans are written as a submission leaves them: a capture name in snake case (`team_id`), since `{{teamId}}` is renamed at submission and the fixed plan skips it.
 
@@ -144,8 +149,9 @@ A bug case changes a status or a scalar field. The gate flattens an array to one
 node --test evals/runtime-test-planner/live/*.test.js                                   # offline, no Docker
 node evals/runtime-test-planner/live.js --plan-from=live/plans.json [--groups=blind,full] # fixed plans, no model: machines, replay, gate
 node evals/runtime-test-planner/live.js --stub-check --planners=main@5097d7bd2f,room-to-fix@e0b726696a,capture-path@97aee9a145   # no key, no Docker
-node evals/runtime-test-planner/live.js --model=<id> --load-env --planners=main@5097d7bd2f,room-to-fix@e0b726696a,capture-path@97aee9a145 --stage=capture-1 [--stages-dir=<dir>]
-node evals/runtime-test-planner/live.js --model=<id> --load-env --planners=main@<sha>,b@<sha> --repeats=3 --groups=blind,full --output=<result.json>
+# a stage, on the Docker host: op run resolves the reference into the child's environment and masks it in the output
+KODUS_LITELLM_API_KEY=op://LiteLLM/dev/password op run -- node evals/runtime-test-planner/live.js --stage=capture-1 --planners=main@5097d7bd2f,room-to-fix@e0b726696a,capture-path@97aee9a145 --work=<work dir> --stages-dir=<kept dir>
+KODUS_LITELLM_API_KEY=op://LiteLLM/dev/password op run -- node evals/runtime-test-planner/live.js --planners=main@<sha>,b@<sha> --repeats=3 --groups=blind,full --output=<result.json>
 ```
 
 Needs a Linux host with Docker (a probe goes to the container's address on its project network), room for two kodus-ai stacks at once, and `libs/ee/configs/environment/environment.ts` (gitignored; copied into each planner checkout).

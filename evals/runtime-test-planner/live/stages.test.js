@@ -84,3 +84,75 @@ test('a stage that lost a boot is run again before its rule is read', () => {
     const rows = [{ stage: 'capture-1', planner: 'main', case: 'scopes-teamid-inverted', bootFailure: 'up failed' }];
     assert.match(decideStage('capture-1', rows).why, /boot failure/);
 });
+
+// Every stage rule against the same outcome tables: what a stage prints for all caught, none caught, nothing tested
+// clean, every run failed outside the planner, and main at 1/3 with the branch at 0/3.
+const ACTS = Object.fromEntries(CASES.map((c) => [c.id, c.acts]));
+const SCENARIOS = {
+    'all caught': (p, c) => ({ result: ACTS[c] ? 'caught' : 'tested_clean' }),
+    'none caught': (p, c) => ({ result: ACTS[c] ? 'missed' : 'nothing_tested', quiet: true }),
+    'nothing tested': (p, c) => ({ result: ACTS[c] ? 'caught' : 'nothing_tested' }),
+    'all failed': (p, c) => ({ result: ACTS[c] ? 'missed' : 'nothing_tested', failed: 'error: provider answered 401', budget: 0 }),
+    'main 1/3, branch 0/3': (p, c, i) => ({ result: p === 'main' && i === 1 ? (ACTS[c] ? 'caught' : 'tested_clean') : ACTS[c] ? 'missed' : 'nothing_tested' }),
+};
+function table(stageName, scenario) {
+    const names = [...(STAGES[stageName].needs ?? []), stageName];
+    return names.flatMap((name) => {
+        const s = STAGES[name];
+        return s.cases.flatMap((c) =>
+            Array.from({ length: repeatsOf(s, c) }, (_, k) => k + 1).flatMap((i) =>
+                s.planners.map((p) => {
+                    const o = SCENARIOS[scenario](p, c, i);
+                    const tested = o.result === 'caught' || o.result === 'tested_clean';
+                    const counters = o.quiet || o.failed ? {} : { stopRule: 1, readerAsked: 1, planned: 1, ...(p === 'main' ? { jsonPathWritten: 1, jsonPathInPlan: 1 } : { jsonPathWritten: 1, jsonPathRefused: 1 }) };
+                    return {
+                        stage: name, planner: p, case: c, repeat: i, acts: ACTS[c], model: 'deepseek-v4.1-flash@litellm',
+                        ...(o.failed ? { failed: o.failed } : {}),
+                        tokens: { budget: o.budget ?? 50_000 },
+                        outcome: { result: o.result, coverage: { changed: c.startsWith('many-files') ? 6 : 1, compared: tested ? (c.startsWith('many-files') ? 6 : 1) : 0 } },
+                        counters: { ...m.newCounters(), ...counters },
+                    };
+                }),
+            ),
+        );
+    });
+}
+const EXPECTED = {
+    //                 all caught   none caught  nothing tested  all failed   main 1/3, branch 0/3
+    'capture-1': ['CONTINUE', 'STOP', 'CONTINUE', 'STOP', 'CONTINUE'],
+    'capture-2': ['CONTINUE', 'STOP', 'CONTINUE', 'STOP', 'FAIL'],
+    'capture-3': ['PASS', 'STOP', 'STOP', 'STOP', 'FAIL'],
+    'room-1': ['CONTINUE', 'STOP', 'CONTINUE', 'STOP', 'CONTINUE'],
+    'room-2': ['PASS', 'STOP', 'STOP', 'STOP', 'FAIL'],
+    controls: ['PASS', 'STOP', 'STOP', 'STOP', 'FAIL'],
+    'full-1': ['CONTINUE', 'STOP', 'CONTINUE', 'STOP', 'CONTINUE'],
+    'full-2': ['PASS', 'STOP', 'PASS', 'STOP', 'FAIL'],
+};
+for (const [stage, verdicts] of Object.entries(EXPECTED)) {
+    test(`${stage} against the outcome tables`, () => {
+        Object.keys(SCENARIOS).forEach((scenario, k) => {
+            const d = decideStage(stage, table(stage, scenario));
+            assert.strictEqual(d.verdict, verdicts[k], `${scenario}: ${d.verdict} · ${d.why}`);
+            if (scenario === 'all failed') assert.match(d.why, /outside the planner.*401/);
+            assert.ok(d.why, `${scenario}: a verdict says why`);
+        });
+    });
+}
+
+test('a branch at 0/3 never passes on the margin, even against main at 1/3', () => {
+    for (const stage of ['capture-3', 'controls', 'room-2']) assert.notStrictEqual(decideStage(stage, table(stage, 'main 1/3, branch 0/3')).verdict, 'PASS', stage);
+});
+
+test('room-2 is not measured when no run had the stop rule fire with the reader asked', () => {
+    const rows = table('room-2', 'all caught').map((r) => ({ ...r, counters: { ...r.counters, readerAsked: 0 } }));
+    const d = decideStage('room-2', rows);
+    assert.strictEqual(d.notMeasured, true);
+    assert.match(d.why, /stop rule fire with the reader asked/);
+});
+
+test('capture-1 continues only when main wrote a $.json path, and stops on a run that never reached the model', () => {
+    const quiet = table('capture-1', 'main 1/3, branch 0/3').map((r) => ({ ...r, counters: m.newCounters() }));
+    assert.match(decideStage('capture-1', quiet).why, /main wrote no \$\.json path/);
+    const unreached = table('capture-1', 'all caught').map((r, i) => (i === 0 ? { ...r, tokens: { budget: 0 } } : r));
+    assert.match(decideStage('capture-1', unreached).why, /never reached/);
+});

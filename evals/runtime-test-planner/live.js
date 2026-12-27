@@ -22,7 +22,7 @@
 // code, so every planner is judged the same way. Without --planners the
 // planner is this checkout's (`current`).
 //
-//   node evals/runtime-test-planner/live.js --model=<id> --load-env [--planners=main@<sha>,b@<sha>] [--repeats=5]
+//   KODUS_LITELLM_API_KEY=op://LiteLLM/dev/password op run -- node evals/runtime-test-planner/live.js --stage=<name> --planners=main@<sha>,room-to-fix@<sha>,capture-path@<sha>
 //        [--groups=blind,full] [--cases=a,b] [--repo=<kodus-ai clone>] [--work=/tmp/kodus-live] [--output=<result.json>] [--keep]
 //   node evals/runtime-test-planner/live.js --plan-from=live/plans.json   (no model: a fixed plan per case)
 //
@@ -40,7 +40,8 @@ const args = Object.fromEntries(process.argv.slice(2).map((a) => {
 }));
 const CHILD = args['plan-child'] ? JSON.parse(fs.readFileSync(args['plan-child'], 'utf8')) : undefined;
 const LIVE = require('./live/cases.json');
-const MODEL = CHILD?.model ?? (args.model || 'deepseek-v4-flash@fireworks');
+// Production's planner model (KODUS_TRIAL_MODEL, DeepSeek V4.1 Flash), through Kodus's LiteLLM gateway, where evals call models.
+const MODEL = CHILD?.model ?? (args.model || 'deepseek-v4.1-flash@litellm');
 const PLAN_FROM = CHILD ? CHILD.planFrom : args['plan-from'] ? path.resolve(__dirname, args['plan-from']) : undefined;
 const SCRIPTED = PLAN_FROM ? JSON.parse(fs.readFileSync(PLAN_FROM, 'utf8')) : undefined;
 const wanted = args.cases ? String(args.cases).split(',') : undefined;
@@ -56,13 +57,14 @@ if (!process.env.API_CRYPTO_KEY) process.env.API_CRYPTO_KEY = crypto.randomBytes
 process.env.API_LOG_LEVEL = process.env.EVAL_LOG_LEVEL || 'warn';
 
 const { orgRouteOrExit, evalPermissionService, EVAL_ORG } = require('../shared/model-route');
+const { TIER0 } = require('../shared/tier0-models');
 const { countTokens, tokensUsed } = require('../shared/eval-kit');
 const { gitSource, codeManagementOver } = require('./sources');
 const { LocalComposeEnv, PINNED_IMAGE_ID, runCommand, useRouteShape } = require('./live/local-env');
 const { headOf, checkout, bootSide, downSide } = require('./live/stacks');
 const { notesVariant, NOTES_PATH, VARIANTS } = require('./live/notes');
 const { outcome, summarize } = require('./live/scoring');
-const { STAGES, plannersFor, repeatsOf, decideStage } = require('./live/stages');
+const { STAGES, plannersFor, repeatsOf, decideStage, outsideCause } = require('./live/stages');
 const stub = require('./live/stub-model');
 const mech = require('./live/mechanisms');
 
@@ -220,7 +222,7 @@ async function planOn(env, job, deps) {
         live: true,
         plan: async (call) => {
             const out = await client.plan(call);
-            trace.answers.push({ status: out.status, steps: out.steps ?? null, ...(out.status === 'no_plan' ? { reason: String(out.reason ?? '').slice(0, 200) } : {}) });
+            trace.answers.push({ status: out.status, steps: out.steps ?? null, ...(out.providerStatus ? { providerStatus: out.providerStatus } : {}), ...(out.status === 'no_plan' ? { reason: String(out.reason ?? '').slice(0, 200) } : {}) });
             mech.onAnswer(trace.counters, out);
             return out;
         },
@@ -429,6 +431,8 @@ async function runCase(c, group, planners, repeats = REPEATS, stage = undefined)
                 const r = row(planner, repeat, {
                     ...(planned.failed ? { failed: planned.failed } : {}),
                     ...(planned.replayError ? { replayError: planned.replayError } : {}),
+                    ...((planned.trace?.answers ?? []).find((a) => a.providerStatus) ? { providerStatus: planned.trace.answers.find((a) => a.providerStatus).providerStatus } : {}),
+                    model: SCRIPTED ? null : MODEL,
                     outcome: result,
                     signedIn: sent.some((s) => s.side === 'base' && s.method === 'POST' && /\/auth\/login\b/.test(s.path) && s.status >= 200 && s.status < 300),
                     entryPoints: planned.entryPoints,
@@ -446,6 +450,12 @@ async function runCase(c, group, planners, repeats = REPEATS, stage = undefined)
                 });
                 log(`${c.id} (${group}) ${planner.name} #${repeat}: ${result.result}${result.why ? ` (${result.why})` : ''} verdicts=${played.map((p) => `${p.verdict}${p.verdict === 'finding' || p.verdict === 'not_reproduced' ? '' : `[${String(p.reason ?? '').slice(0, 80)}]`}`).join(',')} planned=${r.probesPlanned} sent=${r.requestsSent.rehearsal}+${r.requestsSent.replay} budget=${r.tokens.budget} ${Math.round(r.ms / 1000)} s`);
                 rows.push(r);
+                // In a stage, a run that failed outside the planner (a key, the network, the provider) ends the case: the
+                // rest would fail the same way and spend the host's hours.
+                if (stage && outsideCause(r)) {
+                    console.error(`  ${c.id} (${group}): stopping the stage: ${outsideCause(r)}`);
+                    return rows;
+                }
             }
         }
     } finally {
@@ -484,6 +494,43 @@ function printReport(rows) {
     return { summary, mechanisms };
 }
 
+/**
+ * One tiny call on the model's route before anything boots: the key and the
+ * model name answer, or the eval stops. The key is read from the environment
+ * (keyEnvs) and never printed.
+ */
+async function modelAnswers(modelId) {
+    const route = TIER0[modelId];
+    if (route?.provider !== 'openai_compatible' || !route.baseURL) {
+        console.log(`model check: skipped (${modelId} is not an OpenAI-compatible route)`);
+        return true;
+    }
+    const keyEnv = route.keyEnvs.find((k) => process.env[k]);
+    if (!keyEnv) {
+        console.error(`not measured: none of ${route.keyEnvs.join(', ')} is set`);
+        return false;
+    }
+    const model = route.doModel ?? modelId;
+    try {
+        const res = await fetch(`${route.baseURL.replace(/\/$/, '')}/chat/completions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env[keyEnv]}` },
+            body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Answer with one word: ok' }], max_tokens: 16 }),
+            signal: AbortSignal.timeout(60_000),
+        });
+        if (!res.ok) {
+            const body = (await res.text()).slice(0, 200).replaceAll(process.env[keyEnv], '<key>');
+            console.error(`not measured: the model check on ${modelId} (${model}) answered ${res.status} with ${keyEnv}: ${body}`);
+            return false;
+        }
+        console.log(`model check: ${modelId} (${model}) answered 200 with ${keyEnv}`);
+        return true;
+    } catch (error) {
+        console.error(`not measured: the model check on ${modelId} did not answer: ${String(error?.message ?? error).slice(0, 200)}`);
+        return false;
+    }
+}
+
 /** --stub-check: each planner's checkout plans one case through this eval's wrappers, on a scripted model and a fake machine. */
 async function stubCheck(planners) {
     const c = LIVE.cases.find((x) => x.id === (args['stub-case'] ?? 'scopes-teamid-inverted'));
@@ -492,20 +539,25 @@ async function stubCheck(planners) {
     const changed = (await runCommand('git', ['-C', REPO, 'diff', '--name-only', baseSha, headSha])).stdout.trim().split('\n')[0];
     let ok = true;
     const out = [];
+    // Two scripts per checkout: `stop` (a large first read: the stop rule must fire) and `reader` (a small one: the second
+    // reader must be asked). Each wrapper a paid run reads acts at least once in every planner's code.
+    const SCRIPTS = { stop: { bigFirstTurn: true, needs: (n) => n.stopRule > 0, what: 'the stop rule fired' }, reader: { bigFirstTurn: false, needs: (n) => n.readerAsked > 0, what: 'the reader was asked' } };
     for (const planner of planners) {
-        const r = await runChild(planner, {
-            caseId: c.id, group: 'stub', repeat: 1, repo: REPO, baseSha, headSha, model: 'stub', loadEnv: false,
-            stub: { changedFile: changed, plan: stub.planFor(require('./live/plans.json')[c.id], changed) },
-            stacks: {}, recipeText: '', targets: [{ service: 'kodus-api', port: 3001, kind: 'http' }],
-        });
-        const n = r.trace?.counters ?? mech.newCounters();
-        const acted = mech.actedIn(n);
-        const tools = r.trace?.tools ?? [];
-        // The wrappers ran when the runner's tool calls and runs were counted, and the worker's log reached the counters.
-        const wrapped = tools.length > 0 && (acted.planned || acted.noPlan) && n.readerAsked + n.readerSkippedLogged + n.readerSkippedSilent > 0;
-        ok = ok && wrapped && !String(r.failed ?? '').startsWith('planner process');
-        out.push({ planner: planner.name, sha: planner.sha, failed: r.failed, tools: tools.map((t) => `${t.name}${t.error ? '!' : ''}`), counters: n, stubTurns: r.stubTurns, probes: r.plan?.probes.length ?? 0 });
-        console.log(`stub ${planner.name}: ${wrapped ? 'wrappers acted' : 'WRAPPERS DID NOT ACT'} · tools ${tools.map((t) => `${t.name}${t.error ? '(refused)' : ''}`).join(',')} · stop rule ${n.stopRule} (${n.stopReasons.join(',')}) · reader asked ${n.readerAsked}, failures ${JSON.stringify(n.readerFailures)}, skipped ${n.readerSkippedLogged}+${n.readerSkippedSilent} · planned ${n.planned}, no_plan ${n.noPlan} · $.json written ${n.jsonPathWritten}, refused ${n.jsonPathRefused}, left in the plan ${n.jsonPathInPlan}${r.failed ? ` · failed: ${r.failed}` : ''}`);
+        for (const [script, spec] of Object.entries(SCRIPTS)) {
+            const r = await runChild(planner, {
+                caseId: c.id, group: `stub-${script}`, repeat: 1, repo: REPO, baseSha, headSha, model: 'stub', loadEnv: false,
+                stub: { changedFile: changed, plan: stub.planFor(require('./live/plans.json')[c.id], changed), bigFirstTurn: spec.bigFirstTurn },
+                stacks: {}, recipeText: '', targets: [{ service: 'kodus-api', port: 3001, kind: 'http' }],
+            });
+            const n = r.trace?.counters ?? mech.newCounters();
+            const acted = mech.actedIn(n);
+            const tools = r.trace?.tools ?? [];
+            // The wrappers ran when the runner's tool calls and answers were counted, and this script's mechanism acted.
+            const wrapped = tools.length > 0 && (acted.planned || acted.noPlan) && spec.needs(n) && !String(r.failed ?? '').startsWith('planner process');
+            ok = ok && wrapped;
+            out.push({ planner: planner.name, sha: planner.sha, script, failed: r.failed, tools: tools.map((t) => `${t.name}${t.error ? '!' : ''}`), counters: n, stubTurns: r.stubTurns, probes: r.plan?.probes.length ?? 0 });
+            console.log(`stub ${planner.name} · ${script}: ${wrapped ? `wrappers acted (${spec.what})` : `WRAPPERS DID NOT ACT (needed: ${spec.what})`} · tools ${tools.map((t) => `${t.name}${t.error ? '(refused)' : ''}`).join(',')} · stop rule ${n.stopRule} (${n.stopReasons.join(',')}) · reader asked ${n.readerAsked}, cut ${n.readerCut}, failures ${JSON.stringify(n.readerFailures)}, skipped ${n.readerSkippedLogged}+${n.readerSkippedSilent} · planned ${n.planned}, no_plan ${n.noPlan} · $.json written ${n.jsonPathWritten}, refused ${n.jsonPathRefused}, left in the plan ${n.jsonPathInPlan}${r.failed ? ` · failed: ${r.failed}` : ''}`);
+        }
     }
     if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify({ eval: 'runtime-test-planner/live', stubCheck: true, case: c.id, planners: out }, null, 2)}\n`);
     return ok ? 0 : 1;
@@ -529,6 +581,7 @@ async function runStage(name, planners) {
         const c = LIVE.cases.find((x) => x.id === id);
         rows.push(...(await runCase(c, stage.group, pick(planners, stage.planners), repeatsOf(stage, id), name)));
         fs.writeFileSync(path.join(dir, `${name}.json`), `${JSON.stringify({ stage: name, partial: true, runs: rows }, null, 2)}\n`);
+        if (rows.some((r) => outsideCause(r))) break; // the next cases would fail the same way
     }
     const report = printReport([...prior, ...rows]);
     const decision = decideStage(name, [...prior, ...rows]);
@@ -541,7 +594,10 @@ async function main() {
     if (CHILD) return planChild(CHILD);
     fs.mkdirSync(WORK, { recursive: true });
     if (args['stub-check']) return stubCheck(await preparePlanners());
-    if (!SCRIPTED) orgRouteOrExit(MODEL); // no route: stop before any boot
+    if (!SCRIPTED) {
+        orgRouteOrExit(MODEL); // no route: stop before any boot
+        if (!(await modelAnswers(MODEL))) return 2; // a bad key or model name costs one tiny call, not a boot
+    }
     if (args.stage) return runStage(String(args.stage), await preparePlanners());
     if (!CASES.length) {
         console.error('not measured: no case selected');
