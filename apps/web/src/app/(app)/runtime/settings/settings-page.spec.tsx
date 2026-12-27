@@ -9,8 +9,7 @@ import { RuntimeOrgSettingsPage } from "./_page-component";
 let mockStopState = "active";
 let mockBudget: {
     tokenBudgetPerDay: number | null;
-    tokenBudgetPerDayDefault?: number;
-    tokenBudgetPerDayMax?: number;
+    tokenBudgetPerDayDefault?: number | null;
 } = { tokenBudgetPerDay: null };
 
 jest.mock("@services/permissions/hooks", () => ({ usePermission: jest.fn() }));
@@ -71,8 +70,7 @@ describe("the Runtime settings page", () => {
         mockStopState = "active";
         mockBudget = {
             tokenBudgetPerDay: null,
-            tokenBudgetPerDayDefault: 5_000_000,
-            tokenBudgetPerDayMax: 25_000_000,
+            tokenBudgetPerDayDefault: null,
         };
         (usePermission as jest.Mock).mockReturnValue(true);
     });
@@ -131,66 +129,49 @@ describe("the Runtime settings page", () => {
         const section = () =>
             screen.getByRole("region", { name: "Token budget" });
 
-        it("says the default applies, with its number, when the org set none", () => {
-            render(<RuntimeOrgSettingsPage />);
-            expect(
-                within(section()).queryByText(/No limit/),
-            ).not.toBeInTheDocument();
-            expect(
-                within(section()).getByRole("spinbutton", {
-                    name: "Tokens per day",
-                }),
-            ).toHaveAttribute("placeholder", "5,000,000 (default)");
-            expect(section()).toHaveTextContent(
-                "Empty, the default of 5,000,000 tokens per day applies. You can set up to 25,000,000.",
-            );
-        });
-
-        it("shows the org's own value above the default in the field, and the maximum it may reach", () => {
-            mockBudget = { ...mockBudget, tokenBudgetPerDay: 20_000_000 };
-            render(<RuntimeOrgSettingsPage />);
-            expect(
-                within(section()).getByRole("spinbutton", {
-                    name: "Tokens per day",
-                }),
-            ).toHaveValue(20_000_000);
-            expect(section()).toHaveTextContent(
-                "You can set up to 25,000,000.",
-            );
-        });
-
-        it("says what to enter when the draft is not a whole number up to the maximum", () => {
-            render(<RuntimeOrgSettingsPage />);
-            const field = within(section()).getByRole("spinbutton", {
+        const field = () =>
+            within(section()).getByRole("spinbutton", {
                 name: "Tokens per day",
             });
-            fireEvent.change(field, { target: { value: "30000000" } });
-            expect(field).toHaveAttribute("aria-invalid", "true");
-            expect(section()).toHaveTextContent(
-                "Enter a whole number from 1 to 25,000,000, or leave it empty for the default.",
-            );
-            fireEvent.change(field, { target: { value: "20000000" } });
-            expect(field).toHaveAttribute("aria-invalid", "false");
-            expect(section()).not.toHaveTextContent("Enter a whole number");
-        });
 
-        it("says the maximum applies to a value stored above it", () => {
-            mockBudget = {
-                ...mockBudget,
-                tokenBudgetPerDay: 1_000_000_000_000,
-            };
+        it("says No limit when the org set none and the deployment sets no default, and that is what applies", () => {
             render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveAttribute("placeholder", "No limit");
             expect(section()).toHaveTextContent(
-                "Above the maximum: 25,000,000 tokens per day apply.",
+                "Empty, there is no daily token limit.",
             );
         });
 
-        it("only offers lowering when the maximum is the default", () => {
-            mockBudget = { ...mockBudget, tokenBudgetPerDayMax: 5_000_000 };
+        it("says the deployment's default applies to an empty field when an operator set one", () => {
+            mockBudget = { ...mockBudget, tokenBudgetPerDayDefault: 8_000_000 };
             render(<RuntimeOrgSettingsPage />);
-            expect(section()).toHaveTextContent(
-                "Empty, the default of 5,000,000 tokens per day applies. You can lower it.",
+            expect(field()).toHaveAttribute(
+                "placeholder",
+                "8,000,000 (deployment default)",
             );
+            expect(section()).toHaveTextContent(
+                "Empty, this deployment's default of 8,000,000 tokens per day applies.",
+            );
+        });
+
+        it("shows the org's own value, above 5,000,000, as it applies, with no maximum", () => {
+            mockBudget = { ...mockBudget, tokenBudgetPerDay: 25_000_000 };
+            render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveValue(25_000_000);
+            expect(field()).not.toHaveAttribute("max");
+            expect(section()).not.toHaveTextContent(/maximum/i);
+        });
+
+        it("says what to enter when the draft is not a positive whole number", () => {
+            render(<RuntimeOrgSettingsPage />);
+            fireEvent.change(field(), { target: { value: "1.5" } });
+            expect(field()).toHaveAttribute("aria-invalid", "true");
+            expect(section()).toHaveTextContent(
+                "Enter a positive whole number, or leave it empty for no limit.",
+            );
+            fireEvent.change(field(), { target: { value: "30000000" } });
+            expect(field()).toHaveAttribute("aria-invalid", "false");
+            expect(section()).not.toHaveTextContent("Enter a positive");
         });
     });
 });

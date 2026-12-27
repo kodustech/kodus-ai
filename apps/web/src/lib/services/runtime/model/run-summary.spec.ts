@@ -832,12 +832,14 @@ describe("the verdict's one action", () => {
             expect(s.todo?.action).toEqual({ kind: "run_again" });
         });
         it("names the budget that stopped an errored Run, and offers Run again only where it helps", () => {
-            const of = (budgetCause: "run" | "pull_request" | "org_day") =>
+            const of = (budgetCause: "run" | "pull_request" | "org_day" | "fork_day") =>
                 summaryOf(partlyTestedRun({ state: "errored", budgetCause }));
             expect(of("run").todo?.action).toEqual({ kind: "run_again" });
             expect(of("pull_request").headline).toBe("This pull request used up its model budget");
             expect(of("pull_request").todo?.action).toBeUndefined();
             expect(plainText(of("org_day").todo!.text)).toContain("00:00 UTC");
+            expect(of("fork_day").headline).toBe("Pull requests from forks used up their model budget for the day");
+            expect(plainText(of("fork_day").todo!.text)).toContain("00:00 UTC");
         });
         it("names the cause of an errored Run, marks the Kodus-side ones, and keeps the old text without a cause", () => {
             const refused = summaryOf(partlyTestedRun({ state: "errored", errorCause: "planner_refused" }));
