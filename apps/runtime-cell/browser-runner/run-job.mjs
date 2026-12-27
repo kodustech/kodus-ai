@@ -11,6 +11,8 @@ import {disabledFeatures,resolverRules} from './app-host.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,DRAIN_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
+/** The most requests held at once, files included: a file is let go as soon as it loads, so only a page with this many pending or failed reaches it. */
+const MAX_TRACKED = 2_000;
 /** The page's static files: one that loaded is not part of the round's network (observeNetwork). */
 const STATIC_TYPES = new Set(['script', 'stylesheet', 'image', 'font', 'media']);
 const isStatic = (request) => { try { return STATIC_TYPES.has(request.resourceType?.()); } catch { return false; } };
@@ -46,9 +48,8 @@ const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MA
  */
 function observeNetwork(context, now, origin, unmeasured = () => false) {
     const app = new URL(origin);
-    const records = [];
+    const kept = new Set();
     const requests = new WeakMap();
-    const files = new Set();
     let measured = 0;
     let truncated = false;
     let stopped = false;
@@ -61,12 +62,12 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         // A public third-party host is aborted by the guard (network-guard.mjs): no measurement of the app.
         try { if (publicThirdParty(new URL(url), app)) return; } catch { /* an unparsable URL is measured, and refused, as before */ }
         const file = isStatic(request);
-        if ((!file && measured >= MAX_NETWORK) || method.length > 16 || url.length > 2_048) { truncated = true; return; }
+        if ((!file && measured >= MAX_NETWORK) || kept.size >= MAX_TRACKED || method.length > 16 || url.length > 2_048) { truncated = true; return; }
         const record = { method, url, at: now(), complete: false };
         activityAt = record.at; pending++;
-        records.push(record);
-        if (file) files.add(record); else measured++;
-        requests.set(request, { record, settled: false, request });
+        const tracked = { record, file, settled: false, request };
+        if (!file) measured++;
+        kept.add(tracked); requests.set(request, tracked);
     };
     const onResponse = (response) => {
         if (stopped) return;
@@ -81,6 +82,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (!tracked || tracked.settled) return;
         tracked.settled = true; pending--; activityAt = now();
         if (tracked.status === undefined) return;
+        if (tracked.file && tracked.status < 400) { kept.delete(tracked); return; }
         Object.assign(tracked.record, { complete: true, status: tracked.status, ms: Math.max(0, now() - tracked.record.at) });
     };
     // Explicitly retain failure as unknown, even if response headers arrived first.
@@ -94,23 +96,15 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
     context.on('response', onResponse);
     context.on('requestfinished', onFinished);
     context.on('requestfailed', onFailed);
-    const order = [];
-    const track = context.listeners('request').at(-1);
-    context.off('request', track);
-    const onTracked = (request) => { const before = records.length; track(request); if (records.length > before) order.push(request); };
-    context.on('request', onTracked);
     const finish = () => {
         stopped = true;
-        context.off('request', onTracked); context.off('response', onResponse);
+        context.off('request', onRequest); context.off('response', onResponse);
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
         // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
         // not measured here: the page never got it, and it must not make the round's network incomplete.
-        const kept = records.filter((r, i) => {
-            if (files.has(r) && r.complete && r.status < 400) return false;
-            try { return !unmeasured(order[i]); } catch { return true; }
-        });
-        if (kept.length > MAX_NETWORK) { kept.length = MAX_NETWORK; truncated = true; }
-        return { network: kept, networkComplete: !truncated && kept.every((r) => r.complete), networkTruncated: truncated };
+        const network = [...kept].filter(({ request }) => { try { return !unmeasured(request); } catch { return true; } }).map(({ record }) => record);
+        if (network.length > MAX_NETWORK) { network.length = MAX_NETWORK; truncated = true; }
+        return { network, networkComplete: !truncated && network.every((r) => r.complete), networkTruncated: truncated };
     };
     return { finish, async drain(deadline, sleep) {
         // A short quiet window lets already queued body-completion events arrive.

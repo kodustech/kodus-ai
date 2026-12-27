@@ -300,7 +300,7 @@ test('a round with no aborted subresource carries no summary', async () => {
 // A built single-page app asks for hundreds of chunks on its first page: past the cap of 200 every round of it was dropped as
 // incomplete, although the page and its API calls were all answered.
 test('files the app served do not count towards the network cap and are not measured', async () => {
-    const chunks = ['script', 'stylesheet', 'image', 'font', 'media'].flatMap((type) => Array.from({ length: 90 }, (_, i) => ({ type, url: `http://app.localhost:3000/assets/${type}-${i}.98bb69e4` })));
+    const chunks = ['script', 'stylesheet', 'image', 'font', 'media'].flatMap((type) => Array.from({ length: 500 }, (_, i) => ({ type, url: `http://app.localhost:3000/assets/${type}-${i}.98bb69e4` })));
     const f = fakePlaywright({ requests: [...chunks, { type: 'xhr', url: 'http://app.localhost:3000/api/me' }, { type: 'document', url: 'http://app.localhost:3000/' }] });
     const { result } = await execute(f);
     assert.equal(result.networkComplete, true); assert.equal(result.networkTruncated, false);
