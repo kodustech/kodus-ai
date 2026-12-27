@@ -8,11 +8,11 @@
 | --- | --- | --- |
 | Control plane | the existing dev stack (hub, worker, fleet, API, product worker) | [dev-agent37.md](dev-agent37.md) |
 | Customer code | agent37 cells only, never an AWS cell | pool file rendered from `scripts/runtime/dev-agent37/agent37-dev.yaml.tmpl` |
-| Per-PR LLM budget | 2,000,000 tokens | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (default 600,000, `libs/runtime/api/infrastructure/runtime-api.config.ts:79`) |
-| Per-Run / per-org-day LLM budget | unchanged: 200,000 / 5,000,000 | same file `:73`, `:75` |
+| Per-PR LLM budget | 2,000,000 tokens | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (default 600,000, `libs/runtime/api/infrastructure/runtime-api.config.ts:80`) |
+| Per-Run / per-org-day LLM budget | unchanged: 200,000 / none unless the org or `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` sets one | same file `:73`, `:106` |
 | Partly tested check | `neutral` for each pilot org | section 2.3 |
 
-Setting the per-PR budget: it is read by the API process (`runtime-api.config.ts:79`, `int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 600_000)`). `docker-compose.dev.yml` does not pass it today: add `- API_RUNTIME_LLM_MAX_TOKENS_PER_PR=2000000` to the `kodus-api` environment block (`docker-compose.dev.yml:96`, next to `API_RUNTIME_RUN_TOKEN_SECRET` at `:182`) or to the rendered `~/fleet/compose.web-origin.yml`, then recreate that service. A restart is needed (the value is read at boot). Never restart `kodus_api`, `kodus_worker`, `kodus_runtime_hub`, `kodus_runtime_worker` or `kodus_runtime_fleet` while a Run is live or a template is building: check first (section 5, first query: no row with `state` not terminal; `runtime.runtime_env_templates` has no `state='building'`). `scripts/runtime/dev-up.sh` restarts all of them, so do not rerun it during the pilot either.
+Setting the per-PR budget: it is read by the API process (`runtime-api.config.ts:80`, `int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 600_000)`). `docker-compose.dev.yml` does not pass it today: add `- API_RUNTIME_LLM_MAX_TOKENS_PER_PR=2000000` to the `kodus-api` environment block (`docker-compose.dev.yml:96`, next to `API_RUNTIME_RUN_TOKEN_SECRET` at `:182`) or to the rendered `~/fleet/compose.web-origin.yml`, then recreate that service. A restart is needed (the value is read at boot). Never restart `kodus_api`, `kodus_worker`, `kodus_runtime_hub`, `kodus_runtime_worker` or `kodus_runtime_fleet` while a Run is live or a template is building: check first (section 5, first query: no row with `state` not terminal; `runtime.runtime_env_templates` has no `state='building'`). `scripts/runtime/dev-up.sh` restarts all of them, so do not rerun it during the pilot either.
 
 ## 2. Enable an org
 
@@ -46,14 +46,14 @@ The same statement is what `dev-up.sh` runs (`scripts/runtime/dev-up.sh`). Rever
 { "partlyTestedCheck": "neutral" }
 ```
 
-Optional, same body, same route: `"tokenBudgetPerDay": <int>` lowers the org day budget below the deployment's 5,000,000 (`knobs.md:553`).
+Optional, same body, same route: `"tokenBudgetPerDay": <int>` sets the org's day budget, applied exactly; `null` removes it, and then the org has no day limit unless the deployment sets `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`knobs.md`, `tokenBudgetPerDay`).
 
 ## 3. Stop switches
 
 | Switch | How | Who | Effect |
 | --- | --- | --- | --- |
 | Org stop | `POST /runtime/stop` body `{"scope":"org"}`; reopen with `POST /runtime/stop/clear` same body (`apps/api/src/controllers/runtime/runtime-org-admin.controller.ts:89-103`) | org owner (`checkRole OWNER`) | Runtime cancels the org's Runs, denies new claims, destroys machines, revokes pending download tokens (`libs/runtime/api/application/use-cases/stop-runtime.use-case.ts:14-19`). Written to the outbox; the Runtime applies it asynchronously (202). |
-| Global stop | `POST /internal/runtime/ops/stop`, `/stop/clear` (`apps/api/src/controllers/runtime/runtime-ops.controller.ts:21,30,37`) | only user ids in `API_RUNTIME_ONCALL_USER_IDS` (`runtime-api.config.ts:88`) who are also owners; everyone else gets 404 (`runtime-oncall.guard.ts:18-22`); `stop-runtime.use-case.ts:37-39` repeats the check | Same effect for every org. |
+| Global stop | `POST /internal/runtime/ops/stop`, `/stop/clear` (`apps/api/src/controllers/runtime/runtime-ops.controller.ts:21,30,37`) | only user ids in `API_RUNTIME_ONCALL_USER_IDS` (`runtime-api.config.ts:89`) who are also owners; everyone else gets 404 (`runtime-oncall.guard.ts:18-22`); `stop-runtime.use-case.ts:37-39` repeats the check | Same effect for every org. |
 | Cell revoke (org) | `POST /runtime/cells/:id/revoke`, body `{"reason":"..."}` (`runtime-org-admin.controller.ts:134-139`) | org owner; only the org's own cells | Revokes the cell certificate path. A Kodus-managed cell is 404 here (`cells.use-cases.ts:205-210`). |
 | Cell revoke (managed) | `POST /internal/runtime/ops/cells/:id/revoke` (`runtime-ops.controller.ts:44`) | on-call | Managed cells only. |
 | `API_RUNTIME_ENABLED=false` | env on API and product worker, then restart (`libs/runtime-publish/runtime-feature.ts:10-15`) | operator | No consumers, no outbox rows, crons idle (`runtime-pr-session-sweep.cron.ts:26`); the A2A route 404s (`runtime-a2a.controller.ts:35`). Does not cancel Runs already in the runtime-worker. Unset follows `API_RUNTIME_RUN_TOKEN_SECRET`. |
@@ -65,8 +65,8 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 
 | Limit | Default | Raise with | Process | Hits as |
 | --- | --- | --- | --- | --- |
-| LLM tokens per PR | 600,000 (pilot: 2,000,000) | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (`runtime-api.config.ts:79`) | API | Run `errored`, `scope pull_request`; does not reset by itself (`run-path.md` terminal-state table) |
-| LLM tokens per org per day | 5,000,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:80`); org can lower via `tokenBudgetPerDay` | API | `scope org_day`; resets 00:00 UTC |
+| LLM tokens per PR | 600,000 (pilot: 2,000,000) | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (`runtime-api.config.ts:80`) | API | Run `errored`, `scope pull_request`; does not reset by itself (`run-path.md` terminal-state table) |
+| LLM tokens per org per day | none | one org via its `tokenBudgetPerDay`, applied exactly; every org with an empty one via `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:106`) | API | `scope org_day`; resets 00:00 UTC |
 | LLM tokens per Run | 200,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_RUN` or `API_RUNTIME_MAX_TOKENS_PER_RUN` on the API, `RUNTIME_MAX_TOKENS_PER_RUN` on the hub and worker (`:78`, `apps/runtime/src/shared/config.ts:350`) | API, hub, worker | `scope run` |
 | LLM tokens per setup | 1,600,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP` (`:83`) | API | recipe author stops |
 | Manual Runs per PR per 24 h (`@kody runtime`, Run again, Run on this PR) | 10 | none: constant `COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY` (`libs/runtime/api/domain/trigger-rules.ts:173`), code change | product worker | skip `comment_runs_per_day_reached` |
@@ -79,7 +79,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min"; the PR check is `timed_out`, "Timed out" (a Run swept while still waiting for room reads as the capacity timeout above) |
 | Fork approval window | set when the fork Run is admitted | none | worker | Run state `timed_out` "fork approval expired"; the PR check is `neutral`, "Approval expired" (nothing ran) |
 | Boot wait | 15 / 30 / 74 min by consumer | none: constants `READY_TIMEOUT_MINUTES`, `PR_BUILD_READY_TIMEOUT_MINUTES` (`libs/runtime/environment/environment-runtime.ts:472,491`) | hub | `boot_timeout` |
-| Setups per environment per UTC day (push-triggered), one per 24 h / limit at most | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:32`) | API | templates go stale |
+| Setups per environment per UTC day (push-triggered), one per 24 h / limit at most | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:33`) | API | templates go stale |
 
 Restart rules of section 1 apply to every row.
 
@@ -101,7 +101,7 @@ Fails closed (production image, `RUNTIME_PRODUCTION_IMAGE=1`; the API: `NODE_ENV
 - `RUNTIME_SECRET_SEAL_KEY` (the product's `API_RUNTIME_SECRET_SEAL_KEY`, same key) set and not the dev key (hub `config.ts:465-472`; fleet `:599-601`).
 - `RUNTIME_RELEASE_VERSION` (worker `:456-457`, fleet `:593`), `RUNTIME_EXECUTOR_ID` unique per worker replica (`:443`), `RUNTIME_FLEET_INSTALLATION` and `RUNTIME_FLEET_HUB_PUBLIC_URL` https (fleet `:606-607`).
 - TLS set on a TLS hub: `RUNTIME_TLS_WORKER_CA`, non-empty `RUNTIME_WORKER_ALLOWED_CNS` (`:280-293`); fleet needs `RUNTIME_TLS_CA` plus the worker client certificate (`:614`); fleet and worker CNs must not overlap (`:356`).
-- `API_RUNTIME_RUN_TOKEN_SECRET`, `API_RUNTIME_EVIDENCE_SIGNING_SECRET` and the worker's `RUNTIME_EVIDENCE_SIGNING_SECRET` not the dev values (`runtime-api.config.ts:64-65`, `config.ts:475`).
+- `API_RUNTIME_RUN_TOKEN_SECRET`, `API_RUNTIME_EVIDENCE_SIGNING_SECRET` and the worker's `RUNTIME_EVIDENCE_SIGNING_SECRET` not the dev values (`runtime-api.config.ts:65-65`, `config.ts:475`).
 - Dev switches refused: `RUNTIME_TEST_ONLY_PLAINTEXT`, `RUNTIME_DEV_ALLOW_INSECURE_CELLS`, `RUNTIME_ENV_DRIVER=fake`, `RUNTIME_FLEET_FAKE_PROVIDER` (`:285-287`, `:609`).
 - `RUNTIME_PLANNER_HOST=worker` needs `RUNTIME_LLM_GATEWAY_URL` (`:459-461`).
 - Cell flags that fail fast: `-driver`, `-gvisor-holder-image`, digests instead of tags, `-local-ca` with `-egress-control` (`knobs.md` line after the defaults table).
@@ -116,7 +116,7 @@ Fails closed by absence (the feature is off, not the process):
 Silently degrades (starts, works worse; `knobs.md` rows):
 
 - `RUNTIME_LLM_GATEWAY_URL` unset: recorded responses, not a real LLM (row 11).
-- `API_RUNTIME_DATABASE_READ_URL` unset: cell reader 503, egress reader reads nothing (row 14; `runtime-api.config.ts:112`).
+- `API_RUNTIME_DATABASE_READ_URL` unset: cell reader 503, egress reader reads nothing (row 14; `runtime-api.config.ts:113`).
 - `API_RUNTIME_WEBHOOK_RECONCILER_ENABLED` unset: a lost PR webhook stays lost (row 17).
 - `RUNTIME_EVIDENCE_STORE=file` (and `API_RUNTIME_EVIDENCE_STORE` on the API) with more than one worker replica (row 18).
 - `OTEL_EXPORTER_OTLP_ENDPOINT` unset, cell `-metrics-addr` loopback (row 19).

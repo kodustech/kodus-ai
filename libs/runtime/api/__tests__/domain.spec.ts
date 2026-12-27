@@ -1,6 +1,7 @@
 import { RUNTIME_CONTROL_ROUTING_KEY } from '@libs/runtime/run';
 
 import { decideBudget, setupBudgetLimits, startOfUtcDay, withOrgBudget } from '../domain/budget';
+import { forkDayLimit } from '../domain/fork-policy';
 import { loadRuntimeApiConfig } from '../infrastructure/runtime-api.config';
 import {
     CELL_TOKEN_TTL_MS,
@@ -159,6 +160,68 @@ describe('Budget', () => {
         expect(decideBudget({ run: 40, pullRequest: 0, orgToday: 0 }, limits, 50)).toEqual({ allowed: true, remaining: 10 });
         expect(decideBudget({ run: 50, pullRequest: 0, orgToday: 0 }, limits, 500)).toEqual({ allowed: true, remaining: 50 });
         expect(startOfUtcDay(new Date('2026-10-29T23:59:00-03:00')).toISOString()).toBe('2026-10-30T00:00:00.000Z');
+    });
+
+    describe("the org's own daily budget (Settings)", () => {
+        // A deployment that sets no org day (API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY unset).
+        const open = { perRun: 200_000, perPullRequest: 600_000 };
+
+        it('without a value and without a deployment default, the org has no day limit', () => {
+            for (const none of [null, undefined, 0]) expect(withOrgBudget(open, none).perOrgPerDay).toBeUndefined();
+            const spend = { run: 0, pullRequest: 0, orgToday: 1_000_000_000_000 };
+            expect(decideBudget(spend, withOrgBudget(open, null))).toEqual({ allowed: true, remaining: 200_000 });
+        });
+
+        it('a value applies exactly, above or below 5,000,000, with no hidden maximum', () => {
+            for (const value of [3_000_000, 25_000_000, 1_000_000_000_000]) {
+                expect(withOrgBudget(open, value).perOrgPerDay).toBe(value);
+                expect(withOrgBudget({ ...open, perOrgPerDay: 5_000_000 }, value).perOrgPerDay).toBe(value);
+            }
+            expect(decideBudget({ run: 0, pullRequest: 0, orgToday: 25_000_000 }, withOrgBudget(open, 25_000_000))).toEqual({ allowed: false, exhausted: 'org_day', spent: 25_000_000, limit: 25_000_000 });
+        });
+
+        it("an operator's explicit default applies to an org with an empty field", () => {
+            expect(withOrgBudget({ ...open, perOrgPerDay: 8_000_000 }, null).perOrgPerDay).toBe(8_000_000);
+        });
+
+        it('reads the deployment default only when API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY is set; unset, blank or 0, none, and nothing is logged', () => {
+            const logged = jest.fn();
+            expect(loadRuntimeApiConfig({}, logged).llmBudget.perOrgPerDay).toBeUndefined();
+            for (const none of ['', '   ', '0']) expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: none }, logged).llmBudget.perOrgPerDay).toBeUndefined();
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '8000000' }, logged).llmBudget.perOrgPerDay).toBe(8_000_000);
+            expect(logged).not.toHaveBeenCalled();
+        });
+
+        it('a malformed or negative API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY meant a limit: 5,000,000 applies, and one error names the variable', () => {
+            for (const malformed of ['5,000,000', 'abc', '-1', '1.5']) {
+                const logged = jest.fn();
+                expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: malformed }, logged).llmBudget.perOrgPerDay).toBe(5_000_000);
+                expect(logged).toHaveBeenCalledTimes(1);
+                expect(logged).toHaveBeenCalledWith(
+                    `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY is not a whole number >= 0 (got ${JSON.stringify(malformed)}): 5000000 tokens per org per day apply to orgs with an empty budget. Set a whole number, or 0 or nothing for no limit.`,
+                );
+            }
+            // Number('5e6') is a whole number: it is read as 5,000,000.
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '5e6' }, jest.fn()).llmBudget.perOrgPerDay).toBe(5_000_000);
+        });
+
+        it("keeps today's fork share (1,250,000) when the org has no day limit; an explicit fork setting still wins", () => {
+            expect(forkDayLimit(withOrgBudget(open, null))).toBe(1_250_000);
+            expect(forkDayLimit(withOrgBudget({ ...open, perForkPerDay: 2_000_000 }, null))).toBe(2_000_000);
+            // With a day, a quarter of it, and a fork setting never above it.
+            expect(forkDayLimit(withOrgBudget(open, 25_000_000))).toBe(6_250_000);
+            expect(forkDayLimit(withOrgBudget({ ...open, perForkPerDay: 2_000_000 }, 1_000_000))).toBe(1_000_000);
+        });
+
+        it('an org day of 0 or below counts as none for the forks, never a zero share', () => {
+            expect(forkDayLimit({ perOrgPerDay: 0 })).toBe(1_250_000);
+            expect(forkDayLimit({ perOrgPerDay: -5, perForkPerDay: 2_000_000 })).toBe(2_000_000);
+        });
+
+        it("a fork refusal names the forks' day, not the organization's", () => {
+            const spend = { run: 0, pullRequest: 0, orgToday: 1_250_000, forkToday: 1_250_000 };
+            expect(decideBudget(spend, withOrgBudget(open, null))).toEqual({ allowed: false, exhausted: 'fork_day', spent: 1_250_000, limit: 1_250_000 });
+        });
     });
 
     it('gives a setup its own ceiling, above a Run ceiling, and no per-PR limit', () => {

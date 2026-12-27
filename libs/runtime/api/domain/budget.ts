@@ -1,5 +1,5 @@
-// LLM budget of the Runtime gateway (ADR-057, §11): per Run, per PR and per
-// org per day. The Run limit is the lower of the gateway's and the ceiling the
+// LLM budget of the Runtime gateway (ADR-057, §11): per Run, per PR and, when
+// the org or the deployment sets one, per org per day. The Run limit is the lower of the gateway's and the ceiling the
 // product signed into the Run token.
 import type { BudgetCause } from '@libs/runtime/contracts/enums';
 
@@ -8,14 +8,18 @@ import { forkDayLimit } from './fork-policy';
 export interface RuntimeLlmBudgetLimits {
     perRun: number;
     perPullRequest: number;
-    perOrgPerDay: number;
+    /**
+     * The org's day: its own budget (Settings) when it set one, else the deployment's
+     * API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY when an operator set it. Absent: no day limit.
+     */
+    perOrgPerDay?: number;
     /**
      * The ceiling of one setup (Kody's learn loop, the recipe author), in
      * place of perRun: writing a recipe reads far more of a repository than a
      * Run's test plan does. Absent, a setup takes perRun.
      */
     perSetup?: number;
-    /** What the org's fork Runs may spend together in a day (fork-policy.ts forkDayLimit); absent, a quarter of perOrgPerDay. */
+    /** What the org's fork Runs may spend together in a day (fork-policy.ts forkDayLimit); absent, a quarter of perOrgPerDay, or DEFAULT_FORK_TOKENS_PER_DAY with no org day. */
     perForkPerDay?: number;
 }
 
@@ -33,15 +37,15 @@ export type BudgetDecision =
     | { allowed: true; remaining: number }
     | { allowed: false; exhausted: BudgetScope; spent: number; limit: number };
 
-/** The three scopes as [scope, spent, limit]; the Run limit is the lower of the gateway's and the token's ceiling. */
+/** The scopes as [scope, spent, limit]; the Run limit is the lower of the gateway's and the token's ceiling, and the org's day is one only when set. */
 function budgetScopes(spend: RuntimeLlmSpend, limits: RuntimeLlmBudgetLimits, runCeiling?: number): Array<[BudgetScope, number, number]> {
     const runLimit = runCeiling && runCeiling > 0 ? Math.min(runCeiling, limits.perRun) : limits.perRun;
     return [
         ['run', spend.run, runLimit],
         ['pull_request', spend.pullRequest, limits.perPullRequest],
-        ['org_day', spend.orgToday, limits.perOrgPerDay],
-        // A fork's share of the org's day, reported as the org's day (a closed cause the report and the web already know).
-        ...(spend.forkToday === undefined ? [] : [['org_day', spend.forkToday, forkDayLimit(limits)] as [BudgetScope, number, number]]),
+        ...(limits.perOrgPerDay === undefined ? [] : [['org_day', spend.orgToday, limits.perOrgPerDay] as [BudgetScope, number, number]]),
+        // The fork Runs' day, its own cause: an org with no day limit still has one for forks.
+        ...(spend.forkToday === undefined ? [] : [['fork_day', spend.forkToday, forkDayLimit(limits)] as [BudgetScope, number, number]]),
     ];
 }
 
@@ -87,11 +91,13 @@ export function planLlmCall(
     return { allowed: true, reserve: input.inputTokens + maxOutputTokens, maxOutputTokens, remaining: decision.remaining };
 }
 
-/** The org's own daily budget (Settings) can only lower the gateway's. */
+/**
+ * The org's day: exactly its own budget (Settings) when it set one, above or
+ * below any default; none, the deployment's default when an operator set one,
+ * else no day limit.
+ */
 export function withOrgBudget(limits: RuntimeLlmBudgetLimits, tokenBudgetPerDay: number | null | undefined): RuntimeLlmBudgetLimits {
-    return tokenBudgetPerDay && tokenBudgetPerDay > 0
-        ? { ...limits, perOrgPerDay: Math.min(limits.perOrgPerDay, tokenBudgetPerDay) }
-        : limits;
+    return tokenBudgetPerDay && tokenBudgetPerDay > 0 ? { ...limits, perOrgPerDay: tokenBudgetPerDay } : limits;
 }
 
 /**

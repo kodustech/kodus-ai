@@ -2,17 +2,21 @@
 import "@testing-library/jest-dom";
 
 import { usePermission } from "@services/permissions/hooks";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { RuntimeOrgSettingsPage } from "./_page-component";
 
 let mockStopState = "active";
+let mockBudget: {
+    tokenBudgetPerDay: number | null;
+    tokenBudgetPerDayDefault?: number | null;
+} = { tokenBudgetPerDay: null };
 
 jest.mock("@services/permissions/hooks", () => ({ usePermission: jest.fn() }));
 jest.mock("@services/runtime/queries", () => ({
     useRuntimeSettings: () => ({
         data: {
-            tokenBudgetPerDay: null,
+            ...mockBudget,
             stopState: mockStopState,
             exercisedLinesThresholdDefaultPercent: 50,
             exercisedLinesThresholdPercent: null,
@@ -64,6 +68,10 @@ jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
 describe("the Runtime settings page", () => {
     beforeEach(() => {
         mockStopState = "active";
+        mockBudget = {
+            tokenBudgetPerDay: null,
+            tokenBudgetPerDayDefault: null,
+        };
         (usePermission as jest.Mock).mockReturnValue(true);
     });
 
@@ -115,5 +123,75 @@ describe("the Runtime settings page", () => {
         expect(
             screen.getByRole("region", { name: "Token budget" }),
         ).toBeInTheDocument();
+    });
+
+    describe("Token budget", () => {
+        const section = () =>
+            screen.getByRole("region", { name: "Token budget" });
+
+        const field = () =>
+            within(section()).getByRole("spinbutton", {
+                name: "Tokens per day",
+            });
+
+        const hint = (text: string) => within(section()).getByText(text);
+
+        it("says what a spent budget does to a Run", () => {
+            render(<RuntimeOrgSettingsPage />);
+            expect(
+                hint(
+                    "Daily LLM limit for all Runs. A Run that reaches it stops with an error and no verdict; the budget resets at 00:00 UTC.",
+                ),
+            ).toBeInTheDocument();
+        });
+
+        it("says No limit when the org set none and the deployment sets no default, and that is what applies", () => {
+            render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveAttribute("placeholder", "No limit");
+            expect(
+                hint("Empty, there is no daily token limit."),
+            ).toBeInTheDocument();
+        });
+
+        it("does not claim No limit when an older API does not say what the default is", () => {
+            mockBudget = { tokenBudgetPerDay: null };
+            render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveAttribute("placeholder", "Default");
+            expect(section()).not.toHaveTextContent(/no (daily token )?limit/i);
+        });
+
+        it("says the deployment's default applies to an empty field when an operator set one", () => {
+            mockBudget = { ...mockBudget, tokenBudgetPerDayDefault: 8_000_000 };
+            render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveAttribute(
+                "placeholder",
+                "8,000,000 (deployment default)",
+            );
+            expect(
+                hint(
+                    "Empty, this deployment's default of 8,000,000 tokens per day applies.",
+                ),
+            ).toBeInTheDocument();
+        });
+
+        it("shows the org's own value, above 5,000,000, as it applies, with no maximum", () => {
+            mockBudget = { ...mockBudget, tokenBudgetPerDay: 25_000_000 };
+            render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveValue(25_000_000);
+            expect(field()).not.toHaveAttribute("max");
+            expect(section()).not.toHaveTextContent(/maximum/i);
+        });
+
+        it("says what to enter when the draft is not a positive whole number", () => {
+            render(<RuntimeOrgSettingsPage />);
+            fireEvent.change(field(), { target: { value: "1.5" } });
+            expect(field()).toHaveAttribute("aria-invalid", "true");
+            expect(within(section()).getByRole("alert").textContent).toBe(
+                "Enter a positive whole number, or leave it empty for no limit.",
+            );
+            fireEvent.change(field(), { target: { value: "30000000" } });
+            expect(field()).toHaveAttribute("aria-invalid", "false");
+            expect(within(section()).queryByRole("alert")).toBeNull();
+        });
     });
 });
