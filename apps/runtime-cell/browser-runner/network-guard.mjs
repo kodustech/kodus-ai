@@ -45,8 +45,14 @@ function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
  * Firestore listener) get the same bound on purpose: route.fetch buffers the whole body before it can fulfill, so waiting
  * longer never streams anything to the page, it only holds the round. Aborted, the page's client sees a failed request
  * and retries or falls back, as it does on a flaky network, and the probe's own steps decide.
+ * The clock runs while the request waits its turn in the runner, not only upstream: a page that asks for hundreds of
+ * scripts at once, on the runner's few CPUs under gVisor, has some answered after several seconds, and a script cut leaves
+ * the page without its code (a sign-in that never ends). It stays under GOTO_TIMEOUT_MS (steps.mjs), so one subresource
+ * that never answers cannot spend the whole navigation.
  */
-export const UPSTREAM_TIMEOUT_MS=3000;
+export const UPSTREAM_TIMEOUT_MS=10_000;
+/** How long the end of a round waits for a request still in flight (run-job.mjs drain): a polling page never holds it longer. */
+export const DRAIN_TIMEOUT_MS=3000;
 /**
  * The one exception to the bound above: a GET of the page's script (fetch, xhr, EventSource) to the claim's OWN services
  * is streamed (route.continue to the claim target) instead of buffered and cut. A Firestore listener holds its channel

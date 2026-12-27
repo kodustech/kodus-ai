@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ type BrowserRunner struct {
 	Driver *Driver
 	// Image is the runner image, pinned by digest (repo@sha256:...).
 	Image string
-	// Memory and CPUs bound the container ("1g", "1" when empty).
+	// Memory and CPUs bound the container ("1g" and browserCPUs within the host's when empty).
 	Memory, CPUs string
 	// Exec runs the docker argv with stdin and stdout; nil: the docker
 	// binary with the minimal environment. Tests record.
@@ -61,6 +62,11 @@ func CheckBrowserImage(ref string) error {
 
 // browserUser is the runner image's own user (Dockerfile).
 const browserUser = "10001:10001"
+
+// browserCPUs is the most CPUs one browser container uses, never above the host's (Driver.grantedCPUs). Chromium and the
+// guard's fetches share them under gVisor: on one CPU a page of a few hundred scripts starves its own requests past the
+// guard's per-request bound and never finishes loading. It is a ceiling, not a reservation.
+const browserCPUs = 4
 
 // exitJobRefused is the runner's exit status for a job outside the closed list.
 const exitJobRefused = 2
@@ -125,7 +131,7 @@ func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte
 	name := "kodus-browser-" + strings.ToLower(spec.ClaimID) + "-" + fmt.Sprint(now().UnixNano())
 	args := browserArgs(browserOpts{
 		CgroupParent: parent, Name: name, Image: r.Image, Runtime: d.cfg.Runtime, Network: network, Resolv: resolv,
-		Hosts: []string{browser.AppHost, browser.DialHost}, IP: ip, Services: serviceHosts(state.services, spec.Service), Memory: orDefault(r.Memory, "1g"), CPUs: orDefault(r.CPUs, "1"),
+		Hosts: []string{browser.AppHost, browser.DialHost}, IP: ip, Services: serviceHosts(state.services, spec.Service), Memory: orDefault(r.Memory, "1g"), CPUs: orDefault(r.CPUs, strconv.Itoa(d.grantedCPUs(browserCPUs))),
 		Labels: toLabels(map[string]string{
 			driver.TagCell: d.cfg.CellID, driver.TagClaim: spec.ClaimID, driver.TagRole: "browser",
 			// The sweep removes it past this, whatever happened to the cell.

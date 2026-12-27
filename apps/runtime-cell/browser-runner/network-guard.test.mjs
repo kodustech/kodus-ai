@@ -5,14 +5,14 @@ async function fixture(overrides={},options={}){
  assert.equal(typeof impl.installNetworkGuard,'function','shared guard is not implemented');
  const calls=[],context=new EventEmitter(),page={};let route,ws,denials=0;
  context.routeWebSocket=async(_,fn)=>{ws=fn;calls.push('ws.guard')};context.route=async(_,fn)=>{route=fn;calls.push('http.guard')};
- const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>5000,onDenied:()=>{denials++},...options});guard.bindPage(page);
+ const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>30_000,onDenied:()=>{denials++},...options});guard.bindPage(page);
  const response={status:()=>200,headers:()=>({}),body:async()=>Buffer.from('ok'),dispose:async()=>calls.push('dispose'),...overrides};
  const handle=async({url=origin+'/',owner=page,post=null,navigation=false,type=navigation?'document':'fetch',parent=null,fetch,method}={})=>{const request={url:()=>url,frame:()=>({page:()=>owner,parentFrame:()=>parent}),postDataBuffer:()=>post,isNavigationRequest:()=>navigation,resourceType:()=>type,...(method?{method:()=>method}:{})};requests.push(request);return route({request:()=>request,abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);return fetch?fetch(opts):response},fulfill:async()=>calls.push('fulfill'),continue:async opts=>calls.push(['continue',opts])});};
  const requests=[];
  return {guard,calls,handle,ws,context,page,requests,denials:()=>denials};
 }
 test('allowed HTTP uses one zero-redirect fetch and disposes response',async()=>{
- const f=await fixture();await f.handle();f.guard.check();assert.deepEqual(f.calls,['ws.guard','http.guard',['fetch',{maxRedirects:0,timeout:3000}],'fulfill','dispose']);
+ const f=await fixture();await f.handle();f.guard.check();assert.deepEqual(f.calls,['ws.guard','http.guard',['fetch',{maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}],'fulfill','dispose']);
 });
 for(const [name,response]of[['redirect',{status:()=>302}],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})}],['large body',{body:async()=>Buffer.alloc(8*1024*1024+1)}]])test(`refuses ${name}, disposes response and retains a terminal denial`,async()=>{
  const f=await fixture(response);await f.handle();assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(f.calls.includes('abort'));assert.ok(f.calls.includes('dispose'));assert.ok(!f.calls.includes('fulfill'));await f.handle();assert.equal(f.denials(),1);assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,1);
@@ -73,7 +73,7 @@ for(const [url,target]of[
  ['http://LOCALHOST/','http://app.localhost/'],
 ])test(`a request to ${url} is fetched from the app's service at ${new URL(target).host}`,async()=>{
  const f=await fixture();await f.handle({url});f.guard.check();
- assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['fetch',{...(target===url?{}:{url:target}),maxRedirects:0,timeout:3000}]]);assert.ok(f.calls.includes('fulfill'));
+ assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['fetch',{...(target===url?{}:{url:target}),maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);assert.ok(f.calls.includes('fulfill'));
 });
 test('a loopback request from another page, or past the fence, is still terminal',async()=>{
  const f=await fixture();await f.handle({url:'http://127.0.0.1:9099/',owner:{}});assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
@@ -99,15 +99,15 @@ for(const [url,target]of[
  ['http://api.dev:80/x','http://api.dev.svc.kody.internal/x'],
 ])test(`with the claim's services, ${url} is fetched from ${target}`,async()=>{
  const f=await fixture({},{network});await f.handle({url});f.guard.check();
- assert.equal(f.denials(),0);assert.deepEqual(fetched(f),[['fetch',{url:target,maxRedirects:0,timeout:3000}]]);assert.ok(f.calls.includes('fulfill'));
+ assert.equal(f.denials(),0);assert.deepEqual(fetched(f),[['fetch',{url:target,maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);assert.ok(f.calls.includes('fulfill'));
 });
 test('a loopback port no service publishes still reaches the target service',async()=>{
  const f=await fixture({},{network});await f.handle({url:'http://localhost:5001/fn'});f.guard.check();
- assert.deepEqual(fetched(f),[['fetch',{url:'http://app.localhost:5001/fn',maxRedirects:0,timeout:3000}]]);
+ assert.deepEqual(fetched(f),[['fetch',{url:'http://app.localhost:5001/fn',maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);
 });
 test('the app\'s own host does not move with the loopback map',async()=>{
  const f=await fixture({},{network});await f.handle({url:'http://app.localhost:8080/x'});f.guard.check();
- assert.deepEqual(fetched(f),[['fetch',{maxRedirects:0,timeout:3000}]]);
+ assert.deepEqual(fetched(f),[['fetch',{maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);
 });
 test('a service name is routed, not aborted as a public third party',async()=>{
  const blocked=[];const f=await fixture({},{network,onBlocked:h=>blocked.push(h)});await f.handle({url:'http://api.dev/x'});f.guard.check();
@@ -332,4 +332,15 @@ test('the app on a port of its own localhost name and a published port on localh
  const f=await fixture({},{network:{services:{api:'api.svc.kody.internal'},loopback:{3000:{service:'api',port:8000}}}});
  await f.handle({url:origin+'/home'});await f.handle({url:'http://localhost:3000/v1'});
  assert.deepEqual(f.calls.filter(c=>Array.isArray(c)).map(([,o])=>o.url),[undefined,'http://api.svc.kody.internal:8000/v1']);
+});
+
+// A page that asks for hundreds of scripts at once has some answered after several seconds in the runner's sandbox: cut, the
+// page has no code and its sign-in never ends. The bound stays under the navigation's own, so one hung subresource cannot spend it.
+test('a slow script gets more than a few seconds, and less than the navigation has',async()=>{
+ const {GOTO_TIMEOUT_MS}=await import('./steps.mjs');
+ const f=await fixture();await f.handle({url:origin+'/_next/static/chunks/main.js',type:'script',method:'GET'});
+ const [,{timeout}]=f.calls.find(c=>Array.isArray(c)&&c[0]==='fetch');
+ assert.ok(timeout>=8000,`a script is cut after ${timeout} ms`);assert.ok(timeout<GOTO_TIMEOUT_MS);
+ const late=await fixture({},{remaining:()=>1200});await late.handle({url:origin+'/a.js',type:'script',method:'GET'});
+ assert.equal(late.calls.find(c=>Array.isArray(c)&&c[0]==='fetch')[1].timeout,1200);
 });
