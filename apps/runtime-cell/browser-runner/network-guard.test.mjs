@@ -12,7 +12,7 @@ async function fixture(overrides={},options={}){
  return {guard,calls,handle,ws,context,page,requests,denials:()=>denials};
 }
 test('allowed HTTP uses one zero-redirect fetch and disposes response',async()=>{
- const f=await fixture();await f.handle();f.guard.check();assert.deepEqual(f.calls,['ws.guard','http.guard',['fetch',{maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}],'fulfill','dispose']);
+ const f=await fixture();await f.handle();f.guard.check();assert.deepEqual(f.calls,['ws.guard','http.guard',['fetch',{maxRedirects:0,timeout:impl.LATE_UPSTREAM_TIMEOUT_MS}],'fulfill','dispose']);
 });
 for(const [name,response]of[['redirect',{status:()=>302}],['large headers',{headers:()=>({'x-large':'x'.repeat(32769)})}],['large body',{body:async()=>Buffer.alloc(8*1024*1024+1)}]])test(`refuses ${name}, disposes response and retains a terminal denial`,async()=>{
  const f=await fixture(response);await f.handle();assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(f.calls.includes('abort'));assert.ok(f.calls.includes('dispose'));assert.ok(!f.calls.includes('fulfill'));await f.handle();assert.equal(f.denials(),1);assert.equal(f.calls.filter(c=>Array.isArray(c)&&c[0]==='fetch').length,1);
@@ -73,7 +73,7 @@ for(const [url,target]of[
  ['http://LOCALHOST/','http://app.localhost/'],
 ])test(`a request to ${url} is fetched from the app's service at ${new URL(target).host}`,async()=>{
  const f=await fixture();await f.handle({url});f.guard.check();
- assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['fetch',{...(target===url?{}:{url:target}),maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);assert.ok(f.calls.includes('fulfill'));
+ assert.equal(f.denials(),0);assert.deepEqual(f.calls.filter(c=>Array.isArray(c)),[['fetch',{...(target===url?{}:{url:target}),maxRedirects:0,timeout:impl.LATE_UPSTREAM_TIMEOUT_MS}]]);assert.ok(f.calls.includes('fulfill'));
 });
 test('a loopback request from another page, or past the fence, is still terminal',async()=>{
  const f=await fixture();await f.handle({url:'http://127.0.0.1:9099/',owner:{}});assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
@@ -99,15 +99,15 @@ for(const [url,target]of[
  ['http://api.dev:80/x','http://api.dev.svc.kody.internal/x'],
 ])test(`with the claim's services, ${url} is fetched from ${target}`,async()=>{
  const f=await fixture({},{network});await f.handle({url});f.guard.check();
- assert.equal(f.denials(),0);assert.deepEqual(fetched(f),[['fetch',{url:target,maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);assert.ok(f.calls.includes('fulfill'));
+ assert.equal(f.denials(),0);assert.deepEqual(fetched(f),[['fetch',{url:target,maxRedirects:0,timeout:impl.LATE_UPSTREAM_TIMEOUT_MS}]]);assert.ok(f.calls.includes('fulfill'));
 });
 test('a loopback port no service publishes still reaches the target service',async()=>{
  const f=await fixture({},{network});await f.handle({url:'http://localhost:5001/fn'});f.guard.check();
- assert.deepEqual(fetched(f),[['fetch',{url:'http://app.localhost:5001/fn',maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);
+ assert.deepEqual(fetched(f),[['fetch',{url:'http://app.localhost:5001/fn',maxRedirects:0,timeout:impl.LATE_UPSTREAM_TIMEOUT_MS}]]);
 });
 test('the app\'s own host does not move with the loopback map',async()=>{
  const f=await fixture({},{network});await f.handle({url:'http://app.localhost:8080/x'});f.guard.check();
- assert.deepEqual(fetched(f),[['fetch',{maxRedirects:0,timeout:impl.UPSTREAM_TIMEOUT_MS}]]);
+ assert.deepEqual(fetched(f),[['fetch',{maxRedirects:0,timeout:impl.LATE_UPSTREAM_TIMEOUT_MS}]]);
 });
 test('a service name is routed, not aborted as a public third party',async()=>{
  const blocked=[];const f=await fixture({},{network,onBlocked:h=>blocked.push(h)});await f.handle({url:'http://api.dev/x'});f.guard.check();
@@ -343,4 +343,15 @@ test('a slow script gets more than a few seconds, and less than the navigation h
  assert.ok(timeout>=8000,`a script is cut after ${timeout} ms`);assert.ok(timeout<GOTO_TIMEOUT_MS);
  const late=await fixture({},{remaining:()=>1200});await late.handle({url:origin+'/a.js',type:'script',method:'GET'});
  assert.equal(late.calls.find(c=>Array.isArray(c)&&c[0]==='fetch')[1].timeout,1200);
+});
+// A dashboard just signed in had 33 chunks and 6 feature flags cut at 10 s by an app just reset: the page never showed.
+test('what the load event waits for keeps the short bound; a script call, and anything after the load, gets the long one',async()=>{
+ const page=new EventEmitter(),context=new EventEmitter();let route;context.routeWebSocket=async()=>{};context.route=async(_,fn)=>{route=fn;};
+ const guard=await impl.installNetworkGuard(context,{origin,remaining:()=>60_000});guard.bindPage(page);
+ const boundOf=async(type,navigation=false)=>{let timeout;await route({request:()=>({url:()=>origin+'/x',frame:()=>({page:()=>page,parentFrame:()=>null}),postDataBuffer:()=>null,isNavigationRequest:()=>navigation,resourceType:()=>type,method:()=>'POST'}),fetch:async o=>{timeout=o.timeout;return {status:()=>200,headers:()=>({}),body:async()=>Buffer.from('ok'),dispose:async()=>{}};},abort:async()=>{},fulfill:async()=>{}});return timeout;};
+ assert.equal(await boundOf('document',true),impl.UPSTREAM_TIMEOUT_MS);
+ assert.equal(await boundOf('script'),impl.UPSTREAM_TIMEOUT_MS);assert.equal(await boundOf('xhr'),impl.LATE_UPSTREAM_TIMEOUT_MS);
+ page.emit('load');assert.equal(await boundOf('script'),impl.LATE_UPSTREAM_TIMEOUT_MS);
+ // The next navigation starts over.
+ await boundOf('document',true);assert.equal(await boundOf('script'),impl.UPSTREAM_TIMEOUT_MS);guard.check();
 });

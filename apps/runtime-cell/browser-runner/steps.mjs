@@ -24,10 +24,10 @@ export const GOTO_TIMEOUT_MS = 15_000;
  * How long a sign-in waits for its signed-in element after the last step. A round starts from an app just reset, so the
  * sign-in is its first use: every backend it calls answers cold. The sign-in is not compared, so waiting is only time.
  */
-export const SIGNED_IN_TIMEOUT_MS = 30_000;
+export const SIGNED_IN_TIMEOUT_MS = 45_000;
 /**
  * What a round that signs in first gets past its own time (the cell's SignInGrace, internal/browser/browser.go): the
- * sign-in is not one of the probe's steps, so its first 30 s are not taken from them.
+ * sign-in is not one of the probe's steps, so up to 30 s of it are not taken from them.
  */
 export const LOGIN_GRACE_MS = 30_000;
 const VALUE_MAX = 512;
