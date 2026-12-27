@@ -88,25 +88,40 @@ func (l *QueryLog) Prune(live func(claim string) bool, before time.Time) {
 // Upstream answers an allowed question (the cell's own recursive resolver).
 type Upstream func(ctx context.Context, q dns.Question) ([]dns.RR, int, error)
 
+// upstreamWaits is how long each try of one question waits for the upstream.
+// UDP loses packets: with a single try, one lost packet fails the customer's
+// download. The first two add up to less than ServeDNS's 3 seconds.
+var upstreamWaits = []time.Duration{time.Second, time.Second, 3 * time.Second}
+
 // ForwardTo returns an Upstream that asks a DNS server over UDP (EDNS, 4 KB)
-// and again over TCP when the answer comes back truncated.
+// and again over TCP when the answer comes back truncated. A try with no
+// answer, or with SERVFAIL, is asked again while ctx lasts.
 func ForwardTo(addr string) Upstream {
-	udp := &dns.Client{Timeout: 3 * time.Second, UDPSize: 4096}
-	tcp := &dns.Client{Net: "tcp", Timeout: 3 * time.Second}
-	return func(ctx context.Context, q dns.Question) ([]dns.RR, int, error) {
-		m := new(dns.Msg)
-		m.SetQuestion(q.Name, q.Qtype)
-		m.RecursionDesired = true
-		m.SetEdns0(4096, false)
-		r, _, err := udp.ExchangeContext(ctx, m, addr)
-		if err == nil && r.Truncated {
-			r, _, err = tcp.ExchangeContext(ctx, m, addr)
+	return func(ctx context.Context, q dns.Question) (answers []dns.RR, rcode int, err error) {
+		for _, wait := range upstreamWaits {
+			answers, rcode, err = exchange(ctx, addr, q, wait)
+			if ctx.Err() != nil || (err == nil && rcode != dns.RcodeServerFailure) {
+				break
+			}
 		}
-		if err != nil {
-			return nil, dns.RcodeServerFailure, err
-		}
-		return r.Answer, r.Rcode, nil
+		return answers, rcode, err
 	}
+}
+
+// exchange is one try of ForwardTo.
+func exchange(ctx context.Context, addr string, q dns.Question, wait time.Duration) ([]dns.RR, int, error) {
+	m := new(dns.Msg)
+	m.SetQuestion(q.Name, q.Qtype)
+	m.RecursionDesired = true
+	m.SetEdns0(4096, false)
+	r, _, err := (&dns.Client{Timeout: wait, UDPSize: 4096}).ExchangeContext(ctx, m, addr)
+	if err == nil && r.Truncated {
+		r, _, err = (&dns.Client{Net: "tcp", Timeout: 3 * time.Second}).ExchangeContext(ctx, m, addr)
+	}
+	if err != nil {
+		return nil, dns.RcodeServerFailure, err
+	}
+	return r.Answer, r.Rcode, nil
 }
 
 const (

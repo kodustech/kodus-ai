@@ -181,3 +181,45 @@ func TestResolverRefusesEveryNameOfASealedClaim(t *testing.T) {
 		}
 	}
 }
+
+// One lost packet, or one SERVFAIL, is not the customer's build failing.
+func TestForwardToAsksAgain(t *testing.T) {
+	for name, first := range map[string]func(dns.ResponseWriter, *dns.Msg){
+		"lost packet": func(dns.ResponseWriter, *dns.Msg) {},
+		"servfail": func(w dns.ResponseWriter, r *dns.Msg) {
+			_ = w.WriteMsg(new(dns.Msg).SetRcode(r, dns.RcodeServerFailure))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked atomic.Int32
+			upstream := start(t, dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+				if asked.Add(1) == 1 {
+					first(w, r)
+					return
+				}
+				m := new(dns.Msg).SetReply(r)
+				m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.10")}}
+				_ = w.WriteMsg(m)
+			}))
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			ips, err := (&Server{Upstream: ForwardTo(upstream)}).LookupA(ctx, "registry.npmjs.org")
+			if err != nil || len(ips) != 1 || asked.Load() != 2 {
+				t.Fatalf("ips %v, err %v, asked %d times", ips, err, asked.Load())
+			}
+		})
+	}
+}
+
+// A name that does not exist is an answer: it is asked once.
+func TestForwardToTakesNXDomainAsAnAnswer(t *testing.T) {
+	var asked atomic.Int32
+	upstream := start(t, dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		asked.Add(1)
+		_ = w.WriteMsg(new(dns.Msg).SetRcode(r, dns.RcodeNameError))
+	}))
+	_, rcode, err := ForwardTo(upstream)(context.Background(), dns.Question{Name: "nope.example.", Qtype: dns.TypeA})
+	if err != nil || rcode != dns.RcodeNameError || asked.Load() != 1 {
+		t.Fatalf("rcode %d, err %v, asked %d times", rcode, err, asked.Load())
+	}
+}
