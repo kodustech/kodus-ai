@@ -166,6 +166,7 @@ describe('HttpRunPlanClient', () => {
             };
             expect(await reason('org_day')).toBe("the LLM budget of this organization for the day is spent (scope org_day: 5 of 4 tokens); it resets at 00:00 UTC");
             expect(await reason('run')).toBe('the LLM budget of this Run is spent (scope run: 5 of 4 tokens); a new Run starts with a fresh budget');
+            expect(await reason('fork_day')).toBe("the LLM budget of this organization's fork pull requests for the day is spent (scope fork_day: 5 of 4 tokens); it resets at 00:00 UTC");
         });
 
         it('still reads a body that carries the scope at the top level', async () => {
