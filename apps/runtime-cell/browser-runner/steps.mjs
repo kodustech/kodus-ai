@@ -15,9 +15,9 @@ export const MAX_STEPS = 100;
 export const MAX_SCREENSHOTS = 10;
 /**
  * One step waits at most this long for its element or its text. The page after a reset is served by cold backends: a real
- * dashboard was still loading its data 10 s after the navigation, so a shorter wait read "not found" on both sides.
+ * dashboard took 6 to 15 s to show its first element, so a wait near that read "not found" on one side only.
  */
-export const STEP_TIMEOUT_MS = 15_000;
+export const STEP_TIMEOUT_MS = 30_000;
 /** A navigation waits at most this long for the load event. */
 export const GOTO_TIMEOUT_MS = 15_000;
 /**
@@ -25,6 +25,11 @@ export const GOTO_TIMEOUT_MS = 15_000;
  * sign-in is its first use: every backend it calls answers cold. The sign-in is not compared, so waiting is only time.
  */
 export const SIGNED_IN_TIMEOUT_MS = 30_000;
+/**
+ * What a round that signs in first gets past its own time (the cell's SignInGrace, internal/browser/browser.go): the
+ * sign-in is not one of the probe's steps, so its first 30 s are not taken from them.
+ */
+export const LOGIN_GRACE_MS = 30_000;
 const VALUE_MAX = 512;
 
 // A path on the app, as the observer accepts it: one leading slash, never

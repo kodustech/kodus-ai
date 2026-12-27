@@ -374,6 +374,21 @@ func TestSessionIsBoundedSoTheVideoIsToo(t *testing.T) {
 	}
 }
 
+// The sign-in is not one of the probe's steps, and the whole round still ends
+// before the hub gives it up (BROWSER_ROUND_GRACE_MS + 10 s past the probe).
+func TestARoundThatSignsInGetsItsOwnTimeForIt(t *testing.T) {
+	r := &fakeRunner{stream: tarOf(t, entry{"video.webm", webm()})}
+	p := ordersProbe()
+	p.Login = loginOf()
+	_, _ = newCapture(r, nil).Run(context.Background(), Request{Probe: p, Spec: RunSpec{Port: 3000}, T0: t0})
+	if r.spec.Deadline != MaxSession+SignInGrace+StartGrace {
+		t.Fatalf("deadline %v", r.spec.Deadline)
+	}
+	if r.spec.Deadline > 130*time.Second {
+		t.Fatalf("deadline %v is past what the hub waits", r.spec.Deadline)
+	}
+}
+
 // The result rides one step.result frame (1 MB): a page that logs and
 // fetches without end still fits, and the HAR keeps every request.
 func TestCaptureKeepsTheResultWithinAFrame(t *testing.T) {

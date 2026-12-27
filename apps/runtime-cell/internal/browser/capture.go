@@ -264,6 +264,9 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	}
 	spec := req.Spec
 	spec.Deadline = Session(req.Probe) + StartGrace
+	if req.Probe.Login != nil {
+		spec.Deadline += SignInGrace
+	}
 	rctx, cancel := context.WithTimeout(ctx, spec.Deadline)
 	defer cancel()
 	pr, pw := io.Pipe()

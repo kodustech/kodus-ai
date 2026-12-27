@@ -3,7 +3,7 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
+import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, LOGIN_GRACE_MS, MAX_SCREENSHOTS, playSteps, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
 import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
 import { sessionState } from './login-job.mjs';
@@ -101,8 +101,10 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         context.off('request', onRequest); context.off('response', onResponse);
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
         // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
-        // not measured here: the page never got it, and it must not make the round's network incomplete.
-        const network = [...kept].filter(({ request }) => { try { return !unmeasured(request); } catch { return true; } }).map(({ record }) => record);
+        // not measured here: the page never got it, and it must not make the round's network incomplete. Nor must one the
+        // page asked for as the round ended (a dashboard keeps calling its API): the guard may not hold it yet, or no longer.
+        const over = ({ request, settled }) => { try { return (!settled && !request.isNavigationRequest?.()) || unmeasured(request); } catch { return false; } };
+        const network = [...kept].filter((tracked) => !over(tracked)).map(({ record }) => record);
         if (network.length > MAX_NETWORK) { network.length = MAX_NETWORK; truncated = true; }
         return { network, networkComplete: !truncated && network.every((r) => r.complete), networkTruncated: truncated };
     };
@@ -110,9 +112,9 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         // A short quiet window lets already queued body-completion events arrive.
         // A request still in flight (the page's fetch after the last click) is
         // waited for up to DRAIN_TIMEOUT_MS, so the wait never outlives a
-        // polling page or an unfinished request by more than that. One request
-        // left incomplete makes the round's network incomplete, and the cell
-        // drops that round whole (internal/browser capture.go).
+        // polling page or an unfinished request by more than that. A failed
+        // request makes the round's network incomplete, and the cell drops
+        // that round whole (internal/browser capture.go).
         const startedAt = now();
         const quietUntil = Math.min(deadline, startedAt + 250);
         const pendingUntil = Math.min(deadline, startedAt + DRAIN_TIMEOUT_MS + 250);
@@ -142,6 +144,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const t0 = clock();
     // Result times are integer milliseconds on the Go side; keep a monotonic clock.
     const now = () => Math.max(0, Math.floor(clock() - t0));
+    // When the round must be over, in ms since t0; moved once, when a sign-in ends.
+    let deadline = job.timeoutMs + (job.login ? LOGIN_GRACE_MS : 0);
     const work = await mkdtemp(join(workRoot, 'run-'));
     let browser; let context; let networkGuard; let traceStarted = false; let ended = false;
     let steps; let videoStartMs; let network; let finishNetwork; let browserVersion; let pageOpen = false;
@@ -149,17 +153,17 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const shots = [];
     const consoleLines = [];
     const listeners = [];
-    const active = () => { networkGuard?.check(); if (ended || now() >= job.timeoutMs) throw new Error('runner deadline'); };
+    const active = () => { networkGuard?.check(); if (ended || now() >= deadline) throw new Error('runner deadline'); };
     let rejectDenied;
     const denied = new Promise((_,reject)=>{rejectDenied=(category)=>reject(new NetworkPolicyError(category));});
     let expire;
     const expired = new Promise((_, reject) => { expire = () => { ended = true; reject(new Error('runner deadline')); }; });
-    const timer = setTimer(expire, Math.max(1, job.timeoutMs - now()));
+    let timer = setTimer(expire, Math.max(1, deadline - now()));
     const execute = async () => {
         active();
         browser = await chromium.launch({
             chromiumSandbox: false,
-            timeout: Math.max(1, job.timeoutMs - now()),
+            timeout: Math.max(1, deadline - now()),
             args: [
                 '--disable-dev-shm-usage',
                 resolverRules,
@@ -178,12 +182,16 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         let storageState = job.storageState; let loginFailure;
         if (job.login) {
             try {
-                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), signedInTimeout: () => Math.max(1, Math.min(SIGNED_IN_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
+                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, deadline - now())), signedInTimeout: () => Math.max(1, Math.min(SIGNED_IN_TIMEOUT_MS, deadline - now())), guard: { network: job.network, remaining: () => deadline - now(), onDenied: rejectDenied, onBlocked } });
             } catch (e) {
                 if (!(e instanceof LoginError)) throw e;
                 loginFailure = e;
             }
             active();
+            // The steps get the probe's own time from here, inside the round's bound; the recording starts below, so it stays as long.
+            deadline = Math.min(deadline, now() + job.timeoutMs);
+            clearTimer(timer);
+            timer = setTimer(expire, Math.max(1, deadline - now()));
         }
         context = await browser.newContext({
             ...baseOptions,
@@ -199,7 +207,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         finishNetwork = observed.finish;
         if (job.clock) { await context.clock.setFixedTime(new Date(job.clock)); active(); }
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
-        networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
+        networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>deadline-now(),onDenied:rejectDenied,onBlocked});
         active();
         // A trace holds DOM snapshots the page mask does not cover: a round with a login or a mask never records one.
         if (full && !signed && !hidden.length) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
@@ -214,12 +222,12 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             active();
             if (shots.length >= MAX_SCREENSHOTS) return undefined;
             const n = shots.length;
-            const png = await page.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css', timeout: Math.max(1, Math.min(10_000, job.timeoutMs - now())) });
+            const png = await page.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css', timeout: Math.max(1, Math.min(10_000, deadline - now())) });
             active(); shots.push(png); return n;
         };
         // The login did not hold: no step runs on a page that is not signed in; the round ends with the code (never the page's message).
         if (loginFailure) throw loginFailure;
-        steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline: job.timeoutMs, checkActive:active, out: played });
+        steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline, checkActive:active, out: played });
         active();
         // Steps failed and the page is a login wall: nothing of the app was tested, on either side. After the test user's login
         // that is a login failure; otherwise the round is refused like a redirect to a login route (never a result to compare).
@@ -227,7 +235,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (job.login) throw new LoginError('still_on_login');
             throw new NetworkPolicyError('login_redirect');
         }
-        await observed.drain(job.timeoutMs, sleep);
+        await observed.drain(deadline, sleep);
         active();
         network = finishNetwork(); finishNetwork = undefined;
     };

@@ -50,6 +50,11 @@ const (
 	MaxHARBytes         = 10 << 20
 	// MaxSession bounds the browser session, so the video is never longer.
 	MaxSession = 60 * time.Second
+	// SignInGrace is what a round that signs in first gets past its session:
+	// the sign-in is not one of the probe's steps (LOGIN_GRACE_MS, steps.mjs).
+	// With MaxSession and StartGrace it stays under what the hub waits for a
+	// browser round past the probe's own time (BROWSER_ROUND_GRACE_MS + 10 s).
+	SignInGrace = 30 * time.Second
 	// MinSession is the shortest session the runner takes.
 	MinSession = time.Second
 	// StartGrace is what the container gets past the session to start
@@ -247,8 +252,8 @@ func firstOf(pairs ...[]string) []string {
 
 // Session is how long the browser may play the steps: the probe's timeout,
 // at least MinSession and at most MaxSession (the video's bound). A probe that
-// signs in first gets MaxSession: the sign-in runs inside the session, on an
-// app just reset, and a cold one alone takes most of a 30 s probe.
+// signs in first gets MaxSession: its page is the first use of an app just
+// reset, and a cold one alone takes half of a 30 s probe.
 func Session(p protocol.BrowserProbe) time.Duration {
 	if p.Login != nil {
 		return MaxSession
