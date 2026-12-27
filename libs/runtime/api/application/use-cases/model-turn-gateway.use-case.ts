@@ -28,6 +28,7 @@ import {
     planLlmCall,
     type CallPlan,
     type RuntimeLlmBudgetLimits,
+    withOrgBudget,
 } from '../../domain/budget';
 import {
     RUNTIME_MODEL_TURN_PROVIDER,
@@ -61,7 +62,6 @@ import {
     llmBudgetExceeded,
     llmPayerOf,
     llmQuotaExhausted,
-    orgLlmBudget,
     reservationFor,
     withReservation,
 } from '../llm-run-budget';
@@ -80,7 +80,8 @@ interface ModelTurn {
     run: RuntimeRunProjection;
     scope: LlmCallScope;
     limits: RuntimeLlmBudgetLimits;
-    payer: RuntimeLlmPayerResolver;
+    /** The turn's limits with who pays read again; the org settings are the ones read at turn start. */
+    limitsNow: () => Promise<RuntimeLlmBudgetLimits>;
     canaries: ReturnType<HmacCanaryVault['forRun']>;
     receiptKey: string;
     fingerprint: string;
@@ -277,22 +278,27 @@ export class RuntimeModelTurnGatewayUseCase {
         }
         // Inside one turn who pays only moves towards Kodus: the provider resolves
         // its slot once, at turn start, so a later own-key read keeps the managed
-        // maximum. The next turn starts fresh.
+        // maximum, also one that lands after an overlapping attempt's Kodus read.
+        // The next turn starts fresh.
         let kodusPaysThisTurn = false;
-        const payer: RuntimeLlmPayerResolver = {
-            paidBy: async (organizationId) => {
-                if (kodusPaysThisTurn) return 'kodus';
-                const paidBy = await llmPayerOf(this.payer, organizationId);
-                if (paidBy === 'kodus') kodusPaysThisTurn = true;
-                return paidBy;
-            },
+        const paidByNow = async () => {
+            if (kodusPaysThisTurn) return 'kodus' as const;
+            const paidBy = await llmPayerOf(this.payer, claims.organizationId);
+            if (paidBy === 'kodus' || kodusPaysThisTurn) {
+                kodusPaysThisTurn = true;
+                return 'kodus' as const;
+            }
+            return paidBy;
         };
-        const limits = await orgLlmBudget(
-            this.config,
-            this.settings,
-            claims.organizationId,
-            payer,
-        );
+        // The org settings are read once per turn, so a raw attempt adds no read
+        // that can fail between the receipt claim and the provider.
+        const [org, paidBy] = await Promise.all([
+            this.settings?.getOrganization(claims.organizationId),
+            paidByNow(),
+        ]);
+        const limitsNow = async () =>
+            withOrgBudget(this.config.llmBudget, org?.tokenBudgetPerDay, await paidByNow());
+        const limits = withOrgBudget(this.config.llmBudget, org?.tokenBudgetPerDay, paidBy);
         const scope: LlmCallScope = {
             runId: run.runId,
             organizationId: claims.organizationId,
@@ -318,7 +324,7 @@ export class RuntimeModelTurnGatewayUseCase {
             // it and reserves what that attempt asks.
             (reservation) =>
                 this.runTurn(
-                    { input, request, claims, run, scope, limits, payer, canaries, receiptKey, fingerprint },
+                    { input, request, claims, run, scope, limits, limitsNow, canaries, receiptKey, fingerprint },
                     reservation,
                     allowed!,
                 ),
@@ -337,7 +343,7 @@ export class RuntimeModelTurnGatewayUseCase {
         reservation: LlmReservation,
         allowed: Extract<CallPlan, { allowed: true }>,
     ) {
-        const { input, request, claims, run, scope, payer, canaries, receiptKey, fingerprint } = t;
+        const { input, request, claims, run, scope, limitsNow, canaries, receiptKey, fingerprint } = t;
         // What is left is judged by the limits of the last attempt (who pays may have moved to Kodus).
         let limits = t.limits;
         let preflightReleased: Promise<void> | undefined;
@@ -391,12 +397,7 @@ export class RuntimeModelTurnGatewayUseCase {
                 await preflightReleased;
                 // Who pays is read again for every raw attempt: a slot that fell to the managed key
                 // mid-turn takes the managed maximum from this attempt on.
-                const attemptLimits = await orgLlmBudget(
-                    this.config,
-                    this.settings,
-                    claims.organizationId,
-                    payer,
-                );
+                const attemptLimits = await limitsNow();
                 limits = attemptLimits;
                 let attemptPlan: CallPlan | undefined;
                 const held = await this.usage.reserve(
