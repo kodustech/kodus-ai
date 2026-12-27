@@ -497,6 +497,52 @@ describe('fixed Runtime model-turn gateway', () => {
         await expect(probe.uc.execute(probe.input)).rejects.toMatchObject({ status: 429, response: { details: { scope: 'org_day', limit: 40_000 } } });
         expect(rawCalls).toEqual(['first']);
     });
+    it('a slow own-key read that lands after an overlapping attempt marked Kodus as paying still gets the managed maximum', async () => {
+        const usage = new InMemoryLlmUsage();
+        let reads = 0;
+        const org = {
+            settings: { getOrganization: async () => ({ tokenBudgetPerDay: 60_000 }) },
+            // The turn start reads own key; the first attempt's read is slow and says own key; the second's says Kodus at once.
+            payer: {
+                paidBy: async () => {
+                    reads++;
+                    if (reads === 2) return new Promise<'customer'>((done) => setTimeout(() => done('customer'), 20));
+                    return reads === 1 ? 'customer' : 'kodus';
+                },
+            },
+            llmBudget: { maxOrgPerDayOwnKey: 100_000 },
+        };
+        const probe = await setup(20_000, {}, usage, org);
+        // At 39,990 spent, no attempt fits under the managed maximum (40,000); one fits under the own one (60,000).
+        await usage.record({ runId: 'earlier', organizationId: probe.r.organizationId, repositoryId: probe.r.repositoryId, prNumber: 1, task: 'runtime.plan', inputTokens: 39_990, outputTokens: 0, at: NOW });
+        let outcomes: string[] = [];
+        probe.provider.complete.mockImplementationOnce(async (input: any) => {
+            const raw = { prompt: input.request.call.prompt, tools: input.request.call.tools, maxOutputTokens: 1 };
+            const settled = await Promise.allSettled([input.modelCallBudget.before(raw), input.modelCallBudget.before(raw)]);
+            outcomes = settled.map((r) => r.status);
+            throw Error('stop');
+        });
+        await expect(probe.uc.execute(probe.input)).rejects.toMatchObject({ status: 429, response: { details: { scope: 'org_day', limit: 40_000 } } });
+        expect(outcomes).toEqual(['rejected', 'rejected']);
+    });
+    it('reads the org settings once per turn: a settings read that would fail later cannot fail an attempt', async () => {
+        let settingsReads = 0;
+        const org = {
+            settings: {
+                getOrganization: async () => {
+                    settingsReads++;
+                    if (settingsReads > 1) throw Error('settings store down');
+                    return { tokenBudgetPerDay: 60_000 };
+                },
+            },
+            payer: { paidBy: async () => 'customer' as const },
+            llmBudget: { maxOrgPerDayOwnKey: 100_000 },
+        };
+        const probe = await setup(20_000, {}, new InMemoryLlmUsage(), org);
+        const response = await probe.uc.execute(probe.input);
+        expect(response.generation.content).toEqual(generation().content);
+        expect(settingsReads).toBe(1);
+    });
     it('what is left after the turn is judged by the limits of its last attempt, not those of its start', async () => {
         const usage = new InMemoryLlmUsage();
         let paidBy: 'customer' | 'kodus' = 'customer';
