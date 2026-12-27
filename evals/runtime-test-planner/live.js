@@ -62,6 +62,8 @@ const { LocalComposeEnv, PINNED_IMAGE_ID, runCommand, useRouteShape } = require(
 const { headOf, checkout, bootSide, downSide } = require('./live/stacks');
 const { notesVariant, NOTES_PATH, VARIANTS } = require('./live/notes');
 const { outcome, summarize } = require('./live/scoring');
+const { STAGES, plannersFor, repeatsOf, decideStage } = require('./live/stages');
+const stub = require('./live/stub-model');
 const mech = require('./live/mechanisms');
 
 const engine = (p) => require(path.join(ROOT, p));
@@ -157,6 +159,22 @@ function modelDeps() {
     };
 }
 
+/** As modelDeps, with the model turns of live/stub-model.js and no model route or key. */
+function stubDeps(script) {
+    const refuse = () => {
+        throw new Error('the stub check never calls this model');
+    };
+    return {
+        projections: new InMemoryRunProjectionStore(),
+        budget: new MemoryBudget(),
+        provider: { complete: refuse },
+        modelTurnProvider: new stub.ScriptedModelTurns(script),
+        secrets: new SealedSecretOpener(SEAL_KEY),
+        canaries: new HmacCanaryVault(canaryKeyFrom(SEAL_KEY)),
+        runners: { forOrganization: refuse },
+    };
+}
+
 /**
  * The plan of one run, in the child (--plan-child): production's live planner
  * on the base side, or the case's fixed plan. Never throws: a planner that
@@ -175,7 +193,7 @@ async function planOn(env, job, deps) {
     const entryPoints = extractEntryPoints(diff.map((d) => ({ path: d.path, patch: d.patch, content: d.content }))).filter((e) => e.kind !== 'dependency_surface');
     const trace = { tools: [], answers: [], counters: mech.newCounters() };
     const base = { runId, entryPoints: entryPoints.length, diffChars: diff.reduce((n, d) => n + (d.patch ?? '').length, 0), trace };
-    if (SCRIPTED) {
+    if (SCRIPTED && !job.stub) {
         const plan = SCRIPTED[job.caseId];
         if (!plan) return { ...base, failed: `no fixed plan for ${job.caseId}`, use: { in: 0, out: 0 }, budgetSpent: 0, ms: 0 };
         return { ...base, plan: { probes: plan.probes, cannotProve: plan.cannotProve ?? [] }, use: { in: 0, out: 0 }, budgetSpent: 0, ms: 0 };
@@ -258,10 +276,12 @@ async function planOn(env, job, deps) {
 
 /** The child: plans one run against the stacks the driver booted, and writes what it got. */
 async function planChild(job) {
-    const env = new LocalComposeEnv(job.stacks, { log });
+    // --stub-check: no machine and no model; the planner's code and this eval's wrappers run as in a paid run.
+    const env = job.stub ? new stub.FakeEnv() : new LocalComposeEnv(job.stacks, { log });
     env.phase = 'plan';
-    const out = await planOn(env, job, SCRIPTED ? {} : modelDeps());
-    fs.writeFileSync(job.out, JSON.stringify({ ...out, sent: env.sent, tokens: SCRIPTED ? null : tokensUsed() }));
+    const deps = job.stub ? stubDeps(job.stub) : SCRIPTED ? {} : modelDeps();
+    const out = await planOn(env, job, deps);
+    fs.writeFileSync(job.out, JSON.stringify({ ...out, sent: env.sent, tokens: SCRIPTED || job.stub ? null : tokensUsed(), ...(job.stub ? { stubTurns: deps.modelTurnProvider.turns } : {}) }));
     return 0;
 }
 
@@ -356,13 +376,13 @@ async function notesBase(dir, variant) {
 }
 
 /** Every planner and repeat of one case in one group, on one boot of its two sides. */
-async function runCase(c, group, planners) {
+async function runCase(c, group, planners, repeats = REPEATS, stage = undefined) {
     const variant = group === 'full' ? 'full' : c.notes ?? 'full';
     if (!VARIANTS.includes(variant)) throw new Error(`${c.id}: unknown notes ${variant}`);
     const baseDir = path.join(WORK, 'base');
     const prDir = path.join(WORK, 'pr');
     const rows = [];
-    const row = (planner, repeat, extra) => ({ case: c.id, group, notes: variant, planner: planner.name, repeat, acts: c.acts, ...extra });
+    const row = (planner, repeat, extra) => ({ ...(stage ? { stage } : {}), case: c.id, group, notes: variant, planner: planner.name, repeat, acts: c.acts, ...extra });
     let base;
     let pr;
     let baseSha;
@@ -375,7 +395,7 @@ async function runCase(c, group, planners) {
     } catch (error) {
         const why = String(error?.message ?? error).slice(0, 600);
         console.error(`  ${c.id} (${group}): did not boot: ${why}`);
-        for (let repeat = 1; repeat <= REPEATS; repeat++) for (const p of planners) rows.push(row(p, repeat, { bootFailure: why }));
+        for (let repeat = 1; repeat <= repeats; repeat++) for (const p of planners) rows.push(row(p, repeat, { bootFailure: why }));
         if (!args.keep) await Promise.all([base, pr].filter(Boolean).map((s) => downSide(s.stack)));
         return rows;
     }
@@ -384,7 +404,7 @@ async function runCase(c, group, planners) {
         // As the cell keeps it at the first ready (data.reset: snapshot): every reset comes back here.
         await Promise.all([env.snapshot('base'), env.snapshot('pr')]);
         let first = true;
-        for (let repeat = 1; repeat <= REPEATS; repeat++) {
+        for (let repeat = 1; repeat <= repeats; repeat++) {
             for (const planner of planners) {
                 const started = Date.now();
                 // Each run plans on a base as the Run gets it: fresh from the snapshot.
@@ -434,40 +454,110 @@ async function runCase(c, group, planners) {
     return rows;
 }
 
+/** The planners of `names` among --planners: a stage that names one not given cannot run. */
+function pick(planners, names) {
+    const out = names.map((n) => planners.find((p) => p.name === n));
+    const missing = names.filter((_, i) => !out[i]);
+    if (missing.length) throw new Error(`--planners lacks ${missing.join(', ')} (give main@<sha>,room-to-fix@<sha>,capture-path@<sha>)`);
+    return out;
+}
+
+function printReport(rows) {
+    console.log('\n| case | group | planner | # | result | routes compared | planned | sent | budget | steps |');
+    console.log('|---|---|---|---|---|---|---|---|---|---|');
+    for (const r of rows) {
+        if (r.bootFailure) console.log(`| ${r.case} | ${r.group} | ${r.planner} | ${r.repeat} | boot failure | | | | | |`);
+        else console.log(`| ${r.case} | ${r.group} | ${r.planner} | ${r.repeat} | ${r.outcome.result}${r.failed ? ` (${r.failed.slice(0, 40)})` : ''} | ${r.outcome.coverage?.compared ?? 0}/${r.outcome.coverage?.changed ?? 0} | ${r.probesPlanned} | ${r.requestsSent.rehearsal}+${r.requestsSent.replay} | ${r.tokens.budget} | ${r.steps.join('/')} |`);
+    }
+    const groups = [...new Set(rows.map((r) => r.group))];
+    const summary = Object.fromEntries(groups.map((g) => [g, summarize(rows.filter((r) => r.group === g))]));
+    for (const [group, byPlanner] of Object.entries(summary)) for (const [planner, cases] of Object.entries(byPlanner)) for (const [c, x] of Object.entries(cases)) console.log(`${group} · ${planner} · ${c}: ${x.line}`);
+    const mechanisms = Object.fromEntries(groups.map((g) => [g, mech.mechanismReport(rows.filter((r) => r.group === g))]));
+    for (const [group, m] of Object.entries(mechanisms)) {
+        for (const [planner, cases] of Object.entries(m.byPlanner)) {
+            for (const [c, x] of Object.entries(cases)) {
+                console.log(`runs where it acted · ${group} · ${planner} · ${c} (${x.runs} runs): stop rule ${x.stopRule} · reader asked ${x.readerAsked}, cut ${x.readerCut}, skipped ${x.readerSkipped}, answered after the stop rule ${x.readerAnsweredAfterStop} · planned ${x.planned}, no_plan ${x.noPlan} · $.json written ${x.jsonPathWritten}, refused ${x.jsonPathRefused}, left in the plan ${x.jsonPathInPlan}`);
+            }
+        }
+        for (const [c, silent] of Object.entries(m.provesNothingAbout)) if (silent.length) console.log(`  ${group} · ${c}: the comparison proves nothing about ${silent.join('; ')}`);
+    }
+    return { summary, mechanisms };
+}
+
+/** --stub-check: each planner's checkout plans one case through this eval's wrappers, on a scripted model and a fake machine. */
+async function stubCheck(planners) {
+    const c = LIVE.cases.find((x) => x.id === (args['stub-case'] ?? 'scopes-teamid-inverted'));
+    const baseSha = await notesBase(path.join(WORK, 'base'), c.notes ?? 'full');
+    const headSha = await headOf(REPO, path.join(WORK, 'pr'), baseSha, c.patches.map((p) => path.join(__dirname, 'live', 'patches', p)));
+    const changed = (await runCommand('git', ['-C', REPO, 'diff', '--name-only', baseSha, headSha])).stdout.trim().split('\n')[0];
+    let ok = true;
+    const out = [];
+    for (const planner of planners) {
+        const r = await runChild(planner, {
+            caseId: c.id, group: 'stub', repeat: 1, repo: REPO, baseSha, headSha, model: 'stub', loadEnv: false,
+            stub: { changedFile: changed, plan: stub.planFor(require('./live/plans.json')[c.id], changed) },
+            stacks: {}, recipeText: '', targets: [{ service: 'kodus-api', port: 3001, kind: 'http' }],
+        });
+        const n = r.trace?.counters ?? mech.newCounters();
+        const acted = mech.actedIn(n);
+        const tools = r.trace?.tools ?? [];
+        // The wrappers ran when the runner's tool calls and runs were counted, and the worker's log reached the counters.
+        const wrapped = tools.length > 0 && (acted.planned || acted.noPlan) && n.readerAsked + n.readerSkippedLogged + n.readerSkippedSilent > 0;
+        ok = ok && wrapped && !String(r.failed ?? '').startsWith('planner process');
+        out.push({ planner: planner.name, sha: planner.sha, failed: r.failed, tools: tools.map((t) => `${t.name}${t.error ? '!' : ''}`), counters: n, stubTurns: r.stubTurns, probes: r.plan?.probes.length ?? 0 });
+        console.log(`stub ${planner.name}: ${wrapped ? 'wrappers acted' : 'WRAPPERS DID NOT ACT'} · tools ${tools.map((t) => `${t.name}${t.error ? '(refused)' : ''}`).join(',')} · stop rule ${n.stopRule} (${n.stopReasons.join(',')}) · reader asked ${n.readerAsked}, failures ${JSON.stringify(n.readerFailures)}, skipped ${n.readerSkippedLogged}+${n.readerSkippedSilent} · planned ${n.planned}, no_plan ${n.noPlan} · $.json written ${n.jsonPathWritten}, refused ${n.jsonPathRefused}, left in the plan ${n.jsonPathInPlan}${r.failed ? ` · failed: ${r.failed}` : ''}`);
+    }
+    if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify({ eval: 'runtime-test-planner/live', stubCheck: true, case: c.id, planners: out }, null, 2)}\n`);
+    return ok ? 0 : 1;
+}
+
+/** --stage=<name>: the stage's runs, kept in the stages directory, and what its rule says. */
+async function runStage(name, planners) {
+    const stage = STAGES[name];
+    if (!stage) throw new Error(`unknown stage ${name} (${Object.keys(STAGES).join(', ')})`);
+    const dir = path.resolve(args['stages-dir'] ?? path.join(WORK, 'stages'));
+    fs.mkdirSync(dir, { recursive: true });
+    const prior = [];
+    for (const n of stage.needs ?? []) {
+        const file = path.join(dir, `${n}.json`);
+        if (!fs.existsSync(file)) throw new Error(`stage ${name} needs the runs of ${n} (${file}): run --stage=${n} first`);
+        prior.push(...JSON.parse(fs.readFileSync(file, 'utf8')).runs);
+    }
+    console.log(`stage ${name}: ${stage.why}`);
+    const rows = [];
+    for (const id of stage.cases) {
+        const c = LIVE.cases.find((x) => x.id === id);
+        rows.push(...(await runCase(c, stage.group, pick(planners, stage.planners), repeatsOf(stage, id), name)));
+        fs.writeFileSync(path.join(dir, `${name}.json`), `${JSON.stringify({ stage: name, partial: true, runs: rows }, null, 2)}\n`);
+    }
+    const report = printReport([...prior, ...rows]);
+    const decision = decideStage(name, [...prior, ...rows]);
+    fs.writeFileSync(path.join(dir, `${name}.json`), `${JSON.stringify({ stage: name, model: SCRIPTED ? null : MODEL, planners: planners.map(({ name: n, sha }) => ({ name: n, sha })), decision, ...report, runs: rows }, null, 2)}\n`);
+    console.log(`\nstage ${name}: ${decision.verdict}${decision.next ? ` → run --stage=${decision.next}` : ''} · ${decision.why}`);
+    return rows.some((r) => !r.bootFailure) ? 0 : 2;
+}
+
 async function main() {
     if (CHILD) return planChild(CHILD);
+    fs.mkdirSync(WORK, { recursive: true });
+    if (args['stub-check']) return stubCheck(await preparePlanners());
+    if (!SCRIPTED) orgRouteOrExit(MODEL); // no route: stop before any boot
+    if (args.stage) return runStage(String(args.stage), await preparePlanners());
     if (!CASES.length) {
         console.error('not measured: no case selected');
         return 2;
     }
-    if (!SCRIPTED) orgRouteOrExit(MODEL); // no route: stop before any boot
-    fs.mkdirSync(WORK, { recursive: true });
     const planners = await preparePlanners();
     const rows = [];
     for (const group of GROUPS) {
         for (const c of CASES) {
-            rows.push(...(await runCase(c, group, planners)));
+            // cases.json `compares`: a branch planner runs only the cases of its comparison.
+            rows.push(...(await runCase(c, group, plannersFor(c, planners, LIVE.cases))));
             // What is measured so far, kept if a later case or the host stops.
             if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify({ eval: 'runtime-test-planner/live', partial: true, runs: rows }, null, 2)}\n`);
         }
     }
-    const byGroup = {};
-    for (const group of GROUPS) byGroup[group] = summarize(rows.filter((r) => r.group === group));
-    const counted = rows.filter((r) => !r.bootFailure);
-    const mechanisms = { all: mech.mechanismReport(counted) };
-    for (const p of planners) mechanisms[p.name] = mech.mechanismReport(counted.filter((r) => r.planner === p.name));
-    console.log('\n| case | group | planner | # | result | planned | sent | budget | steps |');
-    console.log('|---|---|---|---|---|---|---|---|---|');
-    for (const r of rows) {
-        if (r.bootFailure) console.log(`| ${r.case} | ${r.group} | ${r.planner} | ${r.repeat} | boot failure | | | | |`);
-        else console.log(`| ${r.case} | ${r.group} | ${r.planner} | ${r.repeat} | ${r.outcome.result}${r.failed ? ` (${r.failed.slice(0, 40)})` : ''} | ${r.probesPlanned} | ${r.requestsSent.rehearsal}+${r.requestsSent.replay} | ${r.tokens.budget} | ${r.steps.join('/')} |`);
-    }
-    for (const [group, s] of Object.entries(byGroup)) for (const [planner, x] of Object.entries(s)) console.log(`${group} · ${planner}: ${x.line}`);
-    for (const [who, m] of Object.entries(mechanisms)) {
-        const t = m.total;
-        console.log(`mechanisms ${who}: stop rule ${t.stopRule} · reader asked ${t.readerAsked}, cut ${t.readerCut}, skipped ${t.readerSkippedLogged}+${t.readerSkippedSilent} · planned ${t.planned}, no_plan ${t.noPlan} · $.json written ${t.jsonPathWritten}, refused ${t.jsonPathRefused}, in plan ${t.jsonPathInPlan}`);
-        if (m.provesNothingAbout.length) console.log(`  this comparison proves nothing about: ${m.provesNothingAbout.join('; ')}`);
-    }
+    const report = printReport(rows);
     const result = {
         eval: 'runtime-test-planner/live',
         model: SCRIPTED ? null : MODEL,
@@ -476,12 +566,11 @@ async function main() {
         baseSha: LIVE.baseSha,
         repeats: REPEATS,
         groups: GROUPS,
-        summary: byGroup,
-        mechanisms,
+        ...report,
         runs: rows,
     };
     if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify(result, null, 2)}\n`);
-    return counted.length ? 0 : 2;
+    return rows.some((r) => !r.bootFailure) ? 0 : 2;
 }
 
 main()

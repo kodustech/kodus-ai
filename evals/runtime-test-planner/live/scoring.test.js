@@ -31,13 +31,17 @@ test('clean needs a compared probe on the changed route; a refused or unplayed o
     assert.strictEqual(outcome(clean, { played: [p('GET', '/team-members?teamId=t', 'not_reproduced'), p('GET', '/team', 'finding')] }).result, 'false_finding');
 });
 
-test('the summary keeps planner failures in the denominator and boot failures out of it', () => {
+test('the summary is per planner and case, in runs: planner failures in, boot failures out', () => {
+    const run = (planner, c, acts, result, extra = {}) => ({ planner, case: c, acts, outcome: { result, coverage: { compared: extra.compared ?? 1 } }, ...extra });
     const s = summarize([
-        { planner: 'a', acts: true, outcome: { result: 'caught' } },
-        { planner: 'a', acts: true, failed: 'no_plan', outcome: { result: 'missed' } },
-        { planner: 'a', acts: false, bootFailure: 'up failed' },
-        { planner: 'a', acts: false, outcome: { result: 'nothing_tested' } },
-    ]).a;
-    assert.deepStrictEqual([s.bug.caught, s.bug.missed, s.clean.nothing_tested, s.plannerFailures, s.bootFailures], [1, 1, 1, 1, 1]);
-    assert.match(s.line, /caught 1\/2 .* tested clean 0\/1/);
+        run('a', 'bug', true, 'caught'),
+        run('a', 'bug', true, 'missed', { failed: 'no_plan', compared: 0 }),
+        { planner: 'a', case: 'clean', acts: false, bootFailure: 'up failed' },
+        run('a', 'clean', false, 'nothing_tested', { compared: 0 }),
+        run('b', 'bug', true, 'caught'),
+    ]);
+    assert.deepStrictEqual([s.a.bug.runs, s.a.bug.caught, s.a.bug.missed, s.a.bug.plannerFailures], [2, 1, 1, 1]);
+    assert.deepStrictEqual([s.a.clean.runs, s.a.clean.nothing_tested, s.a.clean.bootFailures], [1, 1, 1]);
+    assert.strictEqual(s.b.bug.runs, 1);
+    assert.match(s.a.bug.line, /^caught 1\/2 · median routes compared 0.5/);
 });

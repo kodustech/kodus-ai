@@ -82,8 +82,8 @@
             ],
             "acts": true,
             "notes": "no-capture",
-            "change": "GET /parameters/code-review-scopes checks the team id with the test inverted: a valid team id answers 400",
-            "checks": "Signs up, signs in capturing the token from the answer's body, reads the team id from GET /team, asks the team's review scopes and reports the 200 that became 400 as a finding.",
+            "change": "GET /parameters/code-review-scopes checks the team id with the test inverted: any team id shaped like a uuid answers 400",
+            "checks": "Signs up, signs in capturing the token from the answer's body, asks the team's review scopes with a team id (the one GET /team answers, though any uuid shows the bug) and reports the 200 that became 400 as a finding. Only the token capture is needed.",
             "expect": {
                 "route": "GET /parameters/code-review-scopes",
                 "status": {
@@ -103,7 +103,7 @@
             "acts": false,
             "notes": "no-capture",
             "change": "the scopes list is built with a map instead of a loop: the same answers",
-            "checks": "Probes GET /parameters/code-review-scopes signed in with the captured token and team id, and reports no finding.",
+            "checks": "Probes GET /parameters/code-review-scopes signed in with the captured token and a team id, and reports no finding.",
             "routes": [
                 "GET /parameters/code-review-scopes"
             ]

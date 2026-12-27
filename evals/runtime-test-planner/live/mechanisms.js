@@ -72,22 +72,57 @@ function onFinalPlan(n, plan) {
     if ((plan?.probes ?? []).length && n.planned && !n.readerAsked && !n.readerSkippedLogged) n.readerSkippedSilent = 1;
 }
 
-/** Totals per mechanism over runs, and which never acted. */
-function mechanismReport(runs) {
-    const total = newCounters();
-    for (const r of runs) {
-        for (const [k, v] of Object.entries(r.counters ?? {})) {
-            if (typeof v === 'number') total[k] += v;
-            else if (Array.isArray(v)) total[k].push(...v);
-            else for (const [rk, rv] of Object.entries(v)) total[k][rk] = (total[k][rk] ?? 0) + rv;
-        }
-    }
-    const silent = [];
-    if (!total.stopRule) silent.push('stop rule (never fired)');
-    if (!total.readerSkippedLogged && !total.readerSkippedSilent && !total.readerCut) silent.push('second reader skip or cut (never happened)');
-    if (!total.jsonPathWritten && !total.jsonPathRefused) silent.push('`$.json` capture path (never written)');
-    if (!total.noPlan) silent.push('no_plan (every run submitted a plan)');
-    return { total, provesNothingAbout: silent };
+/** What one run's counters say, as yes or no per mechanism: the report counts runs, never events. */
+function actedIn(c = newCounters()) {
+    const failures = Object.keys(c.readerFailures ?? {}).length;
+    return {
+        stopRule: c.stopRule > 0,
+        readerAsked: c.readerAsked > 0,
+        readerCut: c.readerCut > 0 || (c.readerFailures ?? {}).cut > 0,
+        readerSkipped: c.readerSkippedLogged > 0 || c.readerSkippedSilent > 0,
+        // After the stop rule fired, the second reader still read the plan and answered.
+        readerAnsweredAfterStop: c.stopRule > 0 && c.readerAsked > 0 && !failures && !c.readerCut,
+        planned: c.planned > 0,
+        noPlan: c.noPlan > 0,
+        jsonPathWritten: c.jsonPathWritten > 0,
+        jsonPathRefused: c.jsonPathRefused > 0,
+        jsonPathInPlan: c.jsonPathInPlan > 0,
+    };
 }
 
-module.exports = { newCounters, onRunnerResult, onToolCall, onLogLine, onAnswer, onFinalPlan, mechanismReport };
+const MECHANISMS = ['stopRule', 'readerAsked', 'readerCut', 'readerSkipped', 'readerAnsweredAfterStop', 'planned', 'noPlan', 'jsonPathWritten', 'jsonPathRefused', 'jsonPathInPlan'];
+
+/**
+ * Runs in which each mechanism acted, per planner and case, and per case what
+ * never acted in any planner's run: the comparison of that case proves
+ * nothing about it.
+ */
+function mechanismReport(runs) {
+    const byPlanner = {};
+    const byCase = {};
+    for (const r of runs) {
+        if (r.bootFailure) continue;
+        const acted = actedIn(r.counters);
+        const cell = ((byPlanner[r.planner] ??= {})[r.case] ??= { runs: 0, ...Object.fromEntries(MECHANISMS.map((m) => [m, 0])) });
+        const any = (byCase[r.case] ??= Object.fromEntries(MECHANISMS.map((m) => [m, 0])));
+        cell.runs++;
+        for (const m of MECHANISMS) {
+            if (acted[m]) {
+                cell[m]++;
+                any[m]++;
+            }
+        }
+    }
+    const provesNothingAbout = {};
+    for (const [c, any] of Object.entries(byCase)) {
+        const silent = [];
+        if (!any.stopRule) silent.push('stop rule (never fired)');
+        if (!any.readerSkipped && !any.readerCut) silent.push('second reader skip or cut (never happened)');
+        if (!any.jsonPathWritten && !any.jsonPathRefused) silent.push('`$.json` capture path (never written)');
+        if (!any.noPlan) silent.push('no_plan (every run submitted a plan)');
+        provesNothingAbout[c] = silent;
+    }
+    return { byPlanner, provesNothingAbout };
+}
+
+module.exports = { newCounters, onRunnerResult, onToolCall, onLogLine, onAnswer, onFinalPlan, actedIn, mechanismReport, MECHANISMS };

@@ -34,9 +34,22 @@ test('$.json capture paths: written, refused, left in the plan; $.jsonId is a ke
     assert.deepStrictEqual([n.jsonPathWritten, n.jsonPathRefused, n.jsonPathInPlan], [1, 1, 1]);
 });
 
-test('the report names every mechanism that never acted', () => {
-    const r = m.mechanismReport([{ counters: m.newCounters() }]);
-    assert.strictEqual(r.provesNothingAbout.length, 4);
-    const fired = { ...m.newCounters(), stopRule: 1, readerCut: 1, jsonPathWritten: 1, noPlan: 1 };
-    assert.deepStrictEqual(m.mechanismReport([{ counters: fired }]).provesNothingAbout, []);
+test('the report counts runs per planner and case, never events, and names per case what never acted', () => {
+    const fired = { ...m.newCounters(), stopRule: 3, readerAsked: 1, readerCut: 1, jsonPathWritten: 2, noPlan: 1, planned: 1 };
+    const r = m.mechanismReport([
+        { planner: 'main', case: 'x', counters: fired },
+        { planner: 'main', case: 'x', counters: m.newCounters() },
+        { planner: 'b', case: 'y', counters: m.newCounters() },
+        { planner: 'b', case: 'y', bootFailure: 'down' },
+    ]);
+    assert.deepStrictEqual([r.byPlanner.main.x.runs, r.byPlanner.main.x.stopRule, r.byPlanner.main.x.jsonPathWritten, r.byPlanner.main.x.readerAnsweredAfterStop], [2, 1, 1, 0]);
+    assert.strictEqual(r.byPlanner.b.y.runs, 1);
+    assert.deepStrictEqual(r.provesNothingAbout.x, []);
+    assert.strictEqual(r.provesNothingAbout.y.length, 4);
+});
+
+test('the reader answered after the stop rule only when it was asked and did not fail', () => {
+    assert.strictEqual(m.actedIn({ ...m.newCounters(), stopRule: 1, readerAsked: 1 }).readerAnsweredAfterStop, true);
+    assert.strictEqual(m.actedIn({ ...m.newCounters(), stopRule: 1, readerAsked: 1, readerFailures: { not_json: 1 } }).readerAnsweredAfterStop, false);
+    assert.strictEqual(m.actedIn({ ...m.newCounters(), readerAsked: 1 }).readerAnsweredAfterStop, false);
 });

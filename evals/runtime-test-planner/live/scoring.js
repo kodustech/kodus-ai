@@ -61,26 +61,42 @@ function outcome(c, run) {
     return { result: clean ? 'tested_clean' : 'nothing_tested', why: clean ? undefined : 'no probe on a changed route was compared', coverage };
 }
 
-/** Counts per planner over its runs; boot failures are outside every denominator. */
+/** Median of numbers; undefined for none. */
+function median(xs) {
+    if (!xs.length) return undefined;
+    const v = [...xs].sort((x, y) => x - y);
+    const mid = Math.floor(v.length / 2);
+    return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+
+/**
+ * Counts per planner and case, in runs: a comparison is one case between two
+ * planners, so nothing here adds up across cases. Boot failures are outside
+ * every denominator; planner failures are in it.
+ */
 function summarize(runs) {
     const by = {};
     for (const r of runs) {
-        const key = `${r.planner}`;
-        const s = (by[key] ??= { bug: { caught: 0, missed: 0 }, clean: { tested_clean: 0, false_finding: 0, nothing_tested: 0 }, bootFailures: 0, plannerFailures: 0 });
+        const s = ((by[r.planner] ??= {})[r.case] ??= { acts: r.acts, runs: 0, caught: 0, missed: 0, tested_clean: 0, false_finding: 0, nothing_tested: 0, bootFailures: 0, plannerFailures: 0, compared: [] });
         if (r.bootFailure) {
             s.bootFailures++;
             continue;
         }
+        s.runs++;
         if (r.failed) s.plannerFailures++;
-        if (r.acts) s.bug[r.outcome.result]++;
-        else s.clean[r.outcome.result]++;
+        s[r.outcome.result]++;
+        s.compared.push(r.outcome.coverage?.compared ?? 0);
     }
-    for (const s of Object.values(by)) {
-        const bugs = s.bug.caught + s.bug.missed;
-        const clean = s.clean.tested_clean + s.clean.false_finding + s.clean.nothing_tested;
-        s.line = `caught ${s.bug.caught}/${bugs} · tested clean ${s.clean.tested_clean}/${clean} · false findings ${s.clean.false_finding}/${clean} · nothing tested ${s.clean.nothing_tested}/${clean} · planner failures ${s.plannerFailures} · boot failures ${s.bootFailures} (excluded)`;
+    for (const cases of Object.values(by)) {
+        for (const s of Object.values(cases)) {
+            s.medianCompared = median(s.compared);
+            s.line = s.acts
+                ? `caught ${s.caught}/${s.runs}`
+                : `tested clean ${s.tested_clean}/${s.runs} · false findings ${s.false_finding}/${s.runs} · nothing tested ${s.nothing_tested}/${s.runs}`;
+            s.line += ` · median routes compared ${s.medianCompared ?? '-'} · planner failures ${s.plannerFailures} · boot failures ${s.bootFailures} (excluded)`;
+        }
     }
     return by;
 }
 
-module.exports = { outcome, summarize, routeOf, namesField, showsBug };
+module.exports = { outcome, summarize, median, routeOf, namesField, showsBug };

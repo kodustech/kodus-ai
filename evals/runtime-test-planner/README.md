@@ -84,24 +84,47 @@ The eval supplies data only: the repository (`sources.js`), what the base machin
 - **Bug case:** `caught` only for a finding on the case's `expect.route` with its difference (`expect.status` base→PR, or `expect.field` among the response's differing fields). A finding elsewhere is not the bug (`otherFindings`). A planner that failed (no plan, an error, the deadline) is `missed`.
 - **Clean case:** `false_finding` for any finding; `tested_clean` only when a probe on a changed route (`routes`) was compared (`not_reproduced`); otherwise `nothing_tested`, never a pass. A planner failure is `nothing_tested`.
 - **Boot failure:** a side that did not boot is reported apart and left out of every denominator; a planner failure is not.
-- **Mechanisms, per run** (`live/mechanisms.js`): stop rule fired (`force-finalize` in the planner's trace), second reader asked, cut (its last step ended for length; only a runner that reports the finish reason, as on `planner-room-to-fix`) or skipped (`no_room` in the worker's log, or a plan with probes and no reader asked), plans submitted and `no_plan`, `$.json` capture paths written in a tool call, refused by a tool, and left in the final plan. A mechanism that never acted is named in the report: the comparison proves nothing about it.
+- **Mechanisms, per run** (`live/mechanisms.js`): stop rule fired (`force-finalize` in the planner's trace), second reader asked, cut (its last step ended for length; only a runner that reports the finish reason, as on `room-to-fix`) or skipped (`no_room` in the worker's log, or a plan with probes and no reader asked), plans submitted and `no_plan`, `$.json` capture paths written in a tool call, refused by a tool, and left in the final plan. A mechanism that never acted is named in the report: the comparison proves nothing about it.
 
-### Pass criteria (written before any model run)
+### Staged plan (the criteria, written before any model run)
 
-Same model, cases, groups `blind,full` and 5 repeats per case and planner; `main` is the planner at the merge base of both branches.
+The plan to run, stage by stage; `live/stages.js` holds each stage and its rule, and `live.js --stage=<name>` ends by printing `STOP`, `CONTINUE → run --stage=<next>`, `PASS` or `FAIL` with the counts behind it. Same model for every stage, 3 runs per planner and case unless the stage says otherwise. Planners are named by the comparison they stand for, and the names are the keys of `compares` in `cases.json`: `main` (the merge base, 5097d7bd2f), `capture-path` (97aee9a145) and `room-to-fix` (e0b726696a), so `--planners=main@5097d7bd2f,room-to-fix@e0b726696a,capture-path@97aee9a145`. Outside a stage, a case runs with `main` and with the planners its `compares` names (`all` for every one).
 
-**`planner-room-to-fix` against `main`** (cases `many-files-login-inverted`, `many-files-refactor`: 20 runs per planner):
-1. Measured only if the stop rule fired in at least 3 of its runs, and the second reader was skipped or cut in at least 1 run of either planner. Otherwise the result is "not measured" for this change, whatever the outcomes.
-2. Caught on the bug case: at least `main`'s count. False findings and nothing-tested on the clean case: at most `main`'s count each. Planner failures: at most `main`'s.
-3. Its second reader is never cut, and in the runs where the stop rule fired it answers (asked and not failed) in at least as many runs as on `main`.
-4. Median budget tokens per run at most 1.1 times `main`'s.
+Rules that hold in every stage:
+- **Margin:** a no-regression check allows a branch 1 run of 3 below `main`, not 2.
+- **Floor:** a pair is "not measured" when neither planner caught its bug case or neither tested its clean case clean. 0 against 0 decides nothing.
+- **One mechanism per change:** `capture-path` is judged on `$.json` paths left in final plans and on the catch that needs the token. `room-to-fix` is judged on its second reader after the stop rule, and on the routes compared within the budget. Mechanism counts are runs where it acted, not events.
+- A stage that lost a boot prints "not measured" and runs again before anything is read from it.
 
-**`planner-capture-path` against `main`** (cases `scopes-teamid-inverted`, `scopes-refactor`, `org-rename-untrimmed`, `org-rename-refactor`: 40 runs per planner):
-1. On `blind` (notes without capture paths), measured only if `main` wrote a `$.json` capture path in at least 1 run. Otherwise the refusal had nothing to refuse: "not measured" for it, and the outcomes are reported as a no-regression check only.
-2. On `blind`: no final plan with a `$.json` capture path. Caught on the two bug cases summed: at least `main`'s, and more than `main`'s when `main` left a `$.json` path in any final plan. False findings and nothing-tested on the two clean cases: at most `main`'s.
-3. On `full`: per case, caught and tested-clean at most 1 of 5 below `main`.
+| Stage | Cases (group) | Planners × runs | Rule |
+|---|---|---|---|
+| `capture-1` | `scopes-teamid-inverted` (blind) | main ×3 | STOP, not measured, if main left no `$.json` path in any final plan and caught 3/3. Otherwise CONTINUE. |
+| `capture-2` | same | capture-path ×3 | Floor. PASS → `capture-3` when no final plan keeps a `$.json` path, it caught ≥ 2/3, and it caught more than main (or both caught every run). |
+| `capture-3` | `scopes-refactor` (blind) | main, capture-path ×3 | Floor. Tested clean ≥ main − 1, and false findings ≤ main + 1. |
+| `room-1` | `many-files-refactor` (blind) | main, room-to-fix ×1 | Pilot. STOP, not measured, if the stop rule fired in neither run: the case must be redesigned. |
+| `room-2` | `many-files-login-inverted` ×3, `many-files-refactor` ×2 (+ the pilot) | main, room-to-fix | Floors. Not measured when neither median compares half of the 6 changed routes. Its reader is never cut. It answers after the stop rule in at least as many runs as main's reader. Its median of routes compared on the clean case ≥ main's − 1. Caught ≥ main − 1. |
+| `controls` | `login-inverted`, `login-refactor` (blind) | all three ×3 | Per branch: floors, then caught and tested clean ≥ main − 1, and false findings ≤ main + 1. |
+| `full-1` (optional) | `scopes-teamid-inverted` (full) | main ×3 | STOP if main left no `$.json` path: the shipped notes already prevent it. |
+| `full-2` (optional) | same | capture-path ×3 | As `capture-2`. |
 
-**Controls** (`login-inverted`, `login-refactor`): no change claims them. Either branch fails the comparison if it is more than 1 of 5 below `main` on either case in either group.
+The scopes bug fires on any uuid-shaped team id, so only the token capture decides the catch; the team id the plan captures is not needed. `scopes-refactor` with the full notes is not run: a fixed plan already passes it, so it would prove nothing new.
+
+**Maximum per stage.** Tokens are bounded by the Run's cap (400k per run, `CONFIG.llmBudget.perRun`). Cost is tokens × the model's price per million; at $3 per million (almost all input), each 1M tokens is $3. Hours assume every plan runs to the deadline (45 min plus a 3 min child grace), plus about 4 min of reset per run, about 10 min of boot per case, and the slowest replay measured: 8 min for one probe and 41 min for six. Expected use is well below these limits; the earlier review put it near 7M tokens and 24 VM-hours.
+
+| Stage | Runs | Max tokens | Max cost at $3/M | Max hours |
+|---|---|---|---|---|
+| capture-1 | 3 | 1.2M | $3.60 | 3.2 |
+| capture-2 | 3 | 1.2M | $3.60 | 3.2 |
+| capture-3 | 6 | 2.4M | $7.20 | 6.2 |
+| room-1 | 2 | 0.8M | $2.40 | 3.3 |
+| room-2 | 10 | 4.0M | $12.00 | 15.8 |
+| controls | 18 | 7.2M | $21.60 | 18.3 |
+| full-1 + full-2 (optional) | 6 | 2.4M | $7.20 | 6.3 |
+| **all** | 48 | 19.2M | $57.60 | 56.3 |
+
+At these maxima, `room-2` and `controls` outlast a 4 h VM stop. Run each of them on its own VM with a longer stop, or split the cases across `--cases`.
+
+**Before the first paid run:** `--stub-check` plans one case (`--stub-case`, default `scopes-teamid-inverted`) from each planner's checkout. It uses a scripted model (`live/stub-model.js`: a large read that triggers the stop rule, a submission with a `$.json` path, then one with `$.data`), a machine that answers from a table, and no key. It fails unless the counters saw tool calls, an answer, and a reader asked or skipped in each checkout.
 
 ### What differs from production, and which way it biases
 
@@ -109,7 +132,7 @@ Same model, cases, groups `blind,full` and 5 repeats per case and planner; `main
 |---|---|
 | No cell: docker compose on one host, no gVisor, egress proxy or observer log (a probe's request log holds its own request only) | Requests answer faster: fewer deadline failures than production |
 | The deadline counts from the plan, not from the Run's room (production's 45 min include the boot) | More time to plan: optimistic on deadline failures, for every planner |
-| No browser probes (`not_played`) and no browser exploration | Less budget spent per plan: the stop rule fires less than in production, so `planner-room-to-fix` is under-tested |
+| No browser probes (`not_played`) and no browser exploration | Less budget spent per plan: the stop rule fires less than in production, so `room-to-fix` is under-tested |
 | No roles and no held values (the worker fills captures itself) | Neutral for these cases (they declare no API roles) |
 | No canaries in the planner or the replay | A leak production would stop passes here: optimistic |
 | The raw per-probe gate decision is scored; production's later rules (repository tests on both sides, the intent classifier that only downgrades findings, kept checks, intent probes) are not applied | More findings than production: catches look better and clean cases worse, for every planner |
@@ -120,7 +143,9 @@ A bug case changes a status or a scalar field. The gate flattens an array to one
 ```sh
 node --test evals/runtime-test-planner/live/*.test.js                                   # offline, no Docker
 node evals/runtime-test-planner/live.js --plan-from=live/plans.json [--groups=blind,full] # fixed plans, no model: machines, replay, gate
-node evals/runtime-test-planner/live.js --model=<id> --load-env --planners=main@<sha>,b@<sha> --repeats=5 --groups=blind,full --output=<result.json>
+node evals/runtime-test-planner/live.js --stub-check --planners=main@5097d7bd2f,room-to-fix@e0b726696a,capture-path@97aee9a145   # no key, no Docker
+node evals/runtime-test-planner/live.js --model=<id> --load-env --planners=main@5097d7bd2f,room-to-fix@e0b726696a,capture-path@97aee9a145 --stage=capture-1 [--stages-dir=<dir>]
+node evals/runtime-test-planner/live.js --model=<id> --load-env --planners=main@<sha>,b@<sha> --repeats=3 --groups=blind,full --output=<result.json>
 ```
 
 Needs a Linux host with Docker (a probe goes to the container's address on its project network), room for two kodus-ai stacks at once, and `libs/ee/configs/environment/environment.ts` (gitignored; copied into each planner checkout).
