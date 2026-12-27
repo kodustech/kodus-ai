@@ -115,7 +115,7 @@ Same model, cases, groups `blind,full` and 5 repeats per case and planner; `main
 | The raw per-probe gate decision is scored; production's later rules (repository tests on both sides, the intent classifier that only downgrades findings, kept checks, intent probes) are not applied | More findings than production: catches look better and clean cases worse, for every planner |
 | One model through the eval's BYOK route | Says nothing about other models |
 
-A bug case changes a status or a scalar field. The gate flattens an array to one field (`probe-fields.ts`), and a field that varies between base rounds (an array of rows with fresh ids) is masked, so a field dropped from each member of `GET /team-members` was not a finding, and a clean change there was never compared clean (fixed-plan run, 2026-12-26). That is a gate limit, not a planner one, and it is outside this comparison.
+A bug case changes a status or a scalar field. The gate flattens an array to one field (`probe-fields.ts`), and a field that varies between base rounds is masked (`gate.ts`): `GET /team-members` answers rows with ids fresh at each sign-up, so a field dropped from every member cannot be a finding, and the capture-path pair uses `GET /parameters/code-review-scopes`, which answers an empty list for a new team. Fixed plans are written as a submission leaves them: a capture name in snake case (`team_id`), since `{{teamId}}` is renamed at submission and the fixed plan skips it.
 
 ```sh
 node --test evals/runtime-test-planner/live/*.test.js                                   # offline, no Docker

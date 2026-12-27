@@ -308,7 +308,7 @@
                             "Authorization": "Bearer {{token}}"
                         },
                         "capture": {
-                            "teamId": "$.data[0].uuid"
+                            "team_id": "$.data[0].uuid"
                         }
                     }
                 ],
@@ -329,7 +329,7 @@
                         },
                         "timeoutMs": 30000,
                         "method": "GET",
-                        "path": "/team-members?teamId={{teamId}}",
+                        "path": "/team-members?teamId={{team_id}}",
                         "headers": {
                             "Authorization": "Bearer {{token}}"
                         }
@@ -597,7 +597,7 @@
                             "Authorization": "Bearer {{token}}"
                         },
                         "capture": {
-                            "teamId": "$.data[0].uuid"
+                            "team_id": "$.data[0].uuid"
                         }
                     }
                 ],
@@ -618,7 +618,7 @@
                         },
                         "timeoutMs": 30000,
                         "method": "GET",
-                        "path": "/team-members?teamId={{teamId}}",
+                        "path": "/team-members?teamId={{team_id}}",
                         "headers": {
                             "Authorization": "Bearer {{token}}"
                         }
@@ -800,7 +800,7 @@
                             "Authorization": "Bearer {{token}}"
                         },
                         "capture": {
-                            "teamId": "$.data[0].uuid"
+                            "team_id": "$.data[0].uuid"
                         }
                     }
                 ],
@@ -821,7 +821,7 @@
                         },
                         "timeoutMs": 30000,
                         "method": "GET",
-                        "path": "/parameters/code-review-scopes?teamId={{teamId}}",
+                        "path": "/parameters/code-review-scopes?teamId={{team_id}}",
                         "headers": {
                             "Authorization": "Bearer {{token}}"
                         }
@@ -862,7 +862,7 @@
                             "Authorization": "Bearer {{token}}"
                         },
                         "capture": {
-                            "teamId": "$.data[0].uuid"
+                            "team_id": "$.data[0].uuid"
                         }
                     }
                 ],
@@ -883,7 +883,7 @@
                         },
                         "timeoutMs": 30000,
                         "method": "GET",
-                        "path": "/parameters/code-review-scopes?teamId={{teamId}}",
+                        "path": "/parameters/code-review-scopes?teamId={{team_id}}",
                         "headers": {
                             "Authorization": "Bearer {{token}}"
                         }
