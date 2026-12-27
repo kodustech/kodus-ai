@@ -6,7 +6,7 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { TEAM_CLI_KEY_CAPABILITIES } from '@libs/organization/domain/team-cli-key/interfaces/team-cli-key.interface';
 import type { RuntimeRunProjection } from '@libs/runtime/run';
 
-import { RUNTIME_RUN_PROJECTION_STORE, type RunSummaryReader } from '../domain/ports';
+import { listRunSummaries, RUNTIME_RUN_PROJECTION_STORE, type RunSummaryReader } from '../domain/ports';
 import { environmentRepositoryIds, RuntimeEnvironmentMembers } from './environment-members.service';
 
 /** Who is asking: a dashboard user, or a team key (ADR-057: capability + repo list). */
@@ -31,6 +31,9 @@ export const principalOrganizationId = (p: RuntimePrincipal): string | undefined
  * repo of the caller. A Run of another org (or another team, for a team key)
  * answers 404, never 403, so ids cannot be probed across tenants.
  */
+/** A request refused, withdrawn or overtaken before a result: the Run before it is still the one tested. */
+const REPLACES_NOTHING: ReadonlySet<RuntimeRunProjection['state']> = new Set(['skipped', 'cancelled', 'superseded']);
+
 @Injectable()
 export class RuntimeRunAccessService {
     constructor(
@@ -50,6 +53,13 @@ export class RuntimeRunAccessService {
      */
     repositoryIdsOf(run: Pick<RuntimeRunProjection, 'organizationId' | 'environmentId' | 'repositoryId'>): Promise<string[]> {
         return environmentRepositoryIds(this.members, run);
+    }
+
+    /** Whether a later Run of the pull request and environment replaced this one (a Run the caller already loaded). */
+    async hasNewerRun(run: Pick<RuntimeRunProjection, 'organizationId' | 'repositoryId' | 'prNumber' | 'environmentId' | 'requestedAt'>): Promise<boolean> {
+        const { organizationId, repositoryId, prNumber, environmentId, requestedAt } = run;
+        const later = await listRunSummaries(this.runs, { organizationId, repositoryId, prNumber, environmentId, requestedSince: requestedAt }, []);
+        return later.some((r) => r.requestedAt > requestedAt && !REPLACES_NOTHING.has(r.state));
     }
 
     /**

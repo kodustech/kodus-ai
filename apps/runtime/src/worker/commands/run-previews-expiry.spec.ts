@@ -61,18 +61,21 @@ function harness() {
 }
 
 describe('previews end with the pull request flow', () => {
-    it("a newer Run of the pull request ends the older Runs' previews, not its own nor another PR's", async () => {
+    it("a newer Run of the pull request ends the older Runs' previews, not its own, another environment's nor another PR's", async () => {
         const h = harness();
         const older = previewOf('run-old', 42);
         const otherPr = previewOf('run-other', 43);
         await h.store.insertPreview(older);
         await h.store.insertPreview(otherPr);
+        const otherEnvironment = { ...previewOf('run-api', 42), environmentId: 'api' };
+        await h.store.insertPreview(otherEnvironment);
         const next = shopRunRequest({ runId: 'run-new' });
         await h.store.insertPreview(previewOf('run-new', 42));
         await h.requested.requested(next);
         expect(h.store.previews.get(older.previewId)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.newerRun });
         expect(h.store.previews.get(previewIdFor(ORG, 'run-new', 'pr'))!.state).toBe('sleeping');
         expect(h.store.previews.get(otherPr.previewId)!.state).toBe('sleeping');
+        expect(h.store.previews.get(otherEnvironment.previewId)!.state).toBe('sleeping');
         expect(h.store.audits).toEqual([expect.objectContaining({ previewId: older.previewId, action: 'expired', reason: 'newer_run' })]);
     });
 

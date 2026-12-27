@@ -400,6 +400,12 @@ describe('the preview line of the result (docs/runtime/preview-urls.md §8.1)', 
         expect(on).toContain('stops after 30 idle minutes');
     });
 
+    it('says the links open until the pull request closes only where the org keeps its previews', async () => {
+        const kept = await bodyOf(await setup(PlatformType.GITHUB, { previews: reader({ whilePullRequestOpen: true }), fork: false }));
+        expect(kept).toContain('until the pull request closes');
+        expect(await bodyOf(await setup(PlatformType.GITHUB, { previews: reader(undefined), fork: false }))).not.toContain('until the pull request closes');
+    });
+
     it('is absent where the deployment has no preview domain, or the org turned previews off', async () => {
         expect(await bodyOf(await setup(PlatformType.GITHUB, { previews: reader(undefined, null) }))).not.toContain('**Preview**');
         expect(await bodyOf(await setup(PlatformType.GITHUB, { previews: reader({ enabled: false }) }))).not.toContain('**Preview**');

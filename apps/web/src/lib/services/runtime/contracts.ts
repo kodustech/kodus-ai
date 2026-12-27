@@ -979,6 +979,8 @@ export interface RuntimePreviewOffer {
     prReason?: string;
     idleMinutes: number;
     ceilingMinutes: number;
+    /** Absent from an older API: off. */
+    whilePullRequestOpen?: boolean;
     secrets: PreviewSecrets;
 }
 

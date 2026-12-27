@@ -43,17 +43,22 @@ export class RuntimePreviewSettingsUseCase {
         return { available: !!this.config.previewDomain && !!this.config.previewGrantPrivateKey, settings, usedMinutesThisMonth };
     }
 
-    /** The whole section at once: every field is required, so a stale page never half-writes it. */
+    /** The whole section at once, so a stale page never half-writes it; a client from before whilePullRequestOpen leaves it as stored. */
     async update(input: { user: Partial<IUser>; body: unknown }): Promise<RuntimePreviewSettingsView> {
         const organizationId = orgOf(input.user);
-        const parsed = PreviewSettingsSchema.safeParse(input.body);
+        const parsed = PreviewSettingsSchema.safeParse(await this.withStoredOption(organizationId, input.body));
         if (!parsed.success) {
             throw new BadRequestException(
-                "Body must be { enabled: boolean, forks: 'off' | 'members', idleMinutes: 5 to 60, ceilingMinutes: 30 to 120, monthlyMachineMinutes: 60 to 1000000 or null }",
+                "Body must be { enabled: boolean, forks: 'off' | 'members', idleMinutes: 5 to 60, ceilingMinutes: 30 to 120, monthlyMachineMinutes: 60 to 1000000 or null, whilePullRequestOpen: boolean }",
             );
         }
         await this.store.setPreviewSettings(organizationId, parsed.data);
         return this.get(input);
+    }
+
+    private async withStoredOption(organizationId: string, body: unknown): Promise<unknown> {
+        if (!body || typeof body !== 'object' || 'whilePullRequestOpen' in body) return body;
+        return { ...body, whilePullRequestOpen: (await this.store.getPreviewSettings(organizationId)).whilePullRequestOpen };
     }
 
     /**

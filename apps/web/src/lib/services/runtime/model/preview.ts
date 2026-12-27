@@ -134,13 +134,17 @@ export const durationWords = (minutes: number) =>
         : `${minutes} minutes`;
 
 /** The card's one line about cost: when a preview stops by itself. */
-export const previewStopsHint = (offer: Pick<RuntimePreviewOffer, "idleMinutes" | "ceilingMinutes">) =>
-    `Stops after ${offer.idleMinutes} minutes without use. Up to ${durationWords(offer.ceilingMinutes)} per start.`;
+export const previewStopsHint = (offer: Pick<RuntimePreviewOffer, "idleMinutes" | "ceilingMinutes" | "whilePullRequestOpen">) =>
+    `Stops after ${offer.idleMinutes} minutes without use. Up to ${durationWords(offer.ceilingMinutes)} per start.${offer.whilePullRequestOpen ? " Opens again, with fresh data, until the pull request closes." : ""}`;
 
 export type PreviewTone = "neutral" | "busy" | "ok" | "warn";
 
-/** What a side's state reads as on the card (§8.2), and what the button does. */
-export function previewSideStatus(view: RuntimePreview | undefined): {
+/**
+ * What a side's state reads as on the card (§8.2), and what the button does.
+ * `keep`: the offer's whilePullRequestOpen, where an ended preview opens again
+ * unless the pull request's close ended it.
+ */
+export function previewSideStatus(view: RuntimePreview | undefined, keep = false): {
     label: string;
     tone: PreviewTone;
     /** Clicking opens (or wakes, or starts again) it: false once it can only be opened from a newer Run. */
@@ -162,6 +166,7 @@ export function previewSideStatus(view: RuntimePreview | undefined): {
         case "stopped":
             return { label: view.reason ?? "Stopped", tone: "neutral", canOpen: view.reason?.startsWith("Stopped by a security event") !== true, canStop: false };
         default:
+            if (keep && !view?.reason?.startsWith("The pull request was closed")) return { label: "Ended; opening it starts it again", tone: "neutral", canOpen: true, canStop: false };
             return { label: view?.reason ?? "Expired", tone: "neutral", canOpen: false, canStop: false };
     }
 }
@@ -194,7 +199,7 @@ const REASON: Record<string, string> = {
     // Why a preview expired (the worker's PREVIEW_EXPIRY_CAUSES).
     newer_run: "a newer Run of the pull request",
     pr_closed: "the pull request was closed or merged",
-    max_age: "kept 1 day",
+    max_age: "reached the end of its time",
     newer_setup: "a newer setup of the environment",
 };
 
@@ -212,6 +217,7 @@ export interface PreviewSettingsDraft {
     idleMinutes: string;
     ceilingMinutes: number;
     monthlyMachineMinutes: string;
+    whilePullRequestOpen: boolean;
 }
 
 export const PREVIEW_CEILING_CHOICES = [30, 60, 90, 120] as const;
@@ -229,6 +235,6 @@ export function previewSettingsFromDraft(
     }
     return {
         ok: true,
-        settings: { enabled: draft.enabled, forks: draft.forks, idleMinutes: idle, ceilingMinutes: draft.ceilingMinutes, monthlyMachineMinutes: cap },
+        settings: { enabled: draft.enabled, forks: draft.forks, idleMinutes: idle, ceilingMinutes: draft.ceilingMinutes, monthlyMachineMinutes: cap, whilePullRequestOpen: draft.whilePullRequestOpen },
     };
 }
