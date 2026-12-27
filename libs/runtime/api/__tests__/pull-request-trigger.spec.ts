@@ -76,6 +76,10 @@ async function setup(opts: {
     /** The recipe the serving setup read from the default branch, and the files the PR's base commit holds. */
     recipe?: string;
     baseFiles?: Record<string, string>;
+    /** The files the PR's head commit holds (default: the base's); an Error is a Git read that fails. */
+    headFiles?: Record<string, string | Error>;
+    /** How many files the provider says the PR changes, when it says. */
+    changedFilesCount?: number;
     /** The files the serving setup recorded with the recipe, which every claim lays itself (Kody's authored files, a committed recipe's build files). */
     recipeLaid?: { files?: Array<{ path: string; content: string }>; buildFiles?: Array<{ path: string; content: string }> };
     /** No Git connection of the org serves the repository (the platform resolver answers none). */
@@ -85,7 +89,7 @@ async function setup(opts: {
     /** What the Git API says of the comment the event names (default: it is the commenter's command). */
     commandStored?: boolean;
 } = {}) {
-    const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const } : opts.head;
+    const head = opts.head === undefined ? { headSha: SHA, baseSha: BASE_SHA, fork: false, state: 'open' as const, ...(opts.changedFilesCount !== undefined ? { changedFilesCount: opts.changedFilesCount } : {}) } : opts.head;
     const git = {
         // The real adapter's routing: with no connection serving the repository, the platform factory throws.
         getPullRequestHead: async () => {
@@ -101,7 +105,11 @@ async function setup(opts: {
         isCommandByIdentity: jest.fn(async () => ('commandStored' in opts ? opts.commandStored : true)),
         repositoryReadAccess: jest.fn(async () => opts.readAccess ?? 'ok'),
         acknowledgeComment: jest.fn(async () => undefined),
-        readFileAtCommit: jest.fn(async ({ path, sha }: { path: string; sha: string }) => (sha === BASE_SHA ? (opts.baseFiles?.[path] ?? null) : null)),
+        readFileAtCommit: jest.fn(async ({ path, sha }: { path: string; sha: string }) => {
+            const text = (sha === BASE_SHA ? opts.baseFiles : (opts.headFiles ?? opts.baseFiles))?.[path] ?? null;
+            if (text instanceof Error) throw text;
+            return text;
+        }),
     } as unknown as RuntimeGitPort & { repositoryReadAccess: jest.Mock; acknowledgeComment: jest.Mock; isCommandByIdentity: jest.Mock; readFileAtCommit: jest.Mock };
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
@@ -650,6 +658,88 @@ describe('Runtime PR trigger (PR 2)', () => {
             const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: { 'docker-compose.yml': 'services: {}\n', '.kodus/runtime/compose.yml': 'services: {}\n' } });
             expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
             expect(s.git.readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: BASE_SHA, path: '.kodus/runtime/compose.yml' }));
+        });
+
+        describe("the environment's compose files changed on the base since the branch", () => {
+            /** The answer's line (its hidden marker follows it after a blank line). */
+            const STALE_ON_MAIN = 'Kody Proof did not run because `.kodus/runtime/compose.yml`, a compose file of the environment, changed in `main` since this branch was made, so the base and this pull request would boot different environments. Update this branch with `main`, then comment `@kody proof` again.';
+            const lineOf = (body: string) => body.split('\n\n')[0];
+            const BOTH = { 'docker-compose.yml': 'services: {}\n', '.kodus/runtime/compose.yml': 'services: { web: {} }\n' };
+            const STALE = { ...BOTH, '.kodus/runtime/compose.yml': 'services: {}\n' };
+
+            it('a compose file that differs at the head and that the PR does not change stops the Run with its own reason', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha: SHA, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(s.platform.comments).toHaveLength(1);
+                expect(lineOf(s.platform.comments[0].body)).toBe(STALE_ON_MAIN);
+                expect(s.git.readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA, path: '.kodus/runtime/compose.yml' }));
+            });
+
+            it('a compose file the base has and the head lacks is a difference too', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: { 'docker-compose.yml': 'services: {}\n' } });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+            });
+
+            it('runs when the PR itself changes the compose file (the recipe names it with ./)', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, paths: ['src/a.ts', '.kodus/runtime/compose.yml'] });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+            });
+
+            it('runs when the compose file cannot be read at the head: a read error is not a difference', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: { ...BOTH, '.kodus/runtime/compose.yml': new Error('Git API 502') } });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+            });
+
+            it('a cut patch does not turn it off: the provider counts as many changed files as the list holds', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, truncated: true, changedFilesCount: 1 });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+            });
+
+            it("runs on a fork's PR whose head has no compose file to read there: a fork's file the token cannot read is unknown", async () => {
+                const fork = { headSha: SHA, baseSha: BASE_SHA, fork: true, state: 'open' as const };
+                const missing = await setup({ canWrite: true, forkPullRequests: 'run', recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: { 'docker-compose.yml': 'services: {}\n' }, head: fork });
+                expect(await missing.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+                // A file the fork's head does answer, and that differs, still stops it.
+                const differs = await setup({ canWrite: true, forkPullRequests: 'run', recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: fork });
+                expect(await differs.useCase.execute(comment())).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+            });
+
+            it('a push in automatic mode is answered too, once per pull request, not on every push', async () => {
+                const platform = fakePlatform();
+                const publications = new InMemoryPublicationStore();
+                const pushed = async (headSha: string) => {
+                    const s = await setup({ platform, publications, settings: [rules({ runOnNewPushes: true })], runs: [run({ state: 'no_regressions', headSha: SHA })], recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
+                    return s.useCase.execute(event({ event: 'synchronize', headSha }));
+                };
+                expect(await pushed(NEW_SHA)).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(platform.comments).toHaveLength(1);
+                expect(lineOf(platform.comments[0].body)).toBe(STALE_ON_MAIN);
+                expect(await pushed('d'.repeat(40))).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(platform.comments).toHaveLength(1);
+            });
+
+            it('a push whose answer cannot be posted (a locked conversation) is logged and goes on: no retry, and Proof Flows still asked', async () => {
+                const platform = fakePlatform();
+                platform.state.refuseComments = true;
+                const suiteCi = { onPullRequest: jest.fn(async () => undefined) };
+                const s = await setup({ platform, suiteCi, settings: [rules({ runOnNewPushes: true })], runs: [run({ state: 'no_regressions', headSha: SHA })], recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, head: { headSha: NEW_SHA, baseSha: BASE_SHA, baseBranch: 'main', fork: false, state: 'open' } });
+                expect(await s.useCase.execute(event({ event: 'synchronize', headSha: NEW_SHA }))).toMatchObject({ action: 'skipped', reason: 'base_environment_changed' });
+                expect(platform.comments).toHaveLength(0);
+                expect(suiteCi.onPullRequest).toHaveBeenCalledTimes(1);
+            });
+
+            it.each([
+                ['the diff was cut and the provider gives no count', { truncated: true }],
+                ['the provider counts more changed files than the list holds', { changedFilesCount: 2 }],
+            ])('runs when the changed-files list may be incomplete: %s', async (_, more) => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, headFiles: STALE, ...more });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+            });
+
+            it('runs when the head has the same compose files as the base', async () => {
+                const s = await setup({ canWrite: true, recipe: RECIPE_WITH_OVERLAY, baseFiles: BOTH, changedFilesCount: 1 });
+                expect(await s.useCase.execute(comment())).toMatchObject({ action: 'enqueued' });
+            });
         });
 
         describe('a compose file the claim lays itself is never looked for at the base', () => {

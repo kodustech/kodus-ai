@@ -20,8 +20,15 @@ export interface SkippedTriggerReplyRequest {
     reason: string;
     /** For `environment_not_ready`: where the setup stands. */
     setup?: SkippedSetupState;
-    /** For `base_predates_recipe`: the branch the PR targets, as the Git API gave it. */
+    /** For `base_predates_recipe` and `base_environment_changed`: the branch the PR targets, as the Git API gave it. */
     baseBranch?: string;
+    /** For `base_environment_changed`: the compose file that differs. */
+    changedFile?: string;
+    /**
+     * Answered once per PR and reason, whatever the head: an automatic Run nobody asked for, which every push would
+     * otherwise answer again.
+     */
+    oncePerPullRequest?: boolean;
 }
 
 export type SkippedTriggerReplyOutcome =
@@ -39,6 +46,9 @@ export const SKIPPED_TRIGGER_REPLY_KIND = 'skip_reply';
 
 /** Stands in for the head in the key when neither the Git API nor the webhook named one. */
 const NO_HEAD = 'no-head';
+
+/** Stands in for the head in the key of an answer given once per PR. */
+const ANY_HEAD = 'any-head';
 
 /**
  * The one line the product posts on a PR when `@kody runtime` started no Run
@@ -67,9 +77,12 @@ export class SkippedTriggerReplyPublisher {
     }
 
     async answer(req: SkippedTriggerReplyRequest): Promise<SkippedTriggerReplyOutcome> {
-        const line = renderSkippedTriggerReply(req.reason, req.setup, this.linksFor(req.repositoryId), req.baseBranch ? { baseBranch: req.baseBranch } : {});
+        const line = renderSkippedTriggerReply(req.reason, req.setup, this.linksFor(req.repositoryId), {
+            ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
+            ...(req.changedFile ? { changedFile: req.changedFile } : {}),
+        });
         if (!line) return { outcome: 'silent' };
-        const headSha = req.headSha ?? NO_HEAD;
+        const headSha = req.oncePerPullRequest ? ANY_HEAD : (req.headSha ?? NO_HEAD);
         // A setup that moves from "setting up" to "blocked" on the same head is a new answer.
         const key = skippedTriggerReplyKey({ ...req, headSha, reason: req.setup ? `${req.reason}:${req.setup}` : req.reason });
         const team = { organizationId: req.organizationId, teamId: req.teamId };
