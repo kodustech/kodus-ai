@@ -87,7 +87,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         work=await mkdtemp(join(workRoot,'browser-explore-'));active();
         await mkdir(join(work,'home'),{mode:0o700});await mkdir(join(work,'sockets'),{mode:0o700});active();
         browser=await chromium.launch({headless:true,chromiumSandbox:false,timeout:remaining(),args:['--remote-debugging-port=9222','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-default-apps','--disable-sync','--no-first-run',
-            '--disable-features=WebMCPTesting,DevToolsWebMCPSupport',`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${app.hostname}`]});
+            '--disable-features=WebMCPTesting,DevToolsWebMCPSupport,LocalNetworkAccessChecks',`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${app.hostname}`]});
         if(ended){await boundedCleanup(()=>browser.close());browser=undefined;active();}active();
         context=await browser.newContext({viewport:request.viewport,serviceWorkers:'block',acceptDownloads:false,...(storageState?{storageState}:{})});
         if(ended){await boundedCleanup(()=>context.close());context=undefined;active();}active();
