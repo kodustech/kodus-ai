@@ -86,6 +86,13 @@ describe('the kill of a detached command, in a real shell', () => {
         expect(await kill()).toBe(SURVIVOR);
     });
 
+    // The start marker is taken with `set -C` (O_EXCL): of many takers at the same instant exactly one gets it, the rest see it taken.
+    it('hands the start marker to exactly one of many takers at once', async () => {
+        const outs = await Promise.all(Array.from({ length: 8 }, () => kill()));
+        expect(outs.filter((o) => o === '')).toHaveLength(1);
+        expect(outs.filter((o) => o === SURVIVOR)).toHaveLength(7);
+    });
+
     // busybox and slim images have no pgrep: the tree is read from /proc; with neither, the main process is killed and a survivor is
     // reported, so the engine pulls no more on a claim it cannot vouch for.
     it('walks /proc when there is no pgrep, and reports a survivor when it cannot walk anything', async () => {

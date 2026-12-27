@@ -23,7 +23,12 @@ export const MAX_LOST_POLLS = 3;
  * so it is asked again for minutes, not three times.
  */
 export const REFUSED_POLLS_MS = 5 * 60_000;
-/** `docker exec` could not create the process in a container that is there (seen at the task cap): the script did not run. */
+/**
+ * `docker exec` could not create the process in a container that is there (seen at the task cap): the script did not run. The
+ * daemon's code for a runtime error it cannot name (moby `setExitCodeFromError`, `exitUnknown`); the cap's EAGAIN is one. 126 is
+ * not asked again: docker gives it to a start refused for permission (no wait fixes it), and a shell to a command it found and
+ * could not run, after the script started.
+ */
 const EXEC_NOT_CREATED = 128;
 /**
  * Statuses of a poll that no wait brings back: 1 is the daemon's own no (the container stopped, was removed or is paused), 124
