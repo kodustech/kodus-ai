@@ -76,7 +76,7 @@ export class GetRuntimeSettingsUseCase {
         @Inject(RUNTIME_ORG_REPOSITORIES)
         private readonly repositories: RuntimeOrgRepositories,
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config: Pick<RuntimeApiConfig, 'exercisedLinesThresholdPercent'>,
+        private readonly config: Pick<RuntimeApiConfig, 'exercisedLinesThresholdPercent' | 'llmBudget'>,
         @Optional()
         @Inject(RUNTIME_EXTERNAL_STOP_READER)
         private readonly stops?: ExternalStopReader,
@@ -94,6 +94,7 @@ export class GetRuntimeSettingsUseCase {
         return {
             ...(stopState ? { stopState } : {}),
             tokenBudgetPerDay: org?.tokenBudgetPerDay ?? null,
+            tokenBudgetPerDayDefault: this.config.llmBudget.perOrgPerDay ?? null,
             exercisedLinesThresholdPercent: org?.exercisedLinesThresholdPercent ?? null,
             exercisedLinesThresholdDefaultPercent: this.config.exercisedLinesThresholdPercent ?? DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT,
             machineUsdPerHostHour: org?.machineUsdPerHostHour ?? null,
@@ -170,7 +171,7 @@ export class UpdateRuntimeMachineMinutesUseCase {
 }
 
 /**
- * PATCH /runtime/settings { tokenBudgetPerDay?: positive integer | null, exercisedLinesThresholdPercent?: 0..100 | null,
+ * PATCH /runtime/settings { tokenBudgetPerDay?: positive integer, applied exactly | null, exercisedLinesThresholdPercent?: 0..100 | null,
  * machineUsdPerHostHour?: US$ above 0 up to MAX_USD_PER_HOST_HOUR | null, partlyTestedCheck?: action_required | neutral
  * | null } — org admin. A field left out is kept; at least one is required. The threshold and the partly tested check
  * reach a Run in its request (RuntimeRunRequestBuilder), so a Run already asked keeps the values it started with. The

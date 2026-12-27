@@ -134,7 +134,7 @@ func (k *Counter) compactIdle(c Claim, haveFill bool, f Fill, files int, why str
 	}
 	w := st.Why
 	c.Log.Warn("claim.coverage.compact_idle", "why", why, "files", files, "kept", st.Kept, "noStart", w.NoStart, "young", w.Young,
-		"bound", w.Bound, "unreadable", w.Unreadable, "unparsed", w.Unparsed, "conflict", w.Conflict, "alarm", true)
+		"bound", w.Bound, "unreadable", w.Unreadable, "unparsed", w.Unparsed, "conflict", w.Conflict, "partial", w.Partial, "alarm", true)
 }
 
 // compactFailed logs a compaction failure once per distinct failure, and

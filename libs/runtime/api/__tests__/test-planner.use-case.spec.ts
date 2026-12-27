@@ -166,7 +166,7 @@ describe('POST /internal/runtime/plan', () => {
         const err = await fork.uc.execute({ authorization: tokenFor(fork.r, { fork: true }), body: body(fork.r.runId) }).catch((e) => e);
         expect(err).toBeInstanceOf(HttpException);
         expect(err.getStatus()).toBe(429);
-        expect(err.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', scope: 'org_day', limit: 1_250_000 });
+        expect(err.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', scope: 'fork_day', limit: 1_250_000 });
         expect(usage.rows.filter((row) => row.runId === fork.r.runId)).toEqual([]);
 
         const member = await make(run({ state: 'testing' }), usage);
