@@ -1236,6 +1236,13 @@ func (c CLI) RunBuild(ctx context.Context, b BuildRun) error {
 	}
 	if b.StateDir != "" {
 		args = append(args, "-v", b.StateDir+":"+BuildkitStateRoot)
+		if b.GCKeepStorage != "" && !b.StateThrownAway {
+			script := builderPruneScript(b.GCKeepStorage)
+			if err := os.WriteFile(filepath.Join(b.Out, builderPruneWrapper), []byte(script), 0o644); err != nil { //nolint:gosec // G306: read by the rootless builder at /out under another uid; holds no secret
+				return err
+			}
+			args = append(args, "-e", "BUILDCTL=/bin/sh /out/"+builderPruneWrapper)
+		}
 	}
 	if b.DockerConfig != "" {
 		args = append(args, "-v", b.DockerConfig+":"+BuilderDockerConfig+":ro", "-e", "DOCKER_CONFIG="+BuilderDockerConfig)

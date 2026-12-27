@@ -68,9 +68,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, req driver.SandboxRequest) (
 	if err != nil {
 		return driver.MachineRef{}, err
 	}
-	mem := d.cfg.MemLimit
+	mem, memMB := d.cfg.MemLimit, d.defaultMemMB
 	if spec.ClaimSize.MemoryMB > 0 {
-		mem = strconv.Itoa(spec.ClaimSize.MemoryMB) + "m"
+		mem, memMB = strconv.Itoa(spec.ClaimSize.MemoryMB)+"m", spec.ClaimSize.MemoryMB
 	}
 	cpus := d.cfg.CPUs
 	if spec.ClaimSize.CPUs > 0 {
@@ -94,7 +94,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, req driver.SandboxRequest) (
 	mounts = append(mounts, layers.mounts...)
 	c, err := d.backend.Create(ctx, isolation.Spec{
 		Shape: isolation.ShapeSandbox, Name: name, Image: d.cfg.SandboxImage, Network: spec.ClaimGroupID, Mounts: mounts, Tmpfs: layers.tmpfs,
-		PidsLimit: d.cfg.PidsLimit, Labels: labels, Resolv: resolv, CgroupParent: g.parent, DiskSize: d.cfg.ContainerDiskSize,
+		PidsLimit: d.pidsFor(memMB), Labels: labels, Resolv: resolv, CgroupParent: g.parent, DiskSize: d.cfg.ContainerDiskSize,
 		User: gvisor.GuestUser, Memory: mem, CPUs: cpus,
 		// What the commands write lives in the sandbox's memory: half of it
 		// for the checkout, a little for /tmp, never the cell's disk.
