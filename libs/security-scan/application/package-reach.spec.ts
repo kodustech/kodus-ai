@@ -357,3 +357,70 @@ it('never says a Go function was not found when not every importing file was sea
     expect(s.packages[0].reach).toMatchObject({ status: 'imported' });
     expect(s.packages[0].reach).not.toHaveProperty('functionsNotSeen');
 });
+
+it.each([
+    [
+        'a dot import',
+        {
+            'a.go': 'package a\nimport . "golang.org/x/net/http2"\nfunc f() { ServeConn(c) }\n',
+        },
+        ['ServeConn'],
+    ],
+    [
+        'a function passed as a value',
+        {
+            'a.go': 'package a\nimport "golang.org/x/net/http2"\nvar f = http2.ServeConn\n',
+        },
+        ['ServeConn'],
+    ],
+    [
+        'a call from another file of the package',
+        {
+            'a.go': 'package a\nimport "golang.org/x/net/http2"\nvar srv = &http2.Server{}\n',
+            'b.go': 'package a\nfunc f() { srv.ServeConn(c, nil) }\n',
+        },
+        ['Server.ServeConn'],
+    ],
+    [
+        'more functions than the search takes',
+        {
+            'a.go': 'package a\nimport "golang.org/x/net/http2"\nvar _ = http2.ErrCodeNo\n',
+        },
+        Array.from({ length: 41 }, (_, i) => `Listed${i}`),
+    ],
+])(
+    'never says a Go function was not found with %s',
+    async (_, files, symbols) => {
+        checkout(files as Record<string, string>);
+        const s = source([
+            pkg('golang.org/x/net', {
+                ecosystem: 'Go',
+                path: 'go.mod',
+                advisories: ['GO-2022-0969'],
+            }),
+        ]);
+        await packageReach(
+            sandbox(),
+            s,
+            undefined,
+            osv({
+                affected: [
+                    {
+                        package: { name: 'golang.org/x/net', ecosystem: 'Go' },
+                        ecosystem_specific: {
+                            imports: [
+                                { path: 'golang.org/x/net/http2', symbols },
+                            ],
+                        },
+                    },
+                ],
+            }),
+        );
+        expect(s.packages[0].reach).toMatchObject({
+            status: 'imported',
+            file: 'a.go',
+            line: 2,
+        });
+        expect(s.packages[0].reach).not.toHaveProperty('functionsNotSeen');
+    },
+);

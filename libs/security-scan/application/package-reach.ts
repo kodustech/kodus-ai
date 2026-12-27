@@ -309,14 +309,15 @@ export async function packageReach(
                         continue;
                     }
                     // Exported functions only: the others are reached through them.
-                    const names = [
+                    const listed = [
                         ...new Set(
                             imports
                                 .flatMap((i) => i.symbols)
                                 .map((s) => s.split('.').pop()!)
                                 .filter((s) => /^[A-Z]/.test(s)),
                         ),
-                    ].slice(0, 40);
+                    ];
+                    const names = listed.slice(0, 40);
                     if (!names.length) {
                         pkg.reach = { status: 'imported', ...place };
                         continue;
@@ -362,16 +363,28 @@ export async function packageReach(
                             .map((t) => t.slice(1, -1))
                             .filter((n) => names.includes(n));
                         pkg.reach = { status: 'called', ...called, functions };
-                    } else
+                    } else {
+                        // A dot import, a function passed as a value or a call
+                        // from another file does not read `.Name(`: "not seen"
+                        // needs every name absent from all of the Go code.
+                        const searched =
+                            files.length > 0 &&
+                            files.length < MAX_MATCHING_FILES &&
+                            names.length === listed.length;
+                        const named =
+                            searched &&
+                            (await firstPlace(
+                                sandbox,
+                                { patterns: names, files: ['*.go'] },
+                                step,
+                            ));
                         pkg.reach = {
                             status: 'imported',
                             ...place,
-                            // Every file that imports it was searched.
-                            ...(files.length > 0 &&
-                                files.length < MAX_MATCHING_FILES && {
-                                    functionsNotSeen: true as const,
-                                }),
+                            ...(searched &&
+                                !named && { functionsNotSeen: true as const }),
                         };
+                    }
                     continue;
                 }
             }
