@@ -26,6 +26,7 @@ function newCounters() {
         readerSkippedLogged: 0,
         readerSkippedSilent: 0,
         readerFailures: {},
+        readerAnsweredWhileFinalizing: 0,
         planned: 0,
         noPlan: 0,
         jsonPathWritten: 0,
@@ -54,9 +55,18 @@ function onToolCall(n, input, output) {
     if (REFUSED.test(JSON.stringify(output ?? null))) n.jsonPathRefused++;
 }
 
-/** A line of the worker client's log. */
+/**
+ * A line of the worker client's log. Every planner logs the second reader's
+ * end as a `challenge_plan` step with `finalizing` (the stop rule had fired
+ * before it read) and, when it failed, `isError` and `reason`.
+ */
 function onLogLine(n, fields) {
-    if (fields?.msg !== 'run.plan.step' || fields.tool !== 'challenge_plan' || !fields.reason) return;
+    if (fields?.msg !== 'run.plan.step' || fields.tool !== 'challenge_plan') return;
+    if (!fields.isError && !fields.reason) {
+        if (fields.finalizing) n.readerAnsweredWhileFinalizing++;
+        return;
+    }
+    if (!fields.reason) return;
     if (fields.reason === 'no_room') n.readerSkippedLogged++;
     else n.readerFailures[fields.reason] = (n.readerFailures[fields.reason] ?? 0) + 1;
 }
@@ -74,14 +84,14 @@ function onFinalPlan(n, plan) {
 
 /** What one run's counters say, as yes or no per mechanism: the report counts runs, never events. */
 function actedIn(c = newCounters()) {
-    const failures = Object.keys(c.readerFailures ?? {}).length;
     return {
         stopRule: c.stopRule > 0,
         readerAsked: c.readerAsked > 0,
         readerCut: c.readerCut > 0 || (c.readerFailures ?? {}).cut > 0,
         readerSkipped: c.readerSkippedLogged > 0 || c.readerSkippedSilent > 0,
-        // After the stop rule fired, the second reader still read the plan and answered.
-        readerAnsweredAfterStop: c.stopRule > 0 && c.readerAsked > 0 && !failures && !c.readerCut,
+        // The second reader read the plan and answered after the stop rule had fired (its log line says
+        // `finalizing`): a reader that answered first and a stop rule that fired later do not count.
+        readerAnsweredAfterStop: c.readerAnsweredWhileFinalizing > 0 && !c.readerCut,
         planned: c.planned > 0,
         noPlan: c.noPlan > 0,
         jsonPathWritten: c.jsonPathWritten > 0,

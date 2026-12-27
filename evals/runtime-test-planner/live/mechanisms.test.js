@@ -48,8 +48,23 @@ test('the report counts runs per planner and case, never events, and names per c
     assert.strictEqual(r.provesNothingAbout.y.length, 4);
 });
 
-test('the reader answered after the stop rule only when it was asked and did not fail', () => {
-    assert.strictEqual(m.actedIn({ ...m.newCounters(), stopRule: 1, readerAsked: 1 }).readerAnsweredAfterStop, true);
-    assert.strictEqual(m.actedIn({ ...m.newCounters(), stopRule: 1, readerAsked: 1, readerFailures: { not_json: 1 } }).readerAnsweredAfterStop, false);
-    assert.strictEqual(m.actedIn({ ...m.newCounters(), readerAsked: 1 }).readerAnsweredAfterStop, false);
+test('the reader answered after the stop rule only when its log line says finalizing and no error', () => {
+    const step = (fields) => ({ msg: 'run.plan.step', tool: 'challenge_plan', chars: 20, ...fields });
+    const after = m.newCounters();
+    m.onRunnerResult(after, { id: 'x-challenger' }, { steps: [{ finishReason: 'stop' }], trace: [] });
+    m.onLogLine(after, step({ isError: false, finalizing: true }));
+    assert.strictEqual(m.actedIn(after).readerAnsweredAfterStop, true);
+    // The reader answered first, and the stop rule fired later, during the fix: not after the stop rule.
+    const before = m.newCounters();
+    m.onLogLine(before, step({ isError: false, finalizing: false }));
+    m.onRunnerResult(before, { id: 'x-challenger' }, { steps: [{ finishReason: 'stop' }], trace: [{ kind: 'force-finalize', detail: { reason: 'tokens' } }] });
+    assert.deepStrictEqual([m.actedIn(before).stopRule, m.actedIn(before).readerAsked, m.actedIn(before).readerAnsweredAfterStop], [true, true, false]);
+    // A reader that failed while finalizing did not answer.
+    const failed = m.newCounters();
+    m.onLogLine(failed, step({ isError: true, finalizing: true, reason: 'not_json' }));
+    assert.deepStrictEqual([m.actedIn(failed).readerAnsweredAfterStop, failed.readerFailures], [false, { not_json: 1 }]);
+    // A no_room skip is still a skip, not an answer.
+    const skipped = m.newCounters();
+    m.onLogLine(skipped, step({ isError: true, finalizing: true, reason: 'no_room' }));
+    assert.deepStrictEqual([m.actedIn(skipped).readerAnsweredAfterStop, skipped.readerSkippedLogged], [false, 1]);
 });

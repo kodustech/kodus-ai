@@ -108,7 +108,6 @@ function outsideCause(r) {
     const failed = String(r.failed ?? '');
     if (failed.startsWith('error:')) return failed;
     if (/model call failed/.test(failed)) return failed;
-    if (r.providerStatus) return `the provider answered ${r.providerStatus}`;
     if (r.model && !(r.tokens?.budget > 0)) return 'the model was never reached (0 tokens spent)';
     return undefined;
 }

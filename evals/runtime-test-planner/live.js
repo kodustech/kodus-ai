@@ -222,7 +222,7 @@ async function planOn(env, job, deps) {
         live: true,
         plan: async (call) => {
             const out = await client.plan(call);
-            trace.answers.push({ status: out.status, steps: out.steps ?? null, ...(out.providerStatus ? { providerStatus: out.providerStatus } : {}), ...(out.status === 'no_plan' ? { reason: String(out.reason ?? '').slice(0, 200) } : {}) });
+            trace.answers.push({ status: out.status, steps: out.steps ?? null, ...(out.status === 'no_plan' ? { reason: String(out.reason ?? '').slice(0, 200) } : {}) });
             mech.onAnswer(trace.counters, out);
             return out;
         },
@@ -431,7 +431,6 @@ async function runCase(c, group, planners, repeats = REPEATS, stage = undefined)
                 const r = row(planner, repeat, {
                     ...(planned.failed ? { failed: planned.failed } : {}),
                     ...(planned.replayError ? { replayError: planned.replayError } : {}),
-                    ...((planned.trace?.answers ?? []).find((a) => a.providerStatus) ? { providerStatus: planned.trace.answers.find((a) => a.providerStatus).providerStatus } : {}),
                     model: SCRIPTED ? null : MODEL,
                     outcome: result,
                     signedIn: sent.some((s) => s.side === 'base' && s.method === 'POST' && /\/auth\/login\b/.test(s.path) && s.status >= 200 && s.status < 300),
@@ -556,7 +555,7 @@ async function stubCheck(planners) {
             const wrapped = tools.length > 0 && (acted.planned || acted.noPlan) && spec.needs(n) && !String(r.failed ?? '').startsWith('planner process');
             ok = ok && wrapped;
             out.push({ planner: planner.name, sha: planner.sha, script, failed: r.failed, tools: tools.map((t) => `${t.name}${t.error ? '!' : ''}`), counters: n, stubTurns: r.stubTurns, probes: r.plan?.probes.length ?? 0 });
-            console.log(`stub ${planner.name} · ${script}: ${wrapped ? `wrappers acted (${spec.what})` : `WRAPPERS DID NOT ACT (needed: ${spec.what})`} · tools ${tools.map((t) => `${t.name}${t.error ? '(refused)' : ''}`).join(',')} · stop rule ${n.stopRule} (${n.stopReasons.join(',')}) · reader asked ${n.readerAsked}, cut ${n.readerCut}, failures ${JSON.stringify(n.readerFailures)}, skipped ${n.readerSkippedLogged}+${n.readerSkippedSilent} · planned ${n.planned}, no_plan ${n.noPlan} · $.json written ${n.jsonPathWritten}, refused ${n.jsonPathRefused}, left in the plan ${n.jsonPathInPlan}${r.failed ? ` · failed: ${r.failed}` : ''}`);
+            console.log(`stub ${planner.name} · ${script}: ${wrapped ? `wrappers acted (${spec.what})` : `WRAPPERS DID NOT ACT (needed: ${spec.what})`} · tools ${tools.map((t) => `${t.name}${t.error ? '(refused)' : ''}`).join(',')} · stop rule ${n.stopRule} (${n.stopReasons.join(',')}) · reader asked ${n.readerAsked}, answered while finalizing ${n.readerAnsweredWhileFinalizing}, cut ${n.readerCut}, failures ${JSON.stringify(n.readerFailures)}, skipped ${n.readerSkippedLogged}+${n.readerSkippedSilent} · planned ${n.planned}, no_plan ${n.noPlan} · $.json written ${n.jsonPathWritten}, refused ${n.jsonPathRefused}, left in the plan ${n.jsonPathInPlan}${r.failed ? ` · failed: ${r.failed}` : ''}`);
         }
     }
     if (args.output) fs.writeFileSync(path.resolve(args.output), `${JSON.stringify({ eval: 'runtime-test-planner/live', stubCheck: true, case: c.id, planners: out }, null, 2)}\n`);
