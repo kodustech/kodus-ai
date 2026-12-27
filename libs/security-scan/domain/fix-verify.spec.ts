@@ -118,6 +118,10 @@ describe('reads and notes', () => {
                 throw new Error('more than 5000 requests this hour');
             }),
         ).toEqual({ ok: false, why: 'error' });
+        const stop = new AbortController();
+        const pending = readForFix(() => new Promise(() => {}), stop.signal);
+        stop.abort();
+        expect(await pending).toEqual({ ok: false, why: 'error' });
         expect(await readForFix(async () => null)).toEqual({
             ok: false,
             why: 'missing',

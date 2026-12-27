@@ -657,6 +657,42 @@ const gate = resolveMongoTestGate('kodus_test', false);
             ).toEqual([11, 12, 13, 14, 15]);
         });
 
+        it('starts the next job at the issue the time ran out in, instead of skipping it', async () => {
+            const current = await issue();
+            if (!current) throw Error();
+            const { _id, ...copy } = current;
+            await issues.collection.insertOne({ ...copy });
+            const stop = new AbortController();
+            const timeout = jest
+                .spyOn(AbortSignal, 'timeout')
+                .mockReturnValue(stop.signal);
+            jest.mocked(LLM.run)
+                .mockResolvedValueOnce({
+                    result: 'fixed',
+                    evidence: added,
+                } as never)
+                .mockImplementationOnce(async () => {
+                    stop.abort();
+                    throw stop.signal.reason;
+                });
+            await deliver('merged');
+            timeout.mockRestore();
+            const open = await issues
+                .find({ status: IssueStatus.OPEN })
+                .lean()
+                .exec();
+            expect(open).toHaveLength(1);
+            expect((open[0] as any).fixChecks ?? []).toEqual([]);
+            await jobs.updateMany(
+                { due: { $exists: true } },
+                { $set: { due: new Date(0) } },
+            );
+            await service.runDue();
+            expect(
+                await issues.countDocuments({ status: IssueStatus.RESOLVED }),
+            ).toBe(2);
+        });
+
         it('sends no model request for a file above the read cap', async () => {
             git.getFileContentAtRef.mockImplementation(async (a: any) => {
                 throw new Error(

@@ -294,9 +294,22 @@ describe('gateConcerns', () => {
     const codes = (over: Partial<typeof base>) =>
         gateConcerns({ ...base, ...over }).map((c) => c.code);
 
-    it('raises nothing for an empty or missing report', () => {
-        expect(gateConcerns(undefined)).toEqual([]);
+    it('raises nothing for a report with nothing to say', () => {
         expect(codes({})).toEqual([]);
+    });
+    it('raises the packages when no report listed them', () => {
+        for (const concerns of [
+            gateConcerns(undefined),
+            gateConcerns({ ...base, packagesRead: false }),
+        ]) {
+            expect(concerns.map((c) => c.code)).toEqual([
+                'dependencies-unchecked',
+            ]);
+            expect(releaseGate({ scan, issues: [], concerns })).toMatchObject({
+                result: 'unknown',
+                reason: 'report-not-clean',
+            });
+        }
     });
     it('raises live-aws-key with its count', () => {
         const [c] = gateConcerns({ ...base, liveKeys: 2 });

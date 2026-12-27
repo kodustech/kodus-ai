@@ -88,3 +88,22 @@ it("refuses more than an agent can follow, checks and cloud counted", async () =
         rowsFixPrompt(Array.from({ length: 101 }, (_, i) => row(`c${i}`))),
     ).rejects.toThrow("Select at most 100");
 });
+
+it("asks for a few repositories at a time and keeps their order", async () => {
+    let under = 0;
+    let most = 0;
+    const real = jest.mocked(getIssuesFixPrompt).getMockImplementation()!;
+    jest.mocked(getIssuesFixPrompt).mockImplementation(async (ids) => {
+        most = Math.max(most, ++under);
+        await new Promise((done) => setTimeout(done, 1));
+        under--;
+        return real(ids);
+    });
+    const names = Array.from({ length: 12 }, (_, i) => `r${i}`);
+    const { included } = await rowsFixPrompt(
+        names.map((n) => row(n, { code: true, repository: n })),
+    );
+    jest.mocked(getIssuesFixPrompt).mockImplementation(real);
+    expect(included).toEqual(names);
+    expect(most).toBe(4);
+});

@@ -909,4 +909,53 @@ describe('SecurityScanRepository, one repository of many', () => {
         expect(all).not.toHaveProperty('$nor');
         expect((await asked([], true)).$or).toEqual([cloud]);
     });
+
+    it('takes the package check from the last scan that listed the packages', async () => {
+        const chain: any = {};
+        for (const step of ['findOne', 'select', 'sort', 'lean'])
+            chain[step] = jest.fn(() => chain);
+        const cloud = {
+            _id: 'cloud-only',
+            analyses: ['cloud'],
+            readGaps: ['cloud'],
+            applicationReport: { sources: [] },
+        };
+        const evidence = (...docs: unknown[]) => {
+            chain.exec = jest.fn(async () => docs.shift() ?? null);
+            return new SecurityScanRepository(chain).findLatestContextEvidence(
+                'org',
+                visible[0],
+            );
+        };
+        expect(await evidence(cloud, null)).toMatchObject({
+            uuid: 'cloud-only',
+            packagesRead: false,
+            readGaps: ['cloud'],
+        });
+        expect(
+            await evidence(cloud, {
+                _id: 'supply',
+                readGaps: ['files'],
+                applicationReport: {
+                    sources: [{ packages: [{}], advisoriesChecked: false }],
+                },
+            }),
+        ).toMatchObject({
+            uuid: 'cloud-only',
+            packagesRead: true,
+            readGaps: ['cloud', 'alerts-off'],
+        });
+        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+            'organizationId': 'org',
+            'repository.id': '1',
+            'analyses': 'supply',
+        });
+        const whole = await evidence({
+            _id: 'whole',
+            analyses: ['supply'],
+            applicationReport: { sources: [] },
+        });
+        expect(whole).toMatchObject({ packagesRead: true, readGaps: [] });
+        expect(chain.exec).toHaveBeenCalledTimes(1);
+    });
 });

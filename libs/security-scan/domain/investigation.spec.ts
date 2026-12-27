@@ -107,6 +107,11 @@ describe('concludedKinds', () => {
         ['no mark', 'I looked at everything and it is all fine.'],
         ['no file named', 'authz: checked | everything is fine'],
         ['a file never opened', 'authz: checked | src/guard.ts:4 stops it'],
+        [
+            'a name that ends like one',
+            'authz: checked | src/data.ts:4 stops it',
+        ],
+        ['the same name elsewhere', 'authz: checked | lib/a.ts:4 stops it'],
         ['not checked', 'authz: not checked | src/a.ts:1'],
         [
             'both answers',
@@ -115,6 +120,18 @@ describe('concludedKinds', () => {
     ])('does not count %s', (_, reasoning) => {
         expect(concludedKinds({ ...base, reasoning })).toEqual([]);
     });
+
+    it.each(['(src/a.ts:3)', './src/a.ts', '`a.ts:3-9`,', 'src/a.ts.'])(
+        'reads the file cited as %s',
+        (cited) => {
+            expect(
+                concludedKinds({
+                    ...base,
+                    reasoning: `authz: checked | ${cited} the guard covers it`,
+                }),
+            ).toEqual(['authz']);
+        },
+    );
 
     it('counts nothing when the area itself was never opened', () => {
         expect(

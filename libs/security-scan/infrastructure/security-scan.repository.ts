@@ -40,6 +40,8 @@ export type ContextEvidence = {
     liveKeys: number;
     agentHigh: number;
     failedAccounts: number;
+    /** False when no finished scan listed the packages. */
+    packagesRead: boolean;
 };
 
 /** One earlier scan's agents, for the since-last-scan comparison. */
@@ -1016,6 +1018,39 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             .exec()) as any;
         if (!doc) return null;
         const sources: any[] = doc.applicationReport?.sources ?? [];
+        // A newer scan without the packages says nothing about them: the
+        // last one that listed them does.
+        const listed = (d: any) =>
+            !Array.isArray(d?.analyses) || d.analyses.includes('supply');
+        const packages = listed(doc)
+            ? doc
+            : ((await this.model
+                  .findOne({
+                      organizationId,
+                      ...sameRepository(repository),
+                      status: SecurityScanStatus.COMPLETED,
+                      applicationReport: { $exists: true },
+                      analyses: 'supply',
+                  })
+                  .select({
+                      'readGaps': 1,
+                      'applicationReport.catalog': 1,
+                      'applicationReport.sources.advisoriesChecked': 1,
+                      'applicationReport.sources.advisoriesFailed': 1,
+                      'applicationReport.sources.packages.advisories': 1,
+                  })
+                  .sort({ createdAt: -1 })
+                  .lean()
+                  .exec()) as any);
+        const packageGaps =
+            packages && packages !== doc
+                ? storedGateGaps(
+                      packages.readGaps,
+                      packages.applicationReport,
+                  ).filter((g) =>
+                      ['advisories', 'alerts-off', 'no-lockfile'].includes(g),
+                  )
+                : [];
         const count = (rows: any[], test: (r: any) => boolean) =>
             rows.filter(test).length;
         const finished =
@@ -1027,7 +1062,13 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             ...(finished ? { finishedAt: String(finished) } : {}),
             ...(doc.commitSha ? { commitSha: String(doc.commitSha) } : {}),
             ...(Array.isArray(doc.analyses) ? { analyses: doc.analyses } : {}),
-            readGaps: storedGateGaps(doc.readGaps, doc.applicationReport),
+            packagesRead: !!packages,
+            readGaps: [
+                ...new Set([
+                    ...storedGateGaps(doc.readGaps, doc.applicationReport),
+                    ...packageGaps,
+                ]),
+            ],
             liveKeys: sources.reduce(
                 (n, s) =>
                     n +

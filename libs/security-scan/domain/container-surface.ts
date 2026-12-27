@@ -561,14 +561,14 @@ function manifest(
         workload
             ? text.search(
                   new RegExp(
-                      '^\\s*name\\s*:\\s*["\']?' + escape(workload),
+                      '^[ \\t]*name[ \\t]*:[ \\t]*["\']?' + escape(workload),
                       'm',
                   ),
               )
             : 0,
     );
     const key = (k: string, from = start) =>
-        at(new RegExp('^\\s*-?\\s*' + k + '\\s*:', 'm'), from) ??
+        at(new RegExp('^[ \\t]*(?:-[ \\t]*)?' + k + '[ \\t]*:', 'm'), from) ??
         at(/^\s*kind\s*:/m);
     const push = (
         rule: ContainerRule,
@@ -614,9 +614,9 @@ function manifest(
             ? searchFrom(
                   text,
                   new RegExp(
-                      '^\\s*-?\\s*name\\s*:\\s*["\']?' +
+                      '^[ \\t]*(?:-[ \\t]*)?name[ \\t]*:[ \\t]*["\']?' +
                           escape(container) +
-                          '["\']?\\s*$',
+                          '["\']?[ \\t\\r]*$',
                       'm',
                   ),
                   start,

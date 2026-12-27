@@ -37,7 +37,7 @@ Pass covers verified code issues only. Every answer carries `scope: "code"`.
 - `live-aws-key`: a leaked AWS key is active in a connected account. Accepted-risk marks do not hide it.
 - `agent-risk`: the agent files have critical or high risks.
 - `cloud-account-failed`: a connected cloud account was not read. A partly read account does not raise this.
-- `dependencies-unchecked`: dependencies were not checked for vulnerabilities.
+- `dependencies-unchecked`: dependencies were not checked for vulnerabilities, or no finished scan listed them. A repository scanned for code only answers `unknown` until a scan includes Dependencies.
 
 - `schedule-failing`: the repository's enabled schedule did not start its last run. A run that only waited for room does not raise it.
 - `findings-to-recheck`: verified issues at or above `failOn` were proven on an older version of the code, and a file that proof was made on has changed since. They are not counted as verified (`counts.recheck` holds them) and never fail the gate, but the gate cannot pass until each one is checked again. This concern comes from the code scan's own issues, not from the report.

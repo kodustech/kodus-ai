@@ -139,7 +139,7 @@ it('keeps a critical exposure or threat the ranking left out, in Kodus words', (
         {
             priorities: [
                 {
-                    findings: [1],
+                    findings: [2],
                     title: 'Turn on access logs',
                     why: 'x',
                     impact: 'x',
@@ -159,7 +159,7 @@ it('keeps a critical exposure or threat the ranking left out, in Kodus words', (
         {
             priorities: [
                 {
-                    findings: [0, 2],
+                    findings: [0, 1],
                     title: 'Public bucket and stolen role',
                     why: 'x',
                     impact: 'x',
@@ -256,4 +256,15 @@ it('tells the ranking what a control does not show', () => {
         'A virtual MFA app counts as MFA',
     );
     expect(input.findings[1].means).toMatch(/did not (?:check|confirm)|may /i);
+});
+
+it('keeps the worst of a later account when an earlier one fills the cap', () => {
+    const quiet = account(60);
+    quiet.findings = quiet.findings.slice(1);
+    const { rows } = triageInput([quiet, { ...account(1), name: 'Later' }]);
+    expect(rows).toHaveLength(TRIAGE_FINDINGS);
+    expect(rows[0]).toMatchObject({
+        account: 'Later',
+        title: 'Bucket is public',
+    });
 });

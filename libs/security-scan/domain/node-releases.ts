@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { compareVersions } from './advisory-details';
 import type { Runtime } from './lockfiles';
+import { promptPath } from './prompt-path';
 
 /**
  * Node.js itself is not an OSV package: its security releases are flagged
@@ -105,7 +106,7 @@ export function runtimePromptLines(alerts: RuntimeAlert[]): string[] {
             '- Node.js ' +
             a.version +
             ' (' +
-            a.path +
+            promptPath(a.path, 'a file whose name is left out') +
             (a.line ? ':' + a.line : '') +
             '): ' +
             (a.endOfLife

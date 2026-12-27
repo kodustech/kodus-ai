@@ -340,6 +340,7 @@ describe('manifests with no lockfile', () => {
             ['pyproject.toml', '[tool.poetry.dependencies]\nflask = "*"'],
             ['Cargo.toml', '[dependencies]\nserde = "1"'],
             ['Gemfile', "gem 'rails'"],
+            ['setup.py', 'setup(install_requires=["flask"])'],
         ])
             expect([path, body, declaresPackages(path, body)]).toEqual([
                 path,
@@ -352,6 +353,8 @@ describe('manifests with no lockfile', () => {
             ['pyproject.toml', '[tool.ruff]\nline-length = 100'],
             ['pyproject.toml', '[project]\ndependencies = []'],
             ['setup.py', 'setup(name="x")'],
+            ['setup.py', '# install_requires moved\nsetup(name="x")'],
+            ['setup.py', '"""No extras_require here."""\nsetup(name="x")'],
         ])
             expect([path, body, declaresPackages(path, body)]).toEqual([
                 path,

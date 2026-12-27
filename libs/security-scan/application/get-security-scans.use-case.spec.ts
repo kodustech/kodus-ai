@@ -409,6 +409,31 @@ describe('repository checks', () => {
         expect(one.issues.map((i) => i.key)).toEqual(['agent:mcp-unpinned']);
     });
 
+    it('answers an id with that repository, never one named like it', async () => {
+        const { scans, useCase } = setup();
+        const other = '507f1f77bcf86cd799439015';
+        const named = scan(other, 'completed') as any;
+        const asked = scan(id, 'completed') as any;
+        named.repository = {
+            ...named.repository,
+            id: '999',
+            name: String(asked.repository.id),
+        };
+        scans.findRecent.mockResolvedValue([named, asked]);
+        (scans.findById as jest.Mock).mockImplementation(
+            async (uuid: string) => ({
+                ...(uuid === other ? named : asked),
+                applicationReport: report,
+            }),
+        );
+        await useCase.checks('org', undefined, null, {
+            repository: String(asked.repository.id),
+        });
+        expect(
+            (scans.findById as jest.Mock).mock.calls.map(([uuid]) => uuid),
+        ).toEqual([id]);
+    });
+
     it('shows nothing of a report the caller may not read', async () => {
         const { scans, useCase } = setup();
         scans.findRecent.mockResolvedValue([scan(id, 'completed')] as any);

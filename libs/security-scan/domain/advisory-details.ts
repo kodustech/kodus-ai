@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { exploitedSince, type Exploited } from './exploited';
 import { GITHUB_ACTIONS, SEMVER_ECOSYSTEMS, type Ecosystem } from './lockfiles';
+import { promptPath } from './prompt-path';
 
 /**
  * How a package is told apart across ecosystems: `npm:lodash`. GitHub does
@@ -511,6 +512,13 @@ export function packageAlerts(
         );
 }
 
+/** `path` or `path:line`, as the prompt may carry it. */
+const promptPlace = (place: string) => {
+    const line = /:\d+$/.exec(place)?.[0] ?? '';
+    const path = line ? place.slice(0, -line.length) : place;
+    return promptPath(path, 'a file whose name is left out') + line;
+};
+
 /**
  * One prompt for the developer's coding agent: only our words and values we
  * checked (package, versions, advisory IDs, osv.dev links), never the
@@ -543,7 +551,9 @@ export function upgradePrompt(
                 : 'has no fixed version yet: replace it or limit its use';
         const where = a.direct
             ? a.places?.length
-                ? ' Used in ' + a.places.join(', ') + '.'
+                ? ' Used in ' +
+                  a.places.map((p) => promptPlace(p)).join(', ') +
+                  '.'
                 : ''
             : a.via?.length
               ? ' It comes in through ' +

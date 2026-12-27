@@ -20,6 +20,24 @@ const nameOf = ({ repository }: SecurityRow) =>
         ? ("fullName" in repository && repository.fullName) || repository.name
         : "";
 
+/** Requests under way at once: a long list can cover many repositories. */
+const AT_ONCE = 4;
+
+/** The answers in the order of the items, at most AT_ONCE under way. */
+async function inOrder<T, R>(items: T[], run: (item: T) => Promise<R>) {
+    const out: R[] = [];
+    let next = 0;
+    await Promise.all(
+        Array.from({ length: Math.min(AT_ONCE, items.length) }, async () => {
+            while (next < items.length) {
+                const at = next++;
+                out[at] = await run(items[at]);
+            }
+        }),
+    );
+    return out;
+}
+
 /**
  * One prompt for the rows given, whatever found them. A coding agent works
  * on one checkout, so each repository is a part of its own and the prompt
@@ -39,34 +57,30 @@ export async function rowsFixPrompt(
     groups.delete(CLOUD);
     if (cloud) groups.set(CLOUD, cloud);
 
-    const parts = await Promise.all(
-        [...groups].map(async ([key, group]) => {
-            const ids = group.flatMap((r) => r.item.issueId ?? []);
-            const items = group.filter((r) => !r.item.issueId);
-            const code = ids.length
-                ? await getIssuesFixPrompt(ids)
-                : { prompt: "", included: [], skipped: [] };
-            const name = key === CLOUD ? "" : nameOf(group[0]);
-            return {
-                title: name
-                    ? `Repository ${clean(name, 200)}`
-                    : "Cloud accounts",
-                included: [...code.included, ...items.map((r) => r.id)],
-                skipped: code.skipped,
-                text: [
-                    key === CLOUD && CLOUD_NOTE,
-                    code.prompt,
-                    items.length > 0 &&
-                        queueItemsPrompt(
-                            items.map((r) => r.item),
-                            name,
-                        ),
-                ]
-                    .filter(Boolean)
-                    .join("\n\n---\n\n"),
-            };
-        }),
-    );
+    const parts = await inOrder([...groups], async ([key, group]) => {
+        const ids = group.flatMap((r) => r.item.issueId ?? []);
+        const items = group.filter((r) => !r.item.issueId);
+        const code = ids.length
+            ? await getIssuesFixPrompt(ids)
+            : { prompt: "", included: [], skipped: [] };
+        const name = key === CLOUD ? "" : nameOf(group[0]);
+        return {
+            title: name ? `Repository ${clean(name, 200)}` : "Cloud accounts",
+            included: [...code.included, ...items.map((r) => r.id)],
+            skipped: code.skipped,
+            text: [
+                key === CLOUD && CLOUD_NOTE,
+                code.prompt,
+                items.length > 0 &&
+                    queueItemsPrompt(
+                        items.map((r) => r.item),
+                        name,
+                    ),
+            ]
+                .filter(Boolean)
+                .join("\n\n---\n\n"),
+        };
+    });
     const kept = parts.filter((p) => p.included.length > 0);
     return {
         prompt:

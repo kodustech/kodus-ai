@@ -203,3 +203,18 @@ it("shows the vulnerabilities found when the scan stopped at its limit", () => {
     );
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
 });
+
+it("drops an advisory the live check no longer lists, unless that check was not whole", () => {
+    const vulnerable = { packages: [pkg("a", { advisories: ["CVE-2026-1"] })] };
+    const monitoring = {
+        enabled: true,
+        checkedAt: "2026-12-22T10:00:00Z",
+        tracked: 1,
+        packages: [],
+    };
+    const { unmount } = show(vulnerable, { monitoring });
+    expect(screen.queryByText(/CVE-2026-1/)).toBeNull();
+    unmount();
+    show(vulnerable, { monitoring: { ...monitoring, partial: true } });
+    expect(screen.getAllByText(/CVE-2026-1/).length).toBeGreaterThan(0);
+});

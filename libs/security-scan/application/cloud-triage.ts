@@ -40,6 +40,12 @@ export function triageInput(
 ) {
     const rows = accounts
         .flatMap((a) => a.findings.map((f) => ({ ...f, account: a.name })))
+        // Across accounts: the cap never drops the worst of a later one.
+        .sort(
+            (a, b) =>
+                Number(isSerious(b)) - Number(isSerious(a)) ||
+                rankOf(a.severity) - rankOf(b.severity),
+        )
         .slice(0, TRIAGE_FINDINGS);
     return {
         rows,
@@ -106,6 +112,10 @@ const isSerious = (f: { severity: string; kind?: string; module?: string }) =>
     (f.severity === 'critical' || f.severity === 'high') &&
     // The threats module also carries vulnerable packages and failed controls.
     (f.kind ? SERIOUS_KINDS.has(f.kind) : f.module === 'threats');
+
+const RANKS = ['critical', 'high', 'medium', 'low'];
+const rankOf = (severity: string) =>
+    (RANKS.indexOf(severity) + RANKS.length + 1) % (RANKS.length + 1);
 
 const FINDING_REF =
     /\bfindings?\s+(?:ids?\s+)?#?(\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)#?\d+)*)\b/gi;

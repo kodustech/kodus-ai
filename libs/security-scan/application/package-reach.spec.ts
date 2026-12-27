@@ -317,3 +317,43 @@ it('finds an import quoted with backticks, in JavaScript and in Go', async () =>
         'imported',
     ]);
 });
+
+it('never says a Go function was not found when not every importing file was searched', async () => {
+    checkout(
+        Object.fromEntries(
+            Array.from({ length: 51 }, (_, i) => [
+                `f${i}.go`,
+                'package a\nimport "golang.org/x/net/http2"\n',
+            ]),
+        ),
+    );
+    const s = source([
+        pkg('golang.org/x/net', {
+            ecosystem: 'Go',
+            path: 'go.mod',
+            advisories: ['GO-2022-0969'],
+        }),
+    ]);
+    await packageReach(
+        sandbox(),
+        s,
+        undefined,
+        osv({
+            affected: [
+                {
+                    package: { name: 'golang.org/x/net', ecosystem: 'Go' },
+                    ecosystem_specific: {
+                        imports: [
+                            {
+                                path: 'golang.org/x/net/http2',
+                                symbols: ['Server.ServeConn'],
+                            },
+                        ],
+                    },
+                },
+            ],
+        }),
+    );
+    expect(s.packages[0].reach).toMatchObject({ status: 'imported' });
+    expect(s.packages[0].reach).not.toHaveProperty('functionsNotSeen');
+});

@@ -1,3 +1,4 @@
+import { EC2Client } from '@aws-sdk/client-ec2';
 import { STSClient } from '@aws-sdk/client-sts';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SecurityHubClient } from '@aws-sdk/client-securityhub';
@@ -914,4 +915,35 @@ it('keeps no person of a grouped finding in what the agents read', () => {
         'user:(a person) · roles/editor',
         'group:ops · roles/editor',
     ]);
+});
+
+it.each([
+    ['drops the row Security Hub has for a setting read in full', undefined, 0],
+    ['keeps it when the instances were not all read', 'more', 1],
+])('%s', async (_, NextToken, kept) => {
+    mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [] }),
+        'SecurityHubClient.GetFindings': () => ({
+            Findings: [
+                {
+                    Title: 'EC2 instances should use Instance Metadata Service Version 2 (IMDSv2)',
+                    Severity: { Label: 'HIGH' },
+                    Resources: [{ Id: 'i-1' }],
+                    ProductName: 'Security Hub',
+                },
+            ],
+        }),
+    });
+    jest.spyOn(EC2Client.prototype, 'send').mockImplementation((async (
+        command: Command,
+    ) =>
+        command.constructor.name === 'DescribeRegionsCommand'
+            ? { Regions: [{ RegionName: 'us-east-1' }] }
+            : { Reservations: [], NextToken }) as never);
+    const report = await readAccount(aws({ threats: true, instances: true }));
+    expect(report.modules).toMatchObject({
+        threats: 'read',
+        instances: 'read',
+    });
+    expect(report.findings.some((f) => /IMDSv2/.test(f.title))).toBe(!!kept);
 });

@@ -283,9 +283,21 @@ const TOO_LARGE = /\bis \d+ bytes, more than \d+|\blarger than \d+ bytes\b/i;
 /** One read turned into a result; a size refusal is told from a failure. */
 export async function readForFix(
     read: () => Promise<string | null | undefined>,
+    /** The check's time: a read still pending when it ends is given up. */
+    signal?: AbortSignal,
 ): Promise<FixRead> {
+    let stop: (() => void) | undefined;
     try {
-        const text = await read();
+        signal?.throwIfAborted();
+        const text = await (signal
+            ? Promise.race([
+                  read(),
+                  new Promise<never>((_, reject) => {
+                      stop = () => reject(signal.reason);
+                      signal.addEventListener('abort', stop, { once: true });
+                  }),
+              ])
+            : read());
         return typeof text === 'string'
             ? { ok: true, text }
             : { ok: false, why: 'missing' };
@@ -296,6 +308,8 @@ export async function readForFix(
                 ? 'too-large'
                 : 'error',
         };
+    } finally {
+        if (stop) signal?.removeEventListener('abort', stop);
     }
 }
 

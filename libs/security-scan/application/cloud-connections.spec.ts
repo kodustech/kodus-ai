@@ -357,6 +357,32 @@ describe('readAccountForScan failures', () => {
             .find((u) => Array.isArray(u));
         expect(JSON.stringify(pipeline)).toContain('$$REMOVE');
     });
+
+    it('keeps the last good report when the scan was cancelled while the code was read', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: { posture: 'read' },
+            findings: [],
+        });
+        const { store, updateOne } = setup();
+        const controller = new AbortController();
+        (store as any).terraform = {
+            read: async () => {
+                controller.abort();
+                return { declarations: [], files: 0, partial: true };
+            },
+        };
+        const read = await store.readAccountForScan(
+            org,
+            profile,
+            controller.signal,
+        );
+        expect(read.failure).toEqual({ cause: 'cancelled' });
+        expect(updateOne.mock.calls.filter(([, u]) => u.$set?.report)).toEqual(
+            [],
+        );
+        expect(Array.isArray(updateOne.mock.lastCall[1])).toBe(true);
+    });
 });
 
 describe('ignored issues of an account check', () => {

@@ -70,7 +70,14 @@ function setup(opts: {
         findLatestCodeScan: jest.fn(async (_org: string, key: any) =>
             latestCode(key),
         ),
-        findLatestContextEvidence: jest.fn(async () => null),
+        findLatestContextEvidence: jest.fn(async () => ({
+            uuid: 'r1',
+            readGaps: [],
+            liveKeys: 0,
+            agentHigh: 0,
+            failedAccounts: 0,
+            packagesRead: true,
+        })),
     };
     const issues = {
         findOpenScanFindingVerdicts: jest.fn(async () => opts.issues ?? []),

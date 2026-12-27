@@ -1,3 +1,4 @@
+import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 import { IssueStatus } from '@libs/core/infrastructure/config/types/general/issues.type';
 import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
@@ -1116,7 +1117,9 @@ describe('IssuesRepository: which version of the code a proof was made on', () =
             },
             { fingerprint: 'fp-2', evidence: {} },
         ]);
-        const chain = { maxTimeMS: () => chain, lean: () => chain, exec };
+        const maxTimeMS = jest.fn();
+        const chain = { maxTimeMS, lean: () => chain, exec };
+        maxTimeMS.mockReturnValue(chain);
         const find = jest.fn(() => chain);
         const repository = new IssuesRepository({ find } as any);
 
@@ -1134,11 +1137,17 @@ describe('IssuesRepository: which version of the code a proof was made on', () =
                 },
             },
         ]);
-        expect((find.mock.calls[0] as unknown as any[])[0]).toEqual({
-            ...repositoryScope,
-            'status': IssueStatus.OPEN,
-            'evidence.provenAt.commitSha': { $exists: true, $ne: 'c2' },
-        });
+        expect(find.mock.calls).toEqual([
+            [
+                {
+                    ...repositoryScope,
+                    'status': IssueStatus.OPEN,
+                    'evidence.provenAt.commitSha': { $exists: true, $ne: 'c2' },
+                },
+                { 'fingerprint': 1, 'evidence.provenAt': 1 },
+            ],
+        ]);
+        expect(maxTimeMS.mock.calls).toEqual([[MONGO_QUERY_MAX_TIME_MS]]);
     });
 
     it('records what the scan saw the files at, never over a proof made at this commit', async () => {

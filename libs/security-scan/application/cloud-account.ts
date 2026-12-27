@@ -389,6 +389,7 @@ export async function readAccount(
         // Kodus read the same setting in every region: one row, not two.
         if (
             report.modules.instances === 'read' &&
+            !report.instances?.capped &&
             !report.instances?.notRead.includes(profile.region)
         )
             report.findings = report.findings.filter(
@@ -681,13 +682,6 @@ const GROUP_COPY: Record<string, string> = {
 };
 
 /**
- * One setting that is off on several buckets becomes one finding per
- * account: `resource` says how many, `resources` lists them. Per-bucket
- * rows crowd the account's finding cap otherwise. A bucket the code maps
- * to Terraform keeps its own row, with its code link. The first bucket's
- * command is dropped: the screen builds one per bucket from the names.
- */
-/**
  * Every module was refused or failed and nothing was found: the account was
  * not read. A module that failed midway keeps what it had found, so an
  * account with findings was read in part.
@@ -701,6 +695,13 @@ export function readNothing(
     );
 }
 
+/**
+ * One setting that is off on several buckets becomes one finding per
+ * account: `resource` says how many, `resources` lists them. Per-bucket
+ * rows crowd the account's finding cap otherwise. A bucket the code maps
+ * to Terraform keeps its own row, with its code link. The first bucket's
+ * command is dropped: the screen builds one per bucket from the names.
+ */
 export function groupBucketFindings(
     findings: AccountFinding[],
 ): AccountFinding[] {

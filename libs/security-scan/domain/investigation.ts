@@ -101,6 +101,26 @@ export function splitKind(text: string): { kind?: VulnClass; text: string } {
 }
 
 /**
+ * Whether the text cites a file of the list: its path, or the end of it from
+ * a folder or the file name on. `guard/index.ts` is not `src/api/index.ts`,
+ * and `data.ts` is not `a.ts`.
+ */
+function citesOpened(said: string, files: readonly string[]): boolean {
+    const cited = said
+        .split(/[\s`'"*|,;<>]+/)
+        .flatMap((word) => {
+            const path = word
+                .replace(/:\d.*$/, '')
+                .replace(/^\.\//, '')
+                .replace(/[.:]+$/, '');
+            // `(a.ts)` is a file between brackets, `(app)/a.ts` a folder.
+            return [path, path.replace(/^[([]+/, '').replace(/[)\]]+$/, '')];
+        })
+        .filter(Boolean);
+    return cited.some((c) => files.some((f) => f === c || f.endsWith('/' + c)));
+}
+
+/**
  * The kinds the investigator really concluded. Only these count as read, and
  * a kind that counts as read lets the scan close its old findings: the word
  * "checked" alone is not enough, it must name a file this run opened, and the
@@ -130,9 +150,7 @@ export function concludedKinds(params: {
             mark.index + mark[0].length,
             marks[i + 1]?.index,
         );
-        const names = filesRead.some((f) =>
-            said.includes(f.split('/').pop() || f),
-        );
+        const names = citesOpened(said, filesRead);
         if (mark[2].toLowerCase() === 'checked' && names) checked.add(kind);
         else open.add(kind);
     });

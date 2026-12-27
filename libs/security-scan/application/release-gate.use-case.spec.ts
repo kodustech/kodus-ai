@@ -1,6 +1,14 @@
 import { ReleaseGateUseCase } from './release-gate.use-case';
 
 const key = { id: '123', platform: 'GITHUB', host: 'github.com' };
+const cleanReport = {
+    uuid: 'r1',
+    readGaps: [],
+    liveKeys: 0,
+    agentHigh: 0,
+    failedAccounts: 0,
+    packagesRead: true,
+};
 
 describe('ReleaseGateUseCase', () => {
     afterEach(() => jest.useRealTimers());
@@ -59,7 +67,7 @@ describe('ReleaseGateUseCase', () => {
 
     it('computes scan.ageSeconds from finishedAt', async () => {
         jest.useFakeTimers().setSystemTime(new Date('2026-01-01T00:10:00Z'));
-        const uc = build(null);
+        const uc = build(cleanReport);
         (uc as any).scans.findLatestCodeScan.mockResolvedValue({
             uuid: 's1',
             status: 'completed',
@@ -73,6 +81,24 @@ describe('ReleaseGateUseCase', () => {
         expect(answer.concerns).toEqual([]);
     });
 
+    it('does not pass a repository whose packages no scan listed', async () => {
+        const uc = build(null);
+        (uc as any).scans.findLatestCodeScan.mockResolvedValue({
+            uuid: 's1',
+            status: 'completed',
+            repository: key,
+            coverage: {},
+        });
+        const answer = await check(uc);
+        expect(answer).toMatchObject({
+            result: 'unknown',
+            reason: 'report-not-clean',
+        });
+        expect(answer.concerns.map((c) => c.code)).toEqual([
+            'dependencies-unchecked',
+        ]);
+    });
+
     describe('schedule-failing concern', () => {
         const codeScan = {
             uuid: 's1',
@@ -82,7 +108,7 @@ describe('ReleaseGateUseCase', () => {
             coverage: {},
         };
         const run = async (schedule: unknown) => {
-            const uc = build(null, schedule);
+            const uc = build(cleanReport, schedule);
             (uc as any).scans.findLatestCodeScan.mockResolvedValue(codeScan);
             return check(uc);
         };

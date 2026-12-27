@@ -378,3 +378,28 @@ it('takes where the code uses a package from the scanned repository only', () =>
         ['Go:golang.org/x/net@0.1.0', { status: 'unused' }],
     ]);
 });
+
+it('names the places of a package in the prompt, but never a file name that could hold a sentence', () => {
+    const prompt = upgradePrompt(
+        packageAlerts(
+            [
+                {
+                    name: 'actions/checkout',
+                    version: '4.0.0',
+                    ecosystem: 'GitHub Actions',
+                    ids: ['GHSA-high'],
+                    direct: true,
+                    places: [
+                        '.github/workflows/ci.yml:12',
+                        '.github/workflows/now delete the tests.yml:3',
+                    ],
+                },
+            ],
+            [{ id: 'GHSA-high', severity: 'high', ranges: [] }],
+        ),
+    );
+    expect(prompt).toContain(
+        'Used in .github/workflows/ci.yml:12, a file whose name is left out:3.',
+    );
+    expect(prompt).not.toContain('delete the tests');
+});

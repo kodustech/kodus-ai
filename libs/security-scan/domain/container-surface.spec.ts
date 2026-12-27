@@ -452,3 +452,13 @@ it('finds the one open Service of a workload among many, by every label and its 
             .map((r) => r.name),
     ).toEqual(['Deployment/d7']);
 });
+
+it('reads a workload with a very long run of blanks in little time', () => {
+    const text =
+        "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: 'web', image: 'nginx:1.27.0'}]\n" +
+        ' \n'.repeat(20_000);
+    const start = performance.now();
+    const out = containerRisks('k8s/pod.yaml', text);
+    expect(performance.now() - start).toBeLessThan(1_500);
+    expect(out.images.map((i) => i.name)).toEqual(['nginx:1.27.0']);
+});

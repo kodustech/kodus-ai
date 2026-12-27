@@ -134,7 +134,9 @@ async function firstPlace(
         : undefined;
 }
 
-/** Files (at most 50) that match a search: where to look for functions. */
+const MAX_MATCHING_FILES = 50;
+
+/** Files (at most MAX_MATCHING_FILES) that match a search: where to look for functions. */
 async function filesMatching(
     sandbox: Sandbox,
     search: Search,
@@ -147,7 +149,8 @@ async function filesMatching(
             search.patterns.map((p) => '-e ' + shSingleQuote(p)).join(' ') +
             ' -- ' +
             search.files.map(shSingleQuote).join(' ') +
-            ' | head -n 50',
+            ' | head -n ' +
+            MAX_MATCHING_FILES,
         { timeoutMs: 10_000, signal },
     );
     return (result.stdout ?? '')
@@ -363,7 +366,11 @@ export async function packageReach(
                         pkg.reach = {
                             status: 'imported',
                             ...place,
-                            functionsNotSeen: true,
+                            // Every file that imports it was searched.
+                            ...(files.length > 0 &&
+                                files.length < MAX_MATCHING_FILES && {
+                                    functionsNotSeen: true as const,
+                                }),
                         };
                     continue;
                 }

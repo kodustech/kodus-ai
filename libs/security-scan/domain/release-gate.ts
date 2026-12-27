@@ -135,6 +135,8 @@ export type GateEvidence = {
     agentHigh: number;
     failedAccounts: number;
     readGaps: string[];
+    /** False when no finished scan listed the packages. */
+    packagesRead?: boolean;
 };
 
 /** The report the concerns come from; it may differ from the code scan. */
@@ -161,8 +163,14 @@ const CONCERN_NOTES: Record<GateConcernCode, string> = {
         'The scheduled deep scan did not start its last run. Open Schedules in Deep Scan.',
 };
 
+const PACKAGES_NOT_READ: GateConcern = {
+    code: 'dependencies-unchecked',
+    note: 'No finished scan listed the packages of this repository, so an affected package would not show. Run a scan with Dependencies.',
+};
+
 /**
- * Concerns of a report, for the gate. Not gated on purpose: the generic
+ * Concerns of a report, for the gate. No report, or none that listed the
+ * packages, is a concern: what was not checked never passes. Not gated on purpose: the generic
  * `files` gap (real scans are partial on it, the gate would never pass),
  * the `secrets` and `agents` gaps, and partly read cloud accounts. Accepted
  * risk marks are ignored: a live key is never muted by a mark.
@@ -177,7 +185,7 @@ export function gateConcerns(
             code: 'schedule-failing',
             note: CONCERN_NOTES['schedule-failing'],
         });
-    if (!evidence) return out;
+    if (!evidence) return [...out, PACKAGES_NOT_READ];
     if (evidence.liveKeys > 0)
         out.push({
             code: 'live-aws-key',
@@ -196,7 +204,8 @@ export function gateConcerns(
             count: evidence.failedAccounts,
             note: CONCERN_NOTES['cloud-account-failed'],
         });
-    if (
+    if (evidence.packagesRead === false) out.push(PACKAGES_NOT_READ);
+    else if (
         evidence.readGaps.includes('advisories') ||
         evidence.readGaps.includes('alerts-off')
     )

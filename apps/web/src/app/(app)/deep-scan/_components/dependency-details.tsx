@@ -74,7 +74,15 @@ const isOwn = (report: Report, scan: SecurityScan, source: Source) =>
 /** A range, a tag or a git reference: the lookup takes exact versions only. */
 const EXACT_VERSION = /^\d[\w.+!-]*$/;
 
-function packageRows(report: Report, monitoring?: AdvisoryMonitoring): Row[] {
+function packageRows(
+    scan: SecurityScan,
+    report: Report,
+    monitoring?: AdvisoryMonitoring,
+): Row[] {
+    // A whole live check of this repository's list is the answer for it: a
+    // package it does not name has no advisory now, whatever the scan saw.
+    const whole =
+        live(monitoring) && !monitoring?.failed && !monitoring?.partial;
     const known = new Map(
         (live(monitoring) ? (monitoring?.packages ?? []) : []).map((p) => [
             keyOf(p),
@@ -91,7 +99,9 @@ function packageRows(report: Report, monitoring?: AdvisoryMonitoring): Row[] {
                 id,
                 source,
                 package: p,
-                advisories: known.get(keyOf(p)) ?? p.advisories,
+                advisories:
+                    known.get(keyOf(p)) ??
+                    (whole && isOwn(report, scan, source) ? [] : p.advisories),
                 via: [],
                 direct: false,
             };
@@ -249,8 +259,8 @@ export function DependencyDetails({
 }) {
     const [monitoring, setMonitoring] = useState(report.monitoring);
     const rows = useMemo(
-        () => packageRows(report, monitoring),
-        [report, monitoring],
+        () => packageRows(scan, report, monitoring),
+        [scan, report, monitoring],
     );
     const vulnerabilities = vulnerabilityLine(
         scan,

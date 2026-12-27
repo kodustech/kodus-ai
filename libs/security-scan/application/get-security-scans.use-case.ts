@@ -340,12 +340,17 @@ export class GetSecurityScansUseCase {
     > {
         const wanted = filter.repository?.trim().toLowerCase();
         const latest = new Map<string, SecurityScanRecord>();
-        for (const scan of await this.list(
+        const scans = await this.list(
             organizationId,
             repositoryIds,
             100,
             issueRepositoryIds,
-        )) {
+        );
+        // An id names one repository: a name equal to it is another one's.
+        const byId = scans.some(
+            ({ repository }) => String(repository.id).toLowerCase() === wanted,
+        );
+        for (const scan of scans) {
             if (
                 scan.status !== SecurityScanStatus.COMPLETED &&
                 scan.status !== SecurityScanStatus.STOPPED_BY_BUDGET
@@ -358,7 +363,7 @@ export class GetSecurityScansUseCase {
             const { id, name, fullName, platform, host } = scan.repository;
             if (
                 wanted &&
-                ![id, name, fullName].some(
+                !(byId ? [id] : [name, fullName]).some(
                     (v) => String(v ?? '').toLowerCase() === wanted,
                 )
             )

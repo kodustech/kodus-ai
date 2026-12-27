@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { promptPath } from './prompt-path';
 import type { ScanUnit } from './security-scan.types';
 import { maskCredentials } from './credential-shapes';
 import type { SurfaceMap, VulnClass } from './surface/surface.types';
@@ -181,10 +182,8 @@ const exposureWords: Record<Exposure, string | undefined> = {
  * A folder's name is the repository's text, and this sentence is read as the
  * team's word: a path that could hold a sentence or markup is not repeated.
  */
-const promptPath = (path: string) =>
-    /^[\w@+()[\].~/-]+$/.test(path)
-        ? path
-        : 'an area of this repository (its name is left out)';
+const areaPath = (path: string) =>
+    promptPath(path, 'an area of this repository (its name is left out)');
 
 /** The team's marks on one area, in Kodus's words. Empty when it says nothing. */
 export function teamSentence(area: { path: string; team?: TeamMark }) {
@@ -197,7 +196,7 @@ export function teamSentence(area: { path: string; team?: TeamMark }) {
         t.criticality && t.criticality + ' business criticality',
     ].filter((p): p is string => !!p);
     if (!parts.length) return undefined;
-    return `The team marks ${promptPath(area.path)} as ${parts.join('; ')}.`;
+    return `The team marks ${areaPath(area.path)} as ${parts.join('; ')}.`;
 }
 
 /**

@@ -552,13 +552,15 @@ export class ScanFixReview {
                 if (!cache.has(key))
                     cache.set(
                         key,
-                        readForFix(() =>
-                            this.git.getFileContentAtRef({
-                                ...remote,
-                                path,
-                                ref,
-                                maxBytes: MAX_READ_BYTES,
-                            }),
+                        readForFix(
+                            () =>
+                                this.git.getFileContentAtRef({
+                                    ...remote,
+                                    path,
+                                    ref,
+                                    maxBytes: MAX_READ_BYTES,
+                                }),
+                            signal,
                         ),
                     );
                 return cache.get(key)!;
@@ -587,6 +589,11 @@ export class ScanFixReview {
                     ]);
                     wentBack = b.ok && a.ok && b.text === a.text;
                     if (wentBack) break;
+                }
+                // Out of time before the answer: the next job starts at it.
+                if (!wentBack && signal.aborted && index > 0) {
+                    cursor = String(candidates[index - 1]._id);
+                    break;
                 }
                 const last = issue.verifiedFixes?.at(-1);
                 if (
@@ -652,7 +659,7 @@ export class ScanFixReview {
                 slot.maxOutputTokens || 1200,
                 1200,
             );
-            let result: Awaited<ReturnType<typeof checkFixPlaces>>;
+            let result: Awaited<ReturnType<typeof checkFixPlaces>> | undefined;
             try {
                 result = await checkFixPlaces({
                     issue,
@@ -691,9 +698,16 @@ export class ScanFixReview {
                     }),
                 });
             } catch (error) {
-                // The time ran out inside a model call: this issue is not
-                // checked now, and the rest go to the next job.
                 if (!signal.aborted) throw error;
+            }
+            // The time ran out in this issue. With others before it, the next
+            // job starts at it, with the whole time; alone it had that, so it
+            // is left as not checked and the rest go on.
+            if (signal.aborted && result?.verdict !== 'confirmed') {
+                if (index > 0) {
+                    cursor = String(candidates[index - 1]._id);
+                    break;
+                }
                 await this.recordCheck(guard, {
                     number,
                     url: job.url,
@@ -723,11 +737,10 @@ export class ScanFixReview {
                 ...this.readerNoteOf(issue, paths),
             };
             if (result.verdict !== 'confirmed') {
-                if (!signal.aborted) await this.recordCheck(guard, record);
+                await this.recordCheck(guard, record);
                 continue;
             }
             if (
-                signal.aborted ||
                 !(await atHead()) ||
                 !(await this.jobs.exists({ _id: job._id, claim: job.claim }))
             )

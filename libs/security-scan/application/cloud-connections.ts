@@ -271,28 +271,7 @@ export class CloudConnections {
             });
             // A cancelled scan read part of the account: the last full read stays.
             if (signal?.aborted) {
-                await this.reports.updateOne(filter, [
-                    {
-                        $set: {
-                            status: {
-                                $cond: [
-                                    { $ifNull: ['$report', false] },
-                                    'done',
-                                    'failed',
-                                ],
-                            },
-                            // A kept good report ends the old failure: the
-                            // status says done, so no cause may stay beside it.
-                            failure: {
-                                $cond: [
-                                    { $ifNull: ['$report', false] },
-                                    '$$REMOVE',
-                                    '$failure',
-                                ],
-                            },
-                        },
-                    },
-                ]);
+                await this.keepLastRead(filter);
                 return failed('cancelled');
             }
             // A refused sign-in read nothing: failed, never a finished empty
@@ -367,6 +346,11 @@ export class CloudConnections {
             const code = await this.terraform
                 ?.read(binding, profile.iac ?? { kind: 'none' })
                 .catch(() => ({ declarations: [], files: 0, partial: true }));
+            // Cancelled while the code was read: the same.
+            if (signal?.aborted) {
+                await this.keepLastRead(filter);
+                return failed('cancelled');
+            }
             if (code) traceToCode(report, code);
             await this.reports.updateOne(filter, {
                 $set: { status: 'done', finishedAt: new Date(), report },
@@ -393,6 +377,33 @@ export class CloudConnections {
             return failed(cause);
         }
     }
+
+    /** Ends a cancelled read: the last good report stays, if there is one. */
+    private async keepLastRead(filter: Record<string, unknown>) {
+        await this.reports.updateOne(filter, [
+            {
+                $set: {
+                    status: {
+                        $cond: [
+                            { $ifNull: ['$report', false] },
+                            'done',
+                            'failed',
+                        ],
+                    },
+                    // A kept good report ends the old failure: the
+                    // status says done, so no cause may stay beside it.
+                    failure: {
+                        $cond: [
+                            { $ifNull: ['$report', false] },
+                            '$$REMOVE',
+                            '$failure',
+                        ],
+                    },
+                },
+            },
+        ]);
+    }
+
     /** The connection's last account check, or none. */
     async report(org: Scope, id: string) {
         const binding = bind(org);
