@@ -844,6 +844,8 @@ describe("the verdict's one action", () => {
             const unknown = summaryOf(partlyTestedRun({ state: "errored", budgetCause: "team_day" as never }));
             expect(unknown.headline).toBe("Kody stopped this Run because a model budget was used up");
             expect(unknown.todo?.action).toEqual({ kind: "run_again" });
+            // A name the record inherits (constructor) is unknown too.
+            expect(summaryOf(partlyTestedRun({ state: "errored", budgetCause: "constructor" as never })).headline).toBe("Kody stopped this Run because a model budget was used up");
         });
         it("names the cause of an errored Run, marks the Kodus-side ones, and keeps the old text without a cause", () => {
             const refused = summaryOf(partlyTestedRun({ state: "errored", errorCause: "planner_refused" }));
