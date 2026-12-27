@@ -462,7 +462,7 @@ export class UpdateRuntimeOrgSettingsDto {
         type: Number,
         nullable: true,
         example: 5_000_000,
-        description: "The org's LLM tokens per UTC day, above or below the deployment's default, up to the deployment's maximum (GET /runtime/settings tokenBudgetPerDayMax); null applies the default.",
+        description: "The org's LLM tokens per UTC day, applied exactly; null removes it (the deployment's default applies when an operator set one, else no day limit).",
     })
     tokenBudgetPerDay?: number | null;
 

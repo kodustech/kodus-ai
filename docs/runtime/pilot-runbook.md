@@ -9,7 +9,7 @@
 | Control plane | the existing dev stack (hub, worker, fleet, API, product worker) | [dev-agent37.md](dev-agent37.md) |
 | Customer code | agent37 cells only, never an AWS cell | pool file rendered from `scripts/runtime/dev-agent37/agent37-dev.yaml.tmpl` |
 | Per-PR LLM budget | 2,000,000 tokens | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (default 600,000, `libs/runtime/api/infrastructure/runtime-api.config.ts:79`) |
-| Per-Run / per-org-day LLM budget | unchanged: 200,000 / 5,000,000 | same file `:73`, `:75` |
+| Per-Run / per-org-day LLM budget | unchanged: 200,000 / none unless the org or `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` sets one | same file `:73`, `:105` |
 | Partly tested check | `neutral` for each pilot org | section 2.3 |
 
 Setting the per-PR budget: it is read by the API process (`runtime-api.config.ts:79`, `int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 600_000)`). `docker-compose.dev.yml` does not pass it today: add `- API_RUNTIME_LLM_MAX_TOKENS_PER_PR=2000000` to the `kodus-api` environment block (`docker-compose.dev.yml:96`, next to `API_RUNTIME_RUN_TOKEN_SECRET` at `:182`) or to the rendered `~/fleet/compose.web-origin.yml`, then recreate that service. A restart is needed (the value is read at boot). Never restart `kodus_api`, `kodus_worker`, `kodus_runtime_hub`, `kodus_runtime_worker` or `kodus_runtime_fleet` while a Run is live or a template is building: check first (section 5, first query: no row with `state` not terminal; `runtime.runtime_env_templates` has no `state='building'`). `scripts/runtime/dev-up.sh` restarts all of them, so do not rerun it during the pilot either.
@@ -46,7 +46,7 @@ The same statement is what `dev-up.sh` runs (`scripts/runtime/dev-up.sh`). Rever
 { "partlyTestedCheck": "neutral" }
 ```
 
-Optional, same body, same route: `"tokenBudgetPerDay": <int>` sets the org's day budget in place of the deployment's 5,000,000, below it or above it up to `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX` (unset: 5,000,000, so only lower); `null` goes back to the default (`knobs.md`, `tokenBudgetPerDay`).
+Optional, same body, same route: `"tokenBudgetPerDay": <int>` sets the org's day budget, applied exactly; `null` removes it, and then the org has no day limit unless the deployment sets `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`knobs.md`, `tokenBudgetPerDay`).
 
 ## 3. Stop switches
 
@@ -66,7 +66,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Limit | Default | Raise with | Process | Hits as |
 | --- | --- | --- | --- | --- |
 | LLM tokens per PR | 600,000 (pilot: 2,000,000) | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (`runtime-api.config.ts:79`) | API | Run `errored`, `scope pull_request`; does not reset by itself (`run-path.md` terminal-state table) |
-| LLM tokens per org per day | 5,000,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:103`) for every org; one org via its `tokenBudgetPerDay`, up to `API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX` (`:105`) | API | `scope org_day`; resets 00:00 UTC |
+| LLM tokens per org per day | none | one org via its `tokenBudgetPerDay`, applied exactly; every org with an empty one via `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:105`) | API | `scope org_day`; resets 00:00 UTC |
 | LLM tokens per Run | 200,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_RUN` or `API_RUNTIME_MAX_TOKENS_PER_RUN` on the API, `RUNTIME_MAX_TOKENS_PER_RUN` on the hub and worker (`:78`, `apps/runtime/src/shared/config.ts:350`) | API, hub, worker | `scope run` |
 | LLM tokens per setup | 1,600,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP` (`:83`) | API | recipe author stops |
 | Manual Runs per PR per 24 h (`@kody runtime`, Run again, Run on this PR) | 10 | none: constant `COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY` (`libs/runtime/api/domain/trigger-rules.ts:173`), code change | product worker | skip `comment_runs_per_day_reached` |

@@ -263,7 +263,7 @@ export type RuntimeRun = {
     queueWait?: RunQueueWait | null;
     reason?: string;
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
-    budgetCause?: "run" | "pull_request" | "org_day";
+    budgetCause?: "run" | "pull_request" | "org_day" | "fork_day";
     /** An errored Run: the closed cause the worker chose from code (ERROR_CAUSES in libs/runtime/contracts/enums.ts); absent on older Runs. */
     errorCause?:
         | "planner_refused"
@@ -887,10 +887,8 @@ export type RuntimeSettings = {
     stopState?: RuntimeStopState;
     /** The org's own LLM tokens per UTC day, enforced at the LLM gateway (§11); null: the default below applies. */
     tokenBudgetPerDay?: number | null;
-    /** The deployment's day, what an org that set none gets. Absent from an older API. */
-    tokenBudgetPerDayDefault?: number;
-    /** The most an org may set (never below the default); a value stored above it gets it. Absent from an older API. */
-    tokenBudgetPerDayMax?: number;
+    /** The deployment's day when an operator set one, what an org that set none gets; null: no day limit. */
+    tokenBudgetPerDayDefault?: number | null;
     /**
      * The org's own exercised-lines threshold, 0..100 (0: never changes the
      * verdict); null: the default below applies (docs/runtime/exercised-lines.md §7).

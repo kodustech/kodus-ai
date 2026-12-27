@@ -611,8 +611,8 @@ describe('Runtime controllers over HTTP', () => {
         await as('repo_admin').patch('/runtime/settings').send({ tokenBudgetPerDay: 10 }).expect(403);
         await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: 10 }).expect(200);
         await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: -1 }).expect(400);
-        // Above the deployment's default: it applies as set.
-        expect((await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: 25_000_000 }).expect(200)).body.tokenBudgetPerDay).toBe(25_000_000);
+        // Above the deployment's default: accepted, no maximum.
+        await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: 25_000_000 }).expect(200);
         // The exercised-lines threshold is the org admin's too, alone or with the budget.
         await as('repo_admin').patch('/runtime/settings').send({ exercisedLinesThresholdPercent: 30 }).expect(403);
         await as('owner').patch('/runtime/settings').send({ exercisedLinesThresholdPercent: 30 }).expect(200);

@@ -1418,6 +1418,8 @@ function budgetLine(cause: NonNullable<RuntimeRunReport['budgetCause']>, links: 
             return `Kody stopped this Run because this pull request has used up its model budget, which does not reset by itself. Run again will not help until the limit is raised. The review is not affected.`;
         case 'org_day':
             return `Kody stopped this Run because your organization used up its model budget for the day. The budget resets at 00:00 UTC; ${again} after that. The review is not affected.`;
+        case 'fork_day':
+            return `Kody stopped this Run because pull requests from forks used up their shared model budget for the day. The budget resets at 00:00 UTC; ${again} after that. The review is not affected.`;
     }
 }
 

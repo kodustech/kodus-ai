@@ -47,6 +47,7 @@ const SCOPE_SUBJECT: Record<string, [subject: string, resets: string]> = {
     run: ['this Run', 'a new Run starts with a fresh budget'],
     pull_request: ['this pull request', 'it does not reset by itself: raise the limit to test this pull request again'],
     org_day: ['this organization for the day', 'it resets at 00:00 UTC'],
+    fork_day: ["this organization's fork pull requests for the day", 'it resets at 00:00 UTC'],
 };
 
 /** The product's budget refusal, with the scope that refused and what the Run ends with as its reason. */

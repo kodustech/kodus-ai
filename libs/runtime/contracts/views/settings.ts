@@ -20,12 +20,10 @@ export type RuntimeStopState = 'active' | 'org_stopped' | 'global_stopped';
 
 export interface RuntimeSettingsView {
     stopState?: RuntimeStopState;
-    /** The org's own LLM tokens per UTC day, 1..tokenBudgetPerDayMax; null: tokenBudgetPerDayDefault applies. */
+    /** The org's own LLM tokens per UTC day, applied exactly; null: tokenBudgetPerDayDefault applies. */
     tokenBudgetPerDay: number | null;
-    /** The deployment's day (API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY), what an org that set none gets. */
-    tokenBudgetPerDayDefault: number;
-    /** The most an org may set (API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX, never below the default); a stored value above it gets it. */
-    tokenBudgetPerDayMax: number;
+    /** The deployment's day (API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY) when an operator set it, what an org that set none gets; null: no day limit. */
+    tokenBudgetPerDayDefault: number | null;
     /** The org's own exercised-lines threshold, 0..100 (0: never held back); null: the default below applies. */
     exercisedLinesThresholdPercent: number | null;
     /** The deployment's threshold (the API's API_RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT, the worker's RUNTIME_EXERCISED_LINES_THRESHOLD_PERCENT), what an org that set none gets. */

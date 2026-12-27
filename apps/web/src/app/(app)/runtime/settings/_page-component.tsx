@@ -29,53 +29,37 @@ import { isSelfHosted } from "src/core/utils/self-hosted";
 const tokens = (n: number) => n.toLocaleString("en-US");
 
 /**
- * What applies, in words: empty is the deployment's default (never "no
- * limit"), and a value stored above the maximum gets the maximum.
+ * What an empty field means, in words: the deployment's default when an
+ * operator set one, else no limit. A value applies exactly as set.
  */
-const tokenBudgetHint = (
-    value: number | null | undefined,
-    defaultPerDay: number | undefined,
-    maxPerDay: number | undefined,
-) => {
-    if (defaultPerDay === undefined || maxPerDay === undefined) return null;
-    const range =
-        maxPerDay > defaultPerDay
-            ? `You can set up to ${tokens(maxPerDay)}.`
-            : "You can lower it.";
-    const above =
-        value != null && value > maxPerDay
-            ? `Above the maximum: ${tokens(maxPerDay)} tokens per day apply. `
-            : "";
-    return `${above}Empty, the default of ${tokens(defaultPerDay)} tokens per day applies. ${range}`;
+const tokenBudgetHint = (defaultPerDay: number | null | undefined) => {
+    if (defaultPerDay === undefined) return null;
+    return defaultPerDay === null
+        ? "Empty, there is no daily token limit."
+        : `Empty, this deployment's default of ${tokens(defaultPerDay)} tokens per day applies.`;
 };
 
 const TokenBudget = ({
     value,
     defaultPerDay,
-    maxPerDay,
     canEdit,
 }: {
     value: number | null | undefined;
-    defaultPerDay: number | undefined;
-    maxPerDay: number | undefined;
+    defaultPerDay: number | null | undefined;
     canEdit: boolean;
 }) => {
     // Remounted with a new `key` when the saved value changes.
     const [draft, setDraft] = useState(value != null ? String(value) : "");
     const update = useUpdateRuntimeOrgSettings();
     const parsed = draft.trim() === "" ? null : Number(draft);
-    const valid =
-        parsed === null ||
-        (Number.isInteger(parsed) &&
-            parsed > 0 &&
-            (maxPerDay === undefined || parsed <= maxPerDay));
-    const hint = tokenBudgetHint(value, defaultPerDay, maxPerDay);
-    // What the draft needs, while it cannot be saved (the hint speaks of the saved value).
+    const valid = parsed === null || (Number.isInteger(parsed) && parsed > 0);
+    const hint = tokenBudgetHint(defaultPerDay);
+    // What the draft needs, while it cannot be saved.
     const invalidDraft = valid
         ? null
-        : maxPerDay !== undefined
-          ? `Enter a whole number from 1 to ${tokens(maxPerDay)}, or leave it empty for the default.`
-          : "Enter a whole number from 1, or leave it empty for the default.";
+        : defaultPerDay
+          ? "Enter a positive whole number, or leave it empty for the default."
+          : "Enter a positive whole number, or leave it empty for no limit.";
     const dirty = (value ?? null) !== parsed;
 
     const commit = () => {
@@ -117,11 +101,10 @@ const TokenBudget = ({
                         inputMode="numeric"
                         aria-label="Tokens per day"
                         aria-invalid={!valid}
-                        max={maxPerDay}
                         placeholder={
-                            defaultPerDay !== undefined
-                                ? `${tokens(defaultPerDay)} (default)`
-                                : "Default"
+                            defaultPerDay
+                                ? `${tokens(defaultPerDay)} (deployment default)`
+                                : "No limit"
                         }
                         value={draft}
                         disabled={!canEdit || update.isPending}
@@ -207,7 +190,6 @@ export const RuntimeOrgSettingsPage = () => {
                             defaultPerDay={
                                 settings.data.tokenBudgetPerDayDefault
                             }
-                            maxPerDay={settings.data.tokenBudgetPerDayMax}
                             canEdit={canEditOrg}
                         />
                     ) : (

@@ -93,6 +93,13 @@ const BUDGET_STOPS: Record<
         todo: "The budget resets at 00:00 UTC; Run again after that.",
         again: true,
     },
+    fork_day: {
+        headline: "Pull requests from forks used up their model budget for the day",
+        explanation:
+            "Kody stopped before a verdict because pull requests from forks reached the daily model budget they share.",
+        todo: "The budget resets at 00:00 UTC; Run again after that.",
+        again: true,
+    },
 };
 
 /** What an errored Run says per closed cause (the API serves the same cause; `kodusSide` marks the ones that are ours). */

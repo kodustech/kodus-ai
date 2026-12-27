@@ -226,7 +226,7 @@ async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachine
         setupEnv: new RequestEnvironmentSetupUseCase(environments, authorization, requester),
         setupEnvOnce: new RequestEnvironmentSetupUseCase(environments, authorization, requester, undefined, reader, clock),
         readSettings,
-        updateOrg: new UpdateRuntimeOrgSettingsUseCase(settings, readSettings, cfg),
+        updateOrg: new UpdateRuntimeOrgSettingsUseCase(settings, readSettings),
         updateRepo: new UpdateRuntimeRepositorySettingsUseCase(settings, orgRepos, authorization, create),
     };
 }

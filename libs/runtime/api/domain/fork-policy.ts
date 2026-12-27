@@ -62,12 +62,21 @@ export function forkRunMaxTokens(perRun: number): number {
 }
 
 /**
+ * The fork Runs' day of an org with no day limit: a quarter of the 5,000,000 the org's
+ * day defaulted to before an empty budget meant no limit. Anyone can open a pull request
+ * from a fork, so their day never goes unbounded.
+ */
+export const DEFAULT_FORK_TOKENS_PER_DAY = 1_250_000;
+
+/**
  * What every fork Run of an org may spend together in a UTC day: the deployment's
  * API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY (never above the org's day), else a quarter of
- * the org's day that applies (its own Settings budget, bounded by the operator's maximum),
- * so forks opened by anyone cannot spend the org's whole day.
+ * the org's day that applies (its own Settings budget or the deployment's default), so
+ * forks opened by anyone cannot spend the org's whole day; with no org day,
+ * DEFAULT_FORK_TOKENS_PER_DAY.
  */
-export function forkDayLimit(limits: { perOrgPerDay: number; perForkPerDay?: number }): number {
-    if (limits.perForkPerDay && limits.perForkPerDay > 0) return Math.min(limits.perForkPerDay, limits.perOrgPerDay);
-    return Math.max(1, Math.floor(limits.perOrgPerDay / FORK_LLM_BUDGET_DIVISOR));
+export function forkDayLimit(limits: { perOrgPerDay?: number; perForkPerDay?: number }): number {
+    const orgDay = limits.perOrgPerDay;
+    if (limits.perForkPerDay && limits.perForkPerDay > 0) return orgDay === undefined ? limits.perForkPerDay : Math.min(limits.perForkPerDay, orgDay);
+    return orgDay === undefined ? DEFAULT_FORK_TOKENS_PER_DAY : Math.max(1, Math.floor(orgDay / FORK_LLM_BUDGET_DIVISOR));
 }

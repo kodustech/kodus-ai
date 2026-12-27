@@ -413,7 +413,7 @@ describe('fixed Runtime model-turn gateway', () => {
         const e = await fork.uc.execute(fork.input).catch((err: unknown) => err);
         expect(e).toBeInstanceOf(HttpException);
         expect(e.getStatus()).toBe(429);
-        expect(e.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', details: { scope: 'org_day', limit: 10_000 } });
+        expect(e.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', details: { scope: 'fork_day', limit: 10_000 } });
         expect(fork.provider.complete).not.toHaveBeenCalled();
         expect(usage.rows.filter((row) => row.runId === fork.r.runId)).toEqual([]);
 

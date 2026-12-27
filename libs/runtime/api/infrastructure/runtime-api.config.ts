@@ -86,7 +86,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
     assertProductionSecret('API_RUNTIME_RUN_TOKEN_SECRET', env.API_RUNTIME_RUN_TOKEN_SECRET, production);
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
-    const perOrgPerDay = int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, 5_000_000);
+    const orgDayDefault = int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, 0);
     return {
         a2aBaseUrl: env.API_RUNTIME_A2A_BASE_URL || undefined,
         runTokenSecret: env.API_RUNTIME_RUN_TOKEN_SECRET || undefined,
@@ -100,13 +100,13 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
         llmBudget: {
             perRun: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN ?? env.API_RUNTIME_MAX_TOKENS_PER_RUN, DEFAULT_MAX_TOKENS_PER_RUN),
             perPullRequest: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 3 * DEFAULT_MAX_TOKENS_PER_RUN),
-            perOrgPerDay,
-            // The most an org may set as its own day (Settings); unset, blank or malformed, the day above (an org may only lower it).
-            maxOrgPerDay: int(env.API_RUNTIME_LLM_ORG_TOKEN_BUDGET_MAX, perOrgPerDay),
+            // The day of an org that set no budget of its own (Settings), only when an operator sets it;
+            // unset, blank or malformed, an org with an empty budget has no day limit.
+            ...(orgDayDefault > 0 ? { perOrgPerDay: orgDayDefault } : {}),
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
             perSetup: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000),
-            // Every fork Run of an org together, per day; unset, a quarter of the org's day (fork-policy.ts forkDayLimit).
+            // Every fork Run of an org together, per day; unset, a quarter of the org's day, or 1,250,000 with none (fork-policy.ts forkDayLimit).
             ...(env.API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY ? { perForkPerDay: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY, 1) } : {}),
         },
         // Off unless the deployment's plan sets a default; an admin may go up to the ceiling.
