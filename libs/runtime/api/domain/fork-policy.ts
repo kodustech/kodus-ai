@@ -76,7 +76,7 @@ export const DEFAULT_FORK_TOKENS_PER_DAY = 1_250_000;
  * DEFAULT_FORK_TOKENS_PER_DAY.
  */
 export function forkDayLimit(limits: { perOrgPerDay?: number; perForkPerDay?: number }): number {
-    const orgDay = limits.perOrgPerDay;
+    const orgDay = limits.perOrgPerDay && limits.perOrgPerDay > 0 ? limits.perOrgPerDay : undefined;
     if (limits.perForkPerDay && limits.perForkPerDay > 0) return orgDay === undefined ? limits.perForkPerDay : Math.min(limits.perForkPerDay, orgDay);
     return orgDay === undefined ? DEFAULT_FORK_TOKENS_PER_DAY : Math.max(1, Math.floor(orgDay / FORK_LLM_BUDGET_DIVISOR));
 }

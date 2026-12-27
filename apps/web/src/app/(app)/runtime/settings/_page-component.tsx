@@ -57,9 +57,9 @@ const TokenBudget = ({
     // What the draft needs, while it cannot be saved.
     const invalidDraft = valid
         ? null
-        : defaultPerDay
-          ? "Enter a positive whole number, or leave it empty for the default."
-          : "Enter a positive whole number, or leave it empty for no limit.";
+        : defaultPerDay === null
+          ? "Enter a positive whole number, or leave it empty for no limit."
+          : "Enter a positive whole number, or leave it empty for the default.";
     const dirty = (value ?? null) !== parsed;
 
     const commit = () => {
@@ -104,7 +104,9 @@ const TokenBudget = ({
                         placeholder={
                             defaultPerDay
                                 ? `${tokens(defaultPerDay)} (deployment default)`
-                                : "No limit"
+                                : defaultPerDay === null
+                                  ? "No limit"
+                                  : "Default"
                         }
                         value={draft}
                         disabled={!canEdit || update.isPending}
@@ -180,7 +182,7 @@ export const RuntimeOrgSettingsPage = () => {
 
                 <RuntimeSection
                     title="Token budget"
-                    description="Daily LLM limit for all Runs. When it runs out, new Runs are skipped.">
+                    description="Daily LLM limit for all Runs. A Run that reaches it stops with an error and no verdict; the budget resets at 00:00 UTC.">
                     {settings.isLoading ? (
                         <Skeleton className="h-10 w-80" />
                     ) : settings.data ? (

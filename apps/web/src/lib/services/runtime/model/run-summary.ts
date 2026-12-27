@@ -102,6 +102,14 @@ const BUDGET_STOPS: Record<
     },
 };
 
+/** A budget cause this page does not know yet (a newer API sends it): said neutrally. */
+const UNKNOWN_BUDGET_STOP = {
+    headline: "Kody stopped this Run because a model budget was used up",
+    explanation: "Kody stopped before a verdict because one of the model budgets was reached.",
+    todo: "Run again once the budget resets or the limit is raised.",
+    again: true,
+};
+
 /** What an errored Run says per closed cause (the API serves the same cause; `kodusSide` marks the ones that are ours). */
 const ERROR_CAUSE_SUMMARY: Record<
     NonNullable<RuntimeRun["errorCause"]>,
@@ -554,7 +562,8 @@ const summaryFor = (
     switch (state) {
         case "errored": {
             if (run.budgetCause) {
-                const budget = BUDGET_STOPS[run.budgetCause];
+                // A cause this page does not know (a newer API): a neutral text, never a crash.
+                const budget = BUDGET_STOPS[run.budgetCause] ?? UNKNOWN_BUDGET_STOP;
                 return {
                     headline: budget.headline,
                     explanation: [[budget.explanation]],
