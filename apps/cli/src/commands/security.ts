@@ -201,8 +201,24 @@ function readAnswer(value: unknown): SecurityGateAnswer {
     } as SecurityGateAnswer;
 }
 
+/**
+ * The value of an option that was passed. Blank is an unset variable in a
+ * script: an error, never the same as leaving the option out.
+ */
+function given(option: string, value: string): string {
+    const sent = value.trim();
+    if (!sent) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `${option} was passed with no value`,
+            GATE_EXIT.couldNotDecide,
+        );
+    }
+    return sent;
+}
+
 async function resolveRepo(repo?: string): Promise<string> {
-    if (repo?.trim()) return repo.trim();
+    if (repo !== undefined) return given('--repo', repo);
     const remote = await gitService.extractOrgRepo();
     if (!remote) {
         throw new CommandError(
@@ -216,7 +232,8 @@ async function resolveRepo(repo?: string): Promise<string> {
 
 async function resolveCommit(commit?: string): Promise<string | undefined> {
     if (commit === undefined) return undefined;
-    if (commit.trim().toUpperCase() !== 'HEAD') return commit.trim();
+    const sent = given('--commit', commit);
+    if (sent.toUpperCase() !== 'HEAD') return sent;
     const sha = await gitService.getHeadSha().catch(() => null);
     if (!sha) {
         throw new CommandError(
@@ -244,12 +261,16 @@ export async function securityGateAction(options: GateOptions): Promise<void> {
         const { teamKey } = await resolveTeamKeyAccess(MISSING_KEY_MESSAGE);
         const repo = await resolveRepo(options.repo);
         const commit = await resolveCommit(options.commit);
+        const maxAge =
+            options.maxAge === undefined
+                ? undefined
+                : given('--max-age', options.maxAge);
         const answer = readAnswer(
             await api.securityGate.gate(teamKey, {
                 repository: repo,
                 failOn,
                 ...(commit ? { commit } : {}),
-                ...(options.maxAge ? { maxAge: options.maxAge } : {}),
+                ...(maxAge ? { maxAge } : {}),
             }),
         );
         raw = answer;
@@ -257,7 +278,7 @@ export async function securityGateAction(options: GateOptions): Promise<void> {
             repo,
             failOn,
             commit,
-            maxAge: options.maxAge,
+            maxAge,
         });
     } catch (error) {
         const normalized = normalizeCommandError(error);

@@ -35,7 +35,7 @@ Pass covers verified code issues only. Every answer carries `scope: "code"`.
 `concerns` lists what the latest report with an application report knows of beyond code. It can come from a different scan than the code scan: see `report.scanId`. Each entry has a `code`, a `note` and sometimes a `count`. The gate never lists names or paths.
 
 - `live-aws-key`: a leaked AWS key is active in a connected account. Accepted-risk marks do not hide it.
-- `agent-risk`: the agent files have critical or high risks.
+- `agent-risk`: the agent files have critical or high risks. This one and `live-aws-key` come from the last scan that included Infrastructure, so a later scan without it does not clear them.
 - `cloud-account-failed`: a connected cloud account was not read. A partly read account does not raise this.
 - `dependencies-unchecked`: dependencies were not checked for vulnerabilities, or no finished scan listed them. A repository scanned for code only answers `unknown` until a scan includes Dependencies.
 

@@ -133,6 +133,14 @@ describe('concludedKinds', () => {
         },
     );
 
+    it('reads a long run of markers in a moment', () => {
+        const started = Date.now();
+        expect(
+            concludedKinds({ ...base, reasoning: '*'.repeat(150_000) }),
+        ).toEqual([]);
+        expect(Date.now() - started).toBeLessThan(2000);
+    });
+
     it('counts nothing when the area itself was never opened', () => {
         expect(
             concludedKinds({

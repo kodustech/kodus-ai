@@ -358,6 +358,48 @@ describe('readAccountForScan failures', () => {
         expect(JSON.stringify(pipeline)).toContain('$$REMOVE');
     });
 
+    it('never lets a read that began earlier end over a later one', async () => {
+        const doc: Record<string, unknown> = {};
+        const updateOne = jest.fn(async (filter: any, update: any) => {
+            if (filter.attempt && filter.attempt !== doc.attempt)
+                return { matchedCount: 0 };
+            Object.assign(doc, update.$set);
+            return { matchedCount: 1 };
+        });
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    createIndex: jest.fn().mockResolvedValue('i'),
+                    updateOne,
+                }),
+            } as never,
+            fakeCloudSigner(),
+        );
+        const answer: ((report: unknown) => void)[] = [];
+        (account.readAccount as jest.Mock).mockImplementation(
+            () => new Promise((resolve) => answer.push(resolve)),
+        );
+        const good = (checkedAt: string) => ({
+            checkedAt,
+            modules: { posture: 'read' },
+            findings: [],
+        });
+        const tick = () => new Promise((r) => setImmediate(r));
+        const older = store.readAccountForScan(org, profile);
+        await tick();
+        const newer = store.readAccountForScan(org, profile);
+        await tick();
+        answer[1](good('newer'));
+        await newer;
+        answer[0](good('older'));
+        // Its own scan still gets what it read.
+        expect(await older).toMatchObject({ checkedAt: 'older' });
+        expect(doc).toMatchObject({
+            status: 'done',
+            report: { checkedAt: 'newer' },
+        });
+    });
+
     it('keeps the last good report when the scan was cancelled while the code was read', async () => {
         (account.readAccount as jest.Mock).mockResolvedValue({
             checkedAt: 'now',

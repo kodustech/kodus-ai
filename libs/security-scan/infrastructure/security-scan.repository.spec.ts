@@ -945,17 +945,63 @@ describe('SecurityScanRepository, one repository of many', () => {
             packagesRead: true,
             readGaps: ['cloud', 'alerts-off'],
         });
-        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+        expect(chain.findOne.mock.calls.at(-2)[0]).toMatchObject({
             'organizationId': 'org',
             'repository.id': '1',
             'analyses': 'supply',
         });
         const whole = await evidence({
             _id: 'whole',
-            analyses: ['supply'],
+            analyses: ['supply', 'infrastructure'],
             applicationReport: { sources: [] },
         });
         expect(whole).toMatchObject({ packagesRead: true, readGaps: [] });
         expect(chain.exec).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the active keys and agent risks of the last scan that looked for them', async () => {
+        const chain: any = {};
+        for (const step of ['findOne', 'select', 'sort', 'lean'])
+            chain[step] = jest.fn(() => chain);
+        const docs: unknown[] = [
+            {
+                _id: 'packages-only',
+                analyses: ['supply'],
+                applicationReport: {
+                    sources: [{ packages: [], secretRisks: [] }],
+                },
+            },
+            {
+                _id: 'earlier',
+                applicationReport: {
+                    sources: [
+                        {
+                            secretRisks: [{ key: { state: 'active' } }],
+                            agentRisks: [
+                                { severity: 'high' },
+                                { severity: 'low' },
+                            ],
+                        },
+                    ],
+                },
+            },
+        ];
+        chain.exec = jest.fn(async () => docs.shift() ?? null);
+        await expect(
+            new SecurityScanRepository(chain).findLatestContextEvidence(
+                'org',
+                visible[0],
+            ),
+        ).resolves.toMatchObject({
+            uuid: 'packages-only',
+            liveKeys: 1,
+            agentHigh: 1,
+        });
+        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+            'organizationId': 'org',
+            'repository.id': '1',
+            'status': 'completed',
+            'analyses': 'infrastructure',
+        });
     });
 });

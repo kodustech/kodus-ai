@@ -239,6 +239,20 @@ describe('kodus security gate', () => {
         expect(gate).not.toHaveBeenCalled();
     });
 
+    it.each(['repo', 'commit', 'maxAge'])(
+        'exits 2 when --%s is passed blank, as an unset variable leaves it',
+        async (option) => {
+            gate.mockResolvedValue({
+                ...base,
+                result: 'pass',
+                reason: 'clean',
+            });
+            expect(await run({ [option]: ' ' })).toBe(2);
+            expect(out).toContain('was passed with no value');
+            expect(gate).not.toHaveBeenCalled();
+        },
+    );
+
     it('defaults the repository to the origin remote', async () => {
         gate.mockResolvedValue({ ...base, result: 'pass', reason: 'clean' });
         await securityGateAction({});

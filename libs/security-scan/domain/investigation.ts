@@ -137,7 +137,7 @@ export function concludedKinds(params: {
     const marks = [
         ...reasoning.matchAll(
             new RegExp(
-                `(?<![\\w/.-])[*_\`]*(${VULN_CLASSES.join('|')})[*_\`]*\\s*:[*_\`\\s]*(checked|open)\\b`,
+                `(?<![\\w/.-])[*_\`]{0,4}(${VULN_CLASSES.join('|')})[*_\`]{0,4}\\s{0,4}:[*_\`\\s]{0,12}(checked|open)\\b`,
                 'gi',
             ),
         ),

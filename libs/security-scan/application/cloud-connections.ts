@@ -95,6 +95,8 @@ type ReportEntry = Binding & {
     connectionId: string;
     status: 'running' | 'done' | 'failed';
     startedAt: Date;
+    /** The read that began last: the only one that writes its end. */
+    attempt?: string;
     finishedAt?: Date;
     report?: AccountReport;
     /** Why the last read failed: a closed category, never a message. */
@@ -254,15 +256,19 @@ export class CloudConnections {
         signal?: AbortSignal,
     ): Promise<AccountReport> {
         const binding = bind(org);
-        const filter = { ...binding, connectionId: profile.id };
+        const connection = { ...binding, connectionId: profile.id };
+        // Two scans can read one connection at once: only the read that began
+        // last writes its end, so an older one never replaces a newer report.
+        const attempt = randomUUID();
+        const filter = { ...connection, attempt };
         this.reportIndex ??= this.reports
             .createIndex({ connectionId: 1 }, { unique: true })
             .catch(() => (this.reportIndex = undefined));
         await this.reportIndex;
         try {
             await this.reports.updateOne(
-                filter,
-                { $set: { status: 'running', startedAt: new Date() } },
+                connection,
+                { $set: { status: 'running', startedAt: new Date(), attempt } },
                 { upsert: true },
             );
             const report = await readAccount(profile, {

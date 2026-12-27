@@ -1017,31 +1017,40 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             .lean()
             .exec()) as any;
         if (!doc) return null;
-        const sources: any[] = doc.applicationReport?.sources ?? [];
-        // A newer scan without the packages says nothing about them: the
-        // last one that listed them does.
-        const listed = (d: any) =>
-            !Array.isArray(d?.analyses) || d.analyses.includes('supply');
-        const packages = listed(doc)
-            ? doc
-            : ((await this.model
-                  .findOne({
-                      organizationId,
-                      ...sameRepository(repository),
-                      status: SecurityScanStatus.COMPLETED,
-                      applicationReport: { $exists: true },
-                      analyses: 'supply',
-                  })
-                  .select({
-                      'readGaps': 1,
-                      'applicationReport.catalog': 1,
-                      'applicationReport.sources.advisoriesChecked': 1,
-                      'applicationReport.sources.advisoriesFailed': 1,
-                      'applicationReport.sources.packages.advisories': 1,
-                  })
-                  .sort({ createdAt: -1 })
-                  .lean()
-                  .exec()) as any);
+        // A newer scan without an area says nothing about it: the last one
+        // that read the area does.
+        const lastWith = async (
+            analysis: 'supply' | 'infrastructure',
+            fields: Record<string, 1>,
+        ): Promise<any> =>
+            !Array.isArray(doc.analyses) || doc.analyses.includes(analysis)
+                ? doc
+                : this.model
+                      .findOne({
+                          organizationId,
+                          ...sameRepository(repository),
+                          status: SecurityScanStatus.COMPLETED,
+                          applicationReport: { $exists: true },
+                          analyses: analysis,
+                      })
+                      .select(fields)
+                      .sort({ createdAt: -1 })
+                      .lean()
+                      .exec();
+        const [packages, infrastructure] = await Promise.all([
+            lastWith('supply', {
+                'readGaps': 1,
+                'applicationReport.catalog': 1,
+                'applicationReport.sources.advisoriesChecked': 1,
+                'applicationReport.sources.advisoriesFailed': 1,
+                'applicationReport.sources.packages.advisories': 1,
+            }),
+            lastWith('infrastructure', {
+                'applicationReport.sources.secretRisks.key.state': 1,
+                'applicationReport.sources.agentRisks.severity': 1,
+            }),
+        ]);
+        const sources: any[] = infrastructure?.applicationReport?.sources ?? [];
         const packageGaps =
             packages && packages !== doc
                 ? storedGateGaps(
