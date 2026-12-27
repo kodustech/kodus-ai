@@ -127,7 +127,7 @@ func TestExploreStartsFromTheSessionAndNeverSendsTheRoleToTheRunner(t *testing.T
 	role := "admin"
 	r := &capturingRunner{}
 	req := protocol.BrowserExploreRequest{Role: &role, Steps: []protocol.BrowserExploreStep{{Goto: &goRoot}}, Viewport: protocol.BrowserProbeViewport{Width: 800, Height: 600}, TimeoutMs: 20000}
-	state := json.RawMessage(`{"cookies":[{"name":"sid","value":"v","domain":"app.kody.internal"}],"origins":[]}`)
+	state := json.RawMessage(`{"cookies":[{"name":"sid","value":"v","domain":"app.localhost"}],"origins":[]}`)
 	_, _ = Explorer{Runner: r, StorageState: state}.Run(context.Background(), RunSpec{Port: 3000}, req)
 	if !strings.Contains(string(r.job), `"storageState":{"cookies":[{"name":"sid"`) || strings.Contains(string(r.job), `"role"`) {
 		t.Fatalf("job %s", r.job)

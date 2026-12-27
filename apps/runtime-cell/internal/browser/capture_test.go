@@ -145,7 +145,7 @@ func harJSON() []byte {
 	b, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{
 		{
 			"startedDateTime": t0.Add(400 * time.Millisecond).Format(time.RFC3339Nano), "time": 12.4,
-			"request":  map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders/42?key=" + secret},
+			"request":  map[string]any{"method": "GET", "url": "http://app.localhost:3000/orders/42?key=" + secret},
 			"response": map[string]any{"status": 200},
 		},
 		{
@@ -205,7 +205,7 @@ func TestCaptureReturnsStepsArtifactsAndThePixelDiffOfTheSameStep(t *testing.T) 
 	// The runner got the closed list, the app's origin and the session bound.
 	var job map[string]any
 	_ = json.Unmarshal(r.job, &job)
-	if job["origin"] != "http://app.kody.internal:3000" || job["timeoutMs"] != float64(30_000) || job["clock"] != "2030-01-01T00:00:00.000Z" {
+	if job["origin"] != "http://app.localhost:3000" || job["timeoutMs"] != float64(30_000) || job["clock"] != "2030-01-01T00:00:00.000Z" {
 		t.Fatalf("job %s", r.job)
 	}
 	if r.spec.Deadline != 30*time.Second+StartGrace || r.spec.Service != "app" {
@@ -379,7 +379,7 @@ func TestCaptureKeepsTheResultWithinAFrame(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		entries = append(entries, map[string]any{
 			"startedDateTime": t0.Format(time.RFC3339Nano), "time": 1,
-			"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/" + long}, "response": map[string]any{"status": 200},
+			"request": map[string]any{"method": "GET", "url": "http://app.localhost:3000/" + long}, "response": map[string]any{"status": 200},
 		})
 		console = append(console, map[string]any{"level": "log", "text": long[:2_000], "at": 1})
 	}
@@ -430,8 +430,8 @@ func TestCaptureKeepsThePartialEvidenceOfARunnerFailure(t *testing.T) {
 		},
 		"console": []map[string]any{{"level": "error", "text": "runner failed: runner deadline", "at": 30_000}},
 		"network": []map[string]any{
-			{"method": "GET", "url": "http://app.kody.internal:3000/", "at": 60, "complete": true, "status": 200, "ms": 20},
-			{"method": "GET", "url": "http://app.kody.internal:3000/slow", "at": 100, "complete": false},
+			{"method": "GET", "url": "http://app.localhost:3000/", "at": 60, "complete": true, "status": 200, "ms": 20},
+			{"method": "GET", "url": "http://app.localhost:3000/slow", "at": 100, "complete": false},
 		},
 		"networkComplete": false, "networkTruncated": false,
 	}

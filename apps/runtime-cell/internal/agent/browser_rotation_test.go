@@ -38,13 +38,13 @@ func (r *rotatingRunner) Run(_ context.Context, _ browser.RunSpec, job []byte, o
 		"t0Epoch": r.t0.UnixMilli(), "videoStartMs": 5,
 		"steps":   []map[string]any{{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20}, {"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0}},
 		"console": []map[string]any{{"level": "log", "text": "session is now " + rotatedCookie + " via " + rotatedHeader + " was " + replacedCookie, "at": 15}, {"level": "log", "text": "plain-console-line", "at": 16}},
-		"network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?next=" + rotatedBody, "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
+		"network": []map[string]any{{"method": "GET", "url": "http://app.localhost:3000/orders?next=" + rotatedBody, "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
 		"rotatedCookies": []string{replacedCookie},
-		"sessionEnd":     map[string]any{"cookies": []map[string]any{{"name": "sid", "value": rotatedCookie, "domain": "app.kody.internal"}}, "origins": []any{}},
+		"sessionEnd":     map[string]any{"cookies": []map[string]any{{"name": "sid", "value": rotatedCookie, "domain": "app.localhost"}}, "origins": []any{}},
 	})
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": r.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
-		"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders?next=" + rotatedBody},
+		"request": map[string]any{"method": "GET", "url": "http://app.localhost:3000/orders?next=" + rotatedBody},
 		"response": map[string]any{
 			"status":  200,
 			"headers": []map[string]string{{"name": "X-Auth-Token", "value": rotatedHeader}, {"name": "Content-Type", "value": "application/json"}},
@@ -147,13 +147,13 @@ func TestABrowserProbeOfASessionTheBrowserCannotRestoreIsRefused(t *testing.T) {
 		plays         bool
 	}{
 		{"no browser state", bearerValue, `{"cookies":[],"origins":[]}`, false},
-		{"a language preference only", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"i18nextLng","value":"en-US"}]}]}`, false},
-		{"a CSRF cookie only", bearerValue, `{"cookies":[{"name":"csrftoken","value":"synthetic-csrf-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":false}],"origins":[]}`, false},
-		{"an offline cache only", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","indexedDB":[{"name":"workbox-expiration","version":1,"stores":[{"name":"cache-entries","records":[{"key":1,"value":{"url":"/app.js","timestamp":1}}]}]}]}]}`, false},
-		{"the token in localStorage", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"i18nextLng","value":"en-US"},{"name":"auth","value":"{\"jwt\":\"` + token + `\"}"}]}]}`, true},
-		{"a refresh token in localStorage", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"refresh_token","value":"synthetic-refresh-0001"}]}]}`, true},
-		{"an httpOnly session cookie", bearerValue, `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":true}],"origins":[]}`, true},
-		{"a cookie session with no header", "", `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":false}],"origins":[]}`, true},
+		{"a language preference only", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.localhost","localStorage":[{"name":"i18nextLng","value":"en-US"}]}]}`, false},
+		{"a CSRF cookie only", bearerValue, `{"cookies":[{"name":"csrftoken","value":"synthetic-csrf-0001","domain":"app.localhost","path":"/","expires":-1,"httpOnly":false}],"origins":[]}`, false},
+		{"an offline cache only", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.localhost","indexedDB":[{"name":"workbox-expiration","version":1,"stores":[{"name":"cache-entries","records":[{"key":1,"value":{"url":"/app.js","timestamp":1}}]}]}]}]}`, false},
+		{"the token in localStorage", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.localhost","localStorage":[{"name":"i18nextLng","value":"en-US"},{"name":"auth","value":"{\"jwt\":\"` + token + `\"}"}]}]}`, true},
+		{"a refresh token in localStorage", bearerValue, `{"cookies":[],"origins":[{"origin":"http://app.localhost","localStorage":[{"name":"refresh_token","value":"synthetic-refresh-0001"}]}]}`, true},
+		{"an httpOnly session cookie", bearerValue, `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.localhost","path":"/","expires":-1,"httpOnly":true}],"origins":[]}`, true},
+		{"a cookie session with no header", "", `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.localhost","path":"/","expires":-1,"httpOnly":false}],"origins":[]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &countingRunner{}

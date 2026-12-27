@@ -115,11 +115,11 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
     let network;try{network=checkNetwork(given);}catch{throw new NetworkPolicyError();}
-    let owned,denied=false,why,fenced=false;const pending=new Set();
+    let owned,denied=false,why,fenced=false,retired=false;const pending=new Set();
     // Subresources aborted without a denial: counts by outcome and type only, never a URL, header or body.
     const counts={},unmeasured=new WeakSet(),inFlight=new Map();
     const tolerate=(req,outcome)=>{const by=counts[outcome]??={};const t=typeOf(req);by[t]=(by[t]??0)+1;unmeasured.add(req);};
-    const deny=category=>{if(!denied){denied=true;why=category;onDenied(category);}};
+    const deny=category=>{if(!denied&&!retired){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
     const followed=(req,headers)=>{if(!followRedirects||!headers.location)return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
@@ -143,6 +143,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     });
     const handle=async route=>{
         let response,req,admitted=false;
+        if(retired){await abort(route);return;}
         try{
             req=route.request();const url=new URL(req.url());
             const target=serviceURL(url,app,network);
@@ -182,7 +183,14 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
         finally{if(req)inFlight.delete(req);if(response)await response.dispose().catch(()=>{});}
     };
     await context.route('**/*',route=>{const task=handle(route);pending.add(task);task.then(()=>pending.delete(task),()=>{pending.delete(task);deny('upstream_failed');});return task;});
-    return {check,async finish(){
+    return {check,
+    /**
+     * The end of a sign-in context, instead of finish(): what was refused until now still throws, and from here on every
+     * request is aborted without a denial. A signed-in app keeps calling its API (polling, a listener) until the context
+     * closes, and nothing of this context is measured or kept but the state already read.
+     */
+    retire(){check();retired=true;},
+    async finish(){
         // Fence before waiting: queued callbacks can never start new upstreams.
         // A result is returned only after all admitted callbacks settled.
         fenced=true;check();if(!pending.size)return;

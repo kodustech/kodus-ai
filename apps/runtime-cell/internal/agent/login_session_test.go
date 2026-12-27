@@ -42,7 +42,7 @@ func (f *fakeRunner) Run(_ context.Context, _ browser.RunSpec, job []byte, out i
 	return err
 }
 
-const okSession = `{"ok":true,"authorization":"` + bearerValue + `","storageState":{"cookies":[{"name":"sid","value":"` + cookieValue + `","domain":"app.kody.internal"},{"name":"x","value":"other","domain":"evil.example"}],"origins":[]}}`
+const okSession = `{"ok":true,"authorization":"` + bearerValue + `","storageState":{"cookies":[{"name":"sid","value":"` + cookieValue + `","domain":"app.localhost"},{"name":"x","value":"other","domain":"evil.example"}],"origins":[]}}`
 
 func loginClaim(t *testing.T, consumer protocol.Consumer, withBinding bool) (*Agent, *claims.Claim) {
 	t.Helper()
@@ -241,7 +241,7 @@ func TestExplorationOfALoginClaimIsAllowedOnlyWhenEveryBindingIsALogin(t *testin
 func TestSessionValuesInLocalStorageAreMaskedAndShortValuesAreNot(t *testing.T) {
 	a, c := loginClaim(t, protocol.ConsumerRuntime, true)
 	const stored = "synthetic-localstorage-jwt-4455"
-	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[{"name":"sid","value":"` + cookieValue + `","domain":"app.kody.internal"},{"name":"lang","value":"en","domain":"app.kody.internal"}],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"token","value":"` + stored + `"},{"name":"theme","value":"dark"}]}]}}`}
+	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[{"name":"sid","value":"` + cookieValue + `","domain":"app.localhost"},{"name":"lang","value":"en","domain":"app.localhost"}],"origins":[{"origin":"http://app.localhost","localStorage":[{"name":"token","value":"` + stored + `"},{"name":"theme","value":"dark"}]}]}}`}
 	if res := a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
 		t.Fatalf("result %+v", res)
 	}
@@ -295,7 +295,7 @@ func TestNestedJSONTokensInLocalStorageAreMasked(t *testing.T) {
 	const access, refresh, deep = "nested-access-token-1122", "nested-refresh-token-3344", "double-encoded-token-5566"
 	stored := `{"state":{"auth":{"accessToken":"` + access + `","refresh":["` + refresh + `"]},"inner":"{\"jwt\":\"` + deep + `\"}"},"lang":"en"}`
 	b, _ := json.Marshal(stored)
-	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[],"origins":[{"origin":"http://app.kody.internal","localStorage":[{"name":"persist","value":` + string(b) + `}]}]}}`}
+	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[],"origins":[{"origin":"http://app.localhost","localStorage":[{"name":"persist","value":` + string(b) + `}]}]}}`}
 	if res := a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
 		t.Fatalf("result %+v", res)
 	}
@@ -345,13 +345,13 @@ func TestRotatedTokensAreMaskedBeforeTheStepResultLeaves(t *testing.T) {
 func TestSessionCookiesHonourPathAndExpiry(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	jar := []claims.SessionCookie{
-		{Name: "all", Value: "1", Domain: "app.kody.internal", Path: "/"},
-		{Name: "api", Value: "2", Domain: "app.kody.internal", Path: "/api"},
-		{Name: "admin", Value: "3", Domain: ".app.kody.internal", Path: "/admin/"},
-		{Name: "old", Value: "4", Domain: "app.kody.internal", Path: "/", Expires: float64(now.Unix() - 10)},
-		{Name: "live", Value: "5", Domain: "app.kody.internal", Path: "/", Expires: float64(now.Unix() + 3600)},
+		{Name: "all", Value: "1", Domain: "app.localhost", Path: "/"},
+		{Name: "api", Value: "2", Domain: "app.localhost", Path: "/api"},
+		{Name: "admin", Value: "3", Domain: ".app.localhost", Path: "/admin/"},
+		{Name: "old", Value: "4", Domain: "app.localhost", Path: "/", Expires: float64(now.Unix() - 10)},
+		{Name: "live", Value: "5", Domain: "app.localhost", Path: "/", Expires: float64(now.Unix() + 3600)},
 		{Name: "elsewhere", Value: "6", Domain: "evil.example", Path: "/"},
-		{Name: "apix", Value: "7", Domain: "app.kody.internal", Path: "/ap"},
+		{Name: "apix", Value: "7", Domain: "app.localhost", Path: "/ap"},
 	}
 	names := func(path string) string {
 		var out []string
@@ -381,7 +381,7 @@ func TestASessionMasksStoredTokensButNotTheStoredProfile(t *testing.T) {
 	a, c := loginClaim(t, protocol.ConsumerRuntime, true)
 	user, _ := json.Marshal(`{"name":"Maria Silva","org":"Acme Corporation","token":"synthetic-user-token-0001"}`)
 	fb := `{"fbase_key":"firebase:authUser:k:[DEFAULT]","value":{"displayName":"Maria Silva","stsTokenManager":{"accessToken":"synthetic-firebase-0001"}}}`
-	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[],"origins":[{"origin":"http://app.kody.internal",` +
+	a.cfg.BrowserExplore = &fakeRunner{session: `{"ok":true,"storageState":{"cookies":[],"origins":[{"origin":"http://app.localhost",` +
 		`"localStorage":[{"name":"user","value":` + string(user) + `}],` +
 		`"indexedDB":[{"name":"firebaseLocalStorageDb","version":1,"stores":[{"name":"firebaseLocalStorage","records":[{"key":"k","value":` + fb + `}]}]}]}]}}`}
 	if res := a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {

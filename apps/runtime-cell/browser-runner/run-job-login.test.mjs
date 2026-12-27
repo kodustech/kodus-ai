@@ -10,7 +10,7 @@ import { runJob } from './run-job.mjs';
 
 const EMAIL = 'qa@example.test';
 const PASSWORD = 'synthetic-pass-0001';
-const ORIGIN = 'http://app.kody.internal:3000';
+const ORIGIN = 'http://app.localhost:3000';
 const login = { path: '/login', emailSelector: '#email', passwordSelector: '#password', submitSelector: 'button', signedInSelector: '#me', email: EMAIL, password: PASSWORD };
 const job = (extra = {}) => ({ evidence: 'full', steps: [{ goto: '/home' }, { screenshot: 'home' }], origin: ORIGIN, viewport: { width: 1280, height: 720 }, timeoutMs: 30_000, login, ...extra });
 
@@ -121,8 +121,8 @@ test('a job without login is not touched: one context, the trace on', async () =
 
 test('a job from an open session starts from its storage state, records no trace, and may not also carry a login', async () => {
     const { checkJob, JobError } = await import('./steps.mjs');
-    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.kody.internal:3000', timeoutMs: 30_000 };
-    const state = { cookies: [{ name: 's', value: 'v', domain: 'app.kody.internal' }], origins: [] };
+    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.localhost:3000', timeoutMs: 30_000 };
+    const state = { cookies: [{ name: 's', value: 'v', domain: 'app.localhost' }], origins: [] };
     assert.deepEqual(checkJob({ ...base, storageState: state }).storageState, state);
     assert.throws(() => checkJob({ ...base, storageState: { cookies: 'x' } }), JobError);
     assert.throws(() => checkJob({ ...base, storageState: state, login: { path: '/login', emailSelector: '#e', passwordSelector: '#p', submitSelector: 'b', signedInSelector: '#m', email: 'qa@example.test', password: 'synthetic-pass-0001' } }), JobError);
@@ -140,7 +140,7 @@ test('the recorded context hides the account email and its local part, from the 
 
 test('a round from an open session reports the storage its context ended with, for the cell to mask', async () => {
     const f = fake();
-    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.kody.internal' }], origins: [] };
+    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.localhost' }], origins: [] };
     const out = await run(f, job({ login: undefined, storageState: state }));
     assert.deepEqual(out.result.sessionEnd.cookies.map((c) => c.value), ['state']);
     const plain = await run(fake());
@@ -162,7 +162,7 @@ test('a cookie the app set and replaced during the round is reported to the cell
         };
         return browser;
     };
-    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.kody.internal' }], origins: [] };
+    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.localhost' }], origins: [] };
     const out = await run(f, job({ login: undefined, storageState: state }));
     assert.deepEqual(out.result.rotatedCookies, ['replaced-cookie-0001']);
     const kept = out.files.find(([name]) => name === 'har.json');

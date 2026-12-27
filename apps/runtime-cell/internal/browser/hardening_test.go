@@ -83,7 +83,7 @@ func TestTraceRejectsDeclaredInflationBeforeOpening(t *testing.T) {
 
 func TestHAROmitsUnknownCredentialsAndBodies(t *testing.T) {
 	unknown := "opaque-new-session-value-92731"
-	raw := []byte(`{"log":{"entries":[{"startedDateTime":"2026-11-07T12:00:00Z","time":4,"request":{"method":"GET","url":"http://user:` + unknown + `@app.kody.internal:3000/orders?session=` + unknown + `#` + unknown + `","headers":[{"name":"Authorization","value":"Bearer ` + unknown + `"},{"name":"Cookie","value":"sid=` + unknown + `"}],"cookies":[{"name":"sid","value":"` + unknown + `"}],"postData":{"text":"` + unknown + `"}},"response":{"status":200,"headers":[{"name":"Set-Cookie","value":"sid=` + unknown + `"}],"content":{"text":"` + unknown + `"}}}]}}`)
+	raw := []byte(`{"log":{"entries":[{"startedDateTime":"2026-11-07T12:00:00Z","time":4,"request":{"method":"GET","url":"http://user:` + unknown + `@app.localhost:3000/orders?session=` + unknown + `#` + unknown + `","headers":[{"name":"Authorization","value":"Bearer ` + unknown + `"},{"name":"Cookie","value":"sid=` + unknown + `"}],"cookies":[{"name":"sid","value":"` + unknown + `"}],"postData":{"text":"` + unknown + `"}},"response":{"status":200,"headers":[{"name":"Set-Cookie","value":"sid=` + unknown + `"}],"content":{"text":"` + unknown + `"}}}]}}`)
 	out := &Outcome{Browser: &protocol.BrowserResult{}}
 	_ = newCapture(nil, nil).har(Request{Spec: RunSpec{Port: 3000}, T0: t0}, raw, out, true)
 	if len(out.Artifacts) != 1 {
@@ -113,7 +113,7 @@ func TestTraceDropsUnknownCredentialStructures(t *testing.T) {
 
 // Real Chromium resource-snapshot NDJSON includes empty cookies on every GET.
 func TestTraceKeepsEmptyGETCookieMetadataButDropsNonemptyCookies(t *testing.T) {
-	const get = `{"type":"resource-snapshot","snapshot":{"request":{"method":"GET","url":"http://app.kody.internal:3000/orders","httpVersion":"HTTP/1.1","cookies":[],"headers":[{"name":"Accept","value":"*/*"}],"queryString":[],"headersSize":-1,"bodySize":0},"response":{"status":200,"statusText":"OK","httpVersion":"HTTP/1.1","cookies":[],"headers":[{"name":"Content-Type","value":"application/json"}],"content":{"mimeType":"application/json","_sha1":"orders.json"},"headersSize":-1,"bodySize":12,"redirectURL":"","_transferSize":120}}}`
+	const get = `{"type":"resource-snapshot","snapshot":{"request":{"method":"GET","url":"http://app.localhost:3000/orders","httpVersion":"HTTP/1.1","cookies":[],"headers":[{"name":"Accept","value":"*/*"}],"queryString":[],"headersSize":-1,"bodySize":0},"response":{"status":200,"statusText":"OK","httpVersion":"HTTP/1.1","cookies":[],"headers":[{"name":"Content-Type","value":"application/json"}],"content":{"mimeType":"application/json","_sha1":"orders.json"},"headersSize":-1,"bodySize":12,"redirectURL":"","_transferSize":120}}}`
 	for _, test := range []struct {
 		name, body string
 		keep       bool
@@ -138,7 +138,7 @@ func TestTraceDropsBodyAndURLCredentialCarriersRegardlessOfEncoding(t *testing.T
 		`{"postData":{"mimeType":"application/x-www-form-urlencoded","text":"password=opaque-new-value&csrf=x"}}`,
 		`{"postData":{"mimeType":"multipart/form-data","text":"name=\"password\"\r\nopaque-new-value"}}`,
 		`{"response":{"body":"<password>opaque-new-value</password>"}}`,
-		`{"request":{"url":"http://app.kody.internal:3000/?arbitrary_session=opaque-new-value"}}`,
+		`{"request":{"url":"http://app.localhost:3000/?arbitrary_session=opaque-new-value"}}`,
 	} {
 		out := &Outcome{}
 		newCapture(nil, nil).trace(zipOf(t, map[string]string{"trace.network": body}), out)
@@ -158,7 +158,7 @@ func TestTraceRecognizesXMLCredentialsInActualResponseResources(t *testing.T) {
 	} {
 		out := &Outcome{}
 		newCapture(nil, nil).trace(zipOf(t, map[string]string{
-			"trace.network":          `{"type":"resource-snapshot","snapshot":{"request":{"method":"GET","url":"http://app.kody.internal:3000/orders"},"response":{"content":{"mimeType":"application/xml","_sha1":"response.xml"}}}}`,
+			"trace.network":          `{"type":"resource-snapshot","snapshot":{"request":{"method":"GET","url":"http://app.localhost:3000/orders"},"response":{"content":{"mimeType":"application/xml","_sha1":"response.xml"}}}}`,
 			"resources/response.xml": resource,
 		}), out)
 		if len(out.Artifacts) != 0 {
@@ -228,7 +228,7 @@ func TestLegacyFullHARAndLeanHaveTheSameMeasuredCoverage(t *testing.T) {
 func TestLeanCaptureKeepsMeasuredNetworkWithoutHeavyArtifacts(t *testing.T) {
 	var result map[string]any
 	_ = json.Unmarshal(resultJSON(t, "x"), &result)
-	result["network"] = []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders/42?session=unknown-value", "at": 12, "complete": true, "status": 200, "ms": 4}}
+	result["network"] = []map[string]any{{"method": "GET", "url": "http://app.localhost:3000/orders/42?session=unknown-value", "at": 12, "complete": true, "status": 200, "ms": 4}}
 	result["networkComplete"], result["networkTruncated"] = true, false
 	raw, _ := json.Marshal(result)
 	r := &fakeRunner{stream: tarOf(t, entry{"result.json", raw}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)}, entry{"har.json", harJSON()}, entry{"video.webm", webm()}, entry{"trace.zip", zipOf(t, map[string]string{"trace.trace": "{}"})})}
@@ -265,7 +265,7 @@ func TestCaptureRejectsIncompleteNetworkMeasurements(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			var result map[string]any
 			_ = json.Unmarshal(resultJSON(t, "x"), &result)
-			net := map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders", "at": 1, "complete": true, "status": 200, "ms": 2}
+			net := map[string]any{"method": "GET", "url": "http://app.localhost:3000/orders", "at": 1, "complete": true, "status": 200, "ms": 2}
 			result["network"], result["networkComplete"], result["networkTruncated"] = []map[string]any{net}, true, false
 			if strings.HasPrefix(field, "network") {
 				delete(result, field)
@@ -315,11 +315,11 @@ func harWithSocket(url string, status, ms any) []byte {
 // host, still loses the round.
 func TestARefusedHAREntryNamesItsURLScheme(t *testing.T) {
 	for url, scheme := range map[string]string{
-		"ws://app.kody.internal:9999/_next/webpack-hmr":     "scheme ws",
-		"ws://other.kody.internal:3000/_next/webpack-hmr":   "scheme ws",
-		"wss://app.kody.internal:3000/_next/webpack-hmr":    "scheme wss",
-		"wss://cdn.example.com/_next/webpack-hmr":           "scheme wss",
-		"ws://u:p@app.kody.internal:3000/_next/webpack-hmr": "scheme ws",
+		"ws://app.localhost:9999/_next/webpack-hmr":       "scheme ws",
+		"ws://other.kody.internal:3000/_next/webpack-hmr": "scheme ws",
+		"wss://app.localhost:3000/_next/webpack-hmr":      "scheme wss",
+		"wss://cdn.example.com/_next/webpack-hmr":         "scheme wss",
+		"ws://u:p@app.localhost:3000/_next/webpack-hmr":   "scheme ws",
 	} {
 		r := &fakeRunner{stream: tarOf(t, entry{"result.json", resultJSON(t, "x")}, entry{"har.json", harWithSocket(url, 101, 1)}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
 		_, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0})
@@ -341,7 +341,7 @@ func TestAWebSocketToTheAppsOwnOriginIsAllowedAndNotMeasured(t *testing.T) {
 		if !answered {
 			status, ms = -1, -1
 		}
-		r := &fakeRunner{stream: tarOf(t, entry{"result.json", resultJSON(t, "x")}, entry{"har.json", harWithSocket("ws://app.kody.internal:3000/_next/webpack-hmr?id="+secret, status, ms)}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
+		r := &fakeRunner{stream: tarOf(t, entry{"result.json", resultJSON(t, "x")}, entry{"har.json", harWithSocket("ws://app.localhost:3000/_next/webpack-hmr?id="+secret, status, ms)}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
 		out, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0})
 		if err != nil {
 			t.Fatalf("answered=%v: %v", answered, err)
@@ -360,7 +360,7 @@ func TestAWebSocketToTheAppsOwnOriginIsAllowedAndNotMeasured(t *testing.T) {
 				har = a.Body
 			}
 		}
-		if !bytes.Contains(har, []byte(`"url":"ws://app.kody.internal:3000/_next/webpack-hmr"`)) || bytes.Contains(har, []byte(secret)) || bytes.Contains(har, []byte("frame-")) {
+		if !bytes.Contains(har, []byte(`"url":"ws://app.localhost:3000/_next/webpack-hmr"`)) || bytes.Contains(har, []byte(secret)) || bytes.Contains(har, []byte("frame-")) {
 			t.Fatalf("answered=%v: har %s", answered, har)
 		}
 	}
@@ -396,7 +396,7 @@ func TestAnAbortedPublicThirdPartyHAREntryIsLeftOut(t *testing.T) {
 			t.Fatalf("network kept %s", n.URL)
 		}
 	}
-	for _, own := range []string{"http://app.kody.internal:3000/api", "http://127.0.0.1:9099/x"} {
+	for _, own := range []string{"http://app.localhost:3000/api", "http://127.0.0.1:9099/x"} {
 		_ = json.Unmarshal(harJSON(), &doc)
 		log := doc["log"].(map[string]any)
 		log["entries"] = append(log["entries"].([]any), map[string]any{"startedDateTime": t0.Format(time.RFC3339Nano), "time": -1, "request": map[string]any{"method": "GET", "url": own}, "response": map[string]any{"status": -1}})
@@ -411,7 +411,7 @@ func TestAnAbortedPublicThirdPartyHAREntryIsLeftOut(t *testing.T) {
 func TestPublicThirdParty(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://unpkg.com/x": true, "https://www.googletagmanager.com/gtm.js": true, "http://connect.facebook.net/sdk.js": true,
-		"http://app.kody.internal:3000/": false, "http://app.kody.internal:9999/": false, "http://127.0.0.1:9099/": false,
+		"http://app.localhost:3000/": false, "http://app.localhost:9999/": false, "http://127.0.0.1:9099/": false,
 		"http://localhost:5001/": false, "http://cypress:8080/": false, "http://[::1]:9099/": false, "http://svc.local/": false,
 		"http://10.0.0.7/": false, "ws://cdn.example.com/": false, "https://u:p@cdn.example.com/": false,
 	} {

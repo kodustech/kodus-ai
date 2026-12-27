@@ -133,7 +133,7 @@ export async function signIn({ browser, login, origin, options, guard, timeout, 
         await step('submit', () => page.locator(login.submitSelector).first().click({ timeout }));
         await step('not_signed_in', () => page.locator(login.signedInSelector).first().waitFor({ state: 'visible', timeout }));
         const state = await context.storageState();
-        await net.finish();
+        net.retire();
         return state;
     } finally {
         await context.close().catch(() => {});

@@ -9,7 +9,7 @@ import { checkLogin, LoginError, maskerOf, scrubHar, signIn } from './login.mjs'
 const EMAIL = 'qa@example.test';
 const PASSWORD = 'synthetic-pass-0001';
 const login = (extra = {}) => ({ path: '/login', emailSelector: '#email', passwordSelector: '#password', submitSelector: 'button[type=submit]', signedInSelector: '#user-menu', email: EMAIL, password: PASSWORD, ...extra });
-const job = (extra = {}) => ({ steps: [{ goto: '/' }], viewport: { width: 1280, height: 720 }, origin: 'http://app.kody.internal:3000', timeoutMs: 30_000, ...extra });
+const job = (extra = {}) => ({ steps: [{ goto: '/' }], viewport: { width: 1280, height: 720 }, origin: 'http://app.localhost:3000', timeoutMs: 30_000, ...extra });
 
 test('a job without login is as before, a valid login is carried', () => {
     assert.equal(checkJob(job()).login, undefined);
@@ -63,14 +63,14 @@ function fakeBrowser({ failOn } = {}) {
     const context = { newPage: async () => page, storageState: async () => ({ cookies: [{ name: 'sid', value: 'state' }], origins: [] }), close: async () => calls.push(['close']) };
     return { calls, browser: { newContext: async (o) => { calls.push(['context', o]); return context; } } };
 }
-const guardFake = (calls) => async () => ({ check() {}, bindPage() { calls.push(['bind']); }, async finish() { calls.push(['finish']); } });
-const args = (f) => ({ browser: f.browser, login: login(), origin: 'http://app.kody.internal:3000', options: { viewport: { width: 1280, height: 720 } }, guard: {}, timeout: 5_000, install: guardFake(f.calls) });
+const guardFake = (calls) => async () => ({ check() {}, bindPage() { calls.push(['bind']); }, retire() { calls.push(['retire']); } });
+const args = (f) => ({ browser: f.browser, login: login(), origin: 'http://app.localhost:3000', options: { viewport: { width: 1280, height: 720 } }, guard: {}, timeout: 5_000, install: guardFake(f.calls) });
 
 test('signing in fills the two fields, submits, waits for the signed-in mark and returns the state', async () => {
     const f = fakeBrowser();
     const state = await signIn(args(f));
     assert.deepEqual(state.cookies.map((c) => c.name), ['sid']);
-    assert.deepEqual(f.calls.filter(([k]) => k !== 'context'), [['bind'], ['goto', 'http://app.kody.internal:3000/login', 5_000], ['fill', '#email', EMAIL], ['fill', '#password', PASSWORD], ['click', 'button[type=submit]'], ['waitFor', '#user-menu', 'visible'], ['finish'], ['close']]);
+    assert.deepEqual(f.calls.filter(([k]) => k !== 'context'), [['bind'], ['goto', 'http://app.localhost:3000/login', 5_000], ['fill', '#email', EMAIL], ['fill', '#password', PASSWORD], ['click', 'button[type=submit]'], ['waitFor', '#user-menu', 'visible'], ['retire'], ['close']]);
     const options = f.calls.find(([k]) => k === 'context')[1];
     assert.equal(options.recordVideo, undefined); assert.equal(options.recordHar, undefined);
 });

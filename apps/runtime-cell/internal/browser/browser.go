@@ -27,10 +27,17 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
-// AppHost is the name the page reaches the app by; the runner resolves no
-// other (Chromium host-resolver rules, and an /etc/hosts line the driver
-// writes for it).
-const AppHost = "app.kody.internal"
+// AppHost is the name a page of the app is opened at. Chromium treats plain
+// http on a .localhost name as a secure context, as on a developer's machine;
+// on any other http name an app misses crypto.randomUUID, crypto.subtle and
+// Secure cookies, and breaks only here. DialHost is the name Chromium dials
+// for it (it answers .localhost names itself, before /etc/hosts); the runner
+// resolves no other. The driver writes an /etc/hosts line for both. The
+// runner's twin is browser-runner/app-host.mjs, held equal by a test.
+const (
+	AppHost  = "app.localhost"
+	DialHost = "app.kody.internal"
+)
 
 // The design table's bounds (EVIDENCE-CAPTURE-DESIGN "What is captured").
 const (

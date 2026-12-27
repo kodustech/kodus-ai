@@ -62,7 +62,7 @@ func TestBrowserRunnerStartsAnIsolatedContainerPerRound(t *testing.T) {
 	run := strings.Join((*calls)[0].args, " ")
 	for _, want := range []string{
 		"run --rm -i --name kodus-browser-claim-1-", "--runtime runsc", "--network kodus-claim-1",
-		"--add-host app.kody.internal:10.213.5.10", "--read-only", "--tmpfs /tmp:rw,nosuid,nodev,size=1g",
+		"--add-host app.localhost:10.213.5.10 --add-host app.kody.internal:10.213.5.10", "--read-only", "--tmpfs /tmp:rw,nosuid,nodev,size=1g",
 		"--user 10001:10001", "--cap-drop ALL", "--security-opt no-new-privileges:true", "--pids-limit 512",
 		"--memory 1g", "--memory-swap 1g", "--cpus 1", "--label kodus.cell=cell-1", "--label kodus.claim=claim-1",
 		"--label kodus.hard-expires=2026-11-07T12:01:40Z", browserImage,
@@ -99,7 +99,7 @@ func TestBrowserRunnerNamesEveryServiceOfTheClaim(t *testing.T) {
 	}
 	run := strings.Join((*calls)[0].args, " ")
 	for _, want := range []string{
-		"--add-host app.kody.internal:10.213.5.10", "--add-host app.svc.kody.internal:10.213.5.10",
+		"--add-host app.localhost:10.213.5.10 --add-host app.kody.internal:10.213.5.10", "--add-host app.svc.kody.internal:10.213.5.10",
 		"--add-host db.svc.kody.internal:10.213.5.11", "--add-host api.svc.kody.internal:10.213.5.13",
 	} {
 		if !strings.Contains(run, want) {

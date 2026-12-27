@@ -38,7 +38,7 @@ type dockerRunner struct{ image, network, runtime, ip string }
 func (d dockerRunner) Run(ctx context.Context, spec RunSpec, job []byte, out io.Writer) error {
 	name := fmt.Sprintf("kbr-runner-%d", time.Now().UnixNano())
 	args := []string{
-		"run", "--rm", "-i", "--name", name, "--network", d.network, "--add-host", AppHost + ":" + d.ip,
+		"run", "--rm", "-i", "--name", name, "--network", d.network, "--add-host", AppHost + ":" + d.ip, "--add-host", DialHost + ":" + d.ip,
 		"--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--user", "10001:10001", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges:true", "--pids-limit", "512", "--memory", "1g", "--memory-swap", "1g", "--cpus", "1", "--log-driver", "none",
 	}

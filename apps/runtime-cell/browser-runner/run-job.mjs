@@ -7,6 +7,7 @@ import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
 import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
 import { sessionState } from './login-job.mjs';
+import {disabledFeatures,resolverRules} from './app-host.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
@@ -147,15 +148,14 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const timer = setTimer(expire, Math.max(1, job.timeoutMs - now()));
     const execute = async () => {
         active();
-        const host = new URL(job.origin).hostname;
         browser = await chromium.launch({
             chromiumSandbox: false,
             timeout: Math.max(1, job.timeoutMs - now()),
             args: [
                 '--disable-dev-shm-usage',
-                `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`,
+                resolverRules,
                 '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run',
-                '--disable-features=Translate,OptimizationHints,MediaRouter',
+                disabledFeatures('Translate', 'OptimizationHints', 'MediaRouter'),
             ],
         });
         try { browserVersion = String(browser.version?.() ?? '').slice(0, MAX_VERSION) || undefined; } catch { browserVersion = undefined; }
