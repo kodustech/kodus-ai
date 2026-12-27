@@ -946,6 +946,7 @@
             "apps/runtime-cell/browser-runner/download-agent-browser.test.mjs",
             "apps/runtime-cell/browser-runner/explore-job.test.mjs",
             "apps/runtime-cell/browser-runner/image-contract.test.mjs",
+            "apps/runtime-cell/browser-runner/local-network-access.test.mjs",
             "apps/runtime-cell/browser-runner/login-job.test.mjs",
             "apps/runtime-cell/browser-runner/login.test.mjs",
             "apps/runtime-cell/browser-runner/network-guard.test.mjs",
