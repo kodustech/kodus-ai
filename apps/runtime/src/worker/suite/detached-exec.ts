@@ -211,7 +211,8 @@ function parseReport(stdout: string): Report | undefined {
 }
 
 /**
- * Starts the command once: the marker file makes a second start (a replay, a retried step) do nothing. The command
+ * Starts the command once: the marker file, created or found in one step (`set -C`), makes a second start (a replay, a
+ * retried step) do nothing, and so does the kill script's, when it comes before a start still on its way. The command
  * text goes through a quoted heredoc, so no character of it is read by the shell that writes it.
  */
 function startScript(dir: string, cwd: string, command: string, env: Record<string, string>, privateRun = false): string {
@@ -222,16 +223,20 @@ function startScript(dir: string, cwd: string, command: string, env: Record<stri
     return [
         `D=${quote(dir)}`,
         'mkdir -p "$D" || exit 1',
-        'if [ ! -e "$D/started" ]; then',
-        '  : > "$D/started"',
+        `if ${CLAIM_START}; then`,
         `  cat > "$D/cmd.sh" <<'${tag}'`,
         body,
         tag,
         `  nohup sh -c 'cd "$1" && sh "$2"; echo $? > "$3/exit"' sh ${quote(cwd)} "$D/cmd.sh" "$D" > ${privateRun ? '/dev/null' : '"$D/log"'} 2>&1 < /dev/null &`,
         '  echo $! > "$D/pid"',
+        // No marker and none made: the subshell could not start (the container's task cap), so nothing runs.
+        'elif [ ! -e "$D/started" ]; then exit 1',
         'fi',
     ].join('\n');
 }
+
+/** Creates the start marker; fails when it is already there. The subshell keeps `set -C` to this one file. */
+const CLAIM_START = '( set -C; : > "$D/started" ) 2>/dev/null';
 
 /** First line the state, then one `file=` line per result file, then `log:` and the tail of the log. */
 function pollScript(dir: string, cwd: string, glob: string): string {
@@ -256,14 +261,19 @@ export const SURVIVOR = 'survivor';
  * Stops the command and everything it started: TERM to the whole tree, a few seconds to leave, then KILL to the tree as it is
  * then (children forked meanwhile included), and a last look. It prints `survivor` when a process of the tree is still alive, or
  * when the tree cannot be walked at all (neither `pgrep` nor `/proc`: busybox and slim images); it then still kills the main
- * process. Nothing is killed once the command's `exit` file exists (it finished, and its pid may belong to someone else by now).
+ * process. A start that began but never wrote its pid is a survivor too. Nothing is killed once the command's `exit` file exists
+ * (it finished, and its pid may belong to someone else by now).
  * The tree is every process the suite command started, background services a recipe's command launches included.
  */
 export function killScript(dir: string, procDir = '/proc'): string {
     return [
         `D=${quote(dir)}`,
-        '[ -e "$D/pid" ] || exit 0',
+        // A start whose answer was lost may not have run yet: with its marker taken here it starts nothing when it does.
+        `[ -e "$D/pid" ] || { mkdir -p "$D" 2>/dev/null && ${CLAIM_START} && exit 0; }`,
+        // The marker is the start's, which writes the pid a moment later.
+        'n=0; while [ ! -s "$D/pid" ] && [ "$n" -lt 5 ]; do sleep 1; n=$((n+1)); done',
         '[ -e "$D/exit" ] && exit 0',
+        `[ -s "$D/pid" ] || { echo ${SURVIVOR}; exit 0; }`,
         `PROC=${quote(procDir)}`,
         'ROOT=$(cat "$D/pid")',
         // The children of a pid: pgrep when there is one, else a scan of /proc (the parent is the field after the state, past the last ")" of the stat line).

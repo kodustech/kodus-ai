@@ -88,40 +88,69 @@ func (l *QueryLog) Prune(live func(claim string) bool, before time.Time) {
 // Upstream answers an allowed question (the cell's own recursive resolver).
 type Upstream func(ctx context.Context, q dns.Question) ([]dns.RR, int, error)
 
-// upstreamWaits is how long each try of one question waits for the upstream.
-// UDP loses packets: with a single try, one lost packet fails the customer's
-// download. The first two add up to less than ServeDNS's 3 seconds.
+// upstreamWaits is how long after each send of one question the next one goes
+// out. UDP loses packets: with a single send, one lost packet fails the
+// customer's download. The first two add up to less than ServeDNS's 3 seconds.
 var upstreamWaits = []time.Duration{time.Second, time.Second, 3 * time.Second}
 
 // ForwardTo returns an Upstream that asks a DNS server over UDP (EDNS, 4 KB)
-// and again over TCP when the answer comes back truncated. A try with no
-// answer, or with SERVFAIL, is asked again while ctx lasts.
+// and again over TCP when the answer comes back truncated. A question with no
+// answer, or with SERVFAIL, is sent again while ctx lasts, from the same
+// socket: a server slower than one wait still answers the earlier send.
 func ForwardTo(addr string) Upstream {
-	return func(ctx context.Context, q dns.Question) (answers []dns.RR, rcode int, err error) {
-		for _, wait := range upstreamWaits {
-			answers, rcode, err = exchange(ctx, addr, q, wait)
-			if ctx.Err() != nil || (err == nil && rcode != dns.RcodeServerFailure) {
-				break
-			}
+	return func(ctx context.Context, q dns.Question) ([]dns.RR, int, error) {
+		m := new(dns.Msg)
+		m.SetQuestion(q.Name, q.Qtype)
+		m.RecursionDesired = true
+		m.SetEdns0(4096, false)
+		r, err := askUDP(ctx, addr, m)
+		if err == nil && r.Truncated {
+			r, _, err = (&dns.Client{Net: "tcp", Timeout: 3 * time.Second}).ExchangeContext(ctx, m, addr)
 		}
-		return answers, rcode, err
+		if err != nil {
+			return nil, dns.RcodeServerFailure, err
+		}
+		return r.Answer, r.Rcode, nil
 	}
 }
 
-// exchange is one try of ForwardTo.
-func exchange(ctx context.Context, addr string, q dns.Question, wait time.Duration) ([]dns.RR, int, error) {
-	m := new(dns.Msg)
-	m.SetQuestion(q.Name, q.Qtype)
-	m.RecursionDesired = true
-	m.SetEdns0(4096, false)
-	r, _, err := (&dns.Client{Timeout: wait, UDPSize: 4096}).ExchangeContext(ctx, m, addr)
-	if err == nil && r.Truncated {
-		r, _, err = (&dns.Client{Net: "tcp", Timeout: 3 * time.Second}).ExchangeContext(ctx, m, addr)
-	}
+// askUDP sends m up to len(upstreamWaits) times and returns the first answer
+// that is not a SERVFAIL, else the last SERVFAIL, else the last error.
+func askUDP(ctx context.Context, addr string, m *dns.Msg) (*dns.Msg, error) {
+	conn, err := (&dns.Client{UDPSize: 4096}).DialContext(ctx, addr)
 	if err != nil {
-		return nil, dns.RcodeServerFailure, err
+		return nil, err
 	}
-	return r.Answer, r.Rcode, nil
+	defer func() { _ = conn.Close() }()
+	conn.UDPSize = 4096
+	var failed *dns.Msg
+	for _, wait := range upstreamWaits {
+		until := time.Now().Add(wait)
+		if end, ok := ctx.Deadline(); ok && end.Before(until) {
+			until = end
+		}
+		_ = conn.SetDeadline(until)
+		if err = conn.WriteMsg(m); err == nil {
+			var r *dns.Msg
+			for r, err = conn.ReadMsg(); err == nil; r, err = conn.ReadMsg() {
+				if r.Id != m.Id {
+					continue
+				}
+				if r.Rcode != dns.RcodeServerFailure {
+					return r, nil
+				}
+				failed = r
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if failed != nil {
+		return failed, nil
+	}
+	return nil, err
 }
 
 const (

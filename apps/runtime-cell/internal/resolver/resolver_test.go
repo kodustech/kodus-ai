@@ -223,3 +223,19 @@ func TestForwardToTakesNXDomainAsAnAnswer(t *testing.T) {
 		t.Fatalf("rcode %d, err %v, asked %d times", rcode, err, asked.Load())
 	}
 }
+
+// A server slower than the wait between two sends still answers the first.
+func TestForwardToHearsASlowServer(t *testing.T) {
+	upstream := start(t, dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		time.Sleep(1500 * time.Millisecond)
+		m := new(dns.Msg).SetReply(r)
+		m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.10")}}
+		_ = w.WriteMsg(m)
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	answers, rcode, err := ForwardTo(upstream)(ctx, dns.Question{Name: "registry.npmjs.org.", Qtype: dns.TypeA})
+	if err != nil || rcode != dns.RcodeSuccess || len(answers) != 1 {
+		t.Fatalf("answers %v, rcode %d, err %v", answers, rcode, err)
+	}
+}

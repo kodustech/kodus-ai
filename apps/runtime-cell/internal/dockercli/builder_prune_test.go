@@ -10,14 +10,18 @@ import (
 )
 
 // fakeBuildctl keeps a state of one record per file (its size), deletes the
-// record a prune names unless another stands on it (<id>.child), and writes
-// down every call but du.
+// records a prune names, but not one another stands on (<id>.above names it)
+// nor one it holds back (<id>.kept), and writes down every call but du.
 const fakeBuildctl = `#!/bin/sh
 cd "$FAKE_STATE"
 case "$2" in
 du) cat du ;;
-prune) id=${4#id==}; echo "prune $id" >>calls
-  if [ -f "$id" ] && ! [ -f "$(cat "$id.child" 2>/dev/null || echo none)" ]; then cat "$id"; rm "$id"; fi ;;
+prune) shift 2; ids=
+  while [ "$1" = --filter ]; do ids="$ids ${2#id==}"; shift 2; done
+  echo "prune$ids" >>calls
+  for pass in $ids; do for id in $ids; do
+    if [ -f "$id" ] && ! [ -f "$id.kept" ] && ! [ -f "$(cat "$id.above" 2>/dev/null || echo none)" ]; then cat "$id"; rm "$id"; fi
+  done; done ;;
 *) echo "$2" >>calls; exit "${FAKE_EXIT:-0}" ;;
 esac
 `
@@ -28,25 +32,33 @@ esac
 func TestBuilderPrunesTheStateItLeaves(t *testing.T) {
 	bin := t.TempDir()
 	for name, body := range map[string]string{"buildctl": fakeBuildctl, "timeout": "#!/bin/sh\nshift; exec \"$@\"\n"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil { //nolint:gosec // G306: a fake command of this test
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// id size created [last used]. The old install stands on the old base.
-	const over = "newinstall 13000000000 200 \noldinstall 13000000000 100 110\noldbase 2000000000 90 100\n"
+	// id size created last-used [parents]: two installs, each with a source
+	// layer on it, on one toolchain layer that only the old build marked used.
+	const over = "newsrc 1000000000 201 0 newinstall\nnewinstall 13000000000 200 0 tool\noldsrc 1000000000 101 110 oldinstall\noldinstall 13000000000 100 0 tool\ntool 2000000000 90 100\n"
 	for _, c := range []struct {
-		name, du, keep, exit, verb, want string
+		name, du, keep, exit, verb, kept, want string
 	}{
-		{"over the cap", over, "25GB", "0", "build", "build\nprune oldbase\nprune oldinstall\n"},
-		{"over a cap that takes a second pass", over, "1GB", "0", "build", "build\nprune oldbase\nprune oldinstall\nprune newinstall\nprune oldbase\n"},
-		{"under the cap", over, "30GB", "0", "build", "build\n"},
-		{"a failed build", over, "25GB", "3", "build", "build\n"},
-		{"the wait for buildkitd", over, "25GB", "0", "debug", "debug\n"},
-		{"a state that cannot be read", "", "25GB", "0", "build", "build\n"},
+		{"over the cap", over, "25GB", "0", "build", "", "build\nprune oldsrc oldinstall\n"},
+		{"over a cap that takes everything", over, "1GB", "0", "build", "", "build\nprune oldsrc oldinstall newsrc newinstall tool\n"},
+		{"the first one is held back", over, "29GB", "0", "build", "oldsrc", "build\nprune oldsrc\nprune oldsrc oldinstall\nprune oldsrc oldinstall newsrc\n"},
+		{"nothing can go", "tool 30000000000 90 0\n", "25GB", "0", "build", "tool", "build\nprune tool\n"},
+		{"under the cap", over, "30GB", "0", "build", "", "build\n"},
+		{"a failed build", over, "25GB", "3", "build", "", "build\n"},
+		{"the wait for buildkitd", over, "25GB", "0", "debug", "", "debug\n"},
+		{"a state that cannot be read", "", "25GB", "0", "build", "", "build\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			for name, body := range map[string]string{"du": c.du, "newinstall": "13000000000\n", "oldinstall": "13000000000\n", "oldbase": "2000000000\n", "oldbase.child": "oldinstall"} {
+			files := map[string]string{"du": c.du, "newsrc": "1000000000\n", "newinstall": "13000000000\n", "oldsrc": "1000000000\n", "oldinstall": "13000000000\n", "tool": "2000000000\n",
+				"newinstall.above": "newsrc", "oldinstall.above": "oldsrc", "tool.above": "newinstall"}
+			if c.kept != "" {
+				files[c.kept+".kept"] = ""
+			}
+			for name, body := range files {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -55,10 +67,10 @@ func TestBuilderPrunesTheStateItLeaves(t *testing.T) {
 			if err := os.WriteFile(script, []byte(builderPruneScript(c.keep)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.CommandContext(context.Background(), "/bin/sh", script, "--addr=a", c.verb) //nolint:gosec // G204: the wrapper under test
+			cmd := exec.CommandContext(context.Background(), "/bin/sh", script, "--addr=a", c.verb)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_STATE="+dir, "FAKE_EXIT="+c.exit)
 			err := cmd.Run()
-			if got, _ := os.ReadFile(filepath.Join(dir, "calls")); string(got) != c.want || (err != nil) != (c.exit != "0") { //nolint:gosec // G304: this test's file
+			if got, _ := os.ReadFile(filepath.Join(dir, "calls")); string(got) != c.want || (err != nil) != (c.exit != "0") {
 				t.Errorf("called %q, want %q, err %v", got, c.want, err)
 			}
 		})

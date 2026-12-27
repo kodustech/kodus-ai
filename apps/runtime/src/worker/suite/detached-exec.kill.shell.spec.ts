@@ -81,6 +81,11 @@ describe('the kill of a detached command, in a real shell', () => {
         expect(alive(pid)).toBe(true);
     });
 
+    it('reports a survivor when a start began and its pid never came', async () => {
+        writeFileSync(join(root, 'state', 'started'), '');
+        expect(await kill()).toBe(SURVIVOR);
+    });
+
     // busybox and slim images have no pgrep: the tree is read from /proc; with neither, the main process is killed and a survivor is
     // reported, so the engine pulls no more on a claim it cannot vouch for.
     it('walks /proc when there is no pgrep, and reports a survivor when it cannot walk anything', async () => {
