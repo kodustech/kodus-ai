@@ -239,3 +239,33 @@ func TestForwardToHearsASlowServer(t *testing.T) {
 		t.Fatalf("answers %v, rcode %d, err %v", answers, rcode, err)
 	}
 }
+
+// A truncated answer is asked again over TCP, and a SERVFAIL there is one more
+// question to send again.
+func TestForwardToAsksAgainAfterAServfailOverTCP(t *testing.T) {
+	var overTCP atomic.Int32
+	h := dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg).SetReply(r)
+		switch {
+		case w.LocalAddr().Network() == "udp":
+			m.Truncated = true
+		case overTCP.Add(1) == 1:
+			m.Rcode = dns.RcodeServerFailure
+		default:
+			m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.10")}}
+		}
+		_ = w.WriteMsg(m)
+	})
+	upstream := start(t, h)
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp4", upstream)
+	if err != nil {
+		t.Skip("the TCP port is taken: ", err)
+	}
+	srv := &dns.Server{Listener: l, Handler: h}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	answers, rcode, err := ForwardTo(upstream)(context.Background(), dns.Question{Name: "registry.npmjs.org.", Qtype: dns.TypeA})
+	if err != nil || rcode != dns.RcodeSuccess || len(answers) != 1 || overTCP.Load() != 2 {
+		t.Fatalf("answers %v, rcode %d, err %v, %d over TCP", answers, rcode, err, overTCP.Load())
+	}
+}

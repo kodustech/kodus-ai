@@ -53,8 +53,10 @@ func TestBuilderPrunesTheStateItLeaves(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			files := map[string]string{"du": c.du, "newsrc": "1000000000\n", "newinstall": "13000000000\n", "oldsrc": "1000000000\n", "oldinstall": "13000000000\n", "tool": "2000000000\n",
-				"newinstall.above": "newsrc", "oldinstall.above": "oldsrc", "tool.above": "newinstall"}
+			files := map[string]string{
+				"du": c.du, "newsrc": "1000000000\n", "newinstall": "13000000000\n", "oldsrc": "1000000000\n", "oldinstall": "13000000000\n", "tool": "2000000000\n",
+				"newinstall.above": "newsrc", "oldinstall.above": "oldsrc", "tool.above": "newinstall",
+			}
 			if c.kept != "" {
 				files[c.kept+".kept"] = ""
 			}
