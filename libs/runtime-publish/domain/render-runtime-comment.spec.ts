@@ -939,6 +939,13 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             `Kody stopped this Run because your organization used up its model budget for the day. The budget resets at 00:00 UTC; [Run again](${RUN_URL}#run-again) after that. The review is not affected.`,
         ],
         [
+            "errored: the day budget of the organization's fork pull requests is spent (not the organization's own)",
+            { state: 'errored', verdictState: undefined, paths: [], uncovered: [], budgetCause: 'fork_day' },
+            'neutral',
+            'Could not finish',
+            `Kody stopped this Run because pull requests from forks used up their shared model budget for the day. The budget resets at 00:00 UTC; [Run again](${RUN_URL}#run-again) after that. The review is not affected.`,
+        ],
+        [
             'errored: the provider quota is spent (says when it returns and offers the model switch)',
             { state: 'errored', verdictState: undefined, paths: [], uncovered: [], providerQuota: { resetsAt: '2026-12-03T14:30:45.000Z' } },
             'neutral',

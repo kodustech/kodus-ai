@@ -140,7 +140,7 @@ describe('Runtime LLM gateway', () => {
         const usage = new InMemoryLlmUsage();
         await usage.record({ runId: 'fork-1', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 2_500, outputTokens: 0, at: NOW, fork: true } as any);
         const fork = await setup([run({ state: 'testing' })], usage);
-        await expect(fork.uc.execute({ authorization: tokenFor(fork.r, { fork: true }), body: body(fork.r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 2_500 } });
+        await expect(fork.uc.execute({ authorization: tokenFor(fork.r, { fork: true }), body: body(fork.r.runId) })).rejects.toMatchObject({ response: { scope: 'fork_day', limit: 2_500 } });
         expect(fork.provider.calls).toHaveLength(0);
 
         // The org's own Runs keep the rest of the day.
@@ -152,7 +152,7 @@ describe('Runtime LLM gateway', () => {
         await low.record({ runId: 'fork-2', organizationId: ORG, repositoryId: 'repo-9', prNumber: 2, task: 'runtime.plan', inputTokens: 300, outputTokens: 0, at: NOW, fork: true } as any);
         const r = run({ state: 'testing' });
         const uc = new RuntimeLlmGatewayUseCase(await storeWith(r), low, new FakeProvider(), { ...config(), llmBudget: { ...config().llmBudget, perForkPerDay: 300 } } as any, clock);
-        await expect(uc.execute({ authorization: tokenFor(r, { fork: true }), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 300 } });
+        await expect(uc.execute({ authorization: tokenFor(r, { fork: true }), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'fork_day', limit: 300 } });
     });
 
     it("applies the org's own daily budget from Settings when it is lower than the gateway's", async () => {
@@ -167,6 +167,22 @@ describe('Runtime LLM gateway', () => {
 
         const higher = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, provider, config(), clock, { getOrganization: async () => ({ tokenBudgetPerDay: 999_999 }) });
         await expect(higher.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toBeDefined();
+    });
+
+    it("applies the org's own daily budget exactly, above the deployment's default, and none when neither is set", async () => {
+        const usage = new InMemoryLlmUsage();
+        // The org already spent 30,000 today: three times the deployment's default (10,000).
+        await usage.record({ runId: 'x', organizationId: ORG, repositoryId: 'repo-9', prNumber: 1, task: 'runtime.plan', inputTokens: 30_000, outputTokens: 0, at: NOW });
+        const r = run({ state: 'testing' });
+        const raised = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), config(), clock, { getOrganization: async () => ({ tokenBudgetPerDay: 40_000 }) });
+        await expect(raised.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toMatchObject({ text: 'plan' });
+        const reached = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), config(), clock, { getOrganization: async () => ({ tokenBudgetPerDay: 30_000 }) });
+        await expect(reached.execute({ authorization: tokenFor(r), body: body(r.runId) })).rejects.toMatchObject({ response: { scope: 'org_day', limit: 30_000 } });
+
+        // No value and no deployment default: no day limit, the call runs.
+        const { perOrgPerDay: _none, ...open } = config().llmBudget;
+        const unlimited = new RuntimeLlmGatewayUseCase(await storeWith(r), usage, new FakeProvider(), config({ llmBudget: open }), clock, { getOrganization: async () => ({ tokenBudgetPerDay: null }) });
+        await expect(unlimited.execute({ authorization: tokenFor(r), body: body(r.runId) })).resolves.toMatchObject({ text: 'plan' });
     });
 
     it('S-47: parallel calls reserve before the provider, so together they never pass the Run budget', async () => {

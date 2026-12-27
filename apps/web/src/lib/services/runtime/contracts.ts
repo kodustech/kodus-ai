@@ -263,7 +263,7 @@ export type RuntimeRun = {
     queueWait?: RunQueueWait | null;
     reason?: string;
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
-    budgetCause?: "run" | "pull_request" | "org_day";
+    budgetCause?: "run" | "pull_request" | "org_day" | "fork_day";
     /** An errored Run: the closed cause the worker chose from code (ERROR_CAUSES in libs/runtime/contracts/enums.ts); absent on older Runs. */
     errorCause?:
         | "planner_refused"
@@ -359,7 +359,11 @@ export type RuntimeRun = {
     bootFailure?: RunBootFailure;
     bootFailureDetail?: RunBootFailure;
     /** What the cell reported of the Run's workloads (a service OOM-killed or exited, the claim's oom_kill count), whatever the checks failed on; at most 8, redacted. */
-    workloadStates?: Array<{ side: "base" | "pr"; signature: string; message: string }>;
+    workloadStates?: Array<{
+        side: "base" | "pr";
+        signature: string;
+        message: string;
+    }>;
     /** Every repository of a multi-repository environment and its commits on both sides (detail only); absent for one repository. */
     workspace?: RunWorkspaceRef[];
     /** Past the longest its state may last (the hang detector); absent within its bound. Nothing was stopped. */
@@ -881,8 +885,10 @@ export type RuntimeMachineMinutesLimitChange = {
 
 export type RuntimeSettings = {
     stopState?: RuntimeStopState;
-    /** Daily token budget per org, enforced at the LLM gateway (§11). */
+    /** The org's own LLM tokens per UTC day, enforced at the LLM gateway (§11); null: the default below applies. */
     tokenBudgetPerDay?: number | null;
+    /** The deployment's day when an operator set one, what an org that set none gets; null: no day limit. */
+    tokenBudgetPerDayDefault?: number | null;
     /**
      * The org's own exercised-lines threshold, 0..100 (0: never changes the
      * verdict); null: the default below applies (docs/runtime/exercised-lines.md §7).
