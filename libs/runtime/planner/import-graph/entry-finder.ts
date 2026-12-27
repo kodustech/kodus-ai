@@ -107,6 +107,12 @@ export interface Facts {
     containers: Map<string, Container>;
     /** CommonJS exports: names are not followed, so a "no" about this file is not certain. */
     opaque: boolean;
+    /**
+     * Imported name (a class, an interface or an `@Inject` token) to the `this.<property>` names a class of the file is given
+     * it under (constructor parameter properties, typed class properties). Read only to order the candidates: an instance
+     * reached any other way is still found by the broad answer.
+     */
+    injected: Map<string, Set<string>>;
     /** The text was cut at the reader's byte limit: its exports and the members of its objects (usually at the end) may be missing, so a "no" about this file is not certain. */
     truncated?: true;
 }
@@ -129,6 +135,7 @@ const joinRoute = (...parts: string[]) => {
 const stringOf = (n: ts.Node | undefined): string | undefined => (n && ts.isStringLiteralLike(n) ? n.text : undefined);
 
 const BARE = '@bare:';
+const THIS = '@this:';
 
 /** Every identifier under `node` (property names included): the names its code mentions. */
 function refsOf(node: ts.Node | undefined, into: Set<string> = new Set(), budget = { left: ENTRY_FINDER_LIMITS.nodesPerFile }): Set<string> {
@@ -141,6 +148,11 @@ function refsOf(node: ts.Node | undefined, into: Set<string> = new Set(), budget
             const p = n.parent;
             if (p && ts.isPropertyAccessExpression(p) && p.expression === n) into.add(`${n.text}.${p.name.text}`);
             else if (!(p && ts.isPropertyAccessExpression(p) && p.name === n)) into.add(`${BARE}${n.text}`);
+            // `this.x.y` is kept as `@this:x.y`; `this.x` used any other way (passed around, destructured) is `@this:x`: it can reach any member of what x holds.
+            else if (p.expression.kind === ts.SyntaxKind.ThisKeyword) {
+                const g = p.parent;
+                into.add(g && ts.isPropertyAccessExpression(g) && g.expression === p ? `${THIS}${n.text}.${g.name.text}` : `${THIS}${n.text}`);
+            }
         }
         ts.forEachChild(n, visit);
     };
@@ -184,7 +196,7 @@ function regionOf(init: ts.Node, source: string): string | undefined {
 
 /** What the code of one file says about names, imports, routes and Firebase exports. Never throws. */
 export function parseFacts(path: string, text: string): Facts {
-    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], containers: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
+    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], containers: new Map(), injected: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
     let sf: ts.SourceFile;
     try {
         sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kindOf(path));
@@ -233,6 +245,7 @@ export function parseFacts(path: string, text: string): Facts {
             if (name && isExportedStatement(s)) facts.exports.set(isDefaultStatement(s) ? 'default' : name, name);
             if (name && !facts.fns.has(name)) facts.fns.set(name, new Set());
             nestRoutes(s, facts);
+            injectedInto(s, facts.injected);
         } else if (ts.isVariableStatement(s)) {
             const exported = isExportedStatement(s);
             for (const d of s.declarationList.declarations) {
@@ -281,6 +294,35 @@ export function parseFacts(path: string, text: string): Facts {
     };
     visit(sf);
     return facts;
+}
+
+/** The names a parameter or property is typed or `@Inject`ed with: `T`, `@Inject(TOKEN)`, `@Inject(forwardRef(() => T))`. */
+function injectionNames(n: ts.ParameterDeclaration | ts.PropertyDeclaration): string[] {
+    const out: string[] = [];
+    if (n.type && ts.isTypeReferenceNode(n.type) && ts.isIdentifier(n.type.typeName)) out.push(n.type.typeName.text);
+    for (const d of ts.canHaveDecorators(n) ? (ts.getDecorators(n) ?? []) : []) {
+        const call = d.expression;
+        if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.expression.text !== 'Inject') continue;
+        let arg: ts.Node | undefined = call.arguments[0];
+        if (arg && ts.isCallExpression(arg) && ts.isIdentifier(arg.expression) && arg.expression.text === 'forwardRef') {
+            const fn = arg.arguments[0];
+            arg = fn && ts.isArrowFunction(fn) && !ts.isBlock(fn.body) ? fn.body : undefined;
+        }
+        if (arg && ts.isIdentifier(arg)) out.push(arg.text);
+    }
+    return out;
+}
+
+/** The `this.<property>` names a class is given each imported name under: its constructor parameter properties and typed class properties. */
+function injectedInto(cls: ts.ClassDeclaration, into: Map<string, Set<string>>) {
+    const hold = (names: string[], prop: string) => {
+        for (const n of names) into.set(n, (into.get(n) ?? new Set()).add(prop));
+    };
+    for (const m of cls.members) {
+        if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) hold(injectionNames(m), m.name.text);
+        if (!ts.isConstructorDeclaration(m)) continue;
+        for (const p of m.parameters) if (ts.isParameterPropertyDeclaration(p, m) && ts.isIdentifier(p.name)) hold(injectionNames(p), p.name.text);
+    }
 }
 
 const memberNames = (o: ts.ObjectLiteralExpression) => new Set(o.properties.flatMap((p) => (p.name && ts.isIdentifier(p.name) ? [p.name.text] : [])));
@@ -390,15 +432,21 @@ function exportsOf(facts: Facts, names: ReadonlySet<string>): Exported {
     return out;
 }
 
-/** What an importer's code mentions when it uses `local`, the import of an export: the name, or its changed members only. */
-function useOf(local: string, got: Reached, into: Set<string>) {
+/**
+ * What an importer's code mentions when it uses `local`, the import of an export: the name, or its changed members only.
+ * `held` are the `this.<property>` names the importer is given an instance of `local` under, when it is known.
+ */
+function useOf(local: string, got: Reached, into: Set<string>, held?: ReadonlySet<string>) {
     if (!got) return void into.add(local);
     into.add(`${BARE}${local}`);
     for (const m of got.members) {
         into.add(`${local}.${m}`);
-        // A class reaches its members through an injected instance too (`this.bag.m()`).
-        if (got.instance) into.add(m);
+        if (!got.instance) continue;
+        // A class reaches its members through an injected instance too: `this.<property>.m()` when the property is known, else any `.m(`.
+        if (held?.size) for (const prop of held) into.add(`${THIS}${prop}.${m}`);
+        else into.add(m);
     }
+    if (got.instance && held?.size) for (const prop of held) into.add(`${THIS}${prop}`);
 }
 
 type Resolve = (spec: string, from: string) => string | undefined;
@@ -410,7 +458,7 @@ export type Bindings = ReadonlyMap<string, readonly { file: string; name: string
  * importers to its last file; the names that reach each file at the end, or
  * `dead` when an importer on the way does not use any of them.
  */
-export function followNames(chain: readonly string[], facts: ReadonlyMap<string, Facts>, seed: readonly string[], resolve: Resolve, bindings?: Bindings): { names: Set<string>; dead: boolean; opaque: boolean } | undefined {
+export function followNames(chain: readonly string[], facts: ReadonlyMap<string, Facts>, seed: readonly string[], resolve: Resolve, bindings?: Bindings, precise = false): { names: Set<string>; dead: boolean; opaque: boolean } | undefined {
     const first = facts.get(chain[0]);
     if (!first) return undefined;
     let names = closure(first, new Set(seed));
@@ -428,7 +476,7 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
                 // A Nest token bound to a class of `from`: the file is given an instance of it, so the class's changed members reach it as an injected instance's (`this.repo.m()`).
                 for (const impl of file && bindings ? (bindings.get(`${file}#${imp.imported}`) ?? []) : []) {
                     const got = impl.file === from ? exported.get(impl.name) : undefined;
-                    if (got) useOf(imp.local, { members: got.members, instance: true }, seeds);
+                    if (got) useOf(imp.local, { members: got.members, instance: true }, seeds, precise ? f.injected.get(imp.local) : undefined);
                 }
                 continue;
             }
@@ -438,7 +486,7 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
                     seeds.add(`${BARE}${imp.local}`);
                     for (const name of exported.keys()) seeds.add(`${imp.local}.${name}`);
                 }
-            } else if (exported.has(imp.imported)) useOf(imp.local, exported.get(imp.imported), seeds);
+            } else if (exported.has(imp.imported)) useOf(imp.local, exported.get(imp.imported), seeds, precise ? f.injected.get(imp.local) : undefined);
         }
         const through: Exported = new Map();
         // `import X from './u'; export { X }` (or `export default X`): the import is passed on as it came, a container keeps its changed members.
@@ -618,12 +666,17 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
     await load([...chains.values()].flat(2));
     const seed = input.head ? changedNamesOf(target, input.head.text, input.head.lines) : undefined;
     const out: EntryCandidate[] = [];
+    /** `<file> <declared>` of the routes whose handler calls the changed member on the property that holds its instance. */
+    const preciseYes = new Set<string>();
     for (const r of routeFiles) {
         if (outOfTime()) break;
         const paths = chains.get(r)!;
         const capped = found.get(r)!.capped;
         const routes = nodes.get(r)?.routes ?? [];
-        const followed = seed ? paths.map((chain) => ({ chain, got: followNames(chain, new Map(chain.flatMap((f) => (factsOf(f) ? [[f, factsOf(f)!] as const] : []))), seed, input.resolve, input.bindings) })) : undefined;
+        const chainFacts = (chain: string[]) => new Map(chain.flatMap((f) => (factsOf(f) ? [[f, factsOf(f)!] as const] : [])));
+        const followed = seed ? paths.map((chain) => ({ chain, got: followNames(chain, chainFacts(chain), seed, input.resolve, input.bindings) })) : undefined;
+        // The same walk matching an injected instance by the property that holds it: it only orders the candidates.
+        const precise = seed ? paths.map((chain) => followNames(chain, chainFacts(chain), seed, input.resolve, input.bindings, true)) : undefined;
         const rf = factsOf(r);
         const serving = await servingOf(r, input, load, factsOf, outOfTime);
         for (const declared of routes) {
@@ -641,6 +694,7 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
                 }
             }
             const calls: CallsChanged = !followed || !refs ? 'unknown' : live ? 'yes' : sure && !capped ? 'no' : 'unknown';
+            if (calls === 'yes' && precise?.some((got) => got && [...refs!].some((n) => got.names.has(n)))) preciseYes.add(`${r} ${declared}`);
             const chain = live ?? paths[0];
             const mount = serving?.mounts ?? '';
             const [method, path] = [declared.slice(0, declared.indexOf(' ')), declared.slice(declared.indexOf(' ') + 1)];
@@ -658,8 +712,10 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
     }
     return out
         .sort((a, b) => {
+            // A precise yes first; then the broad answer's order, which decides the rest as before.
+            const p = Number(!preciseYes.has(`${a.file} ${a.declared}`)) - Number(!preciseYes.has(`${b.file} ${b.declared}`));
             const [x, y] = [rank(a), rank(b)];
-            return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || (a.route < b.route ? -1 : a.route > b.route ? 1 : 0);
+            return p || x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || (a.route < b.route ? -1 : a.route > b.route ? 1 : 0);
         })
         .slice(0, L.candidates);
 }
