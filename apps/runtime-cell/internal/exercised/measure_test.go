@@ -142,3 +142,64 @@ func TestLineLengthsThatDoNotFitTheScriptAreUntrusted(t *testing.T) {
 		t.Fatalf("a script with one CRLF line: %+v", got[0])
 	}
 }
+
+// A flush after the first (v8.takeCoverage resets the counters) lists only
+// the functions that ran since, without the top-level one: its widest range
+// ends before the script does, and the lines Node recorded still map it.
+// Lines that cannot hold that range stay coverage no V8 writes.
+func TestALaterFlushWithoutTheTopLevelFunctionIsMeasured(t *testing.T) {
+	files := []File{{Path: "src/typed.ts", Lines: []int{2}}}
+	later := func() *Coverage {
+		cov := load(t, "coverage-typed.json")
+		cov.Result[0].Functions = cov.Result[0].Functions[1:2] // only "ran"
+		return cov
+	}
+	if got := Measure(files, []*Coverage{later()}, fromTestdata); got[0] != (Result{Path: "src/typed.ts", Changed: 1, Exercised: 1, Measured: true}) {
+		t.Fatalf("a later flush: got %+v, want its line run", got[0])
+	}
+	cov := later()
+	sm := cov.SourceMapCache["file:///app/dist/typed.js"]
+	sm.LineLengths = []int{13, 62, 18}
+	cov.SourceMapCache["file:///app/dist/typed.js"] = sm
+	if got := Measure(files, []*Coverage{cov}, fromTestdata); got[0] != (Result{Path: "src/typed.ts", Changed: 1, Measured: true}) {
+		t.Fatalf("lines shorter than a later flush's range: got %+v, want none run (Untrusted)", got[0])
+	}
+}
+
+// A plain script's later flush (no source map) has no top-level range
+// either: its widest range is a bound on the file's length, not the length.
+// Painted over the checkout's file when the file holds it; a file shorter
+// than what V8 ran is another file and stays unmapped.
+func TestAPlainLaterFlushIsMeasured(t *testing.T) {
+	later := func() *Coverage {
+		cov := load(t, "coverage-plain.json")
+		never := cov.Result[0].Functions[2] // [37,89): ran since the last flush
+		never.Ranges[0].Count = 3
+		cov.Result[0].Functions = []Function{never}
+		return cov
+	}
+	first := func() *Coverage { // the process's first flush: line 6 and 7 never ran
+		cov := load(t, "coverage-plain.json")
+		cov.Result[0].Functions[2].Ranges[0].Count = 0
+		return cov
+	}
+	files := []File{{Path: "src/plain.js", Lines: []int{2, 6, 7}}}
+	if got := Measure(files, []*Coverage{first()}, fromTestdata); got[0].Exercised != 1 {
+		t.Fatalf("the first flush alone: got %+v, want line 2 only", got[0])
+	}
+	if got := Measure(files, []*Coverage{first(), later()}, fromTestdata); got[0] != (Result{Path: "src/plain.js", Changed: 3, Exercised: 3, Measured: true}) {
+		t.Fatalf("beside its first flush: got %+v, want lines 2, 6 and 7 run", got[0])
+	}
+	// Alone, its widest range is only a bound that another file at the same
+	// path can meet: it is not painted over the checkout.
+	if got := Measure(files, []*Coverage{later()}, fromTestdata); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
+		t.Fatalf("a later flush alone: got %+v, want unmapped", got[0])
+	}
+	longer := func(string) ([]byte, error) {
+		raw, err := fromTestdata("src/plain.js")
+		return append(raw, []byte("// another file at the same path\n")...), err
+	}
+	if got := Measure(files, []*Coverage{first(), later()}, longer); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
+		t.Fatalf("a checkout file of another length: got %+v, want unmapped", got[0])
+	}
+}
