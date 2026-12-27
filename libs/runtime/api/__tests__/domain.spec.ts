@@ -184,10 +184,25 @@ describe('Budget', () => {
             expect(withOrgBudget({ ...open, perOrgPerDay: 8_000_000 }, null).perOrgPerDay).toBe(8_000_000);
         });
 
-        it('reads the deployment default only when API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY is set; unset, blank or malformed, none', () => {
-            expect(loadRuntimeApiConfig({}).llmBudget.perOrgPerDay).toBeUndefined();
-            for (const blank of ['', '   ', 'abc', '0']) expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: blank }).llmBudget.perOrgPerDay).toBeUndefined();
-            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '8000000' }).llmBudget.perOrgPerDay).toBe(8_000_000);
+        it('reads the deployment default only when API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY is set; unset, blank or 0, none, and nothing is logged', () => {
+            const logged = jest.fn();
+            expect(loadRuntimeApiConfig({}, logged).llmBudget.perOrgPerDay).toBeUndefined();
+            for (const none of ['', '   ', '0']) expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: none }, logged).llmBudget.perOrgPerDay).toBeUndefined();
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '8000000' }, logged).llmBudget.perOrgPerDay).toBe(8_000_000);
+            expect(logged).not.toHaveBeenCalled();
+        });
+
+        it('a malformed or negative API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY meant a limit: 5,000,000 applies, and one error names the variable', () => {
+            for (const malformed of ['5,000,000', 'abc', '-1', '1.5']) {
+                const logged = jest.fn();
+                expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: malformed }, logged).llmBudget.perOrgPerDay).toBe(5_000_000);
+                expect(logged).toHaveBeenCalledTimes(1);
+                expect(logged).toHaveBeenCalledWith(
+                    `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY is not a whole number >= 0 (got ${JSON.stringify(malformed)}): 5000000 tokens per org per day apply to orgs with an empty budget. Set a whole number, or 0 or nothing for no limit.`,
+                );
+            }
+            // Number('5e6') is a whole number: it is read as 5,000,000.
+            expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '5e6' }, jest.fn()).llmBudget.perOrgPerDay).toBe(5_000_000);
         });
 
         it("keeps today's fork share (1,250,000) when the org has no day limit; an explicit fork setting still wins", () => {
@@ -196,6 +211,11 @@ describe('Budget', () => {
             // With a day, a quarter of it, and a fork setting never above it.
             expect(forkDayLimit(withOrgBudget(open, 25_000_000))).toBe(6_250_000);
             expect(forkDayLimit(withOrgBudget({ ...open, perForkPerDay: 2_000_000 }, 1_000_000))).toBe(1_000_000);
+        });
+
+        it('an org day of 0 or below counts as none for the forks, never a zero share', () => {
+            expect(forkDayLimit({ perOrgPerDay: 0 })).toBe(1_250_000);
+            expect(forkDayLimit({ perOrgPerDay: -5, perForkPerDay: 2_000_000 })).toBe(2_000_000);
         });
 
         it("a fork refusal names the forks' day, not the organization's", () => {

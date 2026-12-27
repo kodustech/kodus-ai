@@ -134,12 +134,30 @@ describe("the Runtime settings page", () => {
                 name: "Tokens per day",
             });
 
+        const hint = (text: string) => within(section()).getByText(text);
+
+        it("says what a spent budget does to a Run", () => {
+            render(<RuntimeOrgSettingsPage />);
+            expect(
+                hint(
+                    "Daily LLM limit for all Runs. A Run that reaches it stops with an error and no verdict; the budget resets at 00:00 UTC.",
+                ),
+            ).toBeInTheDocument();
+        });
+
         it("says No limit when the org set none and the deployment sets no default, and that is what applies", () => {
             render(<RuntimeOrgSettingsPage />);
             expect(field()).toHaveAttribute("placeholder", "No limit");
-            expect(section()).toHaveTextContent(
-                "Empty, there is no daily token limit.",
-            );
+            expect(
+                hint("Empty, there is no daily token limit."),
+            ).toBeInTheDocument();
+        });
+
+        it("does not claim No limit when an older API does not say what the default is", () => {
+            mockBudget = { tokenBudgetPerDay: null };
+            render(<RuntimeOrgSettingsPage />);
+            expect(field()).toHaveAttribute("placeholder", "Default");
+            expect(section()).not.toHaveTextContent(/no (daily token )?limit/i);
         });
 
         it("says the deployment's default applies to an empty field when an operator set one", () => {
@@ -149,9 +167,11 @@ describe("the Runtime settings page", () => {
                 "placeholder",
                 "8,000,000 (deployment default)",
             );
-            expect(section()).toHaveTextContent(
-                "Empty, this deployment's default of 8,000,000 tokens per day applies.",
-            );
+            expect(
+                hint(
+                    "Empty, this deployment's default of 8,000,000 tokens per day applies.",
+                ),
+            ).toBeInTheDocument();
         });
 
         it("shows the org's own value, above 5,000,000, as it applies, with no maximum", () => {
@@ -166,12 +186,12 @@ describe("the Runtime settings page", () => {
             render(<RuntimeOrgSettingsPage />);
             fireEvent.change(field(), { target: { value: "1.5" } });
             expect(field()).toHaveAttribute("aria-invalid", "true");
-            expect(section()).toHaveTextContent(
+            expect(within(section()).getByRole("alert").textContent).toBe(
                 "Enter a positive whole number, or leave it empty for no limit.",
             );
             fireEvent.change(field(), { target: { value: "30000000" } });
             expect(field()).toHaveAttribute("aria-invalid", "false");
-            expect(section()).not.toHaveTextContent("Enter a positive");
+            expect(within(section()).queryByRole("alert")).toBeNull();
         });
     });
 });
