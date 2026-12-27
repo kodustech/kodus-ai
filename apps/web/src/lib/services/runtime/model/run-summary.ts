@@ -563,7 +563,9 @@ const summaryFor = (
         case "errored": {
             if (run.budgetCause) {
                 // A cause this page does not know (a newer API): a neutral text, never a crash.
-                const budget = BUDGET_STOPS[run.budgetCause] ?? UNKNOWN_BUDGET_STOP;
+                const budget = Object.hasOwn(BUDGET_STOPS, run.budgetCause)
+                    ? BUDGET_STOPS[run.budgetCause]
+                    : UNKNOWN_BUDGET_STOP;
                 return {
                     headline: budget.headline,
                     explanation: [[budget.explanation]],
