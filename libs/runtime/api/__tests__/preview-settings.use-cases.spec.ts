@@ -80,13 +80,21 @@ describe('preview settings', () => {
 
     it('are written whole and within their bounds, for the caller org only', async () => {
         const { service, settings } = setup();
-        const next = { enabled: false, forks: 'members', idleMinutes: 30, ceilingMinutes: 60, monthlyMachineMinutes: 600 } as const;
+        const next = { enabled: false, forks: 'members', idleMinutes: 30, ceilingMinutes: 60, monthlyMachineMinutes: 600, whilePullRequestOpen: true } as const;
         await expect(service.update({ user: owner, body: next })).resolves.toMatchObject({ settings: next });
         for (const bad of [{ ...next, idleMinutes: 2 }, { ...next, ceilingMinutes: 240 }, { ...next, forks: 'anyone' }, { enabled: true }, { ...next, extra: 1 }]) {
             await expect(service.update({ user: owner, body: bad })).rejects.toBeInstanceOf(BadRequestException);
         }
         expect(settings.rows.get(OTHER_ORG)).toBeUndefined();
         expect((await service.get({ user: other })).settings).toEqual(DEFAULT_PREVIEW_SETTINGS);
+    });
+
+    it('a client from before whilePullRequestOpen still saves, and leaves it as the owner set it', async () => {
+        const { service } = setup();
+        const before = { enabled: true, forks: 'off', idleMinutes: 20, ceilingMinutes: 60, monthlyMachineMinutes: null } as const;
+        expect((await service.update({ user: owner, body: before })).settings).toEqual({ ...before, whilePullRequestOpen: false });
+        await service.update({ user: owner, body: { ...before, whilePullRequestOpen: true } });
+        expect((await service.update({ user: owner, body: { ...before, enabled: false } })).settings).toEqual({ ...before, enabled: false, whilePullRequestOpen: true });
     });
 
     it('a stored field that is no longer valid reads as its default, the others as stored', () => {

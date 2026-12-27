@@ -291,15 +291,27 @@ stateDiagram-v2
   its claims. A record ends (`expired`) from any open state (starting, ready, sleeping, blocked) on the first of:
   - **a newer Run of the same PR starts**: once the product's Run request is enqueued
     (`apps/runtime/src/worker/commands/run-requested.handler.ts`, `RunRequestedHandler`), every open preview of the
-    PR's other Runs ends; the new Run's own previews stay. Their links answer "This preview is of an older commit"
+    PR's older Runs of the same environment ends; the new Run's own previews and those of the PR's other environments
+    stay. Their links answer "This preview is of an older commit"
     with a link to the newest;
   - **the PR is merged or closed**: the product sends `RuntimeRunCancelRequested` with `reason: 'pr_closed'` when the
     Git API says the PR is no longer open, even with no live Run (`pull-request-trigger.use-case.ts`), and the cancel
     handler (`RunCancelRequestedHandler`) ends every preview of the PR. A push that supersedes a Run does not end
     previews by itself; the newer Run does;
   - **1 day after it was created**: the worker's 10 s tick, or the next status or open, ends it. Records written
-    before the change to 1 day keep the `expires_at` they were stored with (at most 7 days);
+    before the change to 1 day keep the `expires_at` they were stored with (at most 7 days). With the org's
+    `whilePullRequestOpen` on (default off, 2026-12-27) a Run's preview ends instead `PREVIEW_OPEN_PR_RECORD_DAYS` = 30
+    days after its **last open**, so it stays available while the PR is open: it sleeps when idle, and the link in
+    the comment boots it again at the same address with fresh data. Each open asks the Git API whether the PR is still
+    open (a close whose webhook was lost opens nothing) and whether a newer Run of it exists, checks access and the fork rules
+    again, and brings a new token. A record its age ended, or a newer
+    Run cancelled since, opens again the same way; one the PR's close ended does not. A push without a Run keeps the commit the last Run tested, and a later Run that was skipped, cancelled or
+    superseded replaces nothing. An environment's own preview has no PR and keeps the 1 day;
   - **a newer bake** of the environment, for an environment preview (no Run).
+- **A sleeping record holds no secret**: past the wake window (`PREVIEW_TOKEN_WAKE_MS`, 50 min) the tick drops the
+  sealed download token and app secrets; the next open from Kodus brings new ones. The tick reads only previews with
+  something to do (`listDuePreviews`), so sleeping ones never crowd out those in use. A preview a security event
+  stopped is not opened again.
 - **Ending a preview** (`PreviewService.end`) is one conditional move out of an open state, so a redelivered cancel, a
   second newer Run or two worker replicas end it once: the route comes off the cell (`preview.unroute`), its claim is
   released (the machines go back; a failed release leaves them to the lease and the reaper), its sessions end, and one
