@@ -18,6 +18,7 @@ import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 import type { FindingKind, GateStep, Verdict } from './gate';
 import { HTML_MARKUP_FIELD } from './html-fields';
 import { LATEST_IMAGE } from './gate';
+import { isReworded, type Rewording, rewordingsOf } from './reworded-message';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
 // The intent oracle's verdict (docs/runtime/intent-oracle.md §7, §8): what the
@@ -37,6 +38,8 @@ export interface StatedIntentCheck {
     lent?: boolean;
     /** From a rule-only intent (never played, its request needs data made first): always lent, never counted as played. */
     ruleOnly?: true;
+    /** The messages its sentence says the PR rewords (reworded-message.ts): they only ever explain. */
+    rewordings?: Rewording[];
 }
 
 /** What one intent probe's assertions did on the PR side's rounds. */
@@ -487,7 +490,11 @@ export function decideStatedIntent<D extends VerdictLike>(
     const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.
-    const evaluated = checks.map((c) => ({ c, r: evaluate(c, answers, auth) })).filter(({ c, r }) => !c.lent || (r.failures.length === 0 && r.inconclusive === 0));
+    const differing = decision.differingFields ?? [];
+    const reworded = (f: string, cs: readonly StatedIntentCheck[]) => isReworded(f, cs.flatMap((c) => c.rewordings ?? []), base, rounds);
+    // A lent sentence with nothing but a rewording counts only where it explains a field.
+    const says = (c: StatedIntentCheck) => c.assertions.length > 0 || differing.some((f) => reworded(f, [c]));
+    const evaluated = checks.map((c) => ({ c, r: evaluate(c, answers, auth) })).filter(({ c, r }) => !c.lent || (r.failures.length === 0 && r.inconclusive === 0 && says(c)));
     if (!evaluated.length) return { decision, statedIntents: [] };
     const kept = evaluated.map(({ c }) => c);
     const statedIntents = evaluated.map(({ r }) => r);
@@ -511,12 +518,12 @@ export function decideStatedIntent<D extends VerdictLike>(
     // its assertions may flag a mismatch (above) and nothing more.
     const explaining = kept.filter((c) => c.intent.source !== KODY_SUMMARY_SOURCE);
     if (!explaining.length) return { decision, statedIntents };
-    const differing = decision.differingFields ?? [];
     // An assertion no round could evaluate explains nothing.
     const allHeld = statedIntents.every((r) => r.inconclusive === 0);
     const reordered = reorderedAsStated(differing, steps, rounds, explaining);
     const notReordered = differing.filter((f) => !reordered.includes(f));
-    const fieldRead = fieldReader(notReordered, explaining);
+    const assertionReads = fieldReader(notReordered, explaining);
+    const fieldRead = (f: string) => assertionReads(f) || reworded(f, explaining);
     const explains = differing.length > 0 && (notReordered.length === 0 || notReordered.every(fieldRead));
     const isFinding = decision.verdict === 'finding' && decision.findingKind === 'behavior_change' && !pr5xx && allHeld;
     if (isFinding && explains) {
@@ -558,7 +565,11 @@ export function sameHttpRequest(a: Probe, b: Probe): boolean {
 /** An intent probe as the checks read it (contracts/run-plan.ts IntentProbe). */
 type IntentProbeLike = { probe: Probe; intent: StatedIntent; intentAssertions: IntentAssertion[] };
 
-const checkOf = (p: IntentProbeLike, assertions = p.intentAssertions): StatedIntentCheck => ({ probeId: p.probe.id, intent: p.intent, assertions });
+/** The checks of one intent probe for a planned request, with the messages its sentence says the PR rewords there. */
+const checkOf = (p: IntentProbeLike, planned: Probe, assertions = p.intentAssertions): StatedIntentCheck => {
+    const rewordings = rewordingsOf(p.intent, p.intentAssertions, p.probe, planned);
+    return { probeId: p.probe.id, intent: p.intent, assertions, ...(rewordings.length ? { rewordings } : {}) };
+};
 
 /** A whole `{{name}}` segment: a value the request needs made first (a cart's id), written by the intent author. */
 const PLACEHOLDER = /^\{\{[^/{}]+\}\}$/;
@@ -617,7 +628,7 @@ export function statedIntentChecksFor(
     // A rule-only intent is never a twin, even of the very request it names: it was never played, so it only explains.
     const twins = intents.filter((ip) => sameHttpRequest(planned.probe, ip.probe));
     const routeRules = routeRulesFor(planned, [...intents, ...rules], twins, failed, new Set(rules));
-    if (twins.length) return { checks: [...twins.map((ip) => checkOf(ip)), ...routeRules], explainOnly: false };
+    if (twins.length) return { checks: [...twins.map((ip) => checkOf(ip, planned.probe)), ...routeRules], explainOnly: false };
     return { checks: routeRules, explainOnly: true };
 }
 
@@ -654,8 +665,12 @@ function routeRulesFor(
         lendRefusal && sameShape.includes(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
     const lent = (ip: IntentProbeLike, a: IntentAssertion) =>
         isRouteInvariant(a) || (a.kind === 'status' && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
+    const routeFailed = onRoute.some((ip) => failed.has(ip.probe.id));
     return onRoute
         .filter((ip) => !twins.includes(ip))
-        .map((ip) => ({ ...checkOf(ip, ip.intentAssertions.filter((a) => lent(ip, a))), lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) }))
-        .filter((c) => c.assertions.length > 0);
+        .map((ip) => {
+            const { rewordings, ...check } = checkOf(ip, planned.probe, ip.intentAssertions.filter((a) => lent(ip, a)));
+            return { ...check, ...(rewordings && !routeFailed ? { rewordings } : {}), lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) };
+        })
+        .filter((c) => c.assertions.length > 0 || c.rewordings);
 }
