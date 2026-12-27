@@ -92,10 +92,9 @@ test('omitting evidence keeps full and lean retains failure screenshots and clos
 
 test('network failures and pending requests never get fabricated complete measurements', async () => {
     const out = await execute(fakePlaywright({ requests: [{ failed: true }, { pending: true }, { status: 503 }] }));
-    assert.equal(out.result.networkComplete, false); assert.equal(out.result.network.length, 2);
-    const [failed, answered] = out.result.network;
-    assert.equal(failed.complete, false); assert.equal(failed.status, undefined); assert.equal(failed.ms, undefined);
-    assert.equal(answered.status, 503); assert.equal(answered.complete, true);
+    assert.equal(out.result.networkComplete, false); assert.equal(out.result.network.length, 3);
+    for (const row of out.result.network.slice(0, 2)) { assert.equal(row.complete, false); assert.equal(row.status, undefined); assert.equal(row.ms, undefined); }
+    assert.equal(out.result.network[2].status, 503); assert.equal(out.result.network[2].complete, true);
 });
 
 test('network observation is bounded and overflow makes completeness unknown', async () => {
@@ -169,10 +168,10 @@ test('a request still in flight after the last step is waited for up to the boun
     assert.equal(out.result.networkComplete, true); assert.equal(out.result.network[0].status, 200);
 });
 
-test('a request that never answers ends the wait near the bound of the drain, and is not measured', async () => {
-    const f = fakePlaywright({ requests: [{}, { pending: true }] });
+test('a request that never answers ends the wait near the bound of the drain, incomplete', async () => {
+    const f = fakePlaywright({ requests: [{ pending: true }] });
     const out = await execute(f);
-    assert.equal(out.result.networkComplete, true); assert.equal(out.result.network.length, 1);
+    assert.equal(out.result.networkComplete, false);
     assert.ok(f.now() <= DRAIN_TIMEOUT_MS + 300, `waited ${f.now()} ms`);
 });
 
@@ -186,6 +185,13 @@ test('a request the page sends as the round ends does not make its network incom
     } });
     assert.ok(sent > 0); assert.equal(out.result.networkComplete, true);
     assert.deepEqual(out.result.network.map((r) => r.method), ['GET']);
+});
+
+test('files the guard cut are not held: thousands of them leave the round complete', async () => {
+    const cut = Array.from({ length: 2_100 }, (_, i) => ({ url: `http://app.localhost:3000/assets/${i}.js`, type: 'script', routed: 'script' }));
+    const out = await execute(fakePlaywright({ requests: [...cut, { url: 'http://app.localhost:3000/api' }] }));
+    assert.equal(out.result.networkComplete, true); assert.equal(out.result.networkTruncated, false);
+    assert.deepEqual(out.result.network.map((r) => r.url), ['http://app.localhost:3000/api']);
 });
 
 test('a page still loading as the round ends keeps its network incomplete', async () => {

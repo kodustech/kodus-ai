@@ -55,6 +55,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
     let stopped = false;
     let activityAt = now();
     let pending = 0;
+    let endingAt = Infinity;
     const onRequest = (request) => {
         if (stopped) return;
         const method = request.method();
@@ -90,7 +91,10 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (stopped) return;
         const tracked = requests.get(request);
         if (tracked && !tracked.settled) { tracked.settled = true; pending--; activityAt = now(); }
-        if (tracked) { tracked.record.complete = false; delete tracked.record.status; delete tracked.record.ms; }
+        if (!tracked) return;
+        tracked.record.complete = false; delete tracked.record.status; delete tracked.record.ms;
+        // The guard aborted it (and counts it), or the page gave it up while the guard still fetched it: not measured, so not held.
+        if (unmeasured(request)) kept.delete(tracked);
     };
     context.on('request', onRequest);
     context.on('response', onResponse);
@@ -102,8 +106,10 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
         // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
         // not measured here: the page never got it, and it must not make the round's network incomplete. Nor must one the
-        // page asked for as the round ended (a dashboard keeps calling its API): the guard may not hold it yet, or no longer.
-        const over = ({ request, settled }) => { try { return (!settled && !request.isNavigationRequest?.()) || unmeasured(request); } catch { return false; } };
+        // page sent after its last step (a dashboard keeps calling its API) that had no time to be answered. One sent
+        // before that and never settled is the app's own silence: the round stays incomplete.
+        const late = ({ request, record, settled }) => !settled && record.at >= endingAt && !request.isNavigationRequest?.();
+        const over = (tracked) => { try { return late(tracked) || unmeasured(tracked.request); } catch { return false; } };
         const network = [...kept].filter((tracked) => !over(tracked)).map(({ record }) => record);
         if (network.length > MAX_NETWORK) { network.length = MAX_NETWORK; truncated = true; }
         return { network, networkComplete: !truncated && network.every((r) => r.complete), networkTruncated: truncated };
@@ -116,6 +122,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         // request makes the round's network incomplete, and the cell drops
         // that round whole (internal/browser capture.go).
         const startedAt = now();
+        endingAt = startedAt;
         const quietUntil = Math.min(deadline, startedAt + 250);
         const pendingUntil = Math.min(deadline, startedAt + DRAIN_TIMEOUT_MS + 250);
         for (;;) {
