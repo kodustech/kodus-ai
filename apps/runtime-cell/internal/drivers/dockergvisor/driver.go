@@ -210,7 +210,9 @@ type Config struct {
 	// Host is what the host gives the backends (KVM, arch); probed when nil.
 	Host        *isolation.Host
 	HolderImage string
-	PidsLimit   int
+	// PidsLimit is the most tasks (processes and threads) a claim may hold;
+	// 0 follows the claim's memory (pidsFor).
+	PidsLimit int
 	// MemLimit and CPUs are forced on every compose service and build ("4g",
 	// "2") of a claim that asks no size of its own.
 	MemLimit string
