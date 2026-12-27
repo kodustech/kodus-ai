@@ -10,7 +10,7 @@ import { appOrigin, disabledFeatures, resolverRules } from './app-host.mjs';
 import { installNetworkGuard, NetworkPolicyError } from './network-guard.mjs';
 import { checkNetwork } from './service-routes.mjs';
 import { JobError } from './job-error.mjs';
-import { GOTO_TIMEOUT_MS } from './steps.mjs';
+import { GOTO_TIMEOUT_MS, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 
 export const LOGIN_FAILURE_CODES = ['credential_unavailable', 'placeholder_refused', 'login_page', 'field_missing', 'not_a_password_field', 'step_failed', 'not_signed_in', 'timeout', 'runner_failed', 'unavailable'];
 const MAX_STEPS = 12;
@@ -161,7 +161,7 @@ export async function runLogin(job, { chromium, now = Date.now, install = instal
             }
         }
         try {
-            await guarded(page.locator(job.script.signedIn).first().waitFor({ state: 'visible', timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, remaining())) }));
+            await guarded(page.locator(job.script.signedIn).first().waitFor({ state: 'visible', timeout: Math.max(1, Math.min(SIGNED_IN_TIMEOUT_MS, remaining())) }));
         } catch {
             try { net.check(); } catch (denial) {
                 // The last step navigated off the claim (a redirect elsewhere): the sign-in stops there.

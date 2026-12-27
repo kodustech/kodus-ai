@@ -3,7 +3,7 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
+import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
 import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
 import { sessionState } from './login-job.mjs';
@@ -11,6 +11,9 @@ import {disabledFeatures,resolverRules} from './app-host.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,DRAIN_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
+/** The page's static files: one that loaded is not part of the round's network (observeNetwork). */
+const STATIC_TYPES = new Set(['script', 'stylesheet', 'image', 'font', 'media']);
+const isStatic = (request) => { try { return STATIC_TYPES.has(request.resourceType?.()); } catch { return false; } };
 const MAX_LINES = 500;
 const MAX_TEXT = 2_048;
 /** Stopping the trace of a run that already failed must not hold the round. */
@@ -35,11 +38,18 @@ function closeOutSteps(job, played, nowMs, hardError) {
 
 const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MAX_TEXT - 16)}`;
 
-/** Both modes measure requests directly; a response is complete only after its body finishes. */
+/**
+ * Both modes measure requests directly; a response is complete only after its body finishes.
+ * A script, stylesheet, image, font or media file the app served (status under 400) is not measured: a built app of
+ * hundreds of chunks passed MAX_NETWORK on its first page and every round of it was dropped as incomplete, and the chunk
+ * names carry the build's hash, so they differ between base and PR in every round. One that fails is measured as before.
+ */
 function observeNetwork(context, now, origin, unmeasured = () => false) {
     const app = new URL(origin);
     const records = [];
     const requests = new WeakMap();
+    const files = new Set();
+    let measured = 0;
     let truncated = false;
     let stopped = false;
     let activityAt = now();
@@ -50,10 +60,12 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         const url = request.url();
         // A public third-party host is aborted by the guard (network-guard.mjs): no measurement of the app.
         try { if (publicThirdParty(new URL(url), app)) return; } catch { /* an unparsable URL is measured, and refused, as before */ }
-        if (records.length >= MAX_NETWORK || method.length > 16 || url.length > 2_048) { truncated = true; return; }
+        const file = isStatic(request);
+        if ((!file && measured >= MAX_NETWORK) || method.length > 16 || url.length > 2_048) { truncated = true; return; }
         const record = { method, url, at: now(), complete: false };
         activityAt = record.at; pending++;
         records.push(record);
+        if (file) files.add(record); else measured++;
         requests.set(request, { record, settled: false, request });
     };
     const onResponse = (response) => {
@@ -93,7 +105,11 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
         // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
         // not measured here: the page never got it, and it must not make the round's network incomplete.
-        const kept = records.filter((_, i) => { try { return !unmeasured(order[i]); } catch { return true; } });
+        const kept = records.filter((r, i) => {
+            if (files.has(r) && r.complete && r.status < 400) return false;
+            try { return !unmeasured(order[i]); } catch { return true; }
+        });
+        if (kept.length > MAX_NETWORK) { kept.length = MAX_NETWORK; truncated = true; }
         return { network: kept, networkComplete: !truncated && kept.every((r) => r.complete), networkTruncated: truncated };
     };
     return { finish, async drain(deadline, sleep) {
@@ -168,7 +184,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         let storageState = job.storageState; let loginFailure;
         if (job.login) {
             try {
-                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
+                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), signedInTimeout: () => Math.max(1, Math.min(SIGNED_IN_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
             } catch (e) {
                 if (!(e instanceof LoginError)) throw e;
                 loginFailure = e;

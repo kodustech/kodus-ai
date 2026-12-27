@@ -368,6 +368,10 @@ func TestSessionIsBoundedSoTheVideoIsToo(t *testing.T) {
 	if Session(p) != MinSession {
 		t.Fatalf("session %v", Session(p))
 	}
+	p.TimeoutMs, p.Login = 30_000, &protocol.BrowserProbeLogin{}
+	if Session(p) != MaxSession {
+		t.Fatalf("a probe that signs in: session %v", Session(p))
+	}
 }
 
 // The result rides one step.result frame (1 MB): a page that logs and

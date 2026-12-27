@@ -246,8 +246,13 @@ func firstOf(pairs ...[]string) []string {
 }
 
 // Session is how long the browser may play the steps: the probe's timeout,
-// at least MinSession and at most MaxSession (the video's bound).
+// at least MinSession and at most MaxSession (the video's bound). A probe that
+// signs in first gets MaxSession: the sign-in runs inside the session, on an
+// app just reset, and a cold one alone takes most of a 30 s probe.
 func Session(p protocol.BrowserProbe) time.Duration {
+	if p.Login != nil {
+		return MaxSession
+	}
 	return min(max(time.Duration(p.TimeoutMs)*time.Millisecond, MinSession), MaxSession)
 }
 

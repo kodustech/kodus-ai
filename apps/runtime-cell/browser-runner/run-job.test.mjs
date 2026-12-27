@@ -17,7 +17,7 @@ function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeF
     let options;
     let time = 0;
     const network = async (spec) => {
-        const req = { method: () => spec.method ?? 'GET', url: () => spec.url ?? 'http://app.localhost:3000/asset.js', response: async () => ({ status: () => spec.status ?? 200 }) };
+        const req = { method: () => spec.method ?? 'GET', url: () => spec.url ?? 'http://app.localhost:3000/asset.js', response: async () => ({ status: () => spec.status ?? 200 }), ...(spec.type ? { resourceType: () => spec.type } : {}) };
         observed.push(req); context.emit('request', req); time += 5;
         if (spec.routed) {
             // The guard's route for a subresource whose upstream fails: aborted, then the browser reports it failed.
@@ -295,4 +295,28 @@ test('a long-lived GET to the claim\'s own service streams: not counted, not mea
 test('a round with no aborted subresource carries no summary', async () => {
     const out = await execute(fakePlaywright({ requests: [{ url: 'http://app.localhost:3000/api' }] }));
     assert.equal(out.result.subresources, undefined);
+});
+
+// A built single-page app asks for hundreds of chunks on its first page: past the cap of 200 every round of it was dropped as
+// incomplete, although the page and its API calls were all answered.
+test('files the app served do not count towards the network cap and are not measured', async () => {
+    const chunks = ['script', 'stylesheet', 'image', 'font', 'media'].flatMap((type) => Array.from({ length: 90 }, (_, i) => ({ type, url: `http://app.localhost:3000/assets/${type}-${i}.98bb69e4` })));
+    const f = fakePlaywright({ requests: [...chunks, { type: 'xhr', url: 'http://app.localhost:3000/api/me' }, { type: 'document', url: 'http://app.localhost:3000/' }] });
+    const { result } = await execute(f);
+    assert.equal(result.networkComplete, true); assert.equal(result.networkTruncated, false);
+    assert.deepEqual(result.network.map((n) => n.url), ['http://app.localhost:3000/api/me', 'http://app.localhost:3000/']);
+});
+
+test('a file the app could not serve is measured, and one that broke leaves the round incomplete', async () => {
+    const missing = await execute(fakePlaywright({ requests: [{ type: 'script', status: 404 }] }));
+    assert.equal(missing.result.networkComplete, true); assert.deepEqual(missing.result.network.map((n) => n.status), [404]);
+    const broken = await execute(fakePlaywright({ requests: [{ type: 'script', failed: true }] }));
+    assert.equal(broken.result.networkComplete, false);
+});
+
+test('more than 200 calls or 200 broken files still leave the round truncated', async () => {
+    for (const requests of [Array.from({ length: 201 }, () => ({ type: 'xhr' })), Array.from({ length: 201 }, () => ({ type: 'image', status: 404 }))]) {
+        const { result } = await execute(fakePlaywright({ requests }));
+        assert.equal(result.networkTruncated, true); assert.equal(result.networkComplete, false); assert.equal(result.network.length, 200);
+    }
 });
