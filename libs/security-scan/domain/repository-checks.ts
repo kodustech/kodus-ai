@@ -1292,9 +1292,9 @@ export const TERRAFORM_RULES: RuleCopy = {
         fix: 'Kodus did not check who reads these files. If they should not be public, keep public access blocked and serve public files through a CDN with its own access identity.',
     },
     'tf-storage-guard-off': {
-        title: 'Bucket can be made public',
-        source: 'The setting that keeps a bucket private is off: one wrong policy or ACL opens its files to anyone',
-        fix: 'If nothing in the bucket has to be public, set all four public access block options to true. Kodus did not check whether its files are public today.',
+        title: 'Storage can be made public',
+        source: 'The setting that keeps this storage private is off: one wrong policy, ACL or container setting opens its files to anyone',
+        fix: 'If nothing in it has to be public, turn public access off: on AWS set all four public access block options to true, on Azure set allow_nested_items_to_be_public to false. Kodus did not check whether its files are public today.',
     },
     'tf-database-public': {
         title: 'Database reachable from the internet',

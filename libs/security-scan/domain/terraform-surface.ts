@@ -85,15 +85,24 @@ function azurePorts(rule: Record<string, unknown>): number[] {
     );
 }
 
-/** A policy document that allows every action on every resource. */
+/** A policy document where one statement allows every action on every resource. */
 function allowsEverything(policy: unknown): boolean {
     if (typeof policy !== 'string') return false;
-    const text = policy.replace(/\s+/g, '');
-    return (
-        /"?Effect"?[:=]"Allow"/.test(text) &&
-        /"?Action"?[:=]\[?"\*"\]?/.test(text) &&
-        /"?Resource"?[:=]\[?"\*"\]?/.test(text)
-    );
+    // Each block is read on its own: an Allow and a wildcard Deny are two.
+    const open = [''];
+    for (const char of policy.replace(/\s+/g, '')) {
+        if (char === '{') open.push('');
+        else if (char === '}' && open.length > 1) {
+            const block = open.pop()!;
+            if (
+                /"?Effect"?[:=]"Allow"/.test(block) &&
+                /"?Action"?[:=]\[?"\*"\]?/.test(block) &&
+                /"?Resource"?[:=]\[?"\*"\]?/.test(block)
+            )
+                return true;
+        } else open[open.length - 1] += char;
+    }
+    return false;
 }
 
 export function terraformRisks(
@@ -304,7 +313,8 @@ export function terraformRisks(
             (isTrue(v.allow_nested_items_to_be_public) ||
                 isTrue(v.allow_blob_public_access))
         )
-            add('tf-storage-public', 'high', kind, label, [
+            // It lets a container be public; it does not make one so.
+            add('tf-storage-guard-off', 'medium', kind, label, [
                 'public blob access allowed',
             ]);
         if (

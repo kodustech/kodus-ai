@@ -67,10 +67,13 @@ export class RealIssuesApi implements IIssuesApi {
         }
         // The API answers a page at a time.
         query.set('envelope', '1');
-        query.set('limit', '50');
+        const limit = 50;
+        query.set('limit', String(limit));
         const all: RepositoryChecks[] = [];
-        for (;;) {
-            query.set('offset', String(all.length));
+        // A page may hold fewer than it covers: the API leaves out a repository
+        // with nothing to show, so the next page starts past what was covered.
+        for (let offset = 0; ; offset += limit) {
+            query.set('offset', String(offset));
             const page = await this.requester<
                 | RepositoryChecks[]
                 | { repositories: RepositoryChecks[]; total: number }
@@ -80,7 +83,7 @@ export class RealIssuesApi implements IIssuesApi {
             // An API from before the pages answers the list alone.
             if (Array.isArray(page)) return page;
             all.push(...page.repositories);
-            if (!page.repositories.length || all.length >= page.total) {
+            if (offset + limit >= page.total) {
                 return all;
             }
         }

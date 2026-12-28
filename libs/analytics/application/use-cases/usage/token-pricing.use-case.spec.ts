@@ -363,17 +363,13 @@ describe('TokenPricingUseCase', () => {
             // Who the customer pays sets the price, not the name of the model.
             ['open-model-4.1', 'opencode-go', 0.15, 'provider'],
             // Not on the seller's list: the best guess for the bare name.
-            ['open-model-4.1', 'someone-else', undefined, 'estimated'],
+            ['open-model-4.1', 'someone-else', 0.3, 'estimated'],
         ])('prices %s sold by %s', async (model, seller, input, basis) => {
             const useCase = pricingOf(offers);
             const info = await useCase.execute(model, undefined, seller);
-            const bare = await useCase.execute(model);
 
             expect(info.basis).toBe(basis);
-            expect(info.pricing.input.default).toBeCloseTo(
-                input ? input / 1e6 : bare.pricing.input.default,
-                12,
-            );
+            expect(info.pricing.input.default).toBeCloseTo(input / 1e6, 12);
         });
 
         it('lists the tiers under the name the usage was stored with', async () => {
