@@ -257,6 +257,26 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(stopped).toBe(true);
     });
 
+    it('a replay stopped by an error nobody expected still waits for the author\'s step before the Run ends', async () => {
+        const h = harness(shopWith({ order1Pr: order1 }), [plan()]);
+        jest.spyOn(h.deps.env, 'probe').mockRejectedValue(new Error('the frame was not read'));
+        let settled = false;
+        h.deps.intentAuthor = {
+            author: (_input, _ctx, opts) =>
+                new Promise((answer) =>
+                    opts!.signal!.addEventListener('abort', () =>
+                        setTimeout(() => {
+                            settled = true;
+                            answer({ status: 'unavailable', version: 'test', reason: 'aborted' });
+                        }, 50),
+                    ),
+                ),
+        };
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps).catch(() => undefined);
+        expect(settled).toBe(true);
+    });
+
     it('run.finished counts the intent probes apart from the planner\'s: the decided probes are never more than those played', async () => {
         const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), authored('/orders/2')]);
         await seed(h);

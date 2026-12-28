@@ -2112,6 +2112,8 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
     } catch (e) {
         // A stopped replay spends no more on the author's turn; what it did is still told in the report.
         halt.abort();
+        // Awaited whatever stopped the replay: a rethrown error must not leave its step writing after the Run ended.
+        if (intent) await observed(intent);
         if (e instanceof SecurityViolationError) {
             ctx.securityViolation = { side: e.side, signature: e.signature };
         } else if (e instanceof RunDeadlineError) {
@@ -2121,7 +2123,6 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
             if (!site) throw e;
             t.leak = site;
         }
-        if (intent) await observed(intent);
         t.classified = verdicts;
         // The Run's own time ended: the findings decided so far are still classified (no planned tests, no more probes), as the report carries them.
         if (t.pastDeadline && verdicts.some(needsIntent)) {
