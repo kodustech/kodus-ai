@@ -511,6 +511,7 @@
             "libs/runtime-publish/infrastructure/platform-comment-author.spec.ts",
             "libs/runtime-publish/infrastructure/projection-browser-screenshot.reader.spec.ts",
             "libs/runtime-publish/infrastructure/pull-request-suggestion.resolver.spec.ts",
+            "libs/runtime-publish/infrastructure/regression-notifier.spec.ts",
             "libs/runtime-publish/infrastructure/runtime-publication-redrive.cron.spec.ts",
             "libs/runtime-publish/infrastructure/runtime-publish-requested.consumer.spec.ts",
             "libs/runtime-publish/runtime-feature.spec.ts",

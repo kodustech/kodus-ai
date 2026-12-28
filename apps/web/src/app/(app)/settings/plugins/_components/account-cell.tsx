@@ -37,6 +37,13 @@ export const SOURCE_NAMES: Record<AccountSource, string> = {
     discord: CHAT_PLATFORMS.discord.name,
 };
 
+/** Says where it looked: the same person may be only in another one. */
+const NOBODY: Record<AccountSource, string> = {
+    git: "Nobody in your Git has this name.",
+    slack: "Nobody in your Slack has this name.",
+    discord: "Nobody in your Discord server has a name that begins like this.",
+};
+
 /** How Kodus knows, for whoever wonders. */
 const HOW: Record<NonNullable<PersonAccount["knownBy"]>, string> = {
     connected: "Connected by them",
@@ -207,9 +214,11 @@ function Picker({
                                 ? "Write how their name begins."
                                 : accounts.isError
                                   ? "Could not read them. Try again."
-                                  : accounts.isLoading || name !== text.trim()
+                                  : accounts.isLoading ||
+                                      accounts.isPlaceholderData ||
+                                      name !== text.trim()
                                     ? "Looking..."
-                                    : "Nobody with this name."}
+                                    : NOBODY[source]}
                         </CommandEmpty>
                         <CommandGroup>
                             {!waitsForName &&

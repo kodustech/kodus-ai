@@ -8,6 +8,7 @@ import {
     usePeople,
 } from "@services/chat-connections/people";
 import {
+    act,
     cleanup,
     fireEvent,
     render,
@@ -117,6 +118,36 @@ it("says why a choice was refused", () => {
             description: "bobby is already ana@acme.test.",
         }),
     );
+});
+
+it("says nobody has the name only once it looked, and where", () => {
+    const find = (answer: object) => {
+        jest.mocked(useAccounts).mockReturnValue({
+            data: [],
+            ...answer,
+        } as any);
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Choose another for Bob in Discord",
+            }),
+        );
+        fireEvent.change(screen.getByPlaceholderText("Find in Discord"), {
+            target: { value: "ju" },
+        });
+        act(() => jest.advanceTimersByTime(300));
+    };
+    jest.useFakeTimers();
+    try {
+        find({ isPlaceholderData: true });
+        expect(screen.getByText("Looking...")).toBeVisible();
+        fireEvent.keyDown(screen.getByPlaceholderText("Find in Discord"), {
+            key: "Escape",
+        });
+        find({});
+        expect(screen.getByText(/Nobody in your Discord server/)).toBeVisible();
+    } finally {
+        jest.useRealTimers();
+    }
 });
 
 it("chooses someone else, or undoes the choice", () => {
