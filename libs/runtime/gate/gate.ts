@@ -171,7 +171,7 @@ export const handlerNotReachedStatus = (reason: string): string | undefined =>
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 /** The start of the reason of a browser probe every round stopped at the same step for an element that never came. */
-export const BROWSER_STOPPED_ON_THE_WAY = 'the page never showed what the probe looks for, on either side';
+export const BROWSER_STOPPED_ON_THE_WAY = 'the browser could not go on, on either side: what a step needs was not on the page, or something was over it';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 /**
  * The start of the reason of a probe both sides answered with an empty JSON result on every round (report.ts can read it

@@ -204,6 +204,30 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(counted.mock.calls.map(([v]) => v).sort()).toEqual(probes.map((p) => p.verdict).sort());
     });
 
+    // Behavior: the probe of the text kept the planner's `{{token}}` header and never signed in, so a signed-in route
+    // answered 401 on both sides and the comment said the PR does not do what it describes.
+    it("a probe of the text on a signed-in route signs in first, as the planner's request of that route did", async () => {
+        const signedIn = plannedOrder('order-1', '/orders/1');
+        const spec = { ...signedIn.probe.spec, headers: { Authorization: 'Bearer {{token}}' } };
+        const given = [{ method: 'POST', path: '/login', headers: { 'Content-Type': 'application/json' }, body: '{"user":"ana"}', capture: { token: '$.token' } }];
+        const withLogin = plan('/orders/1', []);
+        withLogin.text = JSON.stringify({ probes: [{ ...signedIn, given, probe: { ...signedIn.probe, spec } }], claims: [], cannotProve: [] });
+        const sent: string[] = [];
+        const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 200 } }), [withLogin, authored('/orders/2')]);
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        h.deps.env.probe = async (...args) => {
+            const spec = args[1].spec as { method: string; path: string; headers?: Record<string, string> };
+            sent.push(`${spec.method} ${spec.path} ${spec.headers?.Authorization ?? ''}`.trim());
+            const played = await probe(...args);
+            return spec.path === '/login' ? ({ ...played, ...json(200, { token: 'session-token-1' }) } as Awaited<ReturnType<typeof probe>>) : played;
+        };
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const ofText = sent.slice(sent.findLastIndex((r) => r.startsWith('GET /orders/1')) + 1);
+        expect(ofText[0]).toBe('POST /login');
+        expect([...new Set(ofText)].sort()).toEqual(['GET /orders/2 Bearer session-token-1', 'POST /login']);
+    });
+
     it('an intent probe written with no assertion is asked again once inside the author\'s step, and the repaired one is played', async () => {
         const empty: RecordedTurn = { ...authored('/orders/2'), text: JSON.stringify({ probes: [{ ...JSON.parse(authored('/orders/2').text).probes[0], assertions: [] }] }) };
         const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), empty, authored('/orders/2')]);

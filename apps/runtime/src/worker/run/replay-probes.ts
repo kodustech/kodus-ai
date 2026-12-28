@@ -367,6 +367,8 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 run: { runId: req.runId, attempt: req.attempt },
                 index: firstIndex + i,
                 probe,
+                // The sign-in or the data its planned request was sent with (planner/intent-author.ts servedRoutesOf).
+                ...(ip.given ? { given: givenWithRunIdentity(ip.given, ready.base.identity) } : {}),
                 intent: [check],
                 securityOf,
                 claims: { base: ready.base.claimId, pr: ready.pr.claimId },
