@@ -43,6 +43,16 @@ const list = (v: unknown): unknown[] =>
     Array.isArray(v) ? v : v === undefined || v === null ? [] : [v];
 const strings = (v: unknown) =>
     list(v).filter((x): x is string => typeof x === 'string');
+/**
+ * Whether a load balancer redirect leaves plain HTTP. Without a protocol, or
+ * with "#{protocol}", it keeps the one of the request. One set elsewhere
+ * (`var.x`) is not known to be plain HTTP.
+ */
+const redirectsToHttps = (redirect: unknown) =>
+    (list(redirect) as Record<string, unknown>[]).some(
+        ({ protocol }) =>
+            typeof protocol === 'string' && /^(HTTPS$|\$\{)/i.test(protocol),
+    );
 const num = (v: unknown) =>
     typeof v === 'number'
         ? v
@@ -373,7 +383,7 @@ export function terraformRisks(
             kind === 'aws_lb_listener' &&
             v.protocol === 'HTTP' &&
             !(list(v.default_action) as Record<string, any>[]).some(
-                (a) => a.type === 'redirect',
+                (a) => a.type === 'redirect' && redirectsToHttps(a.redirect),
             )
         )
             add('tf-http-listener', 'medium', kind, label, [

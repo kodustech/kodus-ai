@@ -53,13 +53,15 @@ export function CloudAccounts({
         !!application?.uncheckedChains?.length ||
         !!application?.chainsSkipped ||
         !!application?.buckets?.some((b) => b.provider !== "aws");
+    const verified = (data ?? []).filter((c) => c.verified);
     const report = (
         <ApplicationResults
             scans={scans}
             view="cloud"
             focus={focus}
             hideEmpty={manage}
-            folded={manage && !reportFirst}
+            // Without an account on screen, only the report shows what was found.
+            folded={manage && !reportFirst && verified.length > 0}
         />
     );
     if (!manage) return report;
@@ -76,21 +78,23 @@ export function CloudAccounts({
                 {report}
             </div>
         );
-    const verified = (data ?? []).filter((c) => c.verified);
     if (!verified.length)
         return (
-            <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-center text-sm">
-                <Cloud className="size-6" aria-hidden />
-                {data?.length
-                    ? "Finish connecting your cloud account to check it here."
-                    : "No cloud account connected."}
-                <Link
-                    href="/settings/plugins#cloud"
-                    className="text-primary-light font-medium hover:underline">
+            <div className="space-y-4">
+                <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-center text-sm">
+                    <Cloud className="size-6" aria-hidden />
                     {data?.length
-                        ? "Open the connection"
-                        : "Connect a cloud account"}
-                </Link>
+                        ? "Finish connecting your cloud account to check it here."
+                        : "No cloud account connected."}
+                    <Link
+                        href="/settings/plugins#cloud"
+                        className="text-primary-light font-medium hover:underline">
+                        {data?.length
+                            ? "Open the connection"
+                            : "Connect a cloud account"}
+                    </Link>
+                </div>
+                {report}
             </div>
         );
     return (

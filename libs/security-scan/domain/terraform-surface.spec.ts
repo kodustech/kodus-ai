@@ -171,3 +171,29 @@ resource "aws_db_instance" "b" {
     for (const banned of ['CWE-16', 'CWE-284', 'CWE-285', 'CWE-311', 'CWE-200'])
         expect(cwes).not.toContain(banned);
 });
+
+it('clears a plain HTTP listener only when its redirect goes to HTTPS', () => {
+    const listener = (action: string) =>
+        rules(`
+resource "aws_lb_listener" "web" {
+  protocol = "HTTP"
+  default_action {
+    ${action}
+  }
+}`);
+    const redirect = (protocol: string) =>
+        listener(`type = "redirect"
+    redirect {
+      port        = "443"
+      ${protocol}
+      status_code = "HTTP_301"
+    }`);
+    expect(redirect('protocol = "HTTPS"')).toEqual([]);
+    // Set elsewhere: not known to be plain HTTP.
+    expect(redirect('protocol = var.protocol')).toEqual([]);
+    expect(redirect('protocol = "HTTP"')).toEqual(['tf-http-listener']);
+    // Left out, or "#{protocol}", keeps the protocol of the request.
+    expect(redirect('')).toEqual(['tf-http-listener']);
+    expect(redirect('protocol = "#{protocol}"')).toEqual(['tf-http-listener']);
+    expect(listener('type = "forward"')).toEqual(['tf-http-listener']);
+});

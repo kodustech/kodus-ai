@@ -121,6 +121,13 @@ describe("the scan's own report", () => {
     });
 });
 
+it("keeps the last cloud results on screen after the accounts are disconnected", () => {
+    mockConnections.mockReturnValue({ isLoading: false, data: [] });
+    render(<CloudAccounts scans={[]} />);
+    expect(screen.getByText("No cloud account connected.")).toBeTruthy();
+    expect(screen.getByText("report open")).toBeTruthy();
+});
+
 it("says the accounts could not be loaded, never that none is connected", () => {
     const refetch = jest.fn();
     mockConnections.mockReturnValue({

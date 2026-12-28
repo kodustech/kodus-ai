@@ -1,5 +1,6 @@
 "use client";
 
+import { isCloudTarget } from "@libs/security-scan/domain/cloud-target";
 import {
     compareQueueItems,
     diffQueues,
@@ -258,14 +259,15 @@ export function reportSources(scans: SecurityScan[]) {
         )
             continue;
         const repository = repositoryKey(scan.repository);
-        if (!repositories.has(repository)) {
-            if (repositories.size >= MAX_REPOSITORIES) {
-                more += 1;
-                continue;
-            }
-            repositories.add(repository);
-        }
+        // The limit is of repositories: the cloud accounts are none.
+        const past =
+            !isCloudTarget(scan.repository) &&
+            !repositories.has(repository) &&
+            repositories.size >= MAX_REPOSITORIES;
+        if (past) more += 1;
+        else if (!isCloudTarget(scan.repository)) repositories.add(repository);
         const areas = REPORT_AREAS.filter((area) => {
+            if (past && area !== "cloud") return false;
             const key = area === "cloud" ? area : repository + area;
             if (!includesArea(scan, area) || seen.has(key)) return false;
             seen.add(key);
