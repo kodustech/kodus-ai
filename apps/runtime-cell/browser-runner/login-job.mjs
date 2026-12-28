@@ -103,7 +103,7 @@ export async function runLogin(job, { chromium, now = Date.now, install = instal
         browser = await chromium.launch({
             chromiumSandbox: false,
             timeout: Math.max(1, remaining()),
-            args: ['--disable-dev-shm-usage', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`, '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run', '--disable-features=Translate,OptimizationHints,MediaRouter'],
+            args: ['--disable-dev-shm-usage', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`, '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run', '--disable-features=Translate,OptimizationHints,MediaRouter,LocalNetworkAccessChecks'],
         });
         const context = await browser.newContext({ viewport: job.viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', serviceWorkers: 'block', acceptDownloads: false });
         // A denial ends the step it happens in at once (a redirect off the claim), instead of at the step's timeout.

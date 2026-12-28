@@ -231,6 +231,22 @@ describe('the fleet reconcile pass', () => {
         expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'suite:org-a/sr-1/0']);
     });
 
+    it('a preview takes the room only when no Run, setup or suite of any org waits for it', async () => {
+        const w = world();
+        let room = 3;
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: room, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        const preview = 'run:org-b/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1';
+        w.store.addDemand({ poolId: w.poolId, boundKey: preview, organizationId: 'org-b', environmentId: 'env-2', runId: null });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'suite:org-a/sr-1/0', organizationId: 'org-a', environmentId: 'env-1', runId: 'sr-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'setup:org-a/h1', organizationId: 'org-a', environmentId: 'env-1', runId: null });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'setup:org-a/h1', 'suite:org-a/sr-1/0']);
+        room = 4;
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey).slice(3)).toEqual([preview]);
+    });
+
     // The size is one VM per side: two Runs that each took one VM while their other sides waited for room only they could free
     // held the account until the room window failed both. A Run's two sides start together, or wait together.
     it("starts a Run's two sides together only when the room holds both, and never one side of each of two Runs", async () => {

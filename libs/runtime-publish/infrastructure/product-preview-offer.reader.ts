@@ -27,6 +27,6 @@ export class ProductPreviewOfferReader implements PreviewOfferReader {
         const r = await this.sql.query(`SELECT preview FROM runtime_settings WHERE organization_id = $1 LIMIT 1`, [target.organizationId]);
         const settings = previewSettingsOf(r.rows[0]?.preview);
         if (!settings.enabled) return null;
-        return { idleMinutes: settings.idleMinutes, ...(target.fork === true && settings.forks === 'off' ? { prOff: PREVIEW_REASONS.forkOff } : {}) };
+        return { idleMinutes: settings.idleMinutes, ...(settings.whilePullRequestOpen ? { whilePullRequestOpen: true } : {}), ...(target.fork === true && settings.forks === 'off' ? { prOff: PREVIEW_REASONS.forkOff } : {}) };
     }
 }

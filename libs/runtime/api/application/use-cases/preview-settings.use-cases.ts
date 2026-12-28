@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
-import { type PreviewSettings, PreviewSettingsSchema } from '@libs/runtime/contracts/preview';
+import { type PreviewSettings, PreviewSettingsUpdateSchema } from '@libs/runtime/contracts/preview';
 
 import { RUNTIME_API_CONFIG, RUNTIME_CLOCK, RUNTIME_USAGE_REPORT_READER, type Clock, type RuntimeApiConfig, type RuntimeUsageReportReader } from '../../domain/ports';
 import { RUNTIME_PREVIEW_SETTINGS_STORE, type RuntimePreviewSettingsStore } from '../../domain/previews';
@@ -43,13 +43,13 @@ export class RuntimePreviewSettingsUseCase {
         return { available: !!this.config.previewDomain && !!this.config.previewGrantPrivateKey, settings, usedMinutesThisMonth };
     }
 
-    /** The whole section at once: every field is required, so a stale page never half-writes it. */
+    /** The whole section at once, so a stale page never half-writes it; a client from before whilePullRequestOpen leaves it as stored. */
     async update(input: { user: Partial<IUser>; body: unknown }): Promise<RuntimePreviewSettingsView> {
         const organizationId = orgOf(input.user);
-        const parsed = PreviewSettingsSchema.safeParse(input.body);
+        const parsed = PreviewSettingsUpdateSchema.safeParse(input.body);
         if (!parsed.success) {
             throw new BadRequestException(
-                "Body must be { enabled: boolean, forks: 'off' | 'members', idleMinutes: 5 to 60, ceilingMinutes: 30 to 120, monthlyMachineMinutes: 60 to 1000000 or null }",
+                "Body must be { enabled: boolean, forks: 'off' | 'members', idleMinutes: 5 to 60, ceilingMinutes: 30 to 120, monthlyMachineMinutes: 60 to 1000000 or null, whilePullRequestOpen: boolean }",
             );
         }
         await this.store.setPreviewSettings(organizationId, parsed.data);
