@@ -49,6 +49,11 @@ export type AdvisoryDetail = {
     cve?: string;
     summary?: string;
     ranges: AffectedRange[];
+    /**
+     * OSV's own "last modified" for the list this was read with: another one
+     * there means it changed since. Absent on details stored before it was.
+     */
+    modified?: string;
 };
 
 const event = z

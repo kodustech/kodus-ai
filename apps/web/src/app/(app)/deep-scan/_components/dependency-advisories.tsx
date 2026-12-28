@@ -4,6 +4,10 @@ import { useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Link } from "@components/ui/link";
+import {
+    advisoryChangeText,
+    type AdvisoryChange,
+} from "@libs/security-scan/domain/advisory-changes";
 import type {
     PackageAlert,
     PackageReach,
@@ -157,6 +161,9 @@ export function DependencyAdvisories({
                                   versions checked.
                               </p>
                           )}
+                    {!!state.changes?.length && (
+                        <AdvisoryChanges changes={state.changes} />
+                    )}
                     {!!(state.packages?.length || state.runtimes?.length) && (
                         <AdvisoryList
                             packages={state.packages ?? []}
@@ -169,6 +176,50 @@ export function DependencyAdvisories({
                 </>
             )}
         </div>
+    );
+}
+
+/** A risk that moved after it was listed: said, so nobody plans on the old one. */
+function AdvisoryChanges({ changes }: { changes: AdvisoryChange[] }) {
+    return (
+        <section
+            aria-label="Changed advisories"
+            className="flex flex-col gap-2">
+            <h4 className="font-semibold">Changed since they were listed</h4>
+            <ul className="divide-card-lv3/60 border-card-lv3/60 divide-y overflow-hidden rounded-xl border text-xs leading-5">
+                {changes.map((c) => (
+                    <li
+                        key={[
+                            c.at,
+                            c.id,
+                            c.ecosystem,
+                            c.name,
+                            c.version,
+                            c.kind,
+                        ].join("|")}
+                        className="flex flex-col gap-0.5 px-3 py-2">
+                        <span className="flex flex-wrap items-center gap-x-2">
+                            <span className="font-medium wrap-anywhere">
+                                {c.name}@{c.version}
+                            </span>
+                            <a
+                                className="text-primary-light underline"
+                                target="_blank"
+                                rel="noreferrer"
+                                href={`https://osv.dev/vulnerability/${encodeURIComponent(c.id)}`}>
+                                {c.cve ?? c.id}
+                            </a>
+                            <span className="text-text-secondary">
+                                {new Date(c.at).toLocaleDateString()}
+                            </span>
+                        </span>
+                        <span className="text-text-secondary">
+                            {advisoryChangeText(c)}
+                        </span>
+                    </li>
+                ))}
+            </ul>
+        </section>
     );
 }
 

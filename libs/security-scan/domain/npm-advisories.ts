@@ -39,6 +39,11 @@ const batchResponse = z.object({
                             id: z
                                 .string()
                                 .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
+                            modified: z
+                                .string()
+                                .max(64)
+                                .optional()
+                                .catch(undefined),
                         }),
                     )
                     .optional(),
@@ -75,6 +80,7 @@ async function queryIds(
     queries: Query[],
     signal: AbortSignal,
     request: typeof fetch,
+    revisions?: Map<string, string>,
 ): Promise<string[][]> {
     const ids: string[][] = queries.map(() => []);
     for (let start = 0; start < queries.length; start += 200) {
@@ -110,7 +116,10 @@ async function queryIds(
                 throw new Error('Incomplete OSV batch');
             pending = results.flatMap((row, index) => {
                 const { query, at } = pending[index];
-                ids[at].push(...(row.vulns ?? []).map((v) => v.id));
+                for (const v of row.vulns ?? []) {
+                    ids[at].push(v.id);
+                    if (v.modified) revisions?.set(v.id, v.modified);
+                }
                 return row.next_page_token
                     ? [{ query, at, token: row.next_page_token }]
                     : [];
@@ -125,6 +134,7 @@ async function actionNotices(
     source: Source,
     signal: AbortSignal,
     request: typeof fetch,
+    revisions?: Map<string, string>,
 ): Promise<AdvisorySnapshot> {
     const notices = new Map<string, PackageNotices & { places: string[] }>();
     let partial = false;
@@ -156,6 +166,7 @@ async function actionNotices(
                 names.map((name) => ({ name, ecosystem: GITHUB_ACTIONS })),
                 signal,
                 request,
+                revisions,
             ),
         async (id) => {
             const response = await request(
@@ -174,11 +185,13 @@ async function actionNotices(
 // A query contains only a pinned package of a public registry, its
 // ecosystem and version, never a path, parent, registry URL, source file,
 // organization or repository name: lockfiles.ts drops the customer's own
-// modules and private sources before they get here.
+// modules and private sources before they get here. `revisions` is filled
+// with when OSV last changed each advisory listed.
 export async function publishedAdvisories(
     source: Source,
     signal: AbortSignal,
     request = fetch,
+    revisions?: Map<string, string>,
 ): Promise<AdvisorySnapshot> {
     const versions = new Map<string, PackageNotices>();
     let partial = source.partial;
@@ -242,8 +255,9 @@ export async function publishedAdvisories(
             })),
             signal,
             request,
+            revisions,
         ),
-        actionNotices(source, signal, request),
+        actionNotices(source, signal, request, revisions),
     ]);
     packages.forEach((pkg, i) => pkg.ids.push(...found[i]));
     for (const pkg of packages) pkg.ids = [...new Set(pkg.ids)].sort();

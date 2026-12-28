@@ -231,3 +231,30 @@ it("marks what is used in real attacks, and says when that list was not read", (
     expect(screen.getByText(/CISA’s list since 2026-01-02/)).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/Couldn’t read/);
 });
+it("says what changed in an advisory, even with nothing left to upgrade", () => {
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{
+                enabled: true,
+                tracked: 1,
+                packages: [],
+                changes: [
+                    {
+                        id: "GHSA-a",
+                        name: "lodash",
+                        version: "4.17.20",
+                        at: "2026-12-28T12:00:00.000Z",
+                        kind: "withdrawn",
+                    },
+                ],
+            }}
+        />,
+    );
+    expect(screen.getByText("Changed since they were listed")).toBeTruthy();
+    expect(screen.getByText("lodash@4.17.20")).toBeTruthy();
+    expect(screen.getByText(/The advisory was withdrawn/)).toBeTruthy();
+    expect(screen.getByText("GHSA-a").getAttribute("href")).toBe(
+        "https://osv.dev/vulnerability/GHSA-a",
+    );
+});

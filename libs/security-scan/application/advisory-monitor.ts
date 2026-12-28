@@ -20,7 +20,14 @@ import {
     publishedAdvisories,
 } from '../domain/npm-advisories';
 import {
+    detailChanges,
+    keptChanges,
+    leftChange,
+    leftTheList,
+} from '../domain/advisory-changes';
+import {
     DETAILS_KEPT,
+    DETAILS_PER_CHECK,
     packageAlerts,
     packageKey,
     reachIndex,
@@ -142,6 +149,9 @@ export class AdvisoryMonitor {
                       checkedAt: monitor.checkedAt,
                       partial: monitor.partial,
                       packages,
+                      ...(monitor.changes?.length
+                          ? { changes: monitor.changes }
+                          : {}),
                       // Said only when there is a list it would have marked.
                       ...(packages.length &&
                       !(
@@ -429,12 +439,15 @@ export class AdvisoryMonitor {
                     applied = true;
                 }
             }
+            const revisions = new Map<string, string>();
             const snapshot = await publishedAdvisories(
                 source,
                 AbortSignal.timeout(20_000),
+                undefined,
+                revisions,
             );
-            // Details of each advisory, fetched once: severity, CVE and the
-            // version that fixes it. Withdrawn ones are dropped.
+            // Details of each advisory: severity, CVE and the version that
+            // fixes it. Withdrawn ones are dropped.
             const listed = new Set(snapshot.packages.flatMap((p) => p.ids));
             const kept = (watch.details ?? []).filter((d) => listed.has(d.id));
             const withdrawnBefore = (watch.withdrawn ?? []).filter((id) =>
@@ -445,29 +458,116 @@ export class AdvisoryMonitor {
                     !kept.some((d) => d.id === id) &&
                     !withdrawnBefore.includes(id),
             );
-            const fetched = missing.length
-                ? await advisoryDetails(
-                      missing,
-                      new Set(
-                          snapshot.packages
-                              .filter((p) => p.ids.length)
-                              .map((p) => packageKey(p.name, p.ecosystem)),
-                      ),
-                      AbortSignal.timeout(20_000),
-                  )
-                : { details: [], withdrawn: [], more: false };
-            const details = [...kept, ...fetched.details].slice(
-                0,
-                DETAILS_KEPT,
+            // One clock for the three reads: the claim must outlast the check.
+            const detailsIn = AbortSignal.timeout(20_000);
+            const read = async (wanted: string[]) =>
+                wanted.length
+                    ? advisoryDetails(
+                          wanted,
+                          new Set(
+                              [...snapshot.packages, ...(watch.packages ?? [])]
+                                  .filter((p) => p.ids.length)
+                                  .map((p) => packageKey(p.name, p.ecosystem)),
+                          ),
+                          detailsIn,
+                      )
+                    : { details: [], withdrawn: [], more: false };
+            const fetched = await read(missing);
+            // Read again: what OSV changed since, and what was withdrawn but
+            // is listed once more, which would stay hidden. After the new
+            // ones, in the room they leave; what does not fit or fails keeps
+            // its last answer and is asked for at the next check.
+            const reread = await read(
+                [
+                    ...withdrawnBefore,
+                    ...kept
+                        .filter(
+                            (d) =>
+                                revisions.has(d.id) &&
+                                revisions.get(d.id) !== d.modified,
+                        )
+                        .map((d) => d.id),
+                ].slice(0, Math.max(0, DETAILS_PER_CHECK - missing.length)),
             );
-            const withdrawn = [...withdrawnBefore, ...fetched.withdrawn].slice(
-                0,
-                500,
+            const fresh = new Map(
+                [...fetched.details, ...reread.details].map((d) => [
+                    d.id,
+                    {
+                        ...d,
+                        ...(revisions.has(d.id)
+                            ? { modified: revisions.get(d.id) }
+                            : {}),
+                    },
+                ]),
             );
-            const ids = newAdvisoryIds(
-                watch.checkedAt && watch.packages,
+            const reinstated = withdrawnBefore.filter((id) => fresh.has(id));
+            const withdrawn = [
+                ...new Set([
+                    ...withdrawnBefore.filter((id) => !fresh.has(id)),
+                    ...fetched.withdrawn,
+                    ...reread.withdrawn,
+                ]),
+            ].slice(0, 500);
+            // Details stored before OSV's date was kept are a baseline: what
+            // changed in them, and when, is not known.
+            const compared = kept.flatMap((before) => {
+                const latest = fresh.get(before.id);
+                return latest && before.modified
+                    ? [{ before, now: latest }]
+                    : [];
+            });
+            const details = [
+                ...kept
+                    .filter((d) => !withdrawn.includes(d.id))
+                    .map((d) => fresh.get(d.id) ?? d),
+                ...[...fresh.values()].filter(
+                    (d) => !kept.some((k) => k.id === d.id),
+                ),
+            ].slice(0, DETAILS_KEPT);
+            // An advisory gone from a version still in use: OSV leaves out
+            // the withdrawn ones, so the list alone never says why. A check
+            // that did not cover everything says nothing about what is gone.
+            const left = (
+                watch.checkedAt && !snapshot.partial
+                    ? leftTheList(
+                          watch.packages ?? [],
+                          snapshot.packages,
+                          new Set(watch.withdrawn),
+                      )
+                    : []
+            ).slice(0, DETAILS_PER_CHECK);
+            const why = await read([...new Set(left.map((l) => l.id))]);
+            const changes = keptChanges(
+                [
+                    ...left.map((l) => {
+                        const now = why.details.find((d) => d.id === l.id);
+                        return leftChange(
+                            l,
+                            why.withdrawn.includes(l.id)
+                                ? 'withdrawn'
+                                : now
+                                  ? 'not_affected'
+                                  : 'unlisted',
+                            new Date(),
+                            now?.cve ??
+                                watch.details?.find((d) => d.id === l.id)?.cve,
+                        );
+                    }),
+                    ...detailChanges(snapshot.packages, compared, new Date()),
+                    ...(watch.changes ?? []),
+                ],
                 snapshot.packages,
-            ).filter((id) => !withdrawn.includes(id));
+                new Date(),
+            );
+            const ids = [
+                ...new Set([
+                    ...reinstated,
+                    ...newAdvisoryIds(
+                        watch.checkedAt && watch.packages,
+                        snapshot.packages,
+                    ),
+                ]),
+            ].filter((id) => !withdrawn.includes(id));
             // Alert on what asks to be acted on now, or what could not be
             // rated yet; the rest waits on the report.
             const byId = new Map(details.map((d) => [d.id, d]));
@@ -494,7 +594,18 @@ export class AdvisoryMonitor {
                       )
                       .map((d) => d.id)
                 : [];
-            const urgent = [...new Set([...attacked, ...ids])].filter((id) =>
+            // One already listed that got worse: it did not ask to be acted
+            // on now before OSV changed it.
+            const raised = compared
+                .filter(
+                    ({ before, now: latest }) =>
+                        urgencyOf([before], false, known) !== 'now' &&
+                        urgencyOf([latest], false, exploited) === 'now',
+                )
+                .map((r) => r.now.id);
+            const urgent = [
+                ...new Set([...attacked, ...raised, ...ids]),
+            ].filter((id) =>
                 snapshot.packages.some(
                     (p) =>
                         p.ids.includes(id) &&
@@ -606,6 +717,7 @@ export class AdvisoryMonitor {
                     partial: snapshot.partial || fetched.more || runtimesFailed,
                     runtimes,
                     details,
+                    changes,
                     exploited: [...exploited].map(([cve, since]) => ({
                         cve,
                         since,

@@ -4,6 +4,8 @@ import { AdvisoryMonitorSchema } from '../infrastructure/advisory-monitor.model'
 import { SecurityScanSchema } from '../infrastructure/security-scan.model';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import { monitorKey } from '../domain/advisory-monitor-key';
+import type { AdvisoryChange } from '../domain/advisory-changes';
+import type { PackageAlert } from '../domain/advisory-details';
 import { AdvisoryMonitor } from './advisory-monitor';
 import { exploitedList } from './exploited-list';
 
@@ -431,6 +433,154 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 check: true,
                 alerts: true,
             });
+        });
+
+        it('reads an advisory again when OSV changes it, says what moved, and never drops one in silence', async () => {
+            await Promise.all([monitors.deleteMany({}), scans.deleteMany({})]);
+            const repository = {
+                platform: 'github',
+                host: 'github.com',
+                id: '321',
+                fullName: 'example/changes',
+            };
+            const { insertedId } = await scans.collection.insertOne({
+                organizationId: 'org',
+                teamId: 'team',
+                repository,
+                status: 'completed',
+                analyses: ['supply'],
+                applicationReport: {
+                    sources: [
+                        {
+                            repository,
+                            packages: [
+                                {
+                                    name: 'test-fixture',
+                                    version: '1.0.0',
+                                    parent: 'root',
+                                    path: 'package-lock.json',
+                                },
+                            ],
+                            partial: false,
+                        },
+                    ],
+                },
+                createdAt: new Date(),
+            });
+            const input = {
+                organizationId: 'org',
+                teamId: 'team',
+                repository,
+                analyses: ['supply'],
+                uuid: String(insertedId),
+            } as unknown as SecurityScanRecord;
+            const emit = jest.fn();
+            const service = new AdvisoryMonitor(
+                monitors,
+                scans,
+                { isEnabledFor: async () => true } as any,
+                { scope: async () => [repository] } as any,
+                { repositoryKeyOf: async () => repository } as any,
+                { emit } as any,
+            );
+            type Entry = {
+                modified: string;
+                severity: string;
+                withdrawn?: string;
+            };
+            const osv: Record<string, Entry> = {
+                'ID-1': { modified: '1', severity: 'HIGH' },
+                'ID-2': { modified: '1', severity: 'LOW' },
+            };
+            let unreadable = '';
+            const reads: string[] = [];
+            jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+                if (String(url).includes('querybatch'))
+                    return Response.json({
+                        results: [
+                            {
+                                // As OSV answers: no withdrawn ones.
+                                vulns: Object.entries(osv)
+                                    .filter(([, e]) => !e.withdrawn)
+                                    .map(([id, { modified }]) => ({
+                                        id,
+                                        modified,
+                                    })),
+                            },
+                        ],
+                    });
+                const id = String(url).split('/').pop()!;
+                if (!osv[id] || id === unreadable)
+                    return new Response('', { status: 503 });
+                reads.push(id);
+                return Response.json({
+                    id,
+                    ...(osv[id].withdrawn
+                        ? { withdrawn: osv[id].withdrawn }
+                        : {}),
+                    database_specific: { severity: osv[id].severity },
+                });
+            });
+            const check = async () => {
+                reads.length = 0;
+                await monitors.updateMany(
+                    {},
+                    { $set: { nextCheck: new Date(0) } },
+                );
+                await service.runDue();
+                return (await service.status(input)) as {
+                    packages?: PackageAlert[];
+                    changes?: AdvisoryChange[];
+                };
+            };
+            await service.configure(input, 'user', { alerts: true });
+            await service.runDue();
+            expect((await check()).changes).toBeUndefined();
+            expect(reads).toEqual([]);
+
+            // Down, but not readable yet: the last answer stays.
+            osv['ID-1'] = { modified: '2', severity: 'LOW' };
+            unreadable = 'ID-1';
+            expect((await check()).packages![0].urgency).toBe('now');
+            unreadable = '';
+            const lowered = await check();
+            expect(reads).toEqual(['ID-1']);
+            expect(lowered.packages![0].urgency).toBe('later');
+            expect(lowered.changes).toMatchObject([
+                { id: 'ID-1', kind: 'severity', from: 'high', to: 'low' },
+            ]);
+            expect(emit).not.toHaveBeenCalled();
+
+            // Up to what asks to be acted on: someone is told, once.
+            osv['ID-2'] = { modified: '2', severity: 'CRITICAL' };
+            await check();
+            await check();
+            expect(emit).toHaveBeenCalledTimes(1);
+            expect(emit.mock.calls[0][0].payload).toMatchObject({
+                count: 1,
+                ids: ['ID-2'],
+            });
+
+            // Withdrawn: OSV stops listing it, and the page says why.
+            osv['ID-2'].withdrawn = '2026-01-01T00:00:00Z';
+            const withdrawn = await check();
+            expect(withdrawn.packages![0].advisories.map((a) => a.id)).toEqual([
+                'ID-1',
+            ]);
+            expect(withdrawn.changes![0]).toMatchObject({
+                id: 'ID-2',
+                kind: 'withdrawn',
+            });
+            // Said once, and listed again it is back.
+            const { changes } = await check();
+            expect(changes!.filter((c) => c.kind === 'withdrawn')).toHaveLength(
+                1,
+            );
+            delete osv['ID-2'].withdrawn;
+            expect(
+                (await check()).packages![0].advisories.map((a) => a.id),
+            ).toContain('ID-2');
+            expect(emit).toHaveBeenCalledTimes(2);
         });
     },
 );

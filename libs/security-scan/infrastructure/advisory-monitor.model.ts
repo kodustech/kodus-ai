@@ -2,6 +2,7 @@ import type { Source } from '../domain/application-report';
 import { RELEASE_INDEX } from '@libs/core/infrastructure/database/mongo/release-indexes/release-index-definitions';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { PackageNotices } from '../domain/npm-advisories';
+import type { AdvisoryChange } from '../domain/advisory-changes';
 import type { AdvisoryDetail } from '../domain/advisory-details';
 import type { RuntimeAlert } from '../domain/node-releases';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
@@ -49,7 +50,7 @@ export class AdvisoryMonitorModel {
     @Prop({ type: Boolean }) failed?: boolean;
     @Prop({ type: Boolean }) partial?: boolean;
     @Prop({ type: [Object], default: undefined }) packages?: PackageNotices[];
-    /** OSV details of the advisories listed, fetched once each. */
+    /** OSV details of the advisories listed, read again when OSV changes one. */
     @Prop({ type: [Object], default: undefined }) details?: AdvisoryDetail[];
     /** Of the advisories listed, the CVEs used in real attacks (CISA's list). */
     @Prop({ type: [Object], default: undefined }) exploited?: {
@@ -62,6 +63,8 @@ export class AdvisoryMonitorModel {
     @Prop({ type: [Object], default: undefined }) runtimes?: RuntimeAlert[];
     /** Advisories OSV withdrew: not shown and never alerted on. */
     @Prop({ type: [String], default: undefined }) withdrawn?: string[];
+    /** What changed in an advisory after it was listed: advisory-changes.ts. */
+    @Prop({ type: [Object], default: undefined }) changes?: AdvisoryChange[];
 }
 export const AdvisoryMonitorSchema =
     SchemaFactory.createForClass(AdvisoryMonitorModel);

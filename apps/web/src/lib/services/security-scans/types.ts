@@ -1,3 +1,4 @@
+import type { AdvisoryChange } from "@libs/security-scan/domain/advisory-changes";
 import type {
     PackageAlert,
     PackageReach,
@@ -612,6 +613,8 @@ export type AdvisoryMonitoring = {
     otherScan?: boolean;
     /** Packages with advisories, most urgent first; see advisory-details.ts. */
     packages?: PackageAlert[];
+    /** What changed in an advisory after it was listed, newest first. */
+    changes?: AdvisoryChange[];
     /** CISA's list of attacked vulnerabilities was not read lately. */
     exploitedUnread?: boolean;
     /** Pinned Node versions behind a security release or past end of life. */
