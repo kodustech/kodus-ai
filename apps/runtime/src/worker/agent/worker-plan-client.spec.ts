@@ -1114,7 +1114,7 @@ describe('a planner that works on the running base machine', () => {
             expect(out.probes).toHaveLength(1);
             expect(asked).toContain('base grep');
             const seen = JSON.stringify(calls[1]);
-            expect(seen).toContain('zz/other/caller.ts:1');
+            expect(seen).toContain('zz/other/caller.ts:1: const token = createOrder(user);');
             expect(seen).toContain('searched all 45002 files');
             expect(opsAsked(h).filter((op) => ['tree', 'files', 'read:base', 'list:base', 'exists:base'].includes(op))).toEqual([]);
         });
