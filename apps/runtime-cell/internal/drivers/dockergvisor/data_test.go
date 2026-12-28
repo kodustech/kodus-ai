@@ -51,6 +51,8 @@ func TestADataOnlySeedThatMayMissTheVolumesIsNotBaked(t *testing.T) {
 		{"the database is in an anonymous volume", anonymousDB, seed, ""},
 		{"a named data service is in an anonymous volume", strings.Replace(anonymousDB, "postgres:16", "acme/db", 1), seed + ", services: [db]", ""},
 		{"no named volume", "services:\n  db:\n    image: postgres:16\n", "migrate: ./migrate", ""},
+		{"the app seeds a database in a named volume", dataCompose, "seed: npm run seed", "pgdata"},
+		{"the app seeds itself, with no database", "services:\n  web:\n    image: web\n    volumes: [cache:/cache]\nvolumes:\n  cache: {}\n", "seed: npm run seed", ""},
 		{"the app holds state of its own", dataCompose, seed + ", after_reset: ./clear", ""},
 		{"emulators", dataCompose, seed + ", in_place: { firebase: { service: emu, import_dir: /fb } }", ""},
 	} {

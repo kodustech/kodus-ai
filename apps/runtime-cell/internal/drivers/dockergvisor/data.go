@@ -117,7 +117,8 @@ type composeMounts struct {
 // seedOutsideVolumes: the data-only recipe has a data.seed, and some of what
 // it wrote may be in no named volume: a data service without one (its data is
 // in the image's anonymous volume), or state the app holds itself (the
-// emulators of data.in_place.firebase, what data.after_reset clears). A claim
+// emulators of data.in_place.firebase, what data.after_reset clears), or, with
+// no data service at all, the filesystem the seed's command ran in. A claim
 // on the bake skips the seed, so it would boot without that part: such a
 // recipe starts empty and seeds, as a data-only one always did.
 func seedOutsideVolumes(rec *recipe.Recipe, services map[string]composeMounts) bool {
@@ -127,17 +128,22 @@ func seedOutsideVolumes(rec *recipe.Recipe, services map[string]composeMounts) b
 	if rec.Data.InPlace.Firebase != nil || rec.Data.AfterReset != "" {
 		return true
 	}
+	kept := false
 	for name, svc := range services {
 		data := slices.Contains(rec.Data.Services, name)
 		if len(rec.Data.Services) == 0 {
 			img := imageName(svc.Image)
 			data = len(svc.Profiles) == 0 && (postgresImages[img] || databaseImages[img])
 		}
-		if data && !slices.ContainsFunc(svc.Volumes, func(v any) bool { return namedVolumeOf(v) != "" || mountSourceInterpolated(v) }) {
+		if !data {
+			continue
+		}
+		if !slices.ContainsFunc(svc.Volumes, func(v any) bool { return namedVolumeOf(v) != "" || mountSourceInterpolated(v) }) {
 			return true
 		}
+		kept = true
 	}
-	return false
+	return !kept
 }
 
 // namedVolumeOf is the project volume a service mount names, "" for a bind

@@ -77,6 +77,9 @@ func TestCutBodyCarriesItsLengthAndHash(t *testing.T) {
 
 // The kept body of the worst answer, each byte escaped as six, leaves the frame room for the rest of the result.
 func TestTheKeptBodyAlwaysFitsAFrame(t *testing.T) {
+	if defaultMaxBody != 128<<10 {
+		t.Fatalf("%d bytes of a body are kept: a tool list of 70 KiB was compared by its first 64", defaultMaxBody)
+	}
 	raw, err := json.Marshal(strings.Repeat("<", defaultMaxBody))
 	if err != nil {
 		t.Fatal(err)
