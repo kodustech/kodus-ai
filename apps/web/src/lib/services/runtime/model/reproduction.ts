@@ -6,7 +6,8 @@ const only = (value: Record<string, unknown>, keys: string[]) =>
     Object.keys(value).every((key) => keys.includes(key));
 const text = (value: unknown, max: number): value is string =>
     typeof value === "string" && value.length > 0 && value.length <= max;
-const sha = (value: unknown) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+const sha = (value: unknown) =>
+    typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 
 /** Inert JSON only; reject old scripts and mismatched cached responses before copy/download. */
 export function readReproductionDownload(
