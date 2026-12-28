@@ -577,7 +577,8 @@ describe('Nuxt (Nitro) server routes: the file is the route', () => {
         ['server/routes/index.get.ts', 'GET /'],
         ['server/api/debug.get.dev.ts', 'GET /api/debug'],
     ])('%s serves %s, new with its file', (path, id) => {
-        expect(added(path)).toEqual([expect.objectContaining({ id, kind: 'http_route', added: true })]);
+        const [method, route] = id.split(' ');
+        expect(added(path)).toEqual([{ id, kind: 'http_route', match: { file: path, method, route }, added: true }]);
         expect(routesServedBy({ path, content })).toEqual([id]);
     });
 
@@ -590,6 +591,25 @@ describe('Nuxt (Nitro) server routes: the file is the route', () => {
         expect(extractEntryPoints([{ path: 'server/api/orders.get.ts', content, patch }])).toEqual([
             { id: 'GET /api/orders', kind: 'http_route', match: { file: 'server/api/orders.get.ts', method: 'GET', route: '/api/orders' } },
         ]);
+    });
+
+    it('is not new when the file only moved to another path of the same route', () => {
+        const rows = (sign: string) => content.trimEnd().split('\n').map((l) => `${sign}${l}`).join('\n');
+        const moved = extractEntryPoints([
+            { path: 'server/api/orders.get.ts', patch: `@@ -1,3 +0,0 @@\n${rows('-')}` },
+            { path: 'server/api/orders/index.get.ts', content, patch: `@@ -0,0 +1,3 @@\n${rows('+')}` },
+        ]);
+        expect(moved.filter((e) => e.kind === 'http_route')).toEqual([
+            { id: 'GET /api/orders', kind: 'http_route', match: { file: 'server/api/orders/index.get.ts', method: 'GET', route: '/api/orders' } },
+        ]);
+    });
+
+    it.each([
+        ['a line comment', '// export default defineEventHandler(list)\nexport const page = 1;\n'],
+        ['a block comment', '/*\nexport default defineEventHandler(list)\n*/\nexport const page = 1;\n'],
+        ['a template string', 'export const sample = `\nexport default defineEventHandler(list)\n`;\n'],
+    ])('%s that names a handler is no route', (_, text) => {
+        expect(added('server/api/helpers.ts', text).map((e) => e.id)).toEqual(['unmapped:server/api/helpers.ts']);
     });
 
     it('leaves a module of a server/api folder that is no event handler to the other readers', () => {

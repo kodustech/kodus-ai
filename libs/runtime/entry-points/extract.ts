@@ -193,7 +193,7 @@ const NITRO_HANDLER = /export default (?:define)?\w*Handler ?(?:<[^()]{0,200}>)?
  */
 function nitroRoute(file: ChangedFile): { method: string; route: string } | undefined {
     const m = NITRO_FILE.exec(file.path);
-    if (!m || !NITRO_HANDLER.test(flat(readable(file.content) ?? ''))) return undefined;
+    if (!m || !NITRO_HANDLER.test(flat(codeOf(readable(file.content) ?? '', false, false)))) return undefined;
     // `.dev` and `.prod` say in which build the file is served.
     const stem = m[2].replace(/\.(?:dev|prod)$/, '');
     const method = NITRO_METHOD.exec(stem)?.[1].toUpperCase();
@@ -265,11 +265,11 @@ function nodeRoute(text: string): { method: string; route: string } | undefined 
  * The source with its comments blanked and, with `nested`, everything inside
  * braces (a function, a class, an object) blanked too: what a module-scope
  * declaration can be read from. Strings are skipped whole, so a `'files/*'`
- * never opens a comment. Lines stay where they were. Regex literals are not
+ * never opens a comment; `strings: false` blanks them as well. Lines stay where they were. Regex literals are not
  * told apart: one with a quote or a brace can only blank more, so a prefix
  * read from it fails closed.
  */
-function codeOf(text: string, nested: boolean): string {
+function codeOf(text: string, nested: boolean, strings = true): string {
     const blank = (s: string) => s.replace(/[^\n]/g, ' ');
     let out = '';
     let depth = 0;
@@ -288,7 +288,7 @@ function codeOf(text: string, nested: boolean): string {
             let j = i + 1;
             while (j < text.length && text[j] !== c && (c === '`' || text[j] !== '\n')) j += text[j] === '\\' ? 2 : 1;
             const stop = Math.min(j + 1, text.length);
-            out += !nested || depth === 0 ? text.slice(i, stop) : blank(text.slice(i, stop));
+            out += strings && (!nested || depth === 0) ? text.slice(i, stop) : blank(text.slice(i, stop));
             i = stop;
             continue;
         }
@@ -474,6 +474,9 @@ function removedRoutes(file: ChangedFile): string[] {
     if (!removed.length) return [];
     const next = nextRoute(file.path);
     if (next) return next.page ? [] : HTTP_METHODS.filter((m) => removed.some((r) => nextExport(m).test(r))).map((m) => `${m} ${next.route}`);
+    // A Nitro file has no route in its text: its removed handler takes the path's route with it (a file moved to another path of the same route).
+    const nitro = nitroRoute({ path: file.path, content: removed.join('\n') });
+    if (nitro) return [`${nitro.method} ${nitro.route}`];
     const prefix = controllerPrefix(readable(file.content) ?? '') ?? '';
     const out: string[] = [];
     for (const row of removed) {
