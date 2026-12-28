@@ -222,6 +222,8 @@ export interface ProbeVerdict {
      * for a person, never green.
      */
     intendedQuote?: { source: string; quote: string };
+    /** Main failed the request with a server error on every round and the PR never did (gate.ts `clearsServerError`). */
+    recovered?: true;
     /**
      * Where the probe came from when it is not the Run's plan: a kept check
      * (docs/runtime/kept-checks.md), played on base and PR through the same gate,

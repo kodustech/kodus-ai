@@ -333,7 +333,7 @@ export const buildFindings = (
                               ? ("diff" as const)
                               : p.intendedQuote
                                 ? ("text" as const)
-                                : (p.statusChange?.base ?? 0) >= 500
+                                : p.recovered
                                   ? ("recovered" as const)
                                   : ("test" as const),
                       }

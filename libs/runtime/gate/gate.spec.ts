@@ -34,12 +34,12 @@ describe('a field main varies on every round (an id, a date)', () => {
     });
 
     it.each([
-        ['other values of the same shape', '[{"id":"c3","path":"stores/2/c3"}]', false],
-        ['more records of the same shape', '[{"id":"c3","path":"x"},{"id":"d4","path":"y"}]', false],
-        ['another shape the probe expected on both sides', '[null]', true],
-        ['text that is no JSON', 'gone', false],
-    ])('is no difference with %s', (_, data, expectedHolds) => {
-        expect(decide([...base(), pr(1, data, { expectedHolds }), pr(2, data, { expectedHolds })])).not.toMatchObject({ verdict: 'finding' });
+        ['other values of the same shape', '[{"id":"c3","path":"stores/2/c3"}]', false, 'inconclusive'],
+        ['more records of the same shape', '[{"id":"c3","path":"x"},{"id":"d4","path":"y"}]', false, 'inconclusive'],
+        ['another shape the probe expected on both sides', '[null]', true, 'not_reproduced'],
+        ['text that is no JSON', 'gone', false, 'inconclusive'],
+    ])('is no difference with %s', (_, data, expectedHolds, verdict) => {
+        expect(decide([...base(), pr(1, data, { expectedHolds }), pr(2, data, { expectedHolds })])).toMatchObject({ kind: 'verdict', verdict });
     });
 });
 

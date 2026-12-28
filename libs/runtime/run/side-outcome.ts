@@ -208,14 +208,14 @@ export const unprovenReason = (side: 'base' | 'pr' | 'pair', why: UnprovedWhy): 
  * pair is not decisive (or that has no proof) become inconclusive with a closed reason; blocker, unverified, inconclusive and
  * intent_mismatch pass through. Returns the same object when nothing changes.
  */
-export function sealProbeVerdict<P extends { verdict: Verdict; reason: string; findingKind?: unknown; intent?: unknown; intendedChange?: unknown; intendedQuote?: unknown; leafChanges?: unknown }>(
+export function sealProbeVerdict<P extends { verdict: Verdict; reason: string; findingKind?: unknown; intent?: unknown; intendedChange?: unknown; intendedQuote?: unknown; recovered?: unknown; leafChanges?: unknown }>(
     p: P,
     proof: ProbeProof | undefined,
 ): P {
     if (!PROOF_BACKED_VERDICTS.has(p.verdict)) return p;
     const why = whyNotDecisive(proof, p.verdict);
     if (!why) return p;
-    const { findingKind: _kind, intent: _intent, intendedChange: _changes, intendedQuote: _quote, leafChanges: _leaves, ...rest } = p;
+    const { findingKind: _kind, intent: _intent, intendedChange: _changes, intendedQuote: _quote, recovered: _recovered, leafChanges: _leaves, ...rest } = p;
     return { ...rest, verdict: 'inconclusive', reason: unprovenReason(why.side, why.why) } as unknown as P;
 }
 

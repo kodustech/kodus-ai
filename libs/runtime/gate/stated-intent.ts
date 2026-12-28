@@ -489,9 +489,11 @@ export function decideStatedIntent<D extends VerdictLike>(
     const html = (s: GateStep) => HTML_MARKUP_FIELD in s.fields;
     // Nor did one that every round of both sides refused with the very same 404/405: nothing this diff is known to
     // change answers there (a stand-in that does not serve the route, a path the text spells without its prefix).
+    // Main's unhealthy rounds answered nothing; at least one healthy round must have refused it.
     const refusedAlike = () => {
-        const all = [...rounds, ...base].map((s) => JSON.stringify(Object.entries(s.fields).sort(([a], [b]) => (a < b ? -1 : 1))));
-        return rounds.every((s) => ['404', '405'].includes(s.fields.status!)) && new Set(all).size === 1;
+        const all = [...rounds, ...base.filter(healthy)];
+        if (all.length === rounds.length || !all.every((s) => ['404', '405'].includes(s.fields.status!))) return false;
+        return new Set(all.map((s) => JSON.stringify(Object.entries(s.fields).sort(([a], [b]) => (a < b ? -1 : 1))))).size === 1;
     };
     const pageServed = opts.entryPoint === 'unmapped' && base.length > 0 && ((rounds.every(html) && base.every(html)) || refusedAlike());
     const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };

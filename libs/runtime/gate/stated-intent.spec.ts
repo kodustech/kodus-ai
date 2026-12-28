@@ -989,7 +989,13 @@ describe('decideStatedIntent: a request nothing answers on either side', () => {
     it.each([404, 405])('is no intent mismatch when both sides give the same %i on a request no entry point of the diff backs', (status) => {
         const out = decide([answered('base', 1, status, NOTHING), answered('base', 2, status, NOTHING), answered('pr', 1, status, NOTHING)]);
         expect(out.decision.verdict).toBe('not_reproduced');
-        expect(out.statedIntents).toEqual([expect.objectContaining({ held: 0, inconclusive: 1, failures: [] })]);
+        expect(out.statedIntents).toEqual([{ probeId: 'intent-1', source: 'description', quote: 'The card answers 200.', assertions: 1, rounds: 1, held: 0, failures: [], inconclusive: 1 }]);
+    });
+
+    it('a round of main that lost its machine cancels nothing, and alone proves nothing', () => {
+        const lost = { ...answered('base', 2, 404, NOTHING), vmHealth: 'lost' as const, fields: {} } as GateStep;
+        expect(decide([answered('base', 1, 404, NOTHING), lost, answered('pr', 1, 404, NOTHING)]).decision.verdict).toBe('not_reproduced');
+        expect(decide([lost, answered('pr', 1, 404, NOTHING)]).decision.verdict).toBe('intent_mismatch');
     });
 
     it('still decides on a route the diff changes', () => {

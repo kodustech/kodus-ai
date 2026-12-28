@@ -14,7 +14,7 @@ describe('documentation and tests never become an unmapped entry point (run-stat
 });
 
 it.each(['src/agent/evals/score.ts', 'src/recordings/list.json', 'src/eval.ts'])('%s is the app\'s own file and stays an entry point', (path) => {
-    expect(extractEntryPoints([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toHaveLength(1);
+    expect(ids([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toEqual([`unmapped|unmapped:${path}`]);
 });
 
 describe('changedLines', () => {

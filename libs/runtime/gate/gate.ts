@@ -550,18 +550,20 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (onBase !== onPr) {
             // The values of a field main varies (an id, a date) are masked, its shape is not: main lists a record on every round
             // where the PR answers `[null]`. Read only here, where the probe's own expectation already holds on main alone.
-            const shapes = (side: GateStep[], f: string) => new Set(side.map((s) => shapeOf(s.fields[f])));
-            const reshaped = masked.filter((f) => {
-                const [onMain, onIt] = [shapes(base, f), shapes(pr, f)];
-                return onMain.size === 1 && onIt.size === 1 && !onMain.has(undefined) && !onIt.has(undefined) && [...onMain][0] !== [...onIt][0];
-            });
-            if (onBase === 'holds' && reshaped.length) {
-                if (pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers another shape than the base; repeat it before deciding' };
-                return verdict('finding', 'main answers the same shape on every round, and the PR another one', {
-                    findingKind: 'behavior_change',
-                    differingFields: reshaped,
-                    maskedFields: masked.filter((f) => !reshaped.includes(f)),
+            if (onBase === 'holds') {
+                const shapes = (side: GateStep[], f: string) => new Set(side.map((s) => shapeOf(s.fields[f])));
+                const reshaped = masked.filter((f) => {
+                    const [onMain, onIt] = [shapes(base, f), shapes(pr, f)];
+                    return onMain.size === 1 && onIt.size === 1 && !onMain.has(undefined) && !onIt.has(undefined) && [...onMain][0] !== [...onIt][0];
                 });
+                if (reshaped.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers another shape than the base; repeat it before deciding' };
+                if (reshaped.length) {
+                    return verdict('finding', 'main answers the same shape on every round, and the PR another one', {
+                        findingKind: 'behavior_change',
+                        differingFields: reshaped,
+                        maskedFields: masked.filter((f) => !reshaped.includes(f)),
+                    });
+                }
             }
             return verdict('inconclusive', 'the expected behavior differs between base and PR, but no compared field shows it', { maskedFields: masked });
         }

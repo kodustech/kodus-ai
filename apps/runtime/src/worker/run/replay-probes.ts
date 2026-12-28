@@ -198,6 +198,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
         // What was sent, from the typed spec: shown on the comment and the page, never coverage.
         const exercised = exercisedOf(planned.probe.spec);
+        const recovered = decision.verdict === 'finding' && clearsServerError(steps);
         t.verdicts.push({
             probeId: planned.probe.id,
             entryPoint,
@@ -206,7 +207,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             verdict: decision.verdict,
             findingKind: decision.findingKind,
             // Every finding starts unintended; only the diff (above), a server error of main that is gone, or the intent classifier below can downgrade it.
-            intent: decision.verdict === 'finding' ? (intendedChange || clearsServerError(steps) ? 'intended' : 'unintended') : undefined,
+            intent: decision.verdict === 'finding' ? (intendedChange || recovered ? 'intended' : 'unintended') : undefined,
+            ...(recovered ? { recovered } : {}),
             reason: reasonNamingExit(intendedChange ? redactPatterns(decision.reason).text : decision.reason, decision.verdict, steps, (text) => redactCanaries(redactPatterns(text).text, canaries)),
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,

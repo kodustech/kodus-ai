@@ -25,10 +25,10 @@ import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 // of a response, the agent's prose or a test's output.
 
 /** What an intended change rests on: the diff's own lines, a sentence of the PR's text, a server error of main that is gone, else a test that existed on main. */
-const intendedByOf = (p: Pick<ProbeVerdict, 'intendedChange' | 'intendedQuote' | 'statusChange'>) => {
+const intendedByOf = (p: Pick<ProbeVerdict, 'intendedChange' | 'intendedQuote' | 'recovered'>) => {
     if (p.intendedChange?.length) return 'diff' as const;
     if (p.intendedQuote) return 'text' as const;
-    return (p.statusChange?.base ?? 0) >= 500 ? ('recovered' as const) : ('test' as const);
+    return p.recovered ? ('recovered' as const) : ('test' as const);
 };
 
 /** What one side answered on its first round: the normalized status, the exit code, or a browser probe's steps passed. */
