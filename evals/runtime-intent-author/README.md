@@ -53,4 +53,4 @@ The failure shapes of the Runs with the real model (the first real-model rounds)
 
 ## Measured
 
-deepseek-v4.1-flash through LiteLLM, 17 cases × 3 repetitions, 2026-12-28: the four features caught the bug and did not flag the correct pull request in 12 of 12; the regression shapes held in 38 of 39. The miss is `regression-weak-assertion`, 1 of 3: the bug was not caught.
+deepseek-v4.1-flash through LiteLLM, 17 cases × 3 repetitions, 2026-12-28: the four features caught the bug and did not flag the correct pull request in 12 of 12; the regression shapes held in 38 of 39. The miss is `regression-weak-assertion`, 1 of 3: the bug was not caught. Run again the same day after a status became exact only by its own quoted sentence: 12 of 12 and 39 of 39. One run each, so the miss is not shown to be gone.
