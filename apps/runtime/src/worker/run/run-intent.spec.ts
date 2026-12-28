@@ -174,6 +174,25 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
     });
 
+    it('a finding waiting to be read again is still counted when the Run runs out of time', async () => {
+        const shop: FakeEnvironment = {
+            ...SCENARIOS.shop,
+            probes: { 'order-1': { base: () => json(200, order1), pr: () => json(200, order1) }, 'intent-1': { base: () => json(404, { error: 'unknown order' }), pr: () => json(404, { error: 'order not found' }) } },
+        };
+        const quote = 'A missing order (GET /orders/9) answers `order not found` instead of `unknown order`.';
+        const missing = { quote, source: 'description', request: { method: 'GET', path: '/orders/9' }, assertions: [{ kind: 'status', status: 404 }, { kind: 'includes', path: '$', value: 'order not found' }] };
+        const [priced] = JSON.parse(authored('/orders/2').text).probes;
+        const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), { ...authored('/orders/9'), text: JSON.stringify({ probes: [missing, priced] }) }, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: `${DESCRIPTION}\n\n${quote}` } });
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => (p.id === 'intent-2' ? Promise.reject(new RunDeadlineError()) : probe(claimId, p, ...rest)));
+        await seed(h);
+        const counted = jest.spyOn(h.deps.metrics, 'recordVerdict');
+        expect((await runRuntimeRun(h.req, h.deps)).state).toBe('timed_out');
+        const probes = (await h.projection.get(h.req.runId))!.probes!;
+        expect(probes.map((p) => p.probeId)).toContain('intent-1');
+        expect(counted.mock.calls.map(([v]) => v).sort()).toEqual(probes.map((p) => p.verdict).sort());
+    });
+
     it('an intent probe written with no assertion is asked again once inside the author\'s step, and the repaired one is played', async () => {
         const empty: RecordedTurn = { ...authored('/orders/2'), text: JSON.stringify({ probes: [{ ...JSON.parse(authored('/orders/2').text).probes[0], assertions: [] }] }) };
         const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), empty, authored('/orders/2')]);

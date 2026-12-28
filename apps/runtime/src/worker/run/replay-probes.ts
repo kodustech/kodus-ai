@@ -337,7 +337,9 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
     const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
     const policy = stabilityPolicyFor([]);
-    const reworded: Array<(failed: ReadonlySet<string>) => void> = [];
+    const reworded: Array<{ at: number; read: (failed: ReadonlySet<string>) => void }> = [];
+    // Counted once, with the verdict it ends on.
+    const count = (at: number) => deps.metrics.recordVerdict(t.verdicts[at].verdict, { orgId: req.organizationId });
     for (const [i, ip] of t.intentProbes.entries()) {
         // A request the plan already sent is read on that probe's rounds (below), not played again.
         if (t.plan.probes.some((p) => sameHttpRequest(p.probe, ip.probe))) continue;
@@ -365,7 +367,11 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 prior: [...t.allSteps],
                 stability: policy,
             }),
-        );
+        ).catch((e: unknown) => {
+            // The Run stops here (its time ended): what waits to be read again keeps its finding, and counts as one.
+            for (const { at } of reworded) count(at);
+            throw e;
+        });
         const { steps, lanes, responseDiff, statusChange } = replayed;
         t.allSteps.push(...steps);
         // A side that never answered after its resets: no verdict of this probe, none of the next ones.
@@ -422,21 +428,22 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         const own = ownIntentCheckFor(ip);
         if (decision.verdict === 'finding' && own.rewordings) {
             const at = t.verdicts.length - 1;
-            reworded.push((failed) => {
+            reworded.push({ at, read: (failed) => {
                 const again = routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, failed) ? undefined : decideStatedIntent(skewed, steps, [own], reading);
                 if (again?.decision.verdict === 'described_change') {
                     t.verdicts[at] = explainedVerdict(t.verdicts[at], again.decision.reason, cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe)));
                 }
-                // Counted once, with the verdict it ends on.
-                deps.metrics.recordVerdict(t.verdicts[at].verdict, { orgId: req.organizationId });
-            });
-        } else deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+            } });
+        } else count(t.verdicts.length - 1);
     }
     // The planned probes: the plan's verdicts come first, in plan order. Each gets the checks of an intent probe of
     // its request, else the rules over response fields of those of its route, which only ever explain (kr-shop #12).
     // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
     const failedIntents = new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
-    for (const read of reworded) read(failedIntents);
+    for (const { at, read } of reworded) {
+        read(failedIntents);
+        count(at);
+    }
     for (const [index, planned] of t.plan.probes.entries()) {
         const v = t.verdicts[index];
         if (!v || v.probeId !== planned.probe.id) continue;
