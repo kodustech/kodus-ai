@@ -189,7 +189,7 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         const counted = jest.spyOn(h.deps.metrics, 'recordVerdict');
         expect((await runRuntimeRun(h.req, h.deps)).state).toBe('timed_out');
         const probes = (await h.projection.get(h.req.runId))!.probes!;
-        expect(probes.map((p) => p.probeId)).toContain('intent-1');
+        expect(probes.find((p) => p.probeId === 'intent-1')?.verdict).toBe('finding');
         expect(counted.mock.calls.map(([v]) => v).sort()).toEqual(probes.map((p) => p.verdict).sort());
     });
 
