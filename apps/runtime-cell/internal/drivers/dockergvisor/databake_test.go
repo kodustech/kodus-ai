@@ -30,7 +30,8 @@ func bakeRig(t *testing.T, recipeText string) (*goldenRig, string) {
 	r := newGoldenRig(t, volumeCompose, recipeText)
 	r.ref = r.claim(t, "claim-setup", "", true)
 	r.up(t)
-	return r, r.bake(t)
+	image := r.bake(t)
+	return r, image
 }
 
 // claim makes a claim's machine on image; "" is no bake.
