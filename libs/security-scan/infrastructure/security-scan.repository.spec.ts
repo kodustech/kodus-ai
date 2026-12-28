@@ -662,6 +662,10 @@ describe('SecurityScanRepository look-backs', () => {
                 cut: false,
             },
         ]);
+        // What `notSelected` is read from.
+        expect(chain.select).toHaveBeenCalledWith(
+            expect.objectContaining({ analyses: 1 }),
+        );
         const [filter] = chain.find.mock.calls[0];
         expect(filter).toMatchObject({
             status: 'completed',

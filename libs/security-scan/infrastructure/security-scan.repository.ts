@@ -1151,6 +1151,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             })
             .select({
                 'createdAt': 1,
+                'analyses': 1,
                 'applicationReport.sources.repository': 1,
                 'applicationReport.sources.agents': 1,
                 'applicationReport.sources.agentsMore': 1,

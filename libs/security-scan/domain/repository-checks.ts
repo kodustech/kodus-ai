@@ -398,6 +398,7 @@ export const STANDARDS: Record<string, string[]> = {
     'tf-all-ports-open': ['CWE-1327'],
     'tf-ai-port-open': ['CWE-306'],
     'tf-storage-public': ['CWE-732', 'CIS AWS 2.1.4'],
+    'tf-storage-guard-off': ['CWE-732', 'CIS AWS 2.1.4'],
     'tf-database-public': ['CWE-732', 'CIS AWS 2.3.3'],
     'tf-database-unencrypted': ['CWE-312', 'CIS AWS 2.3.1'],
     'tf-disk-unencrypted': ['CWE-312', 'CIS AWS 2.2.1'],
@@ -1289,6 +1290,11 @@ export const TERRAFORM_RULES: RuleCopy = {
         title: 'Storage readable by anyone',
         source: 'Anyone with the bucket or container name can list or download what is in it',
         fix: 'Kodus did not check who reads these files. If they should not be public, keep public access blocked and serve public files through a CDN with its own access identity.',
+    },
+    'tf-storage-guard-off': {
+        title: 'Bucket can be made public',
+        source: 'The setting that keeps a bucket private is off: one wrong policy or ACL opens its files to anyone',
+        fix: 'If nothing in the bucket has to be public, set all four public access block options to true. Kodus did not check whether its files are public today.',
     },
     'tf-database-public': {
         title: 'Database reachable from the internet',
