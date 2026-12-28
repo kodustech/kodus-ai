@@ -380,12 +380,12 @@ describe('GithubService.streamRepositoryTarball', () => {
         mockGuardedFetch.mockResolvedValue(tarballResponse(200));
         const t = makeService({ env: { API_GITHUB_APP_HOST: 'https://ghe.example.test/' } });
 
-        const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '42', sha });
+        const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '123456', sha });
 
         expect(out).toMatchObject({ status: 200, apiHost: 'ghe.example.test' });
         expect(fetchMock).not.toHaveBeenCalled();
         expect(mockGuardLabels).toEqual(['Git server']);
-        expect(mockGuardedFetch.mock.calls[0][0]).toBe(`https://ghe.example.test/api/v3/repositories/42/tarball/${sha}`);
+        expect(mockGuardedFetch.mock.calls[0][0]).toBe(`https://ghe.example.test/api/v3/repositories/123456/tarball/${sha}`);
         expect(mockGuardedFetch.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${TOKEN}`);
         expect(t.revoke).toHaveBeenCalledWith(TOKEN);
     });
