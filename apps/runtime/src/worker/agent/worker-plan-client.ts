@@ -58,11 +58,24 @@ const TIMED_OUT = 'the planning ran out of time';
 const MODEL_RETRY_WAITS_MS = [10_000, 30_000, 60_000];
 /** Output tokens of a turn asked again because the first was cut or called no tool: a model that thinks counts its thinking here. */
 const SECOND_ASK_OUTPUT_TOKENS = 32_000;
-export const SECOND_ASK = 'Your last turn ended before you called a tool, so nothing of it was kept. Think less and call one of the tools now: the plan counts only when it is submitted.';
+export const SECOND_ASK = 'Your last turn ended before you called a tool, so nothing of it was done. Think less and call one of the tools now: the plan counts only when it is submitted.';
+/** Times a lost turn is asked again before the planning ends with what it has. */
+const SECOND_ASKS = 2;
+/** Characters of a lost turn's own thinking the next one starts from: its end, where the conclusions are. */
+const THOUGHT_KEPT = 12_000;
+export const THOUGHT_SO_FAR = 'The end of what you thought in that turn (go on from here, do not start over):';
 
 type Generation = Awaited<ReturnType<LanguageModelV4['doGenerate']>>;
 /** A turn the planning can go on from: whole, with a tool call. A text alone ends the loop with no plan. */
 const acts = (g: Generation) => g.finishReason.unified !== 'length' && g.content.some((part) => part.type === 'tool-call');
+/**
+ * What asks a lost turn again. A model that thought up to its output limit thinks as long the second time when it starts
+ * over (a real plan of 18 steps was lost so, both turns cut), so it is handed what it had.
+ */
+const askedAgain = (lost: Generation) => {
+    const thought = lost.content.flatMap((part) => (part.type === 'reasoning' || part.type === 'text' ? [part.text] : [])).join('\n').trim();
+    return thought ? `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${thought.slice(-THOUGHT_KEPT)}` : SECOND_ASK;
+};
 /** Both turns were paid for: what the planning spent is their sum, and unknown stays unknown. */
 const bothUsages = (a: Generation['usage'], b: Generation['usage']): Generation['usage'] => {
     const sum = (x?: number, y?: number) => (x === undefined || y === undefined ? undefined : x + y);
@@ -166,15 +179,18 @@ export function workerPlannerInvoker(
             modelId: 'runtime.plan',
             supportedUrls: {},
             doGenerate: async (options) => {
-                const first = await answered(options);
-                if (!options.tools?.length || acts(first)) return first;
-                retry.onSecondAsk?.(first.finishReason.unified === 'length');
-                const second = await answered({
-                    ...options,
-                    prompt: [...options.prompt, { role: 'user', content: [{ type: 'text', text: SECOND_ASK }] }],
-                    maxOutputTokens: SECOND_ASK_OUTPUT_TOKENS,
-                });
-                return { ...second, usage: bothUsages(first.usage, second.usage) };
+                let turn = await answered(options);
+                if (!options.tools?.length) return turn;
+                for (let asks = 0; asks < SECOND_ASKS && !acts(turn); asks++) {
+                    retry.onSecondAsk?.(turn.finishReason.unified === 'length');
+                    const next = await answered({
+                        ...options,
+                        prompt: [...options.prompt, { role: 'user', content: [{ type: 'text', text: askedAgain(turn) }] }],
+                        maxOutputTokens: SECOND_ASK_OUTPUT_TOKENS,
+                    });
+                    turn = { ...next, usage: bothUsages(turn.usage, next.usage) };
+                }
+                return turn;
             },
             doStream: async () => {
                 throw new LlmUnavailableError(

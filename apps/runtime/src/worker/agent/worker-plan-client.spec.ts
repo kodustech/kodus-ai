@@ -29,7 +29,7 @@ import { canaryKeyFrom, HmacCanaryVault } from '@libs/runtime/canary';
 import { sealingKeyFrom } from '@libs/runtime/run';
 import type { RuntimeGitPort } from '@libs/runtime/api/domain/ports';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
-import { SECOND_ASK, WorkerRunPlanClient } from './worker-plan-client';
+import { SECOND_ASK, THOUGHT_SO_FAR, WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
 import { configureDegrade } from '../../shared/observability/degrade';
@@ -69,8 +69,8 @@ function script(
         { tool: 'read_file', input: { path: 'src/routes.ts' } },
         { tool: 'submit_plan', input: plan },
     ],
-    /** A turn that comes before `turns[at]` and calls no tool. */
-    lost?: { at: number; turn: any },
+    /** A turn that comes before `turns[at]` and calls no tool, `times` in a row (once by default). */
+    lost?: { at: number; turn: any; times?: number },
 ) {
     const calls: any[] = [];
     let given = 0;
@@ -85,7 +85,7 @@ function script(
                     warnings: [],
                 };
             calls.push(options);
-            if (lost && calls.length - 1 === lost.at) return lost.turn;
+            if (lost && calls.length - 1 >= lost.at && calls.length - 1 < lost.at + (lost.times ?? 1)) return lost.turn;
             const t = turns[given++];
             if (!t) throw new Error('unexpected extra model call');
             return {
@@ -1112,9 +1112,25 @@ describe('a planner that works on the running base machine', () => {
         expect(logged.filter((l) => l.msg === 'run.plan.asked_again')).toEqual([expect.objectContaining({ cut })]);
         const again = calls.at(-1);
         expect(again.maxOutputTokens).toBe(32_000);
-        expect(again.prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: SECOND_ASK }] });
+        expect(again.prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${lost.content[0].text}` }] });
         // The lost turn was paid for too: three turns of the plan and the second reader's.
         expect(out.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
+    });
+
+    // Behavior (seen on a real PR): after 18 steps the last turn was cut, the second ask thought from scratch and was cut too, and the
+    // whole plan was lost: "Nothing tested". It goes on from the end of what it thought, and is asked twice before it gives up.
+    it('hands a cut turn the end of its own thinking, and asks twice before the plan is lost', async () => {
+        const h = await fixture();
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+        const cut = { content: [{ type: 'reasoning', text: `${'a'.repeat(20_000)} so probe GET /orders` }], finishReason: { unified: 'length', raw: 'length' }, usage, warnings: [] };
+        const turns = [{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-6@example.com') }];
+        const calls = script(turns, { at: 1, turn: cut, times: 2 });
+        expect((await agentOf(h, machine('ok')).plan(agentInput(h))).probes).toHaveLength(1);
+        const said = calls.at(-1).prompt.at(-1).content[0].text as string;
+        expect(said.endsWith('so probe GET /orders')).toBe(true);
+        expect(said.length).toBeLessThan(13_000);
+        // The words of the ask before are not carried along: each one is the plan's conversation and one message.
+        expect(calls.at(-1).prompt).toHaveLength(calls.at(-2).prompt.length);
     });
 
     it('offers the browser for a change of a screen, in a turn the gateway accepts', async () => {
