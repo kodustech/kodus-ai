@@ -43,6 +43,14 @@ describe('source ticket answered as the forge\'s signed link', () => {
         expect(w.codeManagement.streamRepositoryArchive).not.toHaveBeenCalled();
     });
 
+    it('answers the link of a SHA-256 repository\'s commit, and none for a commit cut to 40 characters', async () => {
+        const sha256 = '0123456789abcdef'.repeat(4);
+        const link = (commit: string) => `https://codeload.github.com/acme/shop/legacy.tar.gz/${commit}?token=SIGNEDtoken123`;
+        const ask = (location: string) => world({ location }).useCase.link({ body: { ticket: ticket(), sha: sha256, ...expected } });
+        await expect(ask(link(sha256))).resolves.toEqual({ url: link(sha256) });
+        await expect(ask(link(sha256.slice(0, 40)))).resolves.toMatchObject({ url: null });
+    });
+
     it('a ticket of another org is 403 source_mismatch before any lookup, and a repository no longer connected is 403', async () => {
         const w = world();
         const other = ticket({ organizationId: 'org-b', teamId: 'team-b', repositoryId: '777', repositoryName: 'other/shop' });

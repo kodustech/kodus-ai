@@ -8,6 +8,7 @@ import { redactPatterns } from '@libs/runtime/redaction/redaction';
 
 import type { ProbeVerdict } from './run-state';
 import { ObservedSchema, type Observed } from './run-report';
+import { CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 // Recorded reproduction inputs are inert data. The public manifest never
 // exports recipe commands or generates a program for the developer's host.
@@ -135,8 +136,8 @@ export const ReproductionManifestSchema = z.strictObject({
         runId: z.string().min(1).max(128),
         repositoryName: z.string().min(1).max(512),
         prNumber: z.number().int().positive(),
-        baseSha: z.string().regex(/^[0-9a-f]{40}$/),
-        headSha: z.string().regex(/^[0-9a-f]{40}$/),
+        baseSha: CommitShaSchema,
+        headSha: CommitShaSchema,
         imageId: z.string().min(1).max(512).optional(),
     }),
     probe: z.strictObject({

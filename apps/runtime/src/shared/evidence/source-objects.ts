@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { SOURCE_LINK_URL_PATTERN } from '@libs/runtime/protocol/messages';
+import { COMMIT_SHA_PATTERN, COMMIT_SHA_SOURCE } from '@libs/runtime/contracts/commit-sha';
 
 // The source of a repository when the forge credential stays in the product
 // (an org's personal token): the worker redeems the source ticket for the
@@ -58,12 +59,12 @@ export type RepoSource = z.infer<typeof RepoSourceSchema>;
 export const LINK_SOURCE_REFUSED = 'link_source_unsupported';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = COMMIT_SHA_PATTERN;
 /** A source scope: 32 lowercase hex, opaque (the product's HMAC of the repository's identity). */
 const SCOPE = /^[0-9a-f]{32}$/;
-const TAIL = /^[0-9a-f]{32}\/[0-9a-f]{40}\.tar\.gz$/;
+const TAIL = new RegExp(`^[0-9a-f]{32}/${COMMIT_SHA_SOURCE}\\.tar\\.gz$`);
 
-/** Whether an org id and a commit can make a source object's key (the org's folder, a 40-hex sha). */
+/** Whether an org id and a commit can make a source object's key (the org's folder, a full commit sha). */
 export const isSourceKeyable = (orgId: string, sha: string): boolean => ID.test(orgId) && SHA.test(sha);
 
 /** Whether a value is a source scope as the product answers it (32 lowercase hex). */
@@ -77,13 +78,13 @@ export function sourcesPrefixOf(cfg: Prefixed, orgId: string): string {
     return `${cfg.prefix}sources/${orgId}/`;
 }
 
-/** `${prefix}sources/<orgId>/<scope>/<sha>.tar.gz`; throws on an invalid org id, a scope that is not 32 hex or a sha that is not 40 hex. */
+/** `${prefix}sources/<orgId>/<scope>/<sha>.tar.gz`; throws on an invalid org id, a scope that is not 32 hex or a sha that is not a full commit id. */
 export function sourceObjectKey(cfg: Prefixed, parts: { orgId: string; scope: string; sha: string }): string {
     if (!SCOPE.test(parts.scope) || !SHA.test(parts.sha)) throw new Error('invalid source object key part');
     return `${sourcesPrefixOf(cfg, parts.orgId)}${parts.scope}/${parts.sha}.tar.gz`;
 }
 
-/** Whether a key the worker sent is a source object of this org under this bucket prefix: `<32 hex scope>/<40 hex sha>.tar.gz` under `sources/<orgId>/`. */
+/** Whether a key the worker sent is a source object of this org under this bucket prefix: `<32 hex scope>/<full commit sha>.tar.gz` under `sources/<orgId>/`. */
 export function isSourceKeyOf(cfg: Prefixed, orgId: string, key: string): boolean {
     if (!ID.test(orgId)) return false;
     const folder = sourcesPrefixOf(cfg, orgId);

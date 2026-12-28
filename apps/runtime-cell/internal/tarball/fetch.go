@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 )
 
 // Revoker invalidates the download token once the code is in the cell
@@ -173,7 +175,7 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 	if o.MaxBytes == 0 {
 		o.MaxBytes = 2 << 30
 	}
-	cached := o.Cache != nil && o.RepoKey != "" && cacheSHA.MatchString(o.SHA)
+	cached := o.Cache != nil && o.RepoKey != "" && commitsha.Valid(o.SHA)
 	fallback := ""
 	if cached {
 		defer o.Cache.lock(o.RepoKey)()

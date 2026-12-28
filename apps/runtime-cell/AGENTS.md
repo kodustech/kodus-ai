@@ -10,7 +10,7 @@ Each module (a directory with source files) has its own `AGENTS.md`: what it own
   - `cmd/*` wires;
   - `internal/agent` orchestrates;
   - the ports (`driver`, `transport`, `hubclient`, `policy/control`) sit under it;
-  - `protocol`, `redact`, `clock`, `metrics`, `telemetry` and `lifecycle` are leaves.
+  - `protocol`, `redact`, `clock`, `metrics`, `telemetry`, `lifecycle` and `commitsha` are leaves.
 
   A driver never imports `agent`. The data plane (`egress`, `resolver`, `injector`, `observer`) never imports the control side.
 - The same roles as the product's hexagonal libs, in Go's idiom: `agent` is the application, the ports are the interfaces it is given (`driver`, `transport`, `hubclient`, `policy/control`), `drivers/*` are adapters, `cmd/*` is the composition root. A rule that needs no backend and no claim state is a pure package (`recipe`, `netguard`, `machinetrust`, `buildmirror`, `buildfingerprint`, `bakecatalog`, `agent/checkout`, `agent/admission`, `agent/provenance`): an adapter calls it, it never lives inside one. What only one driver needs but stands on its own is a subpackage of that driver (`drivers/dockergvisor/buildstate`, `buildcache`, `registry`), with its own tests and its own lock; the driver holds it as a field and hands it what it reads of the driver (ports, funcs). Sibling subpackages never import each other: the driver composes them. A driver never imports another driver (`TestADriverNeverImportsAnotherDriver`): code two drivers share is a package outside `drivers/`, as `dockercli` (the docker binary) and `composecmd` are.

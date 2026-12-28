@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
 )
@@ -171,13 +172,8 @@ func (d *Driver) pinnedBakeSHA(ref driver.MachineRef) (string, error) {
 		}
 		sha = source
 	}
-	if !ok || len(sha) != 40 {
+	if !ok || !commitsha.Valid(sha) {
 		return "", ErrBakeDataUnavailable
-	}
-	for _, c := range sha {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return "", ErrBakeDataUnavailable
-		}
 	}
 	org, env := ref.Tags[driver.TagOrg], ref.Tags[driver.TagEnv]
 	base := strings.Split(ref.ImageID, ".")[0]

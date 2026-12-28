@@ -31,7 +31,7 @@ const ENV_NAMES_PER_JOB = 16;
 const BOOTS_APP = /\be2e\b|end-to-end|integration|playwright|cypress|puppeteer|selenium|detox|maestro|docker[- ]compose|testcontainers|firebase emulators|supabase start/i;
 const PLAIN_NAME = /^[\w.-]{1,64}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const ACTION = /^[\w.-]+\/[\w./-]+@[\w.-]{1,40}$/;
+const ACTION = /^[\w.-]+\/[\w./-]+@[\w.-]{1,64}$/;
 const IMAGE = /^[\w./:@-]{1,100}$/;
 
 type Json = Record<string, unknown>;

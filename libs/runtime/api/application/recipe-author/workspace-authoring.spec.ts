@@ -271,7 +271,7 @@ describe('authorRecipe over a workspace', () => {
         expect(() => recipeAuthorWorkspace(r, { sha: SHA_BILLING, workspace: MEMBERS }, read)).toThrow("the primary's sha is the run's sha");
         expect(() => recipeAuthorWorkspace(r, { sha: SHA_SHOP, workspace: [MEMBERS[0], { ...MEMBERS[1], alias: 'shop' }] }, read)).toThrow('alias shop twice');
         expect(() => recipeAuthorWorkspace(r, { sha: SHA_SHOP, workspace: [MEMBERS[1]] }, read)).toThrow('exactly one primary');
-        expect(() => recipeAuthorWorkspace(r, { sha: SHA_SHOP, workspace: [MEMBERS[0], { ...MEMBERS[1], sha: 'main' }] }, read)).toThrow('billing has no 40-hex commit');
+        expect(() => recipeAuthorWorkspace(r, { sha: SHA_SHOP, workspace: [MEMBERS[0], { ...MEMBERS[1], sha: 'main' }] }, read)).toThrow('billing has no full commit');
         expect(recipeAuthorWorkspace(r, { sha: SHA_SHOP, workspace: MEMBERS }, read)?.policy).toEqual(POLICY);
     });
 });

@@ -1,4 +1,5 @@
 import { type BakeOutcome, type BakeRequest, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
+import { isSha256Commit } from '@libs/runtime/contracts/commit-sha';
 import type { Envelope, MachineSize, MessageBody } from '@libs/runtime/protocol';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
 
@@ -41,6 +42,9 @@ export class ClaimImageService {
         const session = (await this.store.session(claim.cellId)) ?? {};
         if (req.refsDigest && !supports(session, 'workspace')) {
             return { status: 'refused', code: 'workspace_unsupported', message: "this cell's build cannot key a bake by every repository's commit (its hello names no workspace)" };
+        }
+        if (isSha256Commit(req.sha) && !supports(session, 'sha256Commits')) {
+            return { status: 'refused', code: 'sha256_commits_unsupported', message: "this cell's build does not take the commits of a SHA-256 repository (its hello names no sha256Commits)" };
         }
         // Asked before it is sent: the cell's image.shared for it is recorded only against this ask.
         if (supports(session, 'bakeShare')) {

@@ -23,6 +23,7 @@ import {
 import { SUITE_TOKENS_BESIDE_SHARDS } from '@libs/runtime/protocol/recipe';
 import { sealForRuntime } from './secret-sealer';
 import { suiteOfRecipeAt, type SuiteSetup } from './suite-recipe';
+import { isCommitSha } from '@libs/runtime/contracts/commit-sha';
 
 interface SuiteRepo {
     organizationId: string;
@@ -73,7 +74,7 @@ export class RuntimeSuiteInputs {
         if (!this.git.compareWithMain) return {};
         try {
             const answer = await this.git.compareWithMain({ ...repo, main: mainSha, head: headSha });
-            if (!answer || answer === 'unsupported_platform' || !/^[0-9a-f]{40}$/.test(answer.mergeBase)) return {};
+            if (!answer || answer === 'unsupported_platform' || !isCommitSha(answer.mergeBase)) return {};
             // A merge base that is not main's own has at least one main commit past it, whatever the count says.
             const behind = answer.mergeBase === mainSha ? 0 : Math.max(1, answer.behindBy);
             return { mergeBase: answer.mergeBase, mainBehind: Math.min(behind, SUITE_MAIN_BEHIND_MAX) };

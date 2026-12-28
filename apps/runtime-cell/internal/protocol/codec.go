@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 )
 
 //go:embed schema/protocol.schema.json
@@ -322,7 +324,7 @@ func SourceLinkCommit(raw string) string {
 		return ""
 	}
 	sha := path[i+len(marker):]
-	if len(sha) != 40 || strings.Trim(sha, "0123456789abcdef") != "" {
+	if !commitsha.Valid(sha) {
 		return ""
 	}
 	return sha

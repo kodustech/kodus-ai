@@ -37,7 +37,7 @@ Files (10, tests apart): `authored_files.go`, `codec.go`, `constants_gen.go`, `f
 
 Imports these Runtime modules:
 
-- none
+- [`apps/runtime-cell/internal/commitsha`](../commitsha/AGENTS.md)
 
 Imported by:
 

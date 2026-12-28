@@ -504,7 +504,7 @@
         },
         "sha": {
           "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "consumer": {
           "type": "string",
@@ -574,7 +574,7 @@
         "repoSourceUrl": {
           "type": "string",
           "maxLength": 2048,
-          "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
+          "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/(?:[0-9a-f]{40}|[0-9a-f]{64})(\\?token=[A-Za-z0-9_-]{1,512})?$"
         },
         "expose": {
           "maxItems": 64,
@@ -848,7 +848,7 @@
               },
               "sha": {
                 "type": "string",
-                "pattern": "^[0-9a-f]{40}$"
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
               },
               "repoToken": {
                 "type": "string",
@@ -874,7 +874,7 @@
               "repoSourceUrl": {
                 "type": "string",
                 "maxLength": 2048,
-                "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/[0-9a-f]{40}(\\?token=[A-Za-z0-9_-]{1,512})?$"
+                "pattern": "^https:\\/\\/codeload\\.github\\.com\\/[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}\\/legacy\\.tar\\.gz\\/(?:[0-9a-f]{40}|[0-9a-f]{64})(\\?token=[A-Za-z0-9_-]{1,512})?$"
               }
             },
             "required": [
@@ -932,7 +932,7 @@
               },
               "sha": {
                 "type": "string",
-                "pattern": "^[0-9a-f]{40}$"
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
               },
               "repoToken": {
                 "type": "string",
@@ -5162,7 +5162,7 @@
         },
         "sha": {
           "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "refsDigest": {
           "type": "string",
@@ -5198,7 +5198,7 @@
         },
         "sha": {
           "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "refsDigest": {
           "type": "string",
@@ -5258,7 +5258,7 @@
         },
         "sha": {
           "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
         },
         "refsDigest": {
           "type": "string",

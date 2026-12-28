@@ -59,6 +59,12 @@ describe('resolveSubmodules', () => {
         await expect(resolveSubmodules(g, REPO, { commits: [BASE, HEAD], setup: { sha: BASE } })).resolves.toEqual([{ path: 'legacy/app/packages/commons', fullName: 'acme/commons', pins: { [BASE]: PIN, [HEAD]: PIN } }]);
     });
 
+    it('pins a SHA-256 submodule by its 64-character commit, at a 64-character commit', async () => {
+        const [head, pin] = ['a'.repeat(64), '6'.repeat(64)];
+        const g = git(undefined, { 'legacy/app/packages/commons': pin });
+        await expect(resolveSubmodules(g, REPO, { commits: [head], setup: { sha: head } })).resolves.toEqual([{ path: 'legacy/app/packages/commons', fullName: 'acme/commons', pins: { [head]: pin } }]);
+    });
+
     it('takes the environment recipe when it is not the repository one, and lists nothing for a recipe without submodules', async () => {
         const g = git({ '.gitmodules': GITMODULES });
         const setup = { sha: HEAD, recipe: { state: 'found', content: RECIPE, origin: 'authored' } };

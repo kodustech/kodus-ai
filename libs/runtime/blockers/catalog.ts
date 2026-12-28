@@ -6,6 +6,7 @@ import { authoredFilesRule, bootTimeoutRule, buildOomRule, composeRefusedRule, c
 import {
     authoredFilesUnsupportedRule,
     submodulesUnsupportedRule,
+    sha256CommitsUnsupportedRule,
     backendUnavailableRule,
     hostUnavailableRule,
     diskCapacityRule,
@@ -207,6 +208,7 @@ export const BLOCKER_RULES: readonly BlockerRule[] = [
     diskCapacityRule,
     authoredFilesUnsupportedRule,
     submodulesUnsupportedRule,
+    sha256CommitsUnsupportedRule,
     authoredFilesRule,
     repoRefusedRule,
     credentialRule,

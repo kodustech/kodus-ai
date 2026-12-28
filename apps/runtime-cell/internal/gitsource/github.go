@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
 var (
 	// A GitHub owner or repository name: no separator, never "." or "..".
 	nameSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
-	commitSHA   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // GitHub is the GitHub REST API of one base (https://api.github.com, or a
@@ -71,7 +71,7 @@ func (g GitHub) TarballURL(repo protocol.RepoRef, sha string) (string, error) {
 	if !ok || !plainSegment(owner) || !plainSegment(name) {
 		return "", fmt.Errorf("gitsource: repository %q is not owner/repo", repo.FullName)
 	}
-	if !commitSHA.MatchString(sha) {
+	if !commitsha.Valid(sha) {
 		return "", errors.New("gitsource: sha is not a full commit id")
 	}
 	return base.JoinPath("repos", owner, name, "tarball", sha).String(), nil

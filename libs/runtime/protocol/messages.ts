@@ -23,6 +23,7 @@ import { EVIDENCE_CONTENT_TYPES, EVIDENCE_UPLOAD_TYPES, type EvidenceUploadType 
 import { EvidenceRefSchema, ProbeResultSchema, ProbeSchema } from '@libs/runtime/probe';
 import { PREVIEW_TUNNEL_TICKET_PATTERN, PREVIEW_TUNNEL_URL_PATTERN, PreviewIdSchema } from '@libs/runtime/contracts/preview';
 import { SandboxOpCheckedSchema, SandboxResultSchema } from './sandbox';
+import { COMMIT_SHA_SOURCE, CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 // Cell protocol bodies (docs §1b, ADR-051). Every object is strict: an
 // unknown or case-variant key is refused, so TS and Go read the same frame.
@@ -166,12 +167,14 @@ export const SOURCE_LINK_HOST = 'codeload.github.com';
  * A `link` source URL: https, SOURCE_LINK_HOST, no port or user info, GitHub's tarball path pinned to a full commit,
  * and at most GitHub's `token` query. Checked by the product before it answers, by the hub, and by the cell's decoder.
  */
-export const SOURCE_LINK_URL_PATTERN = /^https:\/\/codeload\.github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/legacy\.tar\.gz\/[0-9a-f]{40}(\?token=[A-Za-z0-9_-]{1,512})?$/;
+export const SOURCE_LINK_URL_PATTERN = new RegExp(
+    `^https://codeload\\.github\\.com/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/legacy\\.tar\\.gz/${COMMIT_SHA_SOURCE}(\\?token=[A-Za-z0-9_-]{1,512})?$`,
+);
 
 /** The commit a `link` source URL is pinned to (the last path segment), or undefined when the URL is not a link source. */
 export function sourceLinkCommit(url: string): string | undefined {
     if (!SOURCE_LINK_URL_PATTERN.test(url)) return undefined;
-    return /\/legacy\.tar\.gz\/([0-9a-f]{40})(?:\?|$)/.exec(url)?.[1];
+    return /\/legacy\.tar\.gz\/([0-9a-f]+)(?:\?|$)/.exec(url)?.[1];
 }
 
 /** Most git submodules one claim fetches (recipe `submodules`, RECIPE_MAX_SUBMODULES). */
@@ -191,7 +194,7 @@ export const ClaimSubmoduleSchema = z.strictObject({
         .regex(/^[^/\\\x00]+(\/[^/\\\x00]+)*$/)
         .refine((p) => !p.split('/').some((s) => s === '.' || s === '..'), { message: 'a submodule path stays inside the repository' }),
     repo: RepoRefSchema,
-    sha: z.string().regex(/^[0-9a-f]{40}$/),
+    sha: CommitShaSchema,
     repoToken: z.string().min(1).max(8_192),
 });
 export type ClaimSubmodule = z.infer<typeof ClaimSubmoduleSchema>;
@@ -204,7 +207,7 @@ export type ClaimSubmodule = z.infer<typeof ClaimSubmoduleSchema>;
 export const ClaimRepoSchema = z.strictObject({
     alias: z.string().regex(REPOSITORY_ALIAS_PATTERN),
     repo: RepoRefSchema,
-    sha: z.string().regex(/^[0-9a-f]{40}$/),
+    sha: CommitShaSchema,
     // Exactly one of repoToken (the cell downloads from the forge) and
     // repoSource 'hub' (the cell downloads the tarball the hub holds,
     // feature hubSource: an org's personal token never leaves the product).
@@ -580,6 +583,10 @@ export const CELL_FEATURES = [
     // the machine. The hub drops a capture for a cell that does not name it and refuses a fill. At the end, like the
     // features before it.
     'heldValues',
+    // A commit of a SHA-256 repository (64 hex characters) wherever a frame names one (claim.acquire, its repos and
+    // submodules, image.bake). A cell released before it refuses the frame, so the hub sends such a commit only to a cell
+    // that names this and refuses the claim otherwise. At the end, like the features before it.
+    'sha256Commits',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -1195,7 +1202,7 @@ export const MessageBodySchemas = {
         runId: id.optional(),
         imageId: id,
         side: z.enum(['base', 'pr', 'setup']),
-        sha: z.string().regex(/^[0-9a-f]{40}$/),
+        sha: CommitShaSchema,
         consumer: z.enum(CLAIM_CONSUMERS),
         repo: RepoRefSchema,
         // Download token for this repo only, 1 h, contents:read (ADR-002, ADR-052).
@@ -1549,7 +1556,7 @@ export const MessageBodySchemas = {
         environmentId: id,
         orgId: id,
         recipeSha: z.string().min(1).max(128),
-        sha: z.string().regex(/^[0-9a-f]{40}$/),
+        sha: CommitShaSchema,
         // A multi-repository environment's bake key (contracts/workspace.ts
         // refsDigest): every repository's commit and the recipe. Absent for
         // an environment of one repository, whose key is sha and recipeSha.
@@ -1563,7 +1570,7 @@ export const MessageBodySchemas = {
         orgId: id,
         environmentId: id,
         recipeSha: z.string().min(1).max(128),
-        sha: z.string().regex(/^[0-9a-f]{40}$/),
+        sha: CommitShaSchema,
         refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
         images: z.array(SharedImageSchema).min(1).max(MAX_SHARED_IMAGES),
     }),
@@ -1575,7 +1582,7 @@ export const MessageBodySchemas = {
         orgId: id,
         environmentId: id,
         recipeSha: z.string().min(1).max(128),
-        sha: z.string().regex(/^[0-9a-f]{40}$/),
+        sha: CommitShaSchema,
         refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
         reason: z.enum(BAKE_FAILURE_REASONS),
         detail: z.string().min(1).max(MAX_BAKE_FAILURE_DETAIL).optional(),

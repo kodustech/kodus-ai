@@ -303,6 +303,21 @@ export const submodulesUnsupportedRule = bySignature('submodules_unsupported', (
     ],
 }));
 
+/** A commit of the claim is of a SHA-256 repository and the cell's build takes only SHA-1 ones: nothing was sent, so nothing booted. */
+export const sha256CommitsUnsupportedRule = bySignature('sha256_commits_unsupported', ({ input }) => ({
+    kind: 'platform',
+    signature: 'sha256_commits_unsupported',
+    title: 'This host is too old for a repository that uses SHA-256 commits',
+    evidence: evidenceOf({ text: input.message }),
+    fixes: [
+        {
+            ...retry,
+            label: 'Update the host, then run it again',
+            detail: 'Nothing booted and your repository is not the cause. Only a newer host takes the 64-character commit ids of a SHA-256 repository. On your own host, update it to the current build; on Kodus hosts, run it again once they are updated.',
+        },
+    ],
+}));
+
 /**
  * Kody's recipe needs the build files it wrote, and the cell's build cannot write them:
  * nothing was sent. Booted without them, it would name files the checkout lacks.

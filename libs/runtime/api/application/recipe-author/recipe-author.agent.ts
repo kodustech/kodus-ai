@@ -32,6 +32,7 @@ import {
 } from './recipe-author-context';
 import { WorkspaceRepoReader } from './workspace-repo-reader';
 import { UNTRUSTED_YAML } from '@libs/runtime/protocol/yaml-limits';
+import { isCommitSha } from '@libs/runtime/contracts/commit-sha';
 
 export const RECIPE_AUTHOR_AGENT_ID = 'runtime-recipe-author';
 export const SUBMIT_RECIPE_TOOL = 'submit_recipe';
@@ -355,7 +356,7 @@ export function recipeAuthorWorkspace(
     if (shape) throw new Error(`recipe author workspace: ${shape}`);
     const primary = list.find((r) => r.role === 'primary')!;
     if (primary.sha !== input.sha) throw new Error("recipe author workspace: the primary's sha is the run's sha");
-    for (const r of list) if (!/^[0-9a-f]{40}$/.test(r.sha)) throw new Error(`recipe author workspace: ${r.alias} has no 40-hex commit`);
+    for (const r of list) if (!isCommitSha(r.sha)) throw new Error(`recipe author workspace: ${r.alias} has no full commit`);
     if (!memberReader) throw new Error('recipe author workspace: members need deps.memberReader');
     const members = list.filter((r) => r.role !== 'primary').map((r) => ({ ...r, reader: memberReader(r) }));
     return {

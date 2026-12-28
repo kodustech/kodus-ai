@@ -35,7 +35,10 @@ type forge struct {
 	refuseGit bool
 }
 
-func newForge(t *testing.T) *forge {
+// newForge serves a SHA-1 repository; newForgeOf one of the given object format.
+func newForge(t *testing.T) *forge { return newForgeOf(t, "sha1") }
+
+func newForgeOf(t *testing.T, format string) *forge {
 	t.Helper()
 	bin, err := exec.LookPath("git")
 	if err != nil {
@@ -45,7 +48,7 @@ func newForge(t *testing.T) *forge {
 	if err := os.MkdirAll(f.repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.git("init", "-q", "-b", "main")
+	f.git("init", "-q", "-b", "main", "--object-format="+format)
 	f.git("config", "uploadpack.allowFilter", "true")
 	f.git("config", "uploadpack.allowAnySHA1InWant", "true")
 	backend := &cgi.Handler{Path: bin, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(filepath.Dir(f.repo)), "GIT_HTTP_EXPORT_ALL=1"}, InheritEnv: []string{"PATH"}}
@@ -231,6 +234,26 @@ func TestACachedCommitBecomesAnotherWithOnlyWhatDiffers(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A SHA-256 repository's commits are 64 characters: the cell caches them and asks for what differs, as in a SHA-1 one.
+func TestACachedCommitOfASHA256RepositoryBecomesAnother(t *testing.T) {
+	f := newForgeOf(t, "sha256")
+	base := f.commit(map[string]string{"keep.txt": "keep", "edit.txt": "one"})
+	head := f.commit(map[string]string{"edit.txt": "two", "new.txt": "new"})
+	if len(base) != 64 {
+		t.Fatalf("the test repository is not SHA-256: %s", base)
+	}
+	cache := &tarball.RepoCache{Dir: filepath.Join(t.TempDir(), "repo-cache")}
+	if _, st := f.fetch(cache, base); st.Source != tarball.SourceDownload || st.Fallback != "no cached commit" {
+		t.Fatalf("first fetch: %+v", st)
+	}
+	got, st := f.fetch(cache, head)
+	if st.Source != tarball.SourceDelta || st.DeltaBase != base {
+		t.Fatalf("second fetch: %+v", st)
+	}
+	want, _ := f.fetch(nil, head)
+	sameTree(t, got, want)
 }
 
 // A repository may keep files out of its archives: a delta may change them,

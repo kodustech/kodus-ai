@@ -28,6 +28,7 @@ import type {
     RuntimeOrgRepositories,
     RuntimeTeamRepositories,
 } from '../domain/ports';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 const MAX_DIFF_FILES = 500;
 /**
@@ -68,8 +69,8 @@ const descriptionOf = (body: unknown): { description?: string } => {
     return { description: cutTo(body, MAX_DESCRIPTION) };
 };
 const MAX_PATCH = 1_000_000;
-/** A full commit SHA (SHA-1 or SHA-256). */
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** A full commit SHA (SHA-1 or SHA-256), in either case. */
+const FULL_SHA = new RegExp(COMMIT_SHA_PATTERN.source, 'i');
 
 /**
  * Files read at a full commit SHA never change, so a read is kept for the next
@@ -370,7 +371,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             const platform = await this.codeManagement.getTypeIntegration(organizationAndTeamData).catch(() => null);
             return { status: 'unsupported_platform', platform: platform ?? null };
         }
-        if (!head || (input.branch && head.branch !== input.branch) || !/^[0-9a-f]{40}$/.test(head.sha)) return { status: 'not_found' };
+        if (!head || (input.branch && head.branch !== input.branch) || !COMMIT_SHA_PATTERN.test(head.sha)) return { status: 'not_found' };
         return { status: 'ok', branch: head.branch, sha: head.sha };
     }
 

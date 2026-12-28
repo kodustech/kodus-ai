@@ -220,7 +220,7 @@ export const BLOCKER_SIGNATURE_CLASSES = [
     'setup:no_recipe', 'setup:no_ref', 'setup:recipe_invalid',
     ...BLOCKER_KINDS.map((k) => `setup:${k}`),
     'setup_setting_up', 'setup_blocked',
-    'admission_ticket_invalid', 'admission_ticket_required', 'authored_checks', 'authored_files_unsupported', 'submodules_unsupported', 'authored_files',
+    'admission_ticket_invalid', 'admission_ticket_required', 'authored_checks', 'authored_files_unsupported', 'submodules_unsupported', 'sha256_commits_unsupported', 'authored_files',
     'backend_unavailable', 'boot_timeout', 'build_state_evicted', 'builder_failed', 'cell_disk_full', 'cell_lost', 'cell_unavailable', 'claim_keys', 'claim_network', 'claim_not_ready',
     'claim_ready_refused', 'claim_released', 'host_unavailable', 'compose_load', 'compose_refused', 'compose_up', 'compose_up_oom', 'compose_up_exited', 'create_observer',
     'create_workload', 'disk_capacity', 'disk_top_writer', 'egress_policy', 'environment_binding_unavailable', 'environment_not_prepared', 'fake_image_pin_required', 'guest_agent', 'image_load',

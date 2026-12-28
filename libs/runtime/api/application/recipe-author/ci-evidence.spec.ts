@@ -62,6 +62,12 @@ jobs:
 `;
 
 describe('CI evidence for the recipe author', () => {
+    it('names an action pinned to the 64-character commit of a SHA-256 repository', async () => {
+        const pinned = `acme/setup-tool@${'a'.repeat(64)}`;
+        const block = await ciEvidenceBlock(reader({ '.github/workflows/e2e.yml': E2E.replace('actions/setup-node@v4', pinned) }));
+        expect(block).toContain(pinned);
+    });
+
     it('summarises the job that boots the app for tests: services, setup, build and start commands, env names', async () => {
         const block = await ciEvidenceBlock(reader({ '.github/workflows/e2e.yml': E2E }));
         expect(block).toContain('e2e.yml');

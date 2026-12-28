@@ -7,6 +7,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { z } from 'zod';
 
 import { SealedTokenSchema } from '@libs/runtime/contracts/boundary-values';
+import { CommitShaSchema } from './commit-sha';
 
 // The interactive environment of the dev's agent:
 // the API's /mcp/env tools call the runtime-worker's env-session listener,
@@ -47,7 +48,7 @@ export type EnvSessionState = (typeof ENV_SESSION_STATES)[number];
 export const isLiveEnvSession = (state: EnvSessionState) => state === 'acquiring' || state === 'ready';
 
 const Id = z.string().min(1).max(128);
-const Sha = z.string().regex(/^[0-9a-f]{40}$/);
+const Sha = CommitShaSchema;
 
 /**
  * Who is calling: the key and the repos it reaches right now (the list can

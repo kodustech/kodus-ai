@@ -65,6 +65,7 @@ const (
 	FeatureSubmodules            = "submodules"
 	FeatureLoginSessions         = "loginSessions"
 	FeatureHeldValues            = "heldValues"
+	FeatureSha256Commits         = "sha256Commits"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -129,6 +130,7 @@ var CellFeatures = []string{
 	FeatureSubmodules,
 	FeatureLoginSessions,
 	FeatureHeldValues,
+	FeatureSha256Commits,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

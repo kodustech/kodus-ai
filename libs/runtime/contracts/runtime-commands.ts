@@ -13,6 +13,7 @@ import { MAX_WORKSPACE_REPOSITORIES, RepositoryAliasSchema, RepositoryFullNameSc
 import { RUNTIME_CONTROL_ROUTING_KEY, RUNTIME_EXCHANGE, RUNTIME_RUN_ROUTING_KEY, RuntimeEventName, runtimeEnvelope } from '@libs/runtime/run/run-messages';
 import { isSealedSecret } from '@libs/runtime/run/sealed-secret';
 import { SetupServicesSchema } from '@libs/runtime/run/service-attribution';
+import { CommitShaSchema } from './commit-sha';
 
 // Decisions taken in the product that change Runtime state. Only the Runtime
 // writes its database, so the API never writes the tables (runtime_fork_approvals, runtime_egress_approvals,
@@ -48,7 +49,7 @@ export const RuntimeCommandName = {
 export type RuntimeCommandEventName = (typeof RuntimeCommandName)[keyof typeof RuntimeCommandName];
 
 const id = z.string().min(1).max(128);
-const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const sha = CommitShaSchema;
 const actor = z.strictObject({ userId: id, email: z.string().max(320).optional() });
 const sealedToken = SealedTokenSchema;
 

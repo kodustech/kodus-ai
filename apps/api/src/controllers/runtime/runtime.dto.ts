@@ -29,6 +29,7 @@ import { EGRESS_APPROVAL_MODES, EGRESS_WHO_MAY_ADD, type EgressApprovalMode, typ
 import { FORK_PULL_REQUEST_POLICIES, type ForkPullRequestPolicy, PARTLY_TESTED_CHECKS, type PartlyTestedCheck } from '@libs/runtime/contracts/enums';
 import { MACHINE_SIZE_PRESETS, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import { MAX_USD_PER_HOST_HOUR } from '@libs/runtime/api/domain/run-cost';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 // Request shapes of the Kody Runtime routes. The global ValidationPipe
 // (whitelist, forbidNonWhitelisted) refuses unknown fields and wrong types
@@ -755,7 +756,7 @@ export class SuiteBenchmarkDto {
     @Max(2147483647)
     prNumber!: number;
 
-    @Matches(/^[0-9a-f]{40}$/)
+    @Matches(COMMIT_SHA_PATTERN)
     headSha!: string;
 
     @IsInt()

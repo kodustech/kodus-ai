@@ -31,7 +31,7 @@ Files (7, tests apart): `delta.go`, `extract.go`, `fetch.go`, `isolate_linux.go`
 
 Imports these Runtime modules:
 
-- none
+- [`apps/runtime-cell/internal/commitsha`](../commitsha/AGENTS.md)
 
 Imported by:
 

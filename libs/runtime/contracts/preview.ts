@@ -4,6 +4,7 @@ import { nulJoinedDigest } from './derive-id';
 import { z } from 'zod';
 
 import { SealedTokenSchema } from '@libs/runtime/contracts/boundary-values';
+import { CommitShaSchema } from './commit-sha';
 
 // Preview URLs (docs/runtime/preview-urls.md): a person opens, in a browser,
 // one side of a finished Run, booted again on its own claim (consumer
@@ -567,7 +568,7 @@ export const PREVIEW_SESSION_PATH = '/__kodus/session';
 export const isPreviewReturnPath = (to: string) => /^\/(?![/\\])[\x21-\x7e]{0,2047}$/.test(to) && !to.startsWith(PREVIEW_RESERVED_PREFIX);
 
 const id = z.string().min(1).max(128);
-const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const sha = CommitShaSchema;
 export const PreviewOpenSchema = z
     .strictObject({
         organizationId: id,

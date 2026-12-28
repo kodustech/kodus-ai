@@ -79,4 +79,15 @@ describe('HubEnvironmentClient with git submodules', () => {
         expect(calls).toHaveLength(0);
         expect(wants).toHaveLength(0);
     });
+
+    it('a commit of a SHA-256 repository asks for a cell that names sha256Commits: the claim\'s own or a submodule\'s', async () => {
+        const own: any[] = [];
+        await client([], own, 'ghs_repo').acquire(acquire('a'.repeat(64)));
+        expect(own[0]).toMatchObject({ requiredFeatures: ['sha256Commits'] });
+
+        const pinned: any[] = [];
+        const token = bundleRepoToken('ghs_repo', [{ path: 'packages/commons', fullName: 'acme/commons', token: 'ghs_commons', pins: { [A]: '6'.repeat(64) } }]);
+        await client([], pinned, token).acquire(acquire(A));
+        expect(pinned[0]).toMatchObject({ requiredFeatures: ['submodules', 'sha256Commits'] });
+    });
 });

@@ -523,6 +523,8 @@ const CELL_FAULT_SIGNATURES: ReadonlySet<string> = new Set([
     'submodule_fetch',
     'submodule_unavailable',
     'submodules_unsupported',
+    // A cell too old for the commits of a SHA-256 repository: nothing was sent to it.
+    'sha256_commits_unsupported',
     // The worker's staging of a repository the hub serves (an org's personal token stays in the product): its ticket expired, or the product, the forge or the store failed.
     'source_unavailable',
     'source_expired',

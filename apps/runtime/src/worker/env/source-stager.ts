@@ -34,7 +34,7 @@ import { failureName, unwrapProductBody } from '../agent/product-call';
 export interface SourceStageInput {
     /** The opened download token, a source ticket (isSourceTicket). */
     ticket: string;
-    /** The commit, 40 hex. */
+    /** The full commit. */
     sha: string;
     organizationId: string;
     /** The repository's id, when the worker has it (a Run, a setup, a suite); the product checks it against the ticket's. */
@@ -191,7 +191,7 @@ export class ProductSourceStager implements SourceStager {
             return { failed: f.failed, signature: f.signature };
         };
         if (!input.repositoryId && !input.repositoryName) return failed(unavailable('the repository has neither an id nor a name to check the ticket against'));
-        // A part that could not make a key (an org id outside the key alphabet, a sha that is not 40 hex) fails before any request.
+        // A part that could not make a key (an org id outside the key alphabet, a sha that is not a full commit) fails before any request.
         if (!isSourceKeyable(input.organizationId, input.sha)) return failed(unavailable('the source object has no valid key (an org id or a commit outside the key alphabet)'));
         const identity: ExpectedIdentity = {
             ticket: input.ticket,

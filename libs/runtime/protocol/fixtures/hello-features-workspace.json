@@ -75,7 +75,8 @@
         "bakeFailureDetail",
         "submodules",
         "loginSessions",
-        "heldValues"
+        "heldValues",
+        "sha256Commits"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

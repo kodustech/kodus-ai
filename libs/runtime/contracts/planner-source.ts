@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { parseStrictJson } from '@libs/runtime/protocol/strict-json';
+import { CommitShaSchema } from './commit-sha';
 
 export const PLANNER_SOURCE_PATH = 'internal/runtime/planner-source';
 export const PLANNER_SOURCE_LIMITS = {
@@ -60,8 +61,8 @@ export type PlannerSourceRequest = z.infer<typeof PlannerSourceRequestSchema>;
 export const PlannerSourceResponseSchema = z.union([
     z.strictObject({
         repositoryName: z.string().min(1).max(1024),
-        baseSha: z.string().regex(/^[a-f0-9]{40}$/),
-        headSha: z.string().regex(/^[a-f0-9]{40}$/),
+        baseSha: CommitShaSchema,
+        headSha: CommitShaSchema,
         changedPaths: z.array(z.string().max(1024)).max(501),
     }),
     z.strictObject({

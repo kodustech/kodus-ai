@@ -6,6 +6,7 @@ import { RUNTIME_RECIPE_MAX_BYTES, RUNTIME_RECIPE_PATHS } from '@libs/runtime/co
 import { normalizeSubmodulePath, parseRecipe } from '@libs/runtime/protocol/recipe';
 import { servingSetup } from '@libs/runtime/run/environment-setup';
 import { RepositoryAccessRefusedError, type OrgTeam, type RepoCheckout, type RuntimeEnvironmentSetupReader, type RuntimeGitPort, type RuntimeRepoTokenIssuer } from '../domain/ports';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 export type { RepoCheckout };
 
@@ -21,7 +22,7 @@ type Repo = OrgTeam & { repositoryId: string; repositoryName: string };
 const logger = createLogger('SubmoduleTokens');
 type Git = Pick<RuntimeGitPort, 'readFileAtCommit' | 'readSubmoduleAtCommit'>;
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = COMMIT_SHA_PATTERN;
 const GITMODULES_MAX_BYTES = 64 * 1024;
 /** How many claims' tokens are asked for at once: each is a token per repository, and GitHub limits concurrent requests. */
 const TOKENS_AT_ONCE = 5;

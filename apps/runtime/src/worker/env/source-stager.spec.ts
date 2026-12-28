@@ -339,7 +339,7 @@ describe('ProductSourceStager', () => {
 
     it.each([
         ['an org id outside the key alphabet', { organizationId: '../x' }, 'no valid key'],
-        ['a sha that is not 40 hex', { sha: 'HEAD' }, 'no valid key'],
+        ['a sha that is not a full commit', { sha: 'HEAD' }, 'no valid key'],
         ['no repository id nor name', { repositoryId: undefined, repositoryName: undefined }, 'neither an id nor a name'],
     ])('%s is source_unavailable before any request', async (_why, patch, words) => {
         const { calls, auths, stager } = setup(async () => ok());

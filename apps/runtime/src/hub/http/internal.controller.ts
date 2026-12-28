@@ -24,6 +24,7 @@ import {
     PhysicalAdmissionRequestSchema,
     PhysicalAdmissionTicketSchema,
 } from './admission.schema';
+import { CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 // Worker → hub, on the internal listener only (§1b "Do worker ao hub"). Every
 // claim route names the tenant (organizationId, and the Run when there is
@@ -31,7 +32,7 @@ import {
 
 import { RepoSourceSchema, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
 
-const Sha = z.string().regex(/^[0-9a-f]{40}$/);
+const Sha = CommitShaSchema;
 const Id = z.string().min(1).max(256);
 const Tenant = { organizationId: Id, runId: Id.nullable().optional() };
 const Consumer = z.enum(CLAIM_CONSUMERS);

@@ -240,7 +240,7 @@ describe('RuntimeEnvToolsService (/mcp/env)', () => {
         ]);
         const tokensBefore = h.tokens.length;
         await expect(h.service.up(key, { environmentId: 'env-a', commits: { payments: NAMED } })).rejects.toThrow('not a repository of this environment: shop, billing');
-        await expect(h.service.up(key, { environmentId: 'env-a', commits: { billing: 'abc' } })).rejects.toThrow('full 40-character');
+        await expect(h.service.up(key, { environmentId: 'env-a', commits: { billing: 'abc' } })).rejects.toThrow('must be a full commit SHA');
         await expect(h.service.up(key, { environmentId: 'env-a', sha: SHA, commits: { shop: NAMED } })).rejects.toThrow('two different commits');
         expect(h.sessions.opened).toHaveLength(1);
         expect(h.tokens).toHaveLength(tokensBefore);

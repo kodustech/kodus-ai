@@ -1,3 +1,4 @@
+import { isSha256Commit } from '@libs/runtime/contracts/commit-sha';
 import { LOGIN_SESSION_LIMITS, SessionOpenRequestSchema, SessionOpenResultSchema, type SessionOpenRequest, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema, type ClaimBinding, type SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import { DEFAULT_RESET_TIMEOUT_MS } from './ready-check';
@@ -507,6 +508,17 @@ type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[]; submodules?: ClaimSubm
 /** The cell feature a claim needs when its recipe lists git submodules (claim.acquire submodules). */
 export const SUBMODULES_FEATURE: CellFeature = 'submodules';
 
+/** The cell feature a claim needs when one of its commits is of a SHA-256 repository. */
+export const SHA256_COMMITS_FEATURE: CellFeature = 'sha256Commits';
+
+/** What the cell's hello must name to take the claim: how it fetches the code, and the commits it names. */
+const requiredFeaturesOf = (sha: string | undefined, fetch: ClaimFetch): CellFeature[] => [
+    ...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []),
+    ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : []),
+    ...(fetch.submodules?.length ? [SUBMODULES_FEATURE] : []),
+    ...([{ sha: sha ?? '' }, ...(fetch.repos ?? []), ...(fetch.submodules ?? [])].some((r) => isSha256Commit(r.sha)) ? [SHA256_COMMITS_FEATURE] : []),
+];
+
 /**
  * A recipe submodule the product resolved for other commits than the claim's: the cell would boot it empty, so nothing is sent.
  * The setup or Run boots again with tokens minted for its commits.
@@ -685,6 +697,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
                 throw error;
             }
         }
+        const requiredFeatures = requiredFeaturesOf(req.ref?.sha, fetch);
         // Any failure finding the pool's cell is no preference (HubRunContext.preferCell): any eligible cell.
         const preferring = this.run.preferCell?.(req.organizationId, req.environmentId);
         const prefer = preferring ? await settled(preferring, 'cell_preference', { runId: this.run.runId }) : undefined;
@@ -712,10 +725,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
             // A preview: its own perRun host, one per start (boundKeyOfPreview).
             ...(req.consumer === 'preview' && req.previewStart ? { previewStart: req.previewStart } : {}),
-            // A repository fetched from the hub, or from the forge's link: only a cell whose hello names the feature may take the claim.
-            ...(needsHubSource(fetch) || needsLinkSource(fetch) || fetch.submodules?.length
-                ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : []), ...(fetch.submodules?.length ? [SUBMODULES_FEATURE] : [])] }
-                : {}),
+            // Only a cell whose hello names every feature the claim uses may take it.
+            ...(requiredFeatures.length ? { requiredFeatures } : {}),
         });
         if (!cell) throw new NoCellConnectedError('no cell is connected for this organization');
         if (isCellRefusal(cell)) return capacityBlocked(cell);

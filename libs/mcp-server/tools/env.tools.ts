@@ -61,11 +61,11 @@ export const ENV_TOOLS: EnvToolDefinition[] = [
             ...target,
             sha: z
                 .string()
-                .max(40)
+                .max(64)
                 .optional()
-                .describe('Full 40-character commit SHA to check out.'),
+                .describe('Full commit SHA to check out.'),
             commits: z
-                .record(z.string().max(63), z.string().max(40))
+                .record(z.string().max(63), z.string().max(64))
                 .optional()
                 .describe('Several repositories: the full commit SHA to check out per repository alias, e.g. {"billing": "<sha>"}.'),
             sessionId: z

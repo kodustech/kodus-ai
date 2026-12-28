@@ -122,7 +122,7 @@ var rules = []rule{
 	},
 	{
 		name: "the leaves import no other package of the cell but a leaf",
-		from: []string{"internal/protocol", "internal/redact", "internal/clock", "internal/metrics", "internal/telemetry", "internal/lifecycle"},
+		from: []string{"internal/protocol", "internal/redact", "internal/clock", "internal/metrics", "internal/telemetry", "internal/lifecycle", "internal/commitsha"},
 		to:   []string{"internal", "cmd"}, // a leaf may use another leaf: see leaves
 	},
 	{
@@ -147,7 +147,7 @@ var rules = []rule{
 	},
 }
 
-var leaves = []string{"internal/protocol", "internal/redact", "internal/clock", "internal/metrics", "internal/telemetry", "internal/lifecycle"}
+var leaves = []string{"internal/protocol", "internal/redact", "internal/clock", "internal/metrics", "internal/telemetry", "internal/lifecycle", "internal/commitsha"}
 
 func TestPackageBoundaries(t *testing.T) {
 	graph := imports(t)
