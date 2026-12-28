@@ -12,6 +12,12 @@ import { clipChars } from '@libs/runtime/redaction';
 export const BROWSER_REHEARSAL_LIMITS = {
     /** Plays over a whole planning (a probe that stops takes two: the play and the look at its screen). Past it, a probe is not doubted. */
     plays: 8,
+    /**
+     * What the look at a stopped probe's screen gets past the time its steps before the stop took. The play that stopped
+     * already waited for the element, so the screen has drawn; the look's own wait can only run out, and at its full
+     * 30 s each doubt cost the planning over a minute. The runner keeps 5 s of it to report what it read.
+     */
+    lookMs: 12_000,
 } as const;
 
 /** The page's main region, or the whole page when it marks none: a navigation menu would take the whole read (512 characters). */
@@ -65,7 +71,9 @@ export class BrowserRehearsal {
         if (shows === undefined && index > 0 && this.plays < BROWSER_REHEARSAL_LIMITS.plays) {
             this.plays++;
             const before = (prepared.spec as BrowserSpec).steps.slice(0, index);
-            const look = await args.play({ ...prepared, spec: { ...(prepared.spec as BrowserSpec), steps: [...before, { expectText: [MAIN_REGION, NOTHING_SHOWS_THIS] }] } }, 1);
+            const lead = Math.max(0, steps[index - 1].endMs - steps[0].startMs);
+            const timeoutMs = Math.min(spec.timeoutMs, Math.ceil(lead * 1.5) + BROWSER_REHEARSAL_LIMITS.lookMs);
+            const look = await args.play({ ...prepared, spec: { ...(prepared.spec as BrowserSpec), timeoutMs, steps: [...before, { expectText: [MAIN_REGION, NOTHING_SHOWS_THIS] }] } }, 1);
             shows = look?.steps[index]?.value;
         }
         const stop: Stop = {

@@ -51,6 +51,23 @@ describe('the rehearsal of browser probes on base', () => {
         expect(s.sent[1]).toEqual([{ goto: '/results' }, { expectText: [expect.stringContaining('main'), expect.any(String)] }]);
     });
 
+    it.each([
+        ['a quick screen', 60_000, 4_000, 18_000],
+        ['a slow screen keeps the probe\'s own time at most', 60_000, 40_000, 60_000],
+    ])('the look at the stopped screen does not wait the whole 30 s again: %s', async (_name, timeoutMs, drawnAt, given) => {
+        const s = screen([], EMPTY);
+        const times: number[] = [];
+        const timed = s.env.probe.getMockImplementation()!;
+        s.env.probe.mockImplementation(async (claim, p, stepId, evidence) => {
+            times.push((p as unknown as { spec: { timeoutMs: number } }).spec.timeoutMs);
+            const r = await timed(claim, p, stepId, evidence);
+            if ('browser' in r && r.browser) r.browser.steps[0].endMs = drawnAt;
+            return r;
+        });
+        await play(s.env, [planned('a', [{ goto: '/results' }, { waitFor: '#numbers button' }])], new BrowserRehearsal());
+        expect(times).toEqual([timeoutMs, given]);
+    });
+
     it('a text base does not show is told with the text it shows, in one play', async () => {
         const s = screen([], EMPTY);
         const [a] = await play(s.env, [planned('a', [{ goto: '/results' }, { expectText: ['main', 'R$ 10'] }])], new BrowserRehearsal());
