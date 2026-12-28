@@ -14,6 +14,8 @@ import {
     decideBrowserIntent,
     decideStatedIntent,
     leavesOfFinding,
+    ownIntentCheckFor,
+    routeFailedFor,
     sameHttpRequest,
     statedIntentChecksFor,
     NORMALIZER_VERSION,
@@ -335,6 +337,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
     const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
     const policy = stabilityPolicyFor([]);
+    const reworded: Array<(failed: ReadonlySet<string>) => void> = [];
     for (const [i, ip] of t.intentProbes.entries()) {
         // A request the plan already sent is read on that probe's rounds (below), not played again.
         if (t.plan.probes.some((p) => sameHttpRequest(p.probe, ip.probe))) continue;
@@ -378,7 +381,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         const intended = decideIntendedChange(added, steps, { diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) });
         const skewed = skewedByIdentity(intended, ip.probe, ready.identityMismatch);
         const cleanLeaf = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
-        const { decision, statedIntents, leaves } = decideStatedIntent(skewed, steps, [check], {
+        const reading = {
             mismatch: true,
             entryPoint,
             addedByDiff,
@@ -387,7 +390,8 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             clean: cleanLeaf,
             spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) }),
             ...(probe.spec.kind === 'http' && probe.spec.body ? { requestBody: probe.spec.body } : {}),
-        });
+        };
+        const { decision, statedIntents, leaves } = decideStatedIntent(skewed, steps, [check], reading);
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
         const exercised = exercisedOf(ip.probe.spec);
         t.verdicts.push({
@@ -415,11 +419,24 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(ip.probe)) } : {}),
         });
         deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+        // Read again below, once the other intent probes were played: a message it says is reworded may explain it.
+        const own = ownIntentCheckFor(ip);
+        if (decision.verdict === 'finding' && own.rewordings) {
+            const at = t.verdicts.length - 1;
+            reworded.push((failed) => {
+                if (routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, failed)) return;
+                const again = decideStatedIntent(skewed, steps, [own], reading);
+                if (again.decision.verdict !== 'described_change') return;
+                t.verdicts[at] = explainedVerdict(t.verdicts[at], again.decision.reason, cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe)));
+                deps.metrics.recordVerdict('described_change', { orgId: req.organizationId });
+            });
+        }
     }
     // The planned probes: the plan's verdicts come first, in plan order. Each gets the checks of an intent probe of
     // its request, else the rules over response fields of those of its route, which only ever explain (kr-shop #12).
     // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
     const failedIntents = new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
+    for (const read of reworded) read(failedIntents);
     for (const [index, planned] of t.plan.probes.entries()) {
         const v = t.verdicts[index];
         if (!v || v.probeId !== planned.probe.id) continue;
@@ -454,6 +471,12 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         };
         if (explained || unproven) deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
     }
+}
+
+/** A finding its own sentence explains: a described change, with nothing of the finding left on it. */
+function explainedVerdict(v: TestedRun['verdicts'][number], reason: string, statedIntents: TestedRun['verdicts'][number]['statedIntents']): TestedRun['verdicts'][number] {
+    const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
+    return { ...rest, verdict: 'described_change', reason, statedIntents };
 }
 
 /**

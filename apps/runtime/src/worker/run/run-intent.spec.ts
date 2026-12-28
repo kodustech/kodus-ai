@@ -145,6 +145,31 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
     });
 
+    it.each([
+        ['a described change when the sentence says the message is replaced', 'instead of', false, 'described_change'],
+        ['a finding when another sentence of the route failed on its own request', 'instead of', true, 'finding'],
+        ['a finding when the sentence only quotes both messages', 'and an old order answers', false, 'finding'],
+    ])('an intent probe of its own request whose message changed is %s', async (_name, link, otherFails, verdict) => {
+        const shop: FakeEnvironment = {
+            ...SCENARIOS.shop,
+            probes: {
+                'order-1': { base: () => json(200, order1), pr: () => json(200, order1) },
+                'intent-1': { base: () => json(404, { error: 'unknown order' }), pr: () => json(404, { error: 'order not found' }) },
+                'intent-2': { base: () => json(200, order2), pr: () => json(200, { ...order2, unitPrice: 200, total: 150 }) },
+            },
+        };
+        const quote = `A missing order (GET /orders/9) answers \`order not found\` ${link} \`unknown order\`.`;
+        const missing = { quote, source: 'description', request: { method: 'GET', path: '/orders/9' }, assertions: [{ kind: 'status', status: 404 }, { kind: 'includes', path: '$', value: 'order not found' }] };
+        const [priced] = JSON.parse(authored('/orders/2').text).probes;
+        const turn: RecordedTurn = { ...authored('/orders/9'), text: JSON.stringify({ probes: otherFails ? [missing, priced] : [missing] }) };
+        const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), turn, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: `${DESCRIPTION}\n\n${quote}` } });
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const played = (await h.projection.get(h.req.runId))!.probes!.find((p) => p.probeId === 'intent-1');
+        expect(played).toMatchObject({ verdict, source: 'intent', statedIntents: [{ failures: [] }] });
+        expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
+    });
+
     it('an intent probe written with no assertion is asked again once inside the author\'s step, and the repaired one is played', async () => {
         const empty: RecordedTurn = { ...authored('/orders/2'), text: JSON.stringify({ probes: [{ ...JSON.parse(authored('/orders/2').text).probes[0], assertions: [] }] }) };
         const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), empty, authored('/orders/2')]);
