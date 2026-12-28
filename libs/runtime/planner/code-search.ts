@@ -24,6 +24,8 @@ export const SEARCH_LIMITS = {
     dirs: 400,
     /** Bytes of one file the search reads. */
     fileBytes: 256 * 1024,
+    /** Changed files' directories searched on their own when the search of the whole commit stopped early. */
+    dirsBesideChange: 8,
     /** Matching lines one search returns: every one is re-sent on each later step of the round. */
     matches: 25,
     lineChars: 200,
@@ -34,7 +36,7 @@ export const SEARCH_LIMITS = {
 } as const;
 
 /** Paths a search never reads: secret files, generated or vendored trees, binaries. */
-const SKIPPED_DIR = /(^|\/)(node_modules|vendor|dist|build|\.git|\.next|coverage|target|__pycache__)\//;
+const SKIPPED_DIR = /(^|\/)(node_modules|vendor|dist|build|\.git|\.venv|\.pnpm-store|\.next|coverage|target|__pycache__)\//;
 const BINARY = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|tgz|bz2|xz|tar|jar|war|class|so|dylib|dll|exe|bin|wasm|woff2?|ttf|eot|otf|mp[34]|mov|avi|lock|sum|min\.js|map)$/i;
 
 export const isSearchable = (path: string) => !isSecretFile(path) && !SKIPPED_DIR.test(`${path}`) && !BINARY.test(path);
@@ -148,12 +150,25 @@ async function readBatch(reader: RepoReader, group: string[], cache: Map<string,
     }
 }
 
+/**
+ * The files of the commit that hold the text. A search that stopped early holds the first ones in path order, wherever the
+ * change is: without a path, the changed files' directories are then searched too, so what sits beside the change is ranked.
+ */
+async function grepNearChange(grep: NonNullable<RepoReader['grep']>, query: SearchQuery, under: string | undefined, changedPaths: string[]) {
+    const fold = query.ignoreCase ? { ignoreCase: true } : {};
+    const found = await grep(query.text, { ...(under ? { path: under } : {}), ...fold });
+    if (!found?.truncated || under) return found;
+    const dirs = searchRoots(changedPaths).filter(Boolean).slice(0, SEARCH_LIMITS.dirsBesideChange);
+    const beside = await Promise.all(dirs.map((path) => grep(query.text, { path, ...fold })));
+    return { ...found, paths: [...new Set([...found.paths, ...beside.flatMap((b) => b?.paths ?? [])])] };
+}
+
 /** Runs one literal search; the reader's failures reach the caller. */
 export async function searchCode(reader: RepoReader, query: SearchQuery, changedPaths: string[], cache: Map<string, string | null>): Promise<SearchOutcome> {
     const under = query.path !== undefined && query.path !== '' ? repoPath(query.path, { dir: true }) : undefined;
     const batched = !!reader.paths && !!reader.readMany;
     // The files that hold the text, found where the commit is kept: only those are read here, to hide their secrets and pick the lines.
-    const found = batched && reader.grep ? await reader.grep(query.text, { ...(under ? { path: under } : {}), ...(query.ignoreCase ? { ignoreCase: true } : {}) }) : null;
+    const found = batched && reader.grep ? await grepNearChange(reader.grep.bind(reader), query, under, changedPaths) : null;
     const candidates = found
         ? rankedForSearch(found.paths, changedPaths)
         : batched

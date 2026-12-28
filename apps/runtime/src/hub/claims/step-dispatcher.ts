@@ -97,11 +97,15 @@ export class StepDispatcher {
             return { code: 'transport_lost', stepId };
         }
         const probeId = type === 'probe.run' ? (body as MessageBody<'probe.run'>).probe.id : undefined;
+        // claim.source is the planner reading code, up to a hundred a Run: on the Run page they would bury its checks. The log and the metrics keep them.
+        const record = async (event: Omit<RunStreamEvent, 'at'>, key: string) => {
+            if (type !== 'claim.source') await this.appendStepEvent(claim.orgId, claim.runId, event, key);
+        };
         const ids = { organizationId: claim.orgId, cellId: claim.cellId, claimId: claim.claimId, runId: claim.runId ?? undefined, stepId, kind: type };
         return inSpan<Envelope<'step.result'> | EnvError>('runtime.hub.step', { 'runtime.org.id': claim.orgId, ...(claim.runId ? { 'runtime.run.id': claim.runId } : {}), 'runtime.cell.id': claim.cellId, 'runtime.claim.id': claim.claimId, 'runtime.step.id': stepId, 'runtime.step.kind': type }, async (span) => {
             const startedAt = Date.now();
             this.log('info', 'step.sent', ids);
-            await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.started', data: { stepId, kind: type, side: claim.side, ...(probeId ? { probeId } : {}) } }, `step:${stepId}:started`);
+            await record({ type: 'step.started', data: { stepId, kind: type, side: claim.side, ...(probeId ? { probeId } : {}) } }, `step:${stepId}:started`);
             const result = expectedConnection && (!this.connections.isCurrent(conn) || conn.closed || !conn.helloDone)
                 ? {type:'lost'} as const
                 : await this.awaitResult(conn, claim.claimId, stepId, this.connections.envelope(claim.cellId, type, body, { claimId: claim.claimId }), waitMs);
@@ -111,14 +115,14 @@ export class StepDispatcher {
                 span.setAttributes({ 'runtime.step.outcome': 'timeout', 'runtime.step.reason': 'timeout' });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'timeout' });
                 this.log('warn', 'step.timeout', { ...ids, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'timeout', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'timeout', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
                 return { code: 'timeout', afterMs: waitMs };
             }
             if ('type' in result && result.type === 'compromised') {
                 span.setAttributes({ 'runtime.step.outcome': 'security_violation', 'runtime.step.reason': 'security_violation' });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'security_violation' });
                 this.log('warn', 'step.compromised', { ...ids, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'security_violation', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'security_violation', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
                 return { code: 'security_violation', claimId: claim.claimId, signature: result.signature };
             }
             if ('type' in result && result.type === 'refused') {
@@ -128,7 +132,7 @@ export class StepDispatcher {
                 span.setAttributes({ 'runtime.step.outcome': 'refused', 'runtime.step.reason': code });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'refused' });
                 this.log('warn', 'step.refused', { ...ids, code, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'refused', transport: 'ok', code, durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'refused', transport: 'ok', code, durationMs } }, `step:${stepId}:finished`);
                 // A cell that cannot take files said so: the caller can tell it from a lost connection.
                 if (type === 'upload' && (result.code === 'not_implemented' || result.code === 'not_supported')) return { code: 'upload_unavailable' };
                 // A cell that keeps no snapshot of this claim said so: no round snapshot, never a lost connection.
@@ -148,7 +152,7 @@ export class StepDispatcher {
                 span.setAttributes({ 'runtime.step.outcome': 'transport_lost', 'runtime.step.reason': 'transport_lost' });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'transport_lost' });
                 this.log('warn', 'step.lost', { ...ids, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'transport_lost', transport: 'lost', durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'transport_lost', transport: 'lost', durationMs } }, `step:${stepId}:finished`);
                 return { code: 'transport_lost', stepId };
             }
             const env = result as Envelope<'step.result'>;
@@ -157,7 +161,7 @@ export class StepDispatcher {
             if (cellDurationMs !== undefined) span.setAttribute('runtime.cell.duration_ms', cellDurationMs);
             this.hubMetrics.step(durationMs, { kind: type, outcome: 'ok' });
             this.log('info', 'step.result', { ...ids, vmHealth: env.body.vmHealth, durationMs, ...(cellDurationMs !== undefined ? { cellDurationMs } : {}) });
-            await this.appendStepEvent(claim.orgId, claim.runId, {
+            await record({
                 type: 'step.finished',
                 data: {
                     stepId,

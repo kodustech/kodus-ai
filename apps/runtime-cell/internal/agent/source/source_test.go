@@ -42,7 +42,7 @@ func grep(t *testing.T, dir, under, text string, fold bool) protocol.StepResultB
 // A link the pull request planted to a file of the cell's is never listed, read or searched, and a FIFO is never waited on.
 func TestNothingOutsideTheCheckoutIsRead(t *testing.T) {
 	outside := checkoutOf(t, map[string]string{"secret": "needle outside"})
-	dir := checkoutOf(t, map[string]string{"src/a.ts": "needle", "node_modules/x/i.js": "needle", ".git/config": "needle"})
+	dir := checkoutOf(t, map[string]string{"src/a.ts": "needle", "node_modules/x/i.js": "needle", ".git/config": "needle", "api/.venv/lib/x.py": "needle", ".pnpm-store/v3/x": "needle"})
 	for link, to := range map[string]string{"link.ts": filepath.Join(outside, "secret"), "linked": outside, "src/up": "../../"} {
 		if err := os.Symlink(to, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)

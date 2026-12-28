@@ -2287,6 +2287,9 @@ describe('claim.source', () => {
         expect(c.sock.last('claim.source')).toMatchObject({ claimId: claim.claimId, body: { stepId: id, source: request } });
         await c.onMessage(frame('cell-a', 'step.result', { stepId: id, executor: 'vm', imageId: 'img-1', vmHealth: 'ok', source: answer }, { claimId: claim.claimId }));
         expect(await out).toEqual(answer);
+        // The planner reads code many times a Run: the Run page lists none of it, the log does.
+        expect((await t.streams.read('org-a', 'run-1'))?.events ?? []).toEqual([]);
+        expect(t.logs.filter((l) => JSON.stringify(l).includes(id))).not.toHaveLength(0);
     });
 
     it('is undefined when the cell could not read its checkout', async () => {

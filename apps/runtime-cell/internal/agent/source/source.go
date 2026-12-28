@@ -37,7 +37,7 @@ const (
 )
 
 // installed are the directories an install writes into a bound checkout, and Git's own: never the repository's code.
-var installed = map[string]bool{".git": true, "node_modules": true}
+var installed = map[string]bool{".git": true, "node_modules": true, ".venv": true, ".pnpm-store": true}
 
 // notSearched are the directories a search leaves out beside those: built or vendored trees.
 var notSearched = map[string]bool{"vendor": true, "dist": true, "build": true, ".next": true, "coverage": true, "target": true, "__pycache__": true}

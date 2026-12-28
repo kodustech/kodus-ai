@@ -201,6 +201,30 @@ describe('search with a batched reader', () => {
         expect(searchTail({ ...r, wholeTree: { truncated: true } })).toBe('[searched 45000 files, not all of them: narrow with path]');
     });
 
+    it('finds what sits beside the change when the search of the whole commit stopped before it', async () => {
+        const files = [...Array.from({ length: 6_000 }, (_, i) => `apps/admin/f${String(i).padStart(4, '0')}.ts`), 'services/orders/list.ts'];
+        const asked: Array<string | undefined> = [];
+        const reader = batched({}, {
+            readMany: async (paths) => new Map(paths.map((p) => [p, 'logger.info()'])),
+            grep: async (_text, { path }) => {
+                asked.push(path);
+                const held = files.filter((f) => !path || f.startsWith(`${path}/`));
+                return { paths: held.slice(0, 2_000), scanned: Math.min(held.length, 2_000), truncated: held.length > 2_000 };
+            },
+        });
+        const r = await searchCode(reader, { text: 'logger' }, ['services/orders/create.ts', 'package.json'], new Map());
+        expect(r.matches[0]).toBe('services/orders/list.ts:1: logger.info()');
+        expect(r).toMatchObject({ scanned: 2_000, wholeTree: { truncated: true } });
+        expect(asked).toEqual([undefined, 'services/orders']);
+        // A path the model named is searched alone, and a change across many directories asks for a few of them.
+        asked.length = 0;
+        await searchCode(reader, { text: 'logger', path: 'apps' }, ['services/orders/create.ts'], new Map());
+        expect(asked).toEqual(['apps']);
+        asked.length = 0;
+        await searchCode(reader, { text: 'logger' }, Array.from({ length: 30 }, (_, i) => `d${i}/a.ts`), new Map());
+        expect(asked).toHaveLength(9);
+    });
+
     it('says how many files hold the text where it cannot show the line', async () => {
         const files: Record<string, string | null> = { 'a.rb': 'needle', 'long.rb': 'x\n[cut at 262144 bytes]', 'gone.rb': null };
         const reader = batched({}, { readMany: async (paths) => new Map(paths.map((p) => [p, files[p]])), grep: async () => ({ paths: Object.keys(files), scanned: 9, truncated: false }) });
