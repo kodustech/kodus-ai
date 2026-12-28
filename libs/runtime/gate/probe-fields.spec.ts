@@ -40,9 +40,9 @@ describe('normalizeFields on a body the cell cut', () => {
 
     it('keeps the digest of the whole answer, so a change past the cut is seen', () => {
         const [a, b] = [cut('{"tools":[1,', 'aaa'), cut('{"tools":[1,', 'bbb')];
-        expect(a).toMatchObject({ json: 'not_json', 'body.cut.sha256': 'aaa' });
-        expect(a['body.sha256']).toBe(b['body.sha256']);
-        expect(a).not.toEqual(b);
+        const kept = { status: '200', json: 'not_json', 'body.sha256': '2adbcf9d241b33aec8c0053873b692b7f88567b6ffdf33547429be044df819c7' };
+        expect(a).toEqual({ ...kept, 'body.cut.sha256': 'aaa' });
+        expect(b).toEqual({ ...kept, 'body.cut.sha256': 'bbb' });
     });
 
     it('an HTML page is still compared by its text and tags alone', () => {
