@@ -13,6 +13,12 @@ describe('KodyIssuesTools organization scope', () => {
             organizationId: 'org-1',
             source: 'security_scan',
         },
+        {
+            uuid: 'dismissed-scan-issue',
+            organizationId: 'org-1',
+            source: 'security_scan',
+            status: IssueStatus.DISMISSED,
+        },
     ];
     const issuesService = {
         // Real repository: lookup by Mongo _id, no organization filter.
@@ -57,7 +63,13 @@ describe('KodyIssuesTools organization scope', () => {
             status: IssueStatus.DISMISSED,
         });
         const closed: any = await calls.dismiss('scan-issue', 'org-1');
+        const reopened: any = await tools.updateKodyIssueStatus().execute({
+            issueId: 'dismissed-scan-issue',
+            organizationId: 'org-1',
+            status: IssueStatus.OPEN,
+        });
         expect(dismissed.structuredContent.success).toBe(false);
+        expect(reopened.structuredContent.success).toBe(false);
         expect(closed.structuredContent.success).toBe(false);
         expect(issuesService.updateStatus).not.toHaveBeenCalled();
     });

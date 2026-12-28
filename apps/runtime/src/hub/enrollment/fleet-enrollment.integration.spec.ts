@@ -77,6 +77,11 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         await register(minted.token, 'cell-w');
         await store.upsertSession({ cellId: 'cell-w', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'microvm' });
         expect(await fleet.bind('host-w', warm, 'run:org-b/r-1', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_allowed' });
+        // Only a Run that asked for a host of this environment takes it.
+        expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });
+        await pool.query(
+            `INSERT INTO runtime.runtime_pool_demand (pool_id, bound_key, organization_id, environment_id, expires_at) VALUES ('agent37-eu-perrun', 'run:org-a/r-1', 'org-a', 'env-1', now() + interval '1 minute')`,
+        );
         expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: true, cellId: 'cell-w' });
         expect((await pool.query(`SELECT bound_key FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-w'`)).rows[0].bound_key).toBe('run:org-a/r-1');
         expect(await fleet.bind('host-w', warm, 'run:org-a/r-2', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });

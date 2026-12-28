@@ -960,7 +960,8 @@ describe('SecurityScanRepository, one repository of many', () => {
             applicationReport: { sources: [] },
         });
         expect(whole).toMatchObject({ packagesRead: true, readGaps: [] });
-        expect(chain.exec).toHaveBeenCalledTimes(1);
+        // One more, for the last scan that read the cloud.
+        expect(chain.exec).toHaveBeenCalledTimes(2);
     });
 
     it('keeps the active keys and agent risks of the last scan that looked for them', async () => {
@@ -1001,11 +1002,59 @@ describe('SecurityScanRepository, one repository of many', () => {
             liveKeys: 1,
             agentHigh: 1,
         });
-        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+        expect(chain.findOne.mock.calls.at(-2)[0]).toMatchObject({
             'organizationId': 'org',
             'repository.id': '1',
             'status': 'completed',
             'analyses': 'infrastructure',
+        });
+    });
+
+    it('keeps an account the last cloud read could not open, and leaves out what a linked repository holds', async () => {
+        const risky = {
+            secretRisks: [{ key: { state: 'active' } }],
+            agentRisks: [{ severity: 'critical' }],
+        };
+        const docs: unknown[] = [
+            {
+                _id: 'code-only',
+                analyses: ['code', 'infrastructure'],
+                applicationReport: {
+                    sources: [
+                        { repository: visible[0], ...risky },
+                        {
+                            repository: { ...visible[0], id: 'linked' },
+                            ...risky,
+                        },
+                    ],
+                },
+            },
+            null,
+            {
+                _id: 'cloud',
+                applicationReport: {
+                    accounts: [{ status: 'failed' }, { status: 'read' }],
+                },
+            },
+        ];
+        const chain: any = {};
+        for (const step of ['findOne', 'select', 'sort', 'lean'])
+            chain[step] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => docs.shift() ?? null);
+        await expect(
+            new SecurityScanRepository(chain).findLatestContextEvidence(
+                'org',
+                visible[0],
+            ),
+        ).resolves.toMatchObject({
+            uuid: 'code-only',
+            liveKeys: 1,
+            agentHigh: 1,
+            failedAccounts: 1,
+        });
+        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+            'repository.id': '1',
+            'analyses': 'cloud',
         });
     });
 });
