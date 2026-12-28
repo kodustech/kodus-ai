@@ -509,6 +509,32 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
             expect(report.uncovered).toEqual([expect.objectContaining({ entryPoint: 'POST /orders', reason: 'inconclusive' })]);
         });
 
+        it('a server error of main that is gone stays a recovered finding on both, the text naming the new status included: never a regression, never green', async () => {
+            const broken = () => json(500, { error: 'Internal server error' });
+            const env = new FakeEnvironmentRuntime(
+                {
+                    ...SCENARIOS,
+                    shop: {
+                        ...SCENARIOS.shop,
+                        probes: {
+                            'post-order-omitted-quantity': { base: broken, pr: () => json(201, { id: 3, item: 'widget', quantity: 1 }) },
+                            'intent-1': { base: broken, pr: () => json(201, { id: 4, item: 'mouse', quantity: 1 }) },
+                        },
+                    },
+                },
+                () => new Date(),
+            );
+            const h = harness(env, [ordersPlan, statusOnly], { diff: ORDERS_DIFF, pullRequest: { ...shopRunRequest().pullRequest, description: `Orders default to one unit.\n\n- ${QUOTE}` } });
+            await seed(h);
+            const result = await runRuntimeRun(h.req, h.deps);
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 2 intended changes' });
+            const probes = (await h.projection.get(h.req.runId))!.probes!;
+            expect(probes.map((p) => [p.probeId, p.verdict, p.intent, p.recovered])).toEqual([
+                ['post-order-omitted-quantity', 'finding', 'intended', true],
+                ['intent-1', 'finding', 'intended', true],
+            ]);
+        });
+
         it('the intent probe alone holds its route back: a planned probe of another shape that main and the PR answer alike never makes the Run green', async () => {
             const keyboard = () => json(201, { id: 3, item: 'keyboard', quantity: 2 });
             const env = new FakeEnvironmentRuntime(

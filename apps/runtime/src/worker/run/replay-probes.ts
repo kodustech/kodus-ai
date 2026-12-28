@@ -62,6 +62,16 @@ const reasonNamingExit = (reason: string, verdict: string, steps: Parameters<typ
     return note ? `${note}; ${reason}` : reason;
 };
 
+/**
+ * The intent a finding starts with. Every one starts unintended; only the diff that spells it out, a server error of main
+ * that is gone, or the intent classifier later on can downgrade it.
+ */
+function firstIntentOf(decision: { verdict: string; intendedChange?: unknown }, steps: Parameters<typeof clearsServerError>[0]): Pick<ProbeVerdict, 'intent' | 'recovered'> {
+    if (decision.verdict !== 'finding') return { intent: undefined };
+    if (clearsServerError(steps)) return { intent: 'intended', recovered: true };
+    return { intent: decision.intendedChange ? 'intended' : 'unintended' };
+}
+
 const withFirstBaseRound = (out: RoundOut | undefined) => (out ? { firstBaseRound: out } : {});
 
 /** A probe's first base round played ahead, when it ran on the claim, image and snapshot the replay uses. */
@@ -199,7 +209,6 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
         // What was sent, from the typed spec: shown on the comment and the page, never coverage.
         const exercised = exercisedOf(planned.probe.spec);
-        const recovered = decision.verdict === 'finding' && clearsServerError(steps);
         t.verdicts.push({
             probeId: planned.probe.id,
             entryPoint,
@@ -207,9 +216,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via, ...(planned.alsoVia?.length ? { alsoVia: planned.alsoVia } : {}) } : {}),
             verdict: decision.verdict,
             findingKind: decision.findingKind,
-            // Every finding starts unintended; only the diff (above), a server error of main that is gone, or the intent classifier below can downgrade it.
-            intent: decision.verdict === 'finding' ? (intendedChange || recovered ? 'intended' : 'unintended') : undefined,
-            ...(recovered ? { recovered } : {}),
+            ...firstIntentOf(decision, steps),
             reason: reasonNamingExit(intendedChange ? redactPatterns(decision.reason).text : decision.reason, decision.verdict, steps, (text) => redactCanaries(redactPatterns(text).text, canaries)),
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
@@ -435,7 +442,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             ...(exercised ? { exercised } : {}),
             verdict: decision.verdict,
             findingKind: decision.findingKind,
-            intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
+            ...firstIntentOf(decision, steps),
             reason: intendedChange ? redactPatterns(decision.reason).text : decision.reason,
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
