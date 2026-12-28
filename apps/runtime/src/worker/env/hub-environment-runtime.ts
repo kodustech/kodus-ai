@@ -390,7 +390,15 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                     message: 'no connected cell that may serve this organization downloads a source from the forge\'s link (linkSource); the claim was not started',
                 };
             }
-            // Only hubSource is ever asked (a repository the hub serves): a platform fault, like the cell that refuses it.
+            // The newest feature a claim asks: a cell that lacks an older one lacks it too. The hub's own refusal has the same signature (sha256CommitsUnsupported).
+            if (r.features.includes(SHA256_COMMITS_FEATURE)) {
+                return {
+                    kind: 'platform',
+                    signature: 'sha256_commits_unsupported',
+                    message: `no connected cell that may serve this organization takes the commits of a SHA-256 repository: none names ${r.features.join(', ')}; upgrade the cell; the claim was not started`,
+                };
+            }
+            // A repository the hub serves (hubSource) or a recipe's submodules: a platform fault, like the cell that refuses it.
             return {
                 kind: 'platform',
                 signature: 'source_unavailable',

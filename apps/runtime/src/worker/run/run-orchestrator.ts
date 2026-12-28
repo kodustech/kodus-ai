@@ -1442,6 +1442,8 @@ const INCONCLUSIVE_COLD_SIGNATURES = new Set([
     // The repository's source could not be staged for the hub (the product, the forge, the store, the ticket expired): nothing was sent to a cell.
     'source_unavailable',
     'source_expired',
+    // No connected cell takes the commits of a SHA-256 repository.
+    'sha256_commits_unsupported',
 ]);
 
 /**
