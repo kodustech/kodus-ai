@@ -84,6 +84,71 @@ describe('entries reaching a changed function', () => {
         });
     });
 
+    describe('a route file with several routers', () => {
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const routes = 'functions/order/src/api/routes.ts';
+        const reached = async (files: Record<string, string>) => {
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: BAG_AFTER }) }, [target], [target], () => lines(BAG_AFTER, 'product.description'));
+            return entries[target].map((e) => [e.route, e.calls, e.urlPath]);
+        };
+        const code = (...body: string[]) => ["import { Router } from 'express';", "import { createOrder, listOrders } from './controllers/orders';", ...body].join('\n');
+        const app = (...body: string[]) => ["import express from 'express';", ...body, 'export default app;'].join('\n');
+
+        it('serves a route of a router nested in the same file under both prefixes', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', 'const mineRouter = Router();', "mineRouter.post('/by-paths', createOrder);", "router.use('/mine', signedIn, mineRouter);", "router.get('/orders', listOrders);", 'export default router;'),
+            };
+            expect(await reached(files)).toEqual([
+                ['POST /v1/mine/by-paths', 'yes', '/shop-dev/us-central1/order-checkout/v1/mine/by-paths'],
+                ['GET /v1/orders', 'no', '/shop-dev/us-central1/order-checkout/v1/orders'],
+            ]);
+        });
+
+        it('keeps the prefix of the nested router when no function serves the app', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', 'const mineRouter = Router();', "mineRouter.post('/by-paths', createOrder);", "router.use('/mine', mineRouter);", 'export default router;'),
+                'functions/order/src/codebases/core.ts': "import app from '../api/app';\nexport const checkout = app;",
+            };
+            expect(await reached(files)).toEqual([['POST /mine/by-paths', 'yes', undefined]]);
+        });
+
+        it('gives the same path on two routers its own handler and its own mount', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('export const ordersRouter = Router();', 'export const storeOrdersRouter = Router();', "ordersRouter.post('/', listOrders);", "storeOrdersRouter.post('/', createOrder);"),
+                'functions/order/src/api/app.ts': app("import { ordersRouter, storeOrdersRouter } from './routes';", 'const app = express();', "app.use('/orders', ordersRouter);", "app.use('/stores/:storeId/orders', storeOrdersRouter);"),
+            };
+            expect((await reached(files)).map(([route, calls]) => [route, calls])).toEqual([
+                ['POST /stores/:storeId/orders', 'yes'],
+                ['POST /orders', 'no'],
+            ]);
+        });
+
+        it('names no prefix for a router the file above does not import, rather than its neighbour\'s', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('export const ordersRouter = Router();', 'export const storeOrdersRouter = Router();', "ordersRouter.get('/list', listOrders);", "storeOrdersRouter.post('/new', createOrder);"),
+                'functions/order/src/api/app.ts': app("import { ordersRouter } from './routes';", 'const app = express();', "app.use('/orders', ordersRouter);"),
+            };
+            expect(await reached(files)).toEqual([
+                ['POST /new', 'yes', undefined],
+                ['GET /orders/list', 'no', '/shop-dev/us-central1/order-checkout/orders/list'],
+            ]);
+        });
+
+        it('follows a router through a barrel that renames it and a nested router of the app file', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', "router.post('/orders', createOrder);", 'export { router };'),
+                'functions/order/src/api/barrel.ts': "export { router as ordersRouter } from './routes';",
+                'functions/order/src/api/app.ts': app("import { ordersRouter } from './barrel';", 'const app = express();', 'const v2 = express.Router();', "v2.use('/shop', ordersRouter);", "app.use('/v2', v2);"),
+            };
+            expect((await reached(files))[0][0]).toBe('POST /v2/shop/orders');
+        });
+    });
+
     it('keeps the file-level order when the changed lines sit in no function', async () => {
         const target = 'functions/order/src/api/utils/bag.ts';
         const { entries } = await entriesReaching({ base: treeOf(SHOP) }, [target], [target], () => []);
