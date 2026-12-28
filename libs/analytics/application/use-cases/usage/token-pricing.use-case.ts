@@ -283,7 +283,13 @@ export class TokenPricingUseCase {
     private canonicalNames(key: string): string[] {
         const colonStripped = canonicalModelId(key);
         const bare = colonStripped.split('/').pop()!;
-        return colonStripped === bare ? [colonStripped] : [colonStripped, bare];
+        if (colonStripped === bare) return [colonStripped];
+        // A gateway writes `opencode_go/x` where models.dev lists `opencode-go/x`.
+        const slash = colonStripped.indexOf('/');
+        const underscored =
+            colonStripped.slice(0, slash).replaceAll('-', '_') +
+            colonStripped.slice(slash);
+        return [...new Set([colonStripped, underscored, bare])];
     }
 
     /**
@@ -395,7 +401,7 @@ export class TokenPricingUseCase {
         raw: Record<string, ModelsDevProvider>,
     ): PricingCatalog {
         const catalog: PricingCatalog = {};
-        const bareOwner = new Map<string, string>();
+        const offers = new Map<string, CatalogEntry[]>();
 
         for (const [providerKey, provider] of Object.entries(raw)) {
             const providerId = (provider?.id ?? providerKey).toLowerCase();
@@ -407,16 +413,19 @@ export class TokenPricingUseCase {
                 const entry = this.fromModelsDev(model?.cost, providerId);
                 catalog[`${providerId}/${modelId}`] = entry;
 
-                if (this.claimBareAlias(catalog, bareOwner, modelId, entry)) {
-                    bareOwner.set(modelId, providerId);
-                }
+                const listed = offers.get(modelId);
+                if (listed) listed.push(entry);
+                else offers.set(modelId, [entry]);
             }
+        }
+        for (const [modelId, entries] of offers) {
+            catalog[modelId] = this.bareOffer(entries);
         }
         return catalog;
     }
 
     /**
-     * Ranks a candidate for the bare-id alias by (priced, rich, native), most
+     * Ranks an offer for the bare-id alias by (priced, rich, native), most
      * significant first. "Rich" = carries tier/cache/reasoning metadata, which
      * only the authoritative vendor entry does — a reseller mirroring the list
      * input/output price strips those. So `gemini-2.5-pro` resolves to Google's
@@ -436,25 +445,31 @@ export class TokenPricingUseCase {
     }
 
     /**
-     * Whether `entry` should own the bare-id alias for `modelId`. Highest rank
-     * wins; ties keep the first writer.
+     * The entry a bare model id is priced at. Highest rank wins. Among equals
+     * (an open model dozens of resellers sell, at prices up to 10x apart) it
+     * is the middle offer by price: models.dev reorders its providers between
+     * fetches, so taking the first one changed a model's price on its own.
      */
-    private claimBareAlias(
-        catalog: PricingCatalog,
-        bareOwner: Map<string, string>,
-        modelId: string,
-        entry: CatalogEntry,
-    ): boolean {
-        const existing = bareOwner.has(modelId) ? catalog[modelId] : undefined;
-        if (!existing) {
-            catalog[modelId] = entry;
-            return true;
-        }
-        if (this.aliasRank(entry) > this.aliasRank(existing)) {
-            catalog[modelId] = entry;
-            return true;
-        }
-        return false;
+    private bareOffer(entries: CatalogEntry[]): CatalogEntry {
+        const top = Math.max(...entries.map((e) => this.aliasRank(e)));
+        const rates = (e: CatalogEntry) => [
+            e.input.default + e.output.default,
+            e.input.default,
+            e.cacheRead.default,
+            e.cacheWrite.default,
+        ];
+        const equals = entries
+            .filter((e) => this.aliasRank(e) === top)
+            .sort((a, b) => {
+                const other = rates(b);
+                const diff = rates(a)
+                    .map((rate, i) => rate - other[i])
+                    .find((d) => d !== 0);
+                return (
+                    diff ?? ((a.provider ?? '') < (b.provider ?? '') ? -1 : 1)
+                );
+            });
+        return equals[Math.floor(equals.length / 2)];
     }
 
     private fromModelsDev(
@@ -634,11 +649,23 @@ export class TokenPricingUseCase {
         // a deep-pathed provider id shares with the catalog's bare alias.
         const bareLastSegment = colonNormalized.split('/').pop()!;
 
+        // models.dev writes provider ids with dashes; gateways (LiteLLM) name
+        // the same provider with underscores: `opencode_go/x`. Without this the
+        // named provider is missed and the bare id takes another one's price.
+        const dashedProvider = (id: string) => {
+            const slash = id.indexOf('/');
+            return slash < 0
+                ? id
+                : id.slice(0, slash).replaceAll('_', '-') + id.slice(slash);
+        };
+
         const direct = [
             normalized,
             lowered,
             colonNormalized,
+            dashedProvider(colonNormalized),
             withoutPrefix,
+            dashedProvider(withoutPrefix),
             bareLastSegment,
         ];
         for (const key of direct) {

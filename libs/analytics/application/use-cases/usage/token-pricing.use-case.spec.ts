@@ -292,6 +292,75 @@ describe('TokenPricingUseCase', () => {
         expect(info.pricing.cacheRead.default).toBeCloseTo(0.31e-6, 12);
     });
 
+    describe('a model many providers sell at different prices', () => {
+        const offer = (id: string, input: number, tiers?: unknown[]) => ({
+            id,
+            models: {
+                'open-model-4.1': {
+                    id: 'open-model-4.1',
+                    cost: {
+                        input,
+                        output: input * 4,
+                        cache_read: input / 50,
+                        ...(tiers ? { tiers } : {}),
+                    },
+                },
+            },
+        });
+        const offers = [
+            offer('cortecs', 0.306),
+            offer('opencode', 0.12),
+            offer('opencode-go', 0.15, [
+                {
+                    input: 0.3,
+                    output: 1.2,
+                    tier: { type: 'context', size: 128_000 },
+                },
+            ]),
+            offer('requesty', 0.5),
+            offer('azure', 0.3),
+        ];
+        const pricingOf = (listed: typeof offers) => {
+            mockedAxios.get.mockResolvedValue({
+                data: Object.fromEntries(listed.map((o) => [o.id, o])),
+            } as any);
+            return new TokenPricingUseCase(makeCache() as any);
+        };
+
+        it.each([
+            'opencode_go/open-model-4.1',
+            'openai_compatible:opencode_go/open-model-4.1',
+        ])('prices %s at the provider it names', async (model) => {
+            const info = await pricingOf(offers).execute(model);
+
+            expect(info.id).toBe('opencode-go/open-model-4.1');
+            expect(info.pricing.input.default).toBeCloseTo(0.15 / 1e6, 12);
+        });
+
+        it('lists the tiers under the name the usage was stored with', async () => {
+            const tiers = await pricingOf(offers).tieredInputThresholds();
+
+            expect(tiers.get('opencode_go/open-model-4.1')).toEqual([128_000]);
+        });
+
+        it('prices the bare name the same whatever order the providers come in', async () => {
+            const orders = offers.map((_, i) => [
+                ...offers.slice(i),
+                ...offers.slice(0, i),
+            ]);
+            const prices: number[] = [];
+            for (const order of orders) {
+                const info = await pricingOf(order).execute('open-model-4.1');
+                prices.push(info.pricing.input.default);
+            }
+
+            // The middle offer: neither the cheapest nor the dearest.
+            for (const price of prices) {
+                expect(price).toBeCloseTo(0.3 / 1e6, 12);
+            }
+        });
+    });
+
     it('returns all-zero pricing for an unknown model', async () => {
         mockCatalogs();
 
