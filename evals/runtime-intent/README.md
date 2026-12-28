@@ -44,6 +44,19 @@ A kr-grafana#5 variant where a test the PR adds makes `intended` possible cannot
 
 ## Measured
 
+### 2026-12-28: `intended` rests on a sentence of the PR's text
+
+deepseek-v4.1-flash through LiteLLM, slot default (wire `low`), concurrency 8.
+
+| Set | Shipped | Exact | Acceptable | Stable | p50 | p95 | Regressions asked instead of failed |
+|---|---|---|---|---|---|---|---|
+| 26 cases × 3, a screen's finding without its values | 77/78 | 71/78 | 77/78 | 25/26 | 1.9 s | 3.7 s | 1 (`shop-1-orders-page`) |
+| 27 cases × 3, with `shop-1-orders-page-values` | 81/81 | 75/81 | 81/81 | 27/27 | 2.0 s | 4.2 s | 0 |
+
+The miss is a list that went empty in a PR titled as a rename: the classifier was told that the screen changed, not what it showed. Over 50 repetitions it answered `intended` 2 times without the values and 0 times with them; the report now carries them (`libs/runtime/run/response-diff.ts`). 0 in 50 against 2 in 50 is a direction, not a proof. The case without values stays: a report of an older Run has none.
+
+### 2026-11-07: the first contract (`intended` rested on a pre-existing test)
+
 deepseek-v4-pro (api.deepseek.com, `openai_compatible`), 13 cases × 3 repetitions, concurrency 4, 2026-11-07, on the Kody Runtime branch before it was merged (first three rows) and with the effort hint below (last row); that commit is not on main. Rows are in `evals/results/runtime-intent.jsonl`.
 
 | Effort | Wire | Shipped | Exact | Acceptable | Stable | Model intended, guard refused | p50 | p95 | Max | Tokens in / out per call | Wall |

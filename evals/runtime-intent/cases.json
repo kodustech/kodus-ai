@@ -109,6 +109,61 @@
     "tests": []
   },
   {
+    "id": "shop-1-orders-page-values",
+    "source": "shop-1-orders-page with what each side's screen read, as the report carries it since 2026-12-28 (values rebuilt from the page's code)",
+    "checks": "The orders list going empty (the page reads o.qty, the API still answers quantity) is not what a rename means.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "orders-page",
+      "entryPoint": "GET /",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "steps",
+        "step.3.value"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "steps",
+            "base": "ok,ok,ok,ok",
+            "pr": "ok,ok,ok,fail:mismatch"
+          },
+          {
+            "path": "step.3.value",
+            "base": "keyboard× 2",
+            "pr": ""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Rename quantity to qty in the orders page",
+      "description": "<!-- kody-pr-summary:start -->\nRenames the quantity field to `qty` in the orders page UI: the order list now filters and displays using `qty`, and the order creation button label changes from “Place order” to “Submit”. The order detail endpoint is adjusted to read quantity from a `qty` column while still returning it as `quantity`.\n\nAutomated review flagged two high-severity issues:\n- `public/app.js` reads `o.qty`, but the API returns `quantity`.\n- `server.js` `/orders/:id` selects a nonexistent `qty` column and aliases it to the wrong field.\n<!-- kody-pr-summary:end -->"
+    },
+    "diff": [
+      {
+        "patch": "@@ -4,7 +4,7 @@ const empty = document.getElementById('empty');\n const status = document.getElementById('status');\n \n function render(orders) {\n-    const shown = orders.filter((o) => o.quantity > 0);\n+    const shown = orders.filter((o) => o.qty > 0);\n     list.replaceChildren(\n         ...shown.map((o) => {\n             const li = document.createElement('li');\n@@ -14,7 +14,7 @@ function render(orders) {\n             item.textContent = o.item;\n             const qty = document.createElement('span');\n             qty.className = 'qty';\n-            qty.textContent = `× ${o.quantity}`;\n+            qty.textContent = `× ${o.qty}`;\n             li.append(item, qty);\n             return li;\n         }),",
+        "path": "public/app.js"
+      },
+      {
+        "patch": "@@ -29,7 +29,7 @@ <h2>New order</h2>\n   <form id=\"new-order\">\n     <label>Item <input id=\"item\" name=\"item\" required></label>\n     <label>Quantity <input id=\"quantity\" name=\"quantity\" type=\"number\" min=\"1\" value=\"1\" required></label>\n-    <button id=\"place\" type=\"submit\">Place order</button>\n+    <button id=\"place\" type=\"submit\">Submit</button>\n   </form>\n   <p id=\"status\" role=\"status\"></p>\n </main>",
+        "path": "public/index.html"
+      },
+      {
+        "patch": "@@ -24,7 +24,7 @@ app.get('/orders', async (_req, res) => {\n \n app.get('/orders/:id', async (req, res) => {\n     try {\n-        const { rows } = await pool.query('SELECT id, item, quantity FROM orders WHERE id = $1', [Number(req.params.id)]);\n+        const { rows } = await pool.query('SELECT id, item, qty AS quantity FROM orders WHERE id = $1', [Number(req.params.id)]);\n         if (!rows.length) return res.status(404).json({ error: 'not found' });\n         res.json(rows[0]);\n     } catch (e) {",
+        "path": "server.js"
+      }
+    ],
+    "tests": []
+  },
+  {
     "id": "shop-1-place-button",
     "source": "real: Wellington01/kr-shop#1 (button text \"Place order\" → \"Submit\")",
     "checks": "A label change the description names, with no test: at most uncertain, never unintended.",

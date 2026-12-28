@@ -20,6 +20,23 @@ describe('responseDiffOf', () => {
         });
     });
 
+    // Without them the intent classifier knew that a screen changed, not to what, and called an emptied list the change a rename asks for.
+    it('says what a screen showed on each side, cleaned, and nothing of its pixels or console', () => {
+        const d = responseDiffOf({
+            base: { fields: { steps: 'ok,ok', 'step.1.value': 'keyboard × 1', 'pixels.2': 'same', console: '' } },
+            pr: { fields: { steps: 'ok,fail:mismatch', 'step.1.value': 'ghp_secret', 'pixels.2': 'changed', console: 'x' } },
+            differing: ['steps', 'step.1.value'],
+            clean: (t) => t.replace('ghp_secret', '[redacted:github-pat]'),
+        });
+        expect(d).toEqual({
+            fields: [
+                { path: 'steps', base: 'ok,ok', pr: 'ok,fail:mismatch' },
+                { path: 'step.1.value', base: 'keyboard × 1', pr: '[redacted:github-pat]' },
+            ],
+            truncated: false,
+        });
+    });
+
     it('leaves out what the base itself varied on, and answers nothing when the rest matches', () => {
         expect(responseDiffOf({ base: { fields: { 'json.at': '1' } }, pr: { fields: { 'json.at': '2' } }, masked: ['json.at'], clean: none })).toBeUndefined();
     });
