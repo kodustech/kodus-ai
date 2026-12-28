@@ -10,7 +10,8 @@ const dir = new URL('./', import.meta.url);
 test('every browser the runner launches lets the app call its own API', async () => {
     const launchers = [];
     for (const name of (await readdir(dir)).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs'))) {
-        const source = await readFile(new URL(name, dir), 'utf8');
+        // Without its comments: a flag or a launch only written about is not one.
+        const source = (await readFile(new URL(name, dir), 'utf8')).replace(/^\s*\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
         if (!source.includes('chromium.launch(')) continue;
         launchers.push(name);
         const lists = [...source.matchAll(/--disable-features=([^'"`]+)/g)].map((m) => m[1].split(','));
