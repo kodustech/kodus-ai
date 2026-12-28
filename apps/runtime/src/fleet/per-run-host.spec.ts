@@ -548,6 +548,14 @@ describe('the perRun host workflow', () => {
         expect(w.hub.retired).toEqual([w.hostId]);
     });
 
+    it("a pool's shorter Run limit does not cut a preview's own two hours", async () => {
+        const w = world({ boundKey: 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1', perRun: { maxRunMinutes: 30 } });
+        const before = w.clock.t;
+        w.runEndsAt(before + 24 * 3_600_000);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'expired' });
+        expect(w.clock.t - before).toBeGreaterThanOrEqual((120 + 25) * 60_000);
+    });
+
     it('a Run that keeps asking past maxRunMinutes loses its host: the dead-man bound holds even when the Run does not end', async () => {
         const w = world();
         w.runEndsAt(w.clock.t + 24 * 3_600_000);

@@ -1,4 +1,5 @@
 import { signalAccountRefusal } from './provider-account-signal';
+import { PREVIEW_CEILING_MINUTES } from '@libs/runtime/contracts/preview';
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
@@ -765,9 +766,10 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
  * and the teardown below ends it once the row ends, whatever the build's outcome.
  */
 async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base'; adopted: boolean }): Promise<PerRunOutcome> {
-    // A preview's own limit counts from its app being up, this one from the host's create: the boot between them is added.
-    const bootMs = isPreviewHostKey(input.boundKey) ? (bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) * 1000 : 0;
-    const until = startedAt + pool.perRun.maxRunMinutes * 60_000 + bootMs;
+    // A preview has its own limit, whatever a Run's is here. It counts from the app being up, this one from the host's create: the boot between them is added.
+    const until = isPreviewHostKey(input.boundKey)
+        ? startedAt + Math.max(pool.perRun.maxRunMinutes, PREVIEW_CEILING_MINUTES) * 60_000 + (bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) * 1000
+        : startedAt + pool.perRun.maxRunMinutes * 60_000;
     const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
     let waitingSince: number | undefined;
