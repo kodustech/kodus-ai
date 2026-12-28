@@ -95,14 +95,16 @@ describe('PreviewService', () => {
         expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
     });
 
-    it('stopped while it waits for its machine, it asks no more', async () => {
-        const waiting: Blocked = { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'its host is starting' }], capacity: {} };
+    it.each<[string, Blocked]>([
+        ['its machine', { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'its host is starting' }], capacity: {} }],
+        ['its cell to come back', { status: 'blocked', blockers: [{ kind: 'platform', signature: 'cell_lost', message: 'the cell disconnected' }] }],
+    ])('stopped while it waits for %s, it asks no more', async (_name, waiting) => {
         let stop: () => Promise<unknown> = async () => undefined;
         const h = harness({ domain: 'preview.example', acquire: () => waiting, sleep: async () => void (await stop()) });
         stop = () => h.service.stop({ organizationId: ORG, previewId: PREVIEW, actor: 'user-1' });
         await h.service.open(open());
         await h.service.settle();
-        expect(h.acquired).toHaveLength(2);
+        expect(h.acquired).toHaveLength(1);
         expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('stopped');
         expect(h.logs.filter((l) => l.level !== 'info')).toEqual([]);
     });
