@@ -16,7 +16,7 @@ import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { prEgressDeniedOf } from '@libs/runtime/run/run-diagnosis';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
-import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, type ReportIntent } from '@libs/runtime/run/run-report';
+import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, REPORT_ALSO_VIA_MAX, type ReportIntent } from '@libs/runtime/run/run-report';
 import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 
 // The structured result the product renders into the comment, the replies and
@@ -214,6 +214,7 @@ export function buildReport(args: {
         probeId: clipChars(p.probeId || 'probe', 128),
         ...(p.exercised ? { exercised: clipChars(p.exercised, 256) } : {}),
         ...(p.via ? { via: clipChars(p.via, 512) } : {}),
+        ...(p.alsoVia?.length ? { alsoVia: p.alsoVia.slice(0, REPORT_ALSO_VIA_MAX).map((f) => clipChars(f, 512)) } : {}),
         ...scenarioOf(args.scenarios, p.probeId),
         ...(p.probeId && args.replays?.get(p.probeId) ? { replay: args.replays.get(p.probeId) } : {}),
         verdict: p.verdict,
@@ -346,13 +347,14 @@ function bootErrorOf(f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'boo
  * is then covered, or not, by the observer's log like any other; a file
  * the agent found no route for stays unmapped and uncovered.
  */
-export function entryPointsWithRoutes(entryPoints: string[], planned: { entryPoint: string; via?: string }[]): string[] {
+export function entryPointsWithRoutes(entryPoints: string[], planned: { entryPoint: string; via?: string; alsoVia?: string[] }[]): string[] {
     const routesOf = new Map<string, string[]>();
     for (const p of planned) {
-        if (!p.via) continue;
-        const routes = routesOf.get(`unmapped:${p.via}`) ?? [];
-        if (!routes.includes(p.entryPoint)) routes.push(p.entryPoint);
-        routesOf.set(`unmapped:${p.via}`, routes);
+        for (const file of p.via ? [p.via, ...(p.alsoVia ?? [])] : []) {
+            const routes = routesOf.get(`unmapped:${file}`) ?? [];
+            if (!routes.includes(p.entryPoint)) routes.push(p.entryPoint);
+            routesOf.set(`unmapped:${file}`, routes);
+        }
     }
     const out: string[] = [];
     for (const e of entryPoints) for (const id of routesOf.get(e) ?? [e]) if (!out.includes(id)) out.push(id);

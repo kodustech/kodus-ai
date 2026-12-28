@@ -141,6 +141,8 @@ export interface ProbeVerdict {
     exercised?: string;
     /** The changed file with no route of its own that the agent says `entryPoint` reaches (its mapping, not coverage). */
     via?: string;
+    /** The other changed files the same request reaches (contracts/run-plan.ts PlannedProbe.alsoVia). */
+    alsoVia?: string[];
     verdict: Verdict;
     findingKind?: FindingKind;
     /** Set by the intent classifier; intended findings never lead to success. */

@@ -755,6 +755,12 @@ export function actionRequiredLine(report: RuntimeRunReport, check: Pick<CheckOu
 const OUTSIDE_DIFF = 'unmapped';
 export const OUTSIDE_DIFF_MARKER = "outside this PR's paths";
 
+/** The changed files a route reaches: the first by name, the others by how many they are. */
+const filesReached = (p: ReportPath, wrap: (value: string) => string) => {
+    const more = p.alsoVia?.length ?? 0;
+    return `${wrap(p.via!)}${more ? ` and ${more} more changed ${more === 1 ? 'file' : 'files'}` : ''}`;
+};
+
 /**
  * The path as the developer reads it. A probe outside the diff's entry points
  * shows its declared target (`exercised`, from its typed spec) with a marker; it still
@@ -762,7 +768,7 @@ export const OUTSIDE_DIFF_MARKER = "outside this PR's paths";
  */
 const shownPath = (p: ReportPath, wrap: (value: string) => string = code) => {
     // A route that reaches a changed file with no route of its own names that file: the mapping is Kody's.
-    if (p.entryPoint !== OUTSIDE_DIFF) return p.via ? `${wrap(p.entryPoint)} (reaches ${wrap(p.via)})` : wrap(p.entryPoint);
+    if (p.entryPoint !== OUTSIDE_DIFF) return p.via ? `${wrap(p.entryPoint)} (reaches ${filesReached(p, wrap)})` : wrap(p.entryPoint);
     return p.exercised ? `${wrap(p.exercised)} (${OUTSIDE_DIFF_MARKER})` : `A path ${OUTSIDE_DIFF_MARKER}`;
 };
 
@@ -962,7 +968,7 @@ export function behaviorChange(base: Observed | undefined, pr: Observed | undefi
 
 /** Where the regression most likely comes from, from the mapping the Run kept: the changed file the route reaches, else the route's own code. */
 const likelyCause = (p: ReportPath) => {
-    if (p.via) return `Likely cause: this PR's change to ${code(p.via)}, which this route reaches.`;
+    if (p.via) return `Likely cause: this PR's change to ${p.alsoVia?.length ? `one of the files this route reaches: ${[p.via, ...p.alsoVia].slice(0, 5).map(code).join(', ')}` : `${code(p.via)}, which this route reaches`}.`;
     if (p.entryPoint !== OUTSIDE_DIFF) return "Likely cause: this PR's change to the code behind this route.";
     return undefined;
 };

@@ -1,5 +1,5 @@
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
-import type { PlanReportProbe, RunPlanReport } from '@libs/runtime/run';
+import { type PlanReportProbe, REPORT_ALSO_VIA_MAX, type RunPlanReport } from '@libs/runtime/run';
 
 import type { AgentPlan } from '../agent/runtime-agent';
 import type { Canary } from '../canary/canary';
@@ -30,6 +30,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
             id: clean(p.probe.id, ID_CHARS),
             entryPoint: clean(p.entryPoint, ROUTE_CHARS),
             ...(p.via ? { via: clean(p.via, ROUTE_CHARS) } : {}),
+            ...(p.alsoVia?.length ? { alsoVia: p.alsoVia.slice(0, REPORT_ALSO_VIA_MAX).map((f) => clean(f, ROUTE_CHARS)) } : {}),
             kind: spec.kind,
             ...(spec.kind === 'http' ? { request: clean(`${spec.method} ${spec.path}`, ROUTE_CHARS) } : {}),
             givenCount: given.length,

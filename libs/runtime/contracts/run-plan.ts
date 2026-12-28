@@ -71,6 +71,8 @@ export interface PlannedProbe {
      * route itself is still covered only by the observer's log (S-32).
      */
     via?: string;
+    /** The other changed files this same request reaches: the worker sends equal probes once (same-probes.ts). */
+    alsoVia?: string[];
     /** An intent probe (docs/runtime/intent-oracle.md): the sentence of the PR it comes from. Absent: the planner's probe. */
     intent?: StatedIntent;
     /** What that sentence says the PR answers, as closed assertions on the PR side (probe-assertions.ts IntentAssertionSchema). */

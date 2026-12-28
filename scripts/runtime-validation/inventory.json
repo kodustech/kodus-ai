@@ -160,6 +160,7 @@
             "apps/runtime/src/worker/agent/runtime-agent.role-values.spec.ts",
             "apps/runtime/src/worker/agent/runtime-agent.roles.spec.ts",
             "apps/runtime/src/worker/agent/runtime-agent.spec.ts",
+            "apps/runtime/src/worker/agent/same-probes.spec.ts",
             "apps/runtime/src/worker/agent/worker-plan-client.spec.ts",
             "apps/runtime/src/worker/background-diagnostics.spec.ts",
             "apps/runtime/src/worker/canary/canary.spec.ts",

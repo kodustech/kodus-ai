@@ -276,6 +276,7 @@ export interface PlanReportProbe {
     id: string;
     entryPoint: string;
     via?: string;
+    alsoVia?: string[];
     kind: string;
     /** "METHOD /path" of an http probe's own request; absent for the other kinds. */
     request?: string;

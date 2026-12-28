@@ -480,6 +480,31 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).toContain('`GET /api/health` (reaches `pkg/api/health.go`)');
     });
 
+    it('counts the other changed files the same request reaches', () => {
+        const body = renderReportComment(
+            report({
+                state: 'regression',
+                verdictState: 'regression',
+                paths: [
+                    {
+                        entryPoint: 'GET /api/health',
+                        via: 'pkg/api/health.go',
+                        alsoVia: ['pkg/api/ping.go', 'pkg/db/ping.go'],
+                        probeId: 'health',
+                        verdict: 'finding',
+                        findingKind: 'behavior_change',
+                        base: { status: 200 },
+                        pr: { status: 503 },
+                    },
+                ],
+                uncovered: [],
+            }),
+            links,
+        );
+        expect(body).toContain('`GET /api/health` (reaches `pkg/api/health.go` and 2 more changed files)');
+        expect(body).toContain('one of the files this route reaches: `pkg/api/health.go`, `pkg/api/ping.go`, `pkg/db/ping.go`');
+    });
+
     it("shows what a probe outside the PR's paths sent, with the marker, and keeps it out of coverage", () => {
         const outside = (exercised: string | undefined, verdict: 'not_reproduced' | 'pre_existing') => ({
             entryPoint: 'unmapped',

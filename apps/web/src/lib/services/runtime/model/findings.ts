@@ -54,6 +54,7 @@ export type Finding = {
     route: string;
     /** The changed file with no route of its own that `entryPoint` reaches: Kody's mapping, never measured coverage. */
     via?: string;
+    alsoVia?: string[];
     intended: boolean;
     /** "status 201 → 500 · body.error differs". */
     change: string;
@@ -285,6 +286,7 @@ export const buildFindings = (
                 entryPoint: p.entryPoint,
                 route: shownRouteOf(p).route,
                 ...optional("via", p.via || undefined),
+                ...optional("alsoVia", p.alsoVia?.length ? p.alsoVia : undefined),
                 intended: p.intent === "intended",
                 change: isBootFinding(p)
                     ? `${baseLabel} booted · this PR did not boot`

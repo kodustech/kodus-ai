@@ -328,6 +328,10 @@ describe('entryPointsWithRoutes', () => {
         ).toEqual(['GET /a', 'GET /api/health', 'HEAD /api/health', 'unmapped:pkg/cli.go']);
     });
 
+    it('covers every file one request reaches', () => {
+        expect(entryPointsWithRoutes(['unmapped:a.ts', 'unmapped:b.ts', 'unmapped:c.ts'], [{ entryPoint: 'GET /x', via: 'a.ts', alsoVia: ['b.ts'] }])).toEqual(['GET /x', 'unmapped:c.ts']);
+    });
+
     it('a route reaching a file keeps `via` on the report path', () => {
         const report = buildReport({
             req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' },

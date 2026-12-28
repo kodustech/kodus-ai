@@ -200,7 +200,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             probeId: planned.probe.id,
             entryPoint,
             ...(exercised ? { exercised } : {}),
-            ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via } : {}),
+            ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via, ...(planned.alsoVia?.length ? { alsoVia: planned.alsoVia } : {}) } : {}),
             verdict: decision.verdict,
             findingKind: decision.findingKind,
             // Every finding starts unintended; only the diff (above) or the intent classifier below can downgrade it.

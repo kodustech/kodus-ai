@@ -28,6 +28,7 @@ import { stableStepId } from '../run/step-id';
 import type { SecurityViolation } from '../run/security-violation';
 import type { RunPlanClient } from './http-run-plan';
 import { keepFirstStatuses, notSentAnswer, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
+import { eachCheckOnce } from './same-probes';
 import { BrowserRehearsal } from './plan-recon-browser';
 import { LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
 
@@ -221,7 +222,7 @@ export class RuntimeAgent {
         if (!this.planner) return this.planInTwoTurns(input);
         const asked = { rounds: 0 };
         const plan = await this.planOnHarness(input, this.planner, asked);
-        return { ...plan, rounds: asked.rounds };
+        return { ...plan, probes: eachCheckOnce(plan.probes), rounds: asked.rounds };
     }
 
     /**
