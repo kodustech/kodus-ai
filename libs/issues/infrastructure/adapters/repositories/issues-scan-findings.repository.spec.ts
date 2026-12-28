@@ -420,6 +420,12 @@ describe('IssuesRepository — security-scan findings', () => {
 
         expect(result.outcome).toBe('dismissed');
         expect(result.dismissalLapsed).toBeUndefined();
+        // Only the sighting is written: never the status or the decision.
+        expect(model.findOneAndUpdate).toHaveBeenCalledTimes(1);
+        const update = model.findOneAndUpdate.mock.calls[0][1];
+        expect(update.$set).not.toHaveProperty('status');
+        expect(update.$set).not.toHaveProperty('dismissal');
+        expect(update.$unset ?? {}).not.toHaveProperty('dismissal');
     });
 
     it('reopens a dismissed finding a scan sights after its review date', async () => {
