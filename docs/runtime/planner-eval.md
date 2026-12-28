@@ -166,7 +166,7 @@ Each has a test at the lowest layer that fails on the code before it.
    step: the requests are cell steps inside `agent:plan` / `agent:plan:early`.
    A live planning (`RUNTIME_PLANNER_HOST=worker`) plays each browser probe once on base too, signed in as the replay
    signs it in (`plan-recon-browser.ts`): a step that never comes, or a text base does not show, goes back with what the
-   screen's main region shows. Probes that share their first steps share one play, at most 8 plays a planning, a page
+   screen's main region shows. Probes that share their first steps share one play, at most 14 plays a planning, a page
    the PR adds is not played, and a probe sent again after its doubt stands. Seen on 2026-12-28: five probes waited 30 s
    per round for a card drawn only for an account with data.
 3. **The extractor maps only what the diff's code lines reach** (P5, P6). A comment or blank line reaches no route; a

@@ -10,8 +10,12 @@ import { clipChars } from '@libs/runtime/redaction';
 // probe waited 30 s for it on each round of both sides and proved nothing.
 
 export const BROWSER_REHEARSAL_LIMITS = {
-    /** Plays over a whole planning (a probe that stops takes two: the play and the look at its screen). Past it, a probe is not doubted. */
-    plays: 8,
+    /**
+     * Plays over a whole planning (a probe that stops takes two: the play and the look at its screen). Past it, a probe is
+     * not doubted: at 8, the last of seven probes expected "R$ 12.345,67" of a screen that shows "R$ 12,345.67", and the
+     * replay spent three rounds to report it as failing on main already. A play that passes takes about 5 s.
+     */
+    plays: 14,
     /**
      * What the look at a stopped probe's screen gets past the time its steps before the stop took. The play that stopped
      * already waited for the element, so the screen has drawn; the look's own wait can only run out, and at its full
