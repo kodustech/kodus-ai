@@ -1,6 +1,7 @@
 import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import type { EnvError, EnvironmentRuntime } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
+import { clipChars } from '@libs/runtime/redaction';
 
 // The rehearsal of a live plan's browser probes (planner-eval.md): each one
 // plays once on base, signed in as the replay signs it in, before the plan is
@@ -35,7 +36,8 @@ export class BrowserRehearsal {
     async answerOf(p: PlannedProbe, prepared: Probe, args: { added: boolean; clean: (text: string) => string; play: (probe: Probe, n: number) => Promise<BrowserResult> }): Promise<ReconAnswer> {
         const spec = p.probe.spec as BrowserSpec;
         const answer: ReconAnswer = { probeId: p.probe.id, request: 'browser', doubts: [] };
-        const keyOf = (steps: BrowserSpec['steps']) => JSON.stringify([steps, spec.target, spec.role, spec.viewport, p.given]);
+        // Everything the probe says (its clock, role, target). The login is not in it: a Run has one, and a probe cannot carry its own.
+        const keyOf = (steps: BrowserSpec['steps']) => JSON.stringify([{ ...spec, steps }, p.given]);
         const whole = keyOf(spec.steps);
         // A page the PR adds is not on base. A probe that passed, or that the planner sent again after its doubt, stands as it is.
         if (args.added || this.settled.has(whole)) return answer;
@@ -58,7 +60,7 @@ export class BrowserRehearsal {
         }
         const step = spec.steps[index];
         const [kind, value] = Object.entries(step)[0] as [string, string | string[]];
-        const what = `step ${index + 1} (${kind} ${JSON.stringify(Array.isArray(value) ? value[0] : value).slice(0, 90)})`;
+        const what = `step ${index + 1} (${kind} ${clipChars(JSON.stringify(Array.isArray(value) ? value[0] : value), 90)})`;
         let shows = steps[index].value;
         if (shows === undefined && index > 0 && this.plays < BROWSER_REHEARSAL_LIMITS.plays) {
             this.plays++;
@@ -68,12 +70,15 @@ export class BrowserRehearsal {
         }
         const stop: Stop = {
             index,
-            doubt: args.clean(
-                steps[index].error === 'mismatch'
-                    ? `on base ${what} reads the text in bodyStart, not the one expected: expect text base shows`
-                    : `on base ${what} never came: bodyStart is what the screen shows instead. Test what it shows, make the data the step needs with given, or cannotProve; keep the step only when the PR adds it`,
-            ).slice(0, RUN_PLAN_LIMITS.reconDoubtChars),
-            ...(shows?.trim() ? { shows: args.clean(shows.replace(/\s+/g, ' ').trim()).slice(0, RUN_PLAN_LIMITS.reconBodyChars) } : {}),
+            doubt: clipChars(
+                args.clean(
+                    steps[index].error === 'mismatch'
+                        ? `on base ${what} reads the text in bodyStart, not the one expected: expect text base shows`
+                        : `on base ${what} never came: bodyStart is what the screen shows instead. Test what it shows, make the data the step needs with given, or cannotProve; keep the step only when the PR adds it`,
+                ),
+                RUN_PLAN_LIMITS.reconDoubtChars,
+            ),
+            ...(shows?.trim() ? { shows: clipChars(args.clean(shows.replace(/\s+/g, ' ').trim()), RUN_PLAN_LIMITS.reconBodyChars) } : {}),
         };
         this.stops.set(keyOf(spec.steps.slice(0, index + 1)), stop);
         return doubted(stop);

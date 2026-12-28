@@ -1668,6 +1668,18 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             return { r, system: spec.systemPrompt as string, prompt, names: spec.tools.list().map((t: any) => t.name) };
         };
 
+        it('a plan of screens only stands whole when base doubted one and no corrected plan came', async () => {
+            const second = { ...page, probe: { ...page.probe, id: 'second' } };
+            const doubt = { probeId: 'page', request: 'browser', doubts: ['on base step 2 never came'] };
+            const runner = { run: async (s: any) => {
+                if (!s.id.endsWith('-challenger')) expect((await s.tools.get('submit_plan').execute({ probes: [page, second] })).isError).toBe(true);
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            const live = { ...machine(), rehearsesBrowser: true, rehearse: jest.fn(async () => [doubt]) };
+            const r: any = await planTests({ ...deps, runner, live } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: ui } as any);
+            expect(live.rehearse).toHaveBeenCalledTimes(1);
+            expect(r.plan.probes.map((p: any) => p.probe.id)).toEqual(['page', 'second']);
+        });
         it('keeps its browser probes and its repository tests, with no false reason', async () => {
             const { r, system, prompt } = await planned(machine());
             expect(r.plan.probes.map((p: any) => p.probe.id)).toEqual(['page']);

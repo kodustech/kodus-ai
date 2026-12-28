@@ -145,6 +145,7 @@ export async function reconOnBase(args: {
 }): Promise<ReconResult> {
     const answers: ReconAnswer[] = [];
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries);
+    const added = new Set(args.entryPoints.filter((e) => e.added).map((e) => e.id));
     for (const [index, p] of args.probes.entries()) {
         const spec = p.probe.spec;
         if (spec.kind !== 'http' && !(spec.kind === 'browser' && args.browser)) continue;
@@ -193,7 +194,7 @@ export async function reconOnBase(args: {
         if (spec.kind === 'browser') {
             let violation: string | undefined;
             const shown = await args.browser!.answerOf(p, probe, {
-                added: args.entryPoints.some((e) => e.id === p.entryPoint && e.added),
+                added: added.has(p.entryPoint),
                 clean,
                 play: async (sending, n) => {
                     const sent = await args.env.probe(args.baseClaimId, sending, args.stepIdOf(index, n), undefined, hold);

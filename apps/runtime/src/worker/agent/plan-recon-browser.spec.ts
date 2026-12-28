@@ -75,6 +75,17 @@ describe('the rehearsal of browser probes on base', () => {
         expect(many.at(-1)!.doubts).toEqual([]);
     });
 
+    it('the same steps under another fixed date are another screen, and a cut never leaves half an emoji', async () => {
+        const s = screen([], EMPTY);
+        const at = (id: string, clock: string) => {
+            const p = planned(id, [{ goto: '/results' }, { waitFor: `#${'n'.repeat(87)}\u{1F600}` }]);
+            return { ...p, probe: { ...p.probe, spec: { ...p.probe.spec, clock } } } as PlannedProbe;
+        };
+        const answers = await play(s.env, [at('a', '2026-01-01T00:00:00Z'), at('b', '2026-02-01T00:00:00Z')], new BrowserRehearsal());
+        expect(s.sent).toHaveLength(4);
+        for (const a of answers) expect(a.doubts[0].isWellFormed()).toBe(true);
+    });
+
     it('plays no browser probe where the plan is not made beside the machine', async () => {
         const s = screen([], EMPTY);
         expect(await play(s.env, [planned('a', [{ goto: '/results' }, { waitFor: '#x' }])])).toEqual([]);

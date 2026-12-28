@@ -352,7 +352,7 @@ interface PlannerState {
      * replace one. Until the second reader's questions a played try, or one with no probe, may still leave one out. Absent: nothing was played.
      */
     proven?: PlannedProbe[];
-    /** The screens of the plan the second reader was asked about: base never plays one, so a later try may edit it, not drop it. */
+    /** The screens of the plan the second reader was asked about: a play on base says less of one than of a request, so a later try may edit it, not drop it. */
     screens?: PlannedProbe[];
     /** Tokens and steps of the second reader's turn: spent from the same plan. */
     challenge: { inputTokens: number; outputTokens: number; steps: number };
