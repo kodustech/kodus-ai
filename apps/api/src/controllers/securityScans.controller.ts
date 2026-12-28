@@ -391,6 +391,9 @@ export class SetScheduleEnabledDto {
     enabled: boolean;
 }
 
+const REPOSITORY_ACCESS_UNCLEAR_MESSAGE =
+    'Your access to this repository could not be confirmed: it is not connected, or another connected repository has the same id. Ask a workspace owner to do this.';
+
 // Starting or scheduling a scan spends the organization's model budget. Which
 // grant it takes depends on the target (a repository the caller may scan, or
 // the team's cloud accounts), so ensureMayScan checks it first in each handler.
@@ -482,16 +485,54 @@ export class SecurityScansController {
      * accounts when none is named, which only their managers scan.
      */
     private async ensureMayScan(teamId: string, repositoryId?: string) {
-        const cloud =
-            repositoryId === undefined || isCloudTargetId(repositoryId, teamId);
+        if (
+            repositoryId === undefined ||
+            isCloudTargetId(repositoryId, teamId)
+        ) {
+            await this.authorizationService.ensure({
+                user: this.request.user,
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            });
+            return;
+        }
+        await this.ensureRepository(
+            Action.Create,
+            ResourceType.SecurityScan,
+            repositoryId,
+        );
+    }
+
+    /**
+     * The right to act on one repository. A grant names a repository by its id
+     * alone, which is only unique on its server: for a caller limited to some
+     * repositories, an id two connected repositories share proves access to
+     * neither, as in every listing.
+     */
+    private async ensureRepository(
+        action: Action,
+        resource: ResourceType,
+        repositoryId: string,
+    ) {
+        const { user } = this.request;
         await this.authorizationService.ensure({
-            user: this.request.user,
-            action: cloud ? Action.Manage : Action.Create,
-            resource: cloud
-                ? ResourceType.PluginSettings
-                : ResourceType.SecurityScan,
-            ...(!cloud && { repoIds: [repositoryId] }),
+            user,
+            action,
+            resource,
+            repoIds: [repositoryId],
         });
+        const scope = await this.authorizationService.getRepositoryScope({
+            user,
+            action,
+            resource,
+        });
+        if (scope === null) return;
+        const named = await this.getSecurityScans.repositoryScope(
+            await this.organizationId(),
+            [repositoryId],
+        );
+        if (named?.length !== 1)
+            throw new ForbiddenException(REPOSITORY_ACCESS_UNCLEAR_MESSAGE);
     }
 
     private issueRepositories() {
@@ -531,12 +572,11 @@ export class SecurityScansController {
         // settings; listing is open to who manages them, or to who can start a
         // scan on the repository that will use it.
         if (body.repositoryId)
-            await this.authorizationService.ensure({
-                user: this.request.user,
-                action: Action.Create,
-                resource: ResourceType.SecurityScan,
-                repoIds: [body.repositoryId],
-            });
+            await this.ensureRepository(
+                Action.Create,
+                ResourceType.SecurityScan,
+                body.repositoryId,
+            );
         if (body.operation !== 'list' || !body.repositoryId)
             await this.authorizationService.ensure({
                 user: this.request.user,
@@ -594,15 +634,13 @@ export class SecurityScansController {
     @UseGuards(PolicyGuard)
     @CheckPolicies(canReadScans)
     async acceptedRisks(@Body() body: AcceptedRiskDto) {
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action:
-                body.operation === 'list' || body.operation === 'history'
-                    ? Action.Read
-                    : Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
+        await this.ensureRepository(
+            body.operation === 'list' || body.operation === 'history'
+                ? Action.Read
+                : Action.Create,
+            ResourceType.SecurityScan,
+            body.repositoryId,
+        );
         if (!this.acceptedRisk) throw new BadRequestException();
         const organizationId = await this.organizationId();
         const repository = await this.startSecurityScan.repositoryKeyOf(
@@ -642,12 +680,11 @@ export class SecurityScansController {
             organizationId,
             body.issueId,
         );
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: body.operation === 'list' ? Action.Read : Action.Update,
-            resource: ResourceType.Issues,
-            repoIds: [issue.repository.id],
-        });
+        await this.ensureRepository(
+            body.operation === 'list' ? Action.Read : Action.Update,
+            ResourceType.Issues,
+            issue.repository.id,
+        );
         if (body.operation === 'list') return this.scanDecisions.history(issue);
         if (body.operation === 'agree' || body.operation === 'withdraw')
             return this.scanDecisions.agree(
@@ -669,12 +706,11 @@ export class SecurityScansController {
     @UseGuards(PolicyGuard)
     @CheckPolicies(canReadScans)
     async threatModel(@Body() body: ThreatModelDto) {
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: body.operation === 'list' ? Action.Read : Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
+        await this.ensureRepository(
+            body.operation === 'list' ? Action.Read : Action.Create,
+            ResourceType.SecurityScan,
+            body.repositoryId,
+        );
         if (!this.threatModels) throw new BadRequestException();
         const organizationId = await this.organizationId();
         const repository = await this.startSecurityScan.repositoryKeyOf(
@@ -702,12 +738,11 @@ export class SecurityScansController {
     @UseGuards(PolicyGuard)
     @CheckPolicies(canReadScans)
     async packageCheck(@Body() body: PackageCheckDto) {
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: body.operation === 'read' ? Action.Read : Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
+        await this.ensureRepository(
+            body.operation === 'read' ? Action.Read : Action.Create,
+            ResourceType.SecurityScan,
+            body.repositoryId,
+        );
         if (!this.advisoryMonitor) throw new BadRequestException();
         const scope = {
             organizationId: await this.organizationId(),

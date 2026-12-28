@@ -72,6 +72,8 @@ describe('Deep Scan deny-list', () => {
     it('reads every spelling of a path as one file', () => {
         expect(isDeepScanDeniedPath('./a/../.npmrc')).toBe(true);
         expect(isDeepScanDeniedPath('INFRA/Terraform.TFSTATE')).toBe(true);
+        expect(isDeepScanDeniedPath('home\\.aws\\credentials')).toBe(true);
+        expect(isDeepScanDeniedPath('app\\.env')).toBe(true);
     });
 
     it('keeps the extra list apart from the shared one', () => {

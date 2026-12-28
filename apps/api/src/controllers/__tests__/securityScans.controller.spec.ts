@@ -24,6 +24,7 @@ describe('SecurityScansController.start', () => {
                     throw new ForbiddenException();
                 }
             }),
+            getRepositoryScope: jest.fn(async () => null),
         };
         const controller = new SecurityScansController(
             { user: { uuid: 'u-1', organization: { uuid: 'org-1' } } } as any,
@@ -265,7 +266,7 @@ it.each(['test', 'disconnect', 'prepare', 'setup'] as const)(
             { repositoryKeyOf } as never,
             {} as never,
             {} as never,
-            { ensure } as never,
+            { ensure, getRepositoryScope: async () => null } as never,
             { isEnabledFor: async () => true } as never,
             {} as never,
         );
@@ -298,7 +299,7 @@ it.each([
             {} as never,
             {} as never,
             {} as never,
-            { ensure } as never,
+            { ensure, getRepositoryScope: async () => null } as never,
             { isEnabledFor: async () => true } as never,
             {} as never,
         );
@@ -340,7 +341,7 @@ it('accepts only the team’s own repositories as a Terraform source, before sav
         { repositoryKeyOf } as never,
         {} as never,
         {} as never,
-        { ensure: jest.fn() } as never,
+        { ensure: jest.fn(), getRepositoryScope: async () => null } as never,
         { isEnabledFor: async () => true } as never,
         {} as never,
         { prepare } as never,
@@ -385,7 +386,7 @@ it('checks the Terraform repositories and plugin permission before editing a con
         { repositoryKeyOf } as never,
         {} as never,
         {} as never,
-        { ensure } as never,
+        { ensure, getRepositoryScope: async () => null } as never,
         { isEnabledFor: async () => true } as never,
         {} as never,
         { update } as never,
@@ -503,7 +504,7 @@ describe('SecurityScansController.packageCheck', () => {
             { repositoryOf } as any,
             {} as any,
             {} as any,
-            { ensure } as any,
+            { ensure, getRepositoryScope: async () => null } as any,
             { isEnabledFor: async () => true } as any,
             {} as any,
             undefined,
@@ -606,7 +607,7 @@ describe('SecurityScansController decisions', () => {
             { repositoryKeyOf: async () => ({ id: 'r1' }) } as never,
             {} as never,
             {} as never,
-            { ensure } as never,
+            { ensure, getRepositoryScope: async () => null } as never,
             { isEnabledFor: async () => true } as never,
             {} as never,
             { ignore } as never,
@@ -813,7 +814,7 @@ describe("SecurityScansController on the team's cloud accounts", () => {
             start as any,
             {} as any,
             {} as any,
-            { ensure } as any,
+            { ensure, getRepositoryScope: async () => null } as any,
             { isEnabledFor: jest.fn(async () => true) } as any,
             schedules as any,
         );
@@ -853,5 +854,94 @@ describe("SecurityScansController on the team's cloud accounts", () => {
         expect(errors('r')).toBe(0);
         expect(errors('')).toBe(1);
         expect(errors(null)).toBe(1);
+    });
+});
+
+describe('SecurityScansController on a repository id two servers share', () => {
+    const setup = (scope: string[] | null, named: number) => {
+        const execute = jest.fn(async () => ({ uuid: 's' }));
+        const act = {
+            save: jest.fn(),
+            setEnabled: jest.fn(),
+            remove: jest.fn(),
+            list: jest.fn(),
+            decide: jest.fn(),
+            mark: jest.fn(),
+            settings: jest.fn(),
+            configure: jest.fn(),
+            dismiss: jest.fn(),
+            history: jest.fn(),
+            load: async () => ({ uuid: 'i', repository: { id: '1' } }),
+        };
+        const reached = () =>
+            [execute, ...Object.values(act)].reduce(
+                (sum, fn) =>
+                    sum + (jest.isMockFunction(fn) ? fn.mock.calls.length : 0),
+                0,
+            );
+        const repositoryScope = jest.fn(async () =>
+            Array.from({ length: named }, () => ({ id: '1' })),
+        );
+        const key = async () => ({ id: '1' });
+        const controller = new SecurityScansController(
+            { user: { uuid: 'u', organization: { uuid: 'org' } } } as any,
+            { execute, repositoryKeyOf: key, repositoryOf: key } as any,
+            { repositoryScope } as any,
+            {} as any,
+            {
+                ensure: jest.fn(),
+                getRepositoryScope: jest.fn(async () => scope),
+            } as any,
+            { isEnabledFor: async () => true } as any,
+            act as any,
+            act as any,
+            act as any,
+            act as any,
+            act as any,
+            act as any,
+        );
+        const body = { teamId: 't', repositoryId: '1' };
+        const calls = [
+            () => controller.start(body as any),
+            () => controller.saveSchedule(body as any),
+            () =>
+                controller.setScheduleEnabled('1', {
+                    teamId: 't',
+                    enabled: true,
+                }),
+            () => controller.removeSchedule('1', 't'),
+            () => controller.cloudPlugins({ ...body, operation: 'list' }),
+            () => controller.acceptedRisks({ ...body, operation: 'list' }),
+            () => controller.threatModel({ ...body, operation: 'mark' }),
+            () => controller.packageCheck({ ...body, operation: 'set' }),
+            () =>
+                controller.issueDecisions({
+                    issueId: 'i',
+                    operation: 'list',
+                } as any),
+        ];
+        return { calls, reached, repositoryScope };
+    };
+
+    it('does nothing for a caller whose grant could mean either', async () => {
+        // The scope read leaves out an id it cannot tell apart.
+        const { calls, reached } = setup(['1'], 0);
+        for (const call of calls)
+            await expect(call()).rejects.toThrow(/could not be confirmed/);
+        expect(reached()).toBe(0);
+    });
+
+    it('acts for a caller granted the one repository with that id', async () => {
+        const { calls, reached, repositoryScope } = setup(['1'], 1);
+        for (const call of calls) await call();
+        expect(reached()).toBe(calls.length);
+        expect(repositoryScope).toHaveBeenCalledWith('org', ['1']);
+    });
+
+    it('never asks for a caller of every repository', async () => {
+        const { calls, reached, repositoryScope } = setup(null, 0);
+        for (const call of calls) await call();
+        expect(reached()).toBe(calls.length);
+        expect(repositoryScope).not.toHaveBeenCalled();
     });
 });
