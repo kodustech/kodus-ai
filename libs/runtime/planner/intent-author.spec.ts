@@ -824,6 +824,22 @@ describe('where a probe goes, and the status it asserts', () => {
         expect(ask({ servedRoutes: two }).probes).toEqual([]);
     });
 
+    // Behavior (seen on a real PR): one sentence named two routes and the answer of one. The other answered 422, as its
+    // schema always did, and the comment said the PR did not do what it describes.
+    it('a status whose message names a path parameter is exact only on the routes that take it', () => {
+        const text = '`safeId` is used by `POST /order/payment` (`storeId`, `orderId`) and by the params of `GET/PATCH/DELETE /cart/:cartId` → 400 `Invalid cartId`.';
+        const ids = ['POST /order/payment', 'GET /cart/:cartId'];
+        const statusOf = (method: string, path: string, quote = text) =>
+            checkIntentProbes(
+                answer([{ quote, source: 'description', request: { method, path, ...(method === 'POST' ? { body: { orderId: 'X/sub/Y' } } : {}) }, assertions: [{ kind: 'status', status: 400 }] }]),
+                input({ description: `${quote} An id such as "X/sub/Y" or "X%2Fsub%2FY" is refused.`, entryPoints: ids.map((id) => ({ id })) }),
+            ).probes[0].intentAssertions;
+        expect(statusOf('POST', '/order/payment')).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);
+        expect(statusOf('GET', '/cart/X%2Fsub%2FY')).toEqual([{ kind: 'status', status: 400 }]);
+        // The message names a field, not a path parameter: every route of the sentence is held to it.
+        expect(statusOf('POST', '/order/payment', '`POST /order/payment` and `GET /cart/:cartId` → 400 `Invalid orderId`.')).toEqual([{ kind: 'status', status: 400 }]);
+    });
+
     // Behavior: "is refused" does not say 400; an app that answers 422 does what the text says.
     it('a status number the text never gives holds for any status of its class; one it gives stays exact', () => {
         expect(ask().probes[0].intentAssertions).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);

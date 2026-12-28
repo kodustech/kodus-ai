@@ -606,13 +606,28 @@ export interface CheckedIntentProbes {
  * 422): the sentence states how the request ends, so any status of that class holds. A number elsewhere in the text may
  * be another route's. One the sentence gives stays exact, and takes the place of another guess.
  */
-function statedStatus(a: IntentAssertion, quoted: string): IntentAssertion {
+function statedStatus(a: IntentAssertion, quoted: string, request: { method: string; path: string }): IntentAssertion {
     if (a.kind !== 'status') return a;
+    if (statusOfAnotherRoute(a.status, quoted, request)) return { kind: 'status', status: a.status, anyOfClass: true };
     const named = REFUSALS.filter((s) => hasToken(quoted, String(s)));
     if (a.status >= 400 && a.status < 500 && named.length === 1) return { kind: 'status', status: named[0] };
     if (hasToken(quoted, String(a.status))) return { kind: 'status', status: a.status };
     return { kind: 'status', status: a.status, anyOfClass: true };
 }
+
+/**
+ * One sentence may name two routes and the answer of one: "used by `POST /payment` and by `GET /cart/:cartId` → 400
+ * `Invalid cartId`". The message names a path parameter, so the number is of the routes that take it: another route
+ * refuses in its own way (a real app answered 422 there, and Kody said the PR did not do what it describes).
+ */
+function statusOfAnotherRoute(status: number, quoted: string, request: { method: string; path: string }): boolean {
+    const named = new RegExp(`(?<!\\d)${status}\\W{1,6}(?:invalid|missing|unknown|malformed)\\W{1,3}([a-z_]\\w*)`, 'i').exec(quoted)?.[1].toLowerCase();
+    if (!named) return false;
+    const takes = (quoted.match(ROUTE_IN_TEXT) ?? []).filter((r) => r.split('/').some((s) => s.replace(/^:|^\{|\}$/g, '').toLowerCase() === named && /^[:{]/.test(s)));
+    const route = request.path.split('?')[0];
+    return takes.length > 0 && !takes.some((r) => requestMatchesEntryPoint(`${request.method.toUpperCase()} ${r}`, { method: request.method, route }));
+}
+const ROUTE_IN_TEXT = /\/[\w:{}./-]*[\w}]/g;
 
 /** The refusals a text names by number; any other number in a sentence is a quantity or a price. */
 const REFUSALS = [400, 401, 403, 404, 405, 406, 409, 410, 412, 413, 415, 422, 423, 428, 429] as const;
@@ -669,7 +684,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         for (const a of item.data.assertions.slice(0, INTENT_AUTHOR_LIMITS.maxAssertionsPerProbe)) {
             const parsed = IntentAssertionSchema.safeParse(a);
             if (parsed.success && namesNoText(parsed.data, sourceText)) dropped.push({ reason: `${at}: an includes of a word its source never quotes was dropped` });
-            else if (parsed.success) assertions.push(statedStatus(parsed.data, quoted));
+            else if (parsed.success) assertions.push(statedStatus(parsed.data, quoted, item.data.request));
             else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, every, includes, sorted, computed) was dropped` });
         }
         if (!assertions.length) {
