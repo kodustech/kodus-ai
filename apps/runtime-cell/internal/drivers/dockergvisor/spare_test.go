@@ -111,9 +111,14 @@ func TestAResetWithAReadySpareIsASwap(t *testing.T) {
 		t.Fatalf("spare containers carry no machine label: %v", spare["app"].Labels)
 	}
 
+	// What an Up that failed says of the used copy's volumes is not true of the spare's.
+	r.d.machineLocked(machine).poolData = []string{"pgdata"}
 	sources, ok, err := r.d.TakeSpare(ctx, r.ref)
 	if err != nil || !ok {
 		t.Fatalf("take: ok %v err %v", ok, err)
+	}
+	if left := r.d.peek(machine).poolData; left != nil {
+		t.Fatalf("the spare's volumes %v count as filled from the bake", left)
 	}
 	slices.Sort(sources)
 	if !slices.Equal(sources, told) {
