@@ -2,6 +2,10 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { BadRequestException } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
+import {
+    IUsersService,
+    USER_SERVICE_TOKEN,
+} from '@libs/identity/domain/user/contracts/user.service.contract';
 import { environment } from '@libs/ee/configs/environment';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import {
@@ -19,6 +23,7 @@ import { SSOTestSessionService } from '../services/sso-test-session.service';
 import {
     assertSSODomainsAllowed,
     assertSSODomainsNotClaimed,
+    assertSSODomainsNotUsedElsewhere,
 } from '../utils/sso-domain-rules.util';
 import {
     buildSSOConfigFingerprint,
@@ -35,6 +40,8 @@ export class CreateOrUpdateSSOConfigUseCase {
         private readonly ssoTestSessionService: SSOTestSessionService,
         private readonly ssoDomainVerificationService: SSODomainVerificationService,
         private readonly telemetry: TelemetryService,
+        @Inject(USER_SERVICE_TOKEN)
+        private readonly usersService: IUsersService,
     ) {}
 
     async execute(params: {
@@ -169,6 +176,27 @@ export class CreateOrUpdateSSOConfigUseCase {
             );
         };
 
+        // Self-hosted: only domains that start to sign people in are checked,
+        // so a configuration already on can still be edited.
+        const assertSelfHostedDomainRules = async (
+            domainsToCheck: string[],
+        ) => {
+            if (environment.API_CLOUD_MODE || !domainsToCheck.length) {
+                return;
+            }
+
+            await assertSSODomainsNotClaimed(
+                this.ssoConfigService,
+                organizationId,
+                domainsToCheck,
+            );
+            await assertSSODomainsNotUsedElsewhere(
+                this.usersService,
+                organizationId,
+                domainsToCheck,
+            );
+        };
+
         if (uuid) {
             const ssoConfig = await this.ssoConfigService.findOne({
                 uuid,
@@ -212,6 +240,16 @@ export class CreateOrUpdateSSOConfigUseCase {
                           (domain) => !persistedDomains.has(domain),
                       ),
             );
+
+            if (targetActive) {
+                await assertSelfHostedDomainRules(
+                    ssoConfig.active
+                        ? targetDomains.filter(
+                              (domain) => !persistedDomains.has(domain),
+                          )
+                        : targetDomains,
+                );
+            }
 
             let nextConnectionTest = ssoConfig.connectionTest;
             const persistedDomainVerificationRecords =
@@ -335,6 +373,9 @@ export class CreateOrUpdateSSOConfigUseCase {
         });
 
         await assertDomainRules(normalizedDomains);
+        if (targetActive) {
+            await assertSelfHostedDomainRules(normalizedDomains);
+        }
 
         let connectionTest;
         let domainVerification;

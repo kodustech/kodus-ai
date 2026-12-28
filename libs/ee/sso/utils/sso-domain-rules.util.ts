@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { isDisposableEmail } from 'disposable-email-domains-js';
 
+import { IUsersService } from '@libs/identity/domain/user/contracts/user.service.contract';
+
 import { ISSOConfigService } from '../domain/contracts/ssoConfig.service.contract';
 import { normalizeDomains } from './sso-fingerprint.util';
 
@@ -110,7 +112,7 @@ export const assertSSODomainsAllowed = (domains: string[]): void => {
     }
 };
 
-/** Cloud only: a domain can be held by the active SSO of one organization. */
+/** A domain can be held by the active SSO of one organization. */
 export const assertSSODomainsNotClaimed = async (
     ssoConfigService: Pick<ISSOConfigService, 'find'>,
     organizationId: string,
@@ -129,6 +131,30 @@ export const assertSSODomainsNotClaimed = async (
         if (claimedElsewhere) {
             throw new BadRequestException({
                 message: `Domain ${domain} is already used by another organization's SSO.`,
+                code: SSO_DOMAIN_ALREADY_CLAIMED,
+                details: { domain },
+            });
+        }
+    }
+};
+
+/**
+ * Self-hosted, where a domain is not proven through DNS: the domain belongs
+ * to the organization whose people were on it first, so another workspace of
+ * the instance cannot take over their sign-in.
+ */
+export const assertSSODomainsNotUsedElsewhere = async (
+    usersService: Pick<IUsersService, 'findFirstOrganizationIdByEmailDomain'>,
+    organizationId: string,
+    domains: string[],
+): Promise<void> => {
+    for (const domain of normalizeDomains(domains)) {
+        const first =
+            await usersService.findFirstOrganizationIdByEmailDomain(domain);
+
+        if (first && first !== organizationId) {
+            throw new BadRequestException({
+                message: `Domain ${domain} is already used by another organization's members.`,
                 code: SSO_DOMAIN_ALREADY_CLAIMED,
                 details: { domain },
             });

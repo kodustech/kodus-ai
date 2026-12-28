@@ -158,6 +158,23 @@ export class UserDatabaseRepository implements IUserRepository {
         return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
     }
 
+    async findFirstOrganizationIdByEmailDomain(
+        domain: string,
+    ): Promise<string | undefined> {
+        const first = await this.userRepository
+            .createQueryBuilder('user')
+            .innerJoinAndSelect('user.organization', 'organization')
+            .where("split_part(LOWER(user.email), '@', 2) = :domain", {
+                domain: domain.trim().toLowerCase(),
+            })
+            .andWhere('user.status != :removed', { removed: STATUS.REMOVED })
+            .orderBy('user.createdAt', 'ASC')
+            .addOrderBy('user.uuid', 'ASC')
+            .limit(1)
+            .getOne();
+        return first?.organization?.uuid;
+    }
+
     async count(filter: Partial<IUser>): Promise<number> {
         try {
             const { organization, permissions, ...otherFilterAttributes } =

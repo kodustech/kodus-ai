@@ -3,6 +3,7 @@ package observer
 import (
 	"database/sql"
 	"errors"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/observerauth"
@@ -50,7 +52,18 @@ func ManagedPostgresConfig(t Target, c observerauth.Credential) (*pgx.ConnConfig
 	cfg.RuntimeParams = map[string]string{"application_name": "kody-observer", "default_transaction_read_only": "on", "search_path": "pg_catalog,public", "standard_conforming_strings": "on"}
 	cfg.StatementCacheCapacity = 16
 	cfg.DescriptionCacheCapacity = 16
+	BoundMessages(cfg)
 	return cfg, nil
+}
+
+// BoundMessages makes the connection fail on a message over MaxSQLMessage
+// instead of holding it in memory: the app writes the rows a probe reads.
+func BoundMessages(cfg *pgx.ConnConfig) {
+	cfg.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		f := pgproto3.NewFrontend(r, w)
+		f.SetMaxBodyLen(MaxSQLMessage)
+		return f
+	}
 }
 
 func OpenManagedPostgres(t Target, c observerauth.Credential) (*sql.DB, error) {

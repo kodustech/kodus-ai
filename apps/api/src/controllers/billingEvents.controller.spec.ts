@@ -34,17 +34,16 @@ jest.mock('@libs/core/log/logger', () => ({
 const SECRET = 'test-shared-secret';
 
 /** The shared scheme: METHOD\n/path\n<query>\n<timestamp>\n<raw body>. */
-const sign = (
-    event: string,
-    raw: string,
-    timestamp: string,
-    secret = SECRET,
-) =>
+const sign = (event: string, raw: string, timestamp: string, secret = SECRET) =>
     createHmac('sha256', secret)
         .update(
-            ['POST', `${BILLING_EVENTS_PATH}/${event}`, '', timestamp, raw].join(
-                '\n',
-            ),
+            [
+                'POST',
+                `${BILLING_EVENTS_PATH}/${event}`,
+                '',
+                timestamp,
+                raw,
+            ].join('\n'),
         )
         .digest('hex');
 
@@ -227,9 +226,9 @@ describe('BillingEventsController (HTTP)', () => {
 
         it('500 when the secret is not configured', async () => {
             secret = undefined;
-            await signedPost('plan-changed', { organizationId: 'org-1' }).expect(
-                500,
-            );
+            await signedPost('plan-changed', {
+                organizationId: 'org-1',
+            }).expect(500);
         });
 
         // Cross-service contract: kodus-service-billing sends these exact
@@ -269,9 +268,9 @@ describe('BillingEventsController (HTTP)', () => {
             kodyRules.syncRulesWithPlanLimit.mockRejectedValue(
                 new Error('mongo down'),
             );
-            await signedPost('plan-changed', { organizationId: 'org-1' }).expect(
-                200,
-            );
+            await signedPost('plan-changed', {
+                organizationId: 'org-1',
+            }).expect(200);
         });
 
         it('400 without organizationId', async () => {
@@ -452,14 +451,15 @@ describe('BillingEventsController (HTTP)', () => {
         });
 
         it('400 without organizationId, and emits nothing', async () => {
-            await signedPost('credits-purchased', { balanceUsd: 0 }).expect(400);
+            await signedPost('credits-purchased', { balanceUsd: 0 }).expect(
+                400,
+            );
             expect(notify.emit).not.toHaveBeenCalled();
         });
     });
 
     // The money funnel rides on these callbacks: they are the moment the
-    // change is real. The legacy /billing/webhook/* controller in apps/webhooks
-    // emits the same five, and billing calls one path or the other (#2007).
+    // change is real.
     describe('product telemetry', () => {
         it('plan-changed emits plan_changed even when the rules sync fails', async () => {
             kodyRules.syncRulesWithPlanLimit.mockRejectedValueOnce(

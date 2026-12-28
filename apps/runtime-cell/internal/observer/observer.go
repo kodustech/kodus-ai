@@ -68,6 +68,15 @@ const (
 	// gate then compares the full body's hash, not the kept prefix alone.
 	HeaderBodyTruncated = "x-kodus-observer-body-truncated"
 	HeaderBodySHA256    = "x-kodus-observer-body-sha256"
+
+	// maxBodyRead bounds what is read (and hashed) of one response, counted
+	// after decompression: a small compressed answer can expand without end.
+	maxBodyRead = 256 << 20
+	// maxSQLResult bounds the bytes kept of one SQL result, whatever its rows.
+	maxSQLResult = 8 << 20
+	// MaxSQLMessage bounds one message of the database, a row at most: the
+	// driver holds a whole row in memory before any value can be looked at.
+	MaxSQLMessage = 16 << 20
 )
 
 type Config struct {
@@ -89,6 +98,8 @@ type Config struct {
 	MaxBody int
 	MaxRows int
 	Now     func() time.Time
+	// maxRead caps the bytes read of one response; tests lower it.
+	maxRead int64
 }
 
 // Prober runs one claim's probes.
@@ -112,6 +123,9 @@ func New(cfg Config) *Prober {
 	}
 	if cfg.MaxRows == 0 {
 		cfg.MaxRows = 1000
+	}
+	if cfg.maxRead == 0 {
+		cfg.maxRead = maxBodyRead
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -297,7 +311,10 @@ func (r *Prober) runHTTP(ctx context.Context, p protocol.HTTPProbe, res *protoco
 	// shows, and a read that broke off is a lost transport, not an answer.
 	h := sha256.New()
 	var kept bytes.Buffer
-	total, rerr := io.Copy(io.MultiWriter(h, &limitedBuffer{buf: &kept, max: r.cfg.MaxBody}), resp.Body)
+	total, rerr := io.Copy(io.MultiWriter(h, &limitedBuffer{buf: &kept, max: r.cfg.MaxBody}), io.LimitReader(resp.Body, r.cfg.maxRead+1))
+	if total > r.cfg.maxRead {
+		return nil, refuse("result_too_large", "the response is larger than %d bytes", r.cfg.maxRead)
+	}
 	headers := map[string]string{}
 	for k, v := range resp.Header {
 		headers[strings.ToLower(k)] = strings.Join(v, ", ")
@@ -436,6 +453,7 @@ func (r *Prober) runSQL(ctx context.Context, p protocol.SQLProbe) (*protocol.Pro
 		return nil, refuse("sql_error", "%v", r.sqlError(err))
 	}
 	out := &protocol.ProbeResultSQL{Columns: cols, Rows: [][]json.RawMessage{}}
+	size := 0
 	for rows.Next() {
 		if len(out.Rows) >= r.cfg.MaxRows {
 			// A cut result would compare as equal where it differs past the
@@ -453,6 +471,10 @@ func (r *Prober) runSQL(ctx context.Context, p protocol.SQLProbe) (*protocol.Pro
 		row := make([]json.RawMessage, len(cols))
 		for i, v := range vals {
 			row[i] = jsonValue(v)
+			size += len(row[i])
+		}
+		if size > maxSQLResult {
+			return nil, refuse("result_too_large", "more than %d bytes; narrow the query", maxSQLResult)
 		}
 		out.Rows = append(out.Rows, row)
 	}

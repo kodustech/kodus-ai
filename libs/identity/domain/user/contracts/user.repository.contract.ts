@@ -40,4 +40,11 @@ export interface IUserRepository {
         emails: string[],
         organizationId: string,
     ): Promise<UserEntity[]>;
+    /**
+     * The organization of the oldest account on this email domain, in any
+     * letter case; undefined when nobody has one. Removed accounts do not count.
+     */
+    findFirstOrganizationIdByEmailDomain(
+        domain: string,
+    ): Promise<string | undefined>;
 }

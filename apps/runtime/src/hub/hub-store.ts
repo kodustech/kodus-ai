@@ -937,6 +937,10 @@ export class PgHubStore implements HubStore {
                         SELECT 1 FROM runtime.runtime_pool_demand d WHERE d.pool_id = c.pool_id AND d.bound_key = $3
                           AND d.organization_id = substr(split_part($2, '/', 1), 6) AND d.environment_id = split_part($2, '/', 2)
                           AND d.failed_at IS NULL AND d.expires_at > now() AND d.host_id IS NULL
+                    ))
+                    AND ($3::text NOT LIKE 'run:%' OR EXISTS (
+                        SELECT 1 FROM runtime.runtime_pool_demand d WHERE d.pool_id = c.pool_id AND d.bound_key = $3
+                          AND d.organization_id = substr(split_part($2, '/', 1), 6) AND d.environment_id = split_part($2, '/', 2)
                     )) RETURNING c.cell_id`,
                 [hostId, from, to],
             );

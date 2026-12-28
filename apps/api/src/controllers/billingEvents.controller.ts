@@ -42,9 +42,7 @@ export const BILLING_EVENTS_PATH = '/billing/events';
  *
  * These callbacks are also where the money events are emitted: they arrive
  * with everything an event needs, and they are the moment the change is real
- * rather than requested. The legacy `/billing/webhook/*` controller in
- * `apps/webhooks` emits the same five — billing calls one path or the other,
- * never both, so nothing is counted twice while that copy lives (#2007).
+ * rather than requested.
  *
  * Emitted AFTER the use-case: both of them swallow their own failures and only
  * throw when `organizationId` is missing, which is the one case that must not
@@ -63,8 +61,13 @@ export class BillingEventsController {
 
     @Post('/payment-failed')
     @HttpCode(HttpStatus.OK)
-    async paymentFailed(@Body() body: BillingNotificationBody): Promise<string> {
-        await this.emitBillingNotificationUseCase.execute('payment-failed', body);
+    async paymentFailed(
+        @Body() body: BillingNotificationBody,
+    ): Promise<string> {
+        await this.emitBillingNotificationUseCase.execute(
+            'payment-failed',
+            body,
+        );
 
         void this.telemetry.paymentFailed({
             organizationId: body.organizationId,
@@ -78,8 +81,13 @@ export class BillingEventsController {
 
     @Post('/trial-expiring')
     @HttpCode(HttpStatus.OK)
-    async trialExpiring(@Body() body: BillingNotificationBody): Promise<string> {
-        await this.emitBillingNotificationUseCase.execute('trial-expiring', body);
+    async trialExpiring(
+        @Body() body: BillingNotificationBody,
+    ): Promise<string> {
+        await this.emitBillingNotificationUseCase.execute(
+            'trial-expiring',
+            body,
+        );
 
         void this.telemetry.trialExpiring({
             organizationId: body.organizationId,
