@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'util';
+
 import { z } from 'zod';
 
 import { type BrowserIntent, type BrowserIntentAssertion, BrowserIntentAssertionSchema, BROWSER_INTENT_LIMITS } from '@libs/runtime/contracts/browser-intent';
 import { type IntentAssertion, IntentAssertionSchema, INTENT_ASSERTION_LIMITS, isRouteInvariant, KODY_SUMMARY_SOURCE, type StatedIntent } from '@libs/runtime/contracts/probe-assertions';
+import { type Given, givenBehind } from '@libs/runtime/contracts/probe-given';
 import type { IntentProbe, PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import { requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import { HttpProbeSchema, ProbeSchema } from '@libs/runtime/probe/probe.schema';
@@ -63,6 +66,16 @@ export interface ServedRoute {
     target: HttpTarget;
     /** What the request's path carries before the route the diff declares (`/project/us-central1/fn`); empty when it is served as declared. */
     prefix: string;
+    /** Headers that say which app behind one port answers (`x-forwarded-host`): part of the address. */
+    headers?: Record<string, string>;
+    /** How the planned request signed in: a role of the recipe, or a header with a value its given requests capture. */
+    signIn?: SignIn;
+}
+
+interface SignIn {
+    role?: string;
+    headers?: Record<string, string>;
+    given?: Given;
 }
 
 export interface IntentAuthorInput {
@@ -157,6 +170,23 @@ export function requestTemplatesOf(planned: readonly PlannedProbe[], routes: rea
     return out;
 }
 
+/** A header that names the app a shared port hands the request to: `x-forwarded-host`, `x-original-host`. */
+const HOST_HEADER = /(^|-)host$/i;
+
+function headersThat(headers: Record<string, string> | undefined, keep: (name: string, value: string) => boolean): Record<string, string> | undefined {
+    const kept = Object.entries(headers ?? {}).filter(([name, value]) => keep(name, value));
+    return kept.length ? Object.fromEntries(kept) : undefined;
+}
+
+/** How a planned request signed in, by a role or by a captured value in a header; undefined when it did not. Never a literal credential. */
+function signInOf({ probe, given }: PlannedProbe): SignIn | undefined {
+    if (probe.spec.kind !== 'http') return undefined;
+    if (probe.spec.role) return { role: probe.spec.role };
+    const headers = headersThat(probe.spec.headers, (name, value) => SECRET_HEADER.test(name) && value.includes('{{'));
+    const behind = headers && givenBehind(headers, given);
+    return behind ? { headers, given: behind } : undefined;
+}
+
 const pathSegments = (path: string) => path.split(/[?#]/)[0].split('/').filter(Boolean);
 /** The entry point's route, without its method. */
 const declaredRoute = (entryPoint: string) => /^[A-Z]+\s+(\/\S*)$/.exec(entryPoint)?.[1];
@@ -175,13 +205,21 @@ export function servedRoutesOf(planned: readonly PlannedProbe[]): ServedRoute[] 
         if (!requestMatchesEntryPoint(p.entryPoint, { method: spec.method, route: spec.path.split('?')[0] })) continue;
         const sent = pathSegments(spec.path);
         const mount = sent.slice(0, Math.max(0, sent.length - pathSegments(route).length));
-        const served: ServedRoute = { entryPoint: p.entryPoint, target: { service: spec.target.service, port: spec.target.port }, prefix: mount.map((s) => `/${s}`).join('') };
+        const headers = headersThat(spec.headers, (name) => HOST_HEADER.test(name));
+        const signIn = signInOf(p);
+        const served: ServedRoute = {
+            entryPoint: p.entryPoint,
+            target: { service: spec.target.service, port: spec.target.port },
+            prefix: mount.map((s) => `/${s}`).join(''),
+            ...(headers ? { headers } : {}),
+            ...(signIn ? { signIn } : {}),
+        };
         out.set(JSON.stringify(served), served);
     }
     return [...out.values()];
 }
 
-const sameAddress = (a: ServedRoute, b: ServedRoute) => a.target.service === b.target.service && a.target.port === b.target.port && a.prefix === b.prefix;
+const sameAddress = (a: ServedRoute, b: ServedRoute) => a.target.service === b.target.service && a.target.port === b.target.port && a.prefix === b.prefix && isDeepStrictEqual(a.headers, b.headers);
 /** The one address every route given shares; undefined with none, or with two. */
 const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.every((r) => sameAddress(r, routes[0])) ? routes[0] : undefined);
 
@@ -189,15 +227,25 @@ const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.
  * The author's request sent where the app answers its route: the service and the mount a planned request to that route
  * used, else the one every planned request shares. Unchanged, to the first HTTP service, when no planned request says;
  * undefined when several services are exposed and none is known to answer it, or planned requests reached it in two places.
+ * It signs in as the planned request to the route did: without that, an app behind a sign-in answers 401 to every check.
  */
-function addressed<R extends { method: string; path: string }>(request: R, input: IntentAuthorInput): { request: R; target: HttpTarget } | undefined {
+function addressed<R extends { method: string; path: string; headers?: Record<string, string> }>(
+    request: R,
+    input: IntentAuthorInput,
+): { request: R; target: HttpTarget; signIn?: SignIn } | undefined {
     const served = input.servedRoutes ?? [];
     const [path] = request.path.split('?');
     const own = served.filter((r) => requestMatchesEntryPoint(r.entryPoint, { method: request.method, route: path }));
     const at = oneAddress(own) ?? (own.length ? undefined : oneAddress(served));
     if (!at) return input.severalTargets || own.length ? undefined : { request, target: input.target };
     const mounted = at.prefix === '' || path === at.prefix || path.startsWith(`${at.prefix}/`);
-    return { request: mounted ? request : { ...request, path: `${at.prefix}${request.path}` }, target: at.target };
+    // Signed in only as a planned request to this very route was: another route's credential may be another user's.
+    const signIn = own.find((r) => r.signIn)?.signIn;
+    return {
+        request: { ...request, ...(mounted ? {} : { path: `${at.prefix}${request.path}` }), ...(at.headers ? { headers: { ...request.headers, ...at.headers } } : {}) },
+        target: at.target,
+        ...(signIn ? { signIn } : {}),
+    };
 }
 
 const SUMMARY_START = '<!-- kody-pr-summary:start -->';
@@ -654,7 +702,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             }
             continue;
         }
-        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, target);
+        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, target, address.signIn);
         if (typeof built === 'string') {
             refuse(i, `${at}: ${built}`);
             continue;
@@ -847,10 +895,14 @@ function intentProbeOf(
     intent: StatedIntent,
     assertions: IntentAssertion[],
     target: IntentAuthorInput['target'],
+    signIn?: SignIn,
 ): IntentProbe | string {
+    // A check about the refusal itself, or one that brings its own credential, is sent as written.
+    const refusal = assertions.some((a) => a.kind === 'status' && (a.status === 401 || a.status === 403));
+    const as = refusal || headersThat(request.headers, (name) => SECRET_HEADER.test(name)) ? undefined : signIn;
     const body = request.body === undefined ? undefined : typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
     const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
-    const headers = body !== undefined && !hasType ? { ...(request.headers ?? {}), 'Content-Type': 'application/json' } : request.headers;
+    const headers = { ...(request.headers ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
     const probe = ProbeSchema.safeParse({
         id,
         origin: 'agent',
@@ -862,11 +914,18 @@ function intentProbeOf(
             target,
             method: request.method,
             path: request.path,
-            ...(headers && Object.keys(headers).length ? { headers } : {}),
+            ...(Object.keys(headers).length ? { headers } : {}),
             ...(body !== undefined ? { body } : {}),
+            ...(as?.role ? { role: as.role } : {}),
             timeoutMs: INTENT_AUTHOR_LIMITS.timeoutMs,
         },
     });
     if (!probe.success) return probe.error.issues[0]?.message ?? 'invalid request';
-    return { probe: probe.data, entryPoint: `${request.method} ${request.path.split('?')[0]}`, intent, intentAssertions: assertions };
+    return {
+        probe: probe.data,
+        entryPoint: `${request.method} ${request.path.split('?')[0]}`,
+        ...(as?.given ? { given: as.given } : {}),
+        intent,
+        intentAssertions: assertions,
+    };
 }

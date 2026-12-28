@@ -180,7 +180,7 @@ describe('IntentClassifier', () => {
 
         it.each([
             ['only on the second turn', WRONG, `{"intent":"intended","testId":"${preExisting.testId}"}`],
-            ['only on the first turn', WRONG.replace('}', `,"testId":"${preExisting.testId}"}`), WRONG],
+            ['only on the first turn', JSON.stringify({ ...JSON.parse(WRONG), testId: preExisting.testId }), WRONG],
         ])('names the test the model gave %s', async (_, first, second) => {
             const { gateway } = turns(first, second);
             expect(await new IntentClassifier(gateway).classify(refused, ctx())).toMatchObject({ intent: 'uncertain', testId: preExisting.testId });

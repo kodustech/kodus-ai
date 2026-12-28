@@ -90,6 +90,16 @@ export function withSnakeCaptures(given: unknown, spec: unknown): { given: unkno
 const usedIn = (text: string | undefined): string[] => [...(text ?? '').matchAll(PLACEHOLDER)].map((m) => m[1]);
 const usedBy = (r: { path: string; body?: string; headers?: Record<string, string> }) => [...usedIn(r.path), ...usedIn(r.body), ...Object.values(r.headers ?? {}).flatMap(usedIn)];
 
+/**
+ * The given requests a sign-in needs: those up to the last one that captures a value these headers use. What comes
+ * after makes data for the planned probe alone. Undefined when the headers use no captured value.
+ */
+export function givenBehind(headers: Record<string, string>, given: Given | undefined): Given | undefined {
+    const used = new Set(Object.values(headers).flatMap(usedIn));
+    const last = (given ?? []).findLastIndex((r) => Object.keys(r.capture ?? {}).some((name) => used.has(name)));
+    return last < 0 ? undefined : given!.slice(0, last + 1);
+}
+
 const hasContentType = (headers: Record<string, string> | undefined) =>
     Object.entries(headers ?? {}).filter(([k, v]) => k.toLowerCase() === 'content-type' && v.trim()).length === 1;
 

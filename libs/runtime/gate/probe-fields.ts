@@ -99,22 +99,25 @@ function browserFields(probe: Probe, result: ProbeResult, fields: Record<string,
 const BODY_TRUNCATED_HEADER = 'x-kodus-observer-body-truncated';
 const BODY_SHA256_HEADER = 'x-kodus-observer-body-sha256';
 
-function cutBodyField(headers: Record<string, string> | undefined): Record<string, string> {
+/**
+ * The digest of the whole body when the cell cut one that is not an HTML page (a long JSON answer no longer parses):
+ * a change past the cut is a difference too. A page is compared by the part kept alone.
+ */
+function cutBodyField(headers: Record<string, string> | undefined, body: string): Record<string, string> {
     const whole = headers?.[BODY_TRUNCATED_HEADER] ? headers[BODY_SHA256_HEADER] : undefined;
-    return whole ? { [CUT_BODY_FIELD]: whole } : {};
+    return whole && !isHtmlResponse(headers, body) ? { [CUT_BODY_FIELD]: whole } : {};
 }
 
 /**
  * How a body that is not JSON is compared. An HTML page by its visible text
  * and the digest of its tag skeleton (html-fields.ts), so a text change the
  * diff spells out can be explained and markup that differs only per build
- * or per request is set aside; any other body by its digest, plus the
- * digest of the whole body when the cell cut it (a long JSON answer no
- * longer parses). What still varies per request is masked by the base rounds.
+ * or per request is set aside; any other body by its digest. What still
+ * varies per request is masked by the base rounds.
  */
 export function notJsonBodyFields(headers: Record<string, string> | undefined, body: string): Record<string, string> {
     if (isHtmlResponse(headers, body)) return htmlFields(body);
-    return { 'body.sha256': createHash('sha256').update(body).digest('hex'), ...cutBodyField(headers) };
+    return { 'body.sha256': createHash('sha256').update(body).digest('hex') };
 }
 
 export function normalizeFields(probe: Probe, result: ProbeResult, opts: { baselineRound?: boolean } = {}): Record<string, string> {
@@ -128,7 +131,7 @@ export function normalizeFields(probe: Probe, result: ProbeResult, opts: { basel
                 flatten(JSON.parse(result.http.body), 'json', fields);
             } catch {
                 fields.json = 'not_json';
-                Object.assign(fields, notJsonBodyFields(result.http.headers, result.http.body));
+                Object.assign(fields, notJsonBodyFields(result.http.headers, result.http.body), cutBodyField(result.http.headers, result.http.body));
             }
         }
         if (c === 'lines' && result.http) fields.lines = String(result.http.body.split('\n').length);

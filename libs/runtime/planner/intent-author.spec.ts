@@ -768,6 +768,45 @@ describe('where a probe goes, and the status it asserts', () => {
         expect(out.probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/shop-dev/us-central1/checkout/v1/orders', target: { service: 'api', port: 5001 } }]);
     });
 
+    // Seen live (2026-12-28): one port served several apps by a host header and behind a sign-in, so all 7 checks of a PR
+    // reached none of them and read as "not what the PR describes".
+    describe('behind a host header and a sign-in', () => {
+        const LOGIN = { method: 'POST', path: '/session', headers: { 'Content-Type': 'application/json' }, body: '{"code":"1"}', capture: { token: '$.token' } };
+        const CART = { method: 'POST', path: '/carts', capture: { cart: '$.id' } };
+        const request = (spec: Record<string, unknown>, given?: unknown[]) => {
+            const base = planned('/v1/orders');
+            return { ...base, ...(given ? { given } : {}), probe: { ...base.probe, spec: { ...base.probe.spec, ...spec } } } as unknown as PlannedProbe;
+        };
+        const signedIn = request({ headers: { 'X-Forwarded-Host': 'orders.shop.dev', authorization: 'Bearer {{token}}', accept: 'text/csv' } }, [LOGIN, CART]);
+
+        it('takes both from the planned request to the route, and nothing else of it', () => {
+            const [p] = ask({ servedRoutes: servedRoutesOf([signedIn]) }).probes;
+            expect(p.probe.spec).toMatchObject({ headers: { 'Content-Type': 'application/json', 'X-Forwarded-Host': 'orders.shop.dev', authorization: 'Bearer {{token}}' } });
+            expect(p.probe.spec).not.toHaveProperty('headers.accept');
+            expect(p.given).toEqual([LOGIN]);
+        });
+
+        it('takes the role a planned request signed in with', () => {
+            const [p] = ask({ servedRoutes: servedRoutesOf([request({ role: 'buyer' })]) }).probes;
+            expect(p.probe.spec).toMatchObject({ role: 'buyer' });
+        });
+
+        it('never carries a literal credential', () => {
+            expect(servedRoutesOf([request({ headers: { authorization: 'Bearer abc' } })])[0]).not.toHaveProperty('signIn');
+        });
+
+        it('a check that the route refuses a request with no sign-in is sent with none', () => {
+            const [p] = ask({ servedRoutes: servedRoutesOf([signedIn]) }, 401).probes;
+            expect(p.probe.spec).not.toHaveProperty('headers.authorization');
+            expect(p).not.toHaveProperty('given');
+        });
+
+        it('two hosts for one route say nothing', () => {
+            const other = request({ headers: { 'X-Forwarded-Host': 'admin.shop.dev' } });
+            expect(ask({ servedRoutes: servedRoutesOf([signedIn, other]) }).probes).toEqual([]);
+        });
+    });
+
     it('is kept as a rule, never played, when several services are exposed and none is known to answer the route', () => {
         const out = ask({ severalTargets: true });
         expect(out.probes).toEqual([]);
