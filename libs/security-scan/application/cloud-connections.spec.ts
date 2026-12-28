@@ -358,6 +358,21 @@ describe('readAccountForScan failures', () => {
         expect(JSON.stringify(pipeline)).toContain('$$REMOVE');
     });
 
+    it('reads the account when another scan began its first read at the same time', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: { posture: 'read' },
+            findings: [],
+        });
+        const { store, updateOne } = setup();
+        updateOne.mockRejectedValueOnce(
+            Object.assign(new Error('E11000'), { code: 11000 }),
+        );
+        const read = await store.readAccountForScan(org, profile);
+        expect(read.failure).toBeUndefined();
+        expect(read.checkedAt).toBe('now');
+    });
+
     it('never lets a read that began earlier end over a later one', async () => {
         const doc: Record<string, unknown> = {};
         const updateOne = jest.fn(async (filter: any, update: any) => {
