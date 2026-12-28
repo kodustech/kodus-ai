@@ -7,6 +7,9 @@ import type {
 } from './surface/surface.types';
 import type { ScanUnit } from './security-scan.types';
 import { plannedClasses, VULN_CLASSES } from './scan-prompts';
+import type { AreaLead } from './investigation';
+import { isDeepScanDeniedPath } from './data-manifest';
+import { admitFindingPath } from './finding-path';
 
 import { EXTENSION_LANGUAGE, isSkippedPath } from './surface/collect-surface';
 
@@ -389,6 +392,67 @@ export function withRevisits(
         });
     }
     return merged;
+}
+
+/** The first reason of an area a lead opened: how one is told from a planned one. */
+export const LEAD_REASON =
+    'an investigator of another area saw something here and did not follow it:';
+export const isLeadUnit = (unit: ScanUnit) => unit.reasons[0] === LEAD_REASON;
+
+/** At most one area in ten of the plan, and never more than this. */
+const MAX_LEAD_UNITS = 5;
+
+/**
+ * The areas an investigator's leads open: one class of one file each, when
+ * the file is one a scan may read, the class is one it plans for, and no
+ * area reads that class there already. The cap counts what the plan holds,
+ * so a scan carried on does not start it again, and an area a lead opened
+ * opens no other: a scan follows a trail one step and always ends.
+ */
+export function leadUnits(params: {
+    units: readonly ScanUnit[];
+    from: ScanUnit;
+    leads: readonly AreaLead[];
+    files: ReadonlySet<string>;
+    /** Per file, the classes an earlier scan's conclusion still covers. */
+    held?: ReadonlyMap<string, ReadonlySet<VulnClass>>;
+    ruleAbuse?: boolean;
+}): ScanUnit[] {
+    const { units, from } = params;
+    if (isLeadUnit(from)) return [];
+    const allowed = plannedClasses(params.ruleAbuse);
+    const opened = units.filter(isLeadUnit).length;
+    const cap = Math.min(
+        MAX_LEAD_UNITS,
+        Math.ceil((units.length - opened) / 10),
+    );
+    const added: ScanUnit[] = [];
+    for (const { file: spelled, vulnClass, why } of params.leads) {
+        if (opened + added.length >= cap) break;
+        const path = admitFindingPath(spelled, params.files);
+        if ('rejected' in path) continue;
+        const { file } = path;
+        if (
+            !allowed.includes(vulnClass) ||
+            isDeepScanDeniedPath(file) ||
+            isNonProductionPath(file) ||
+            params.held?.get(file)?.has(vulnClass) ||
+            [...units, ...added].some(
+                (u) => u.file === file && u.classes.includes(vulnClass),
+            )
+        )
+            continue;
+        added.push({
+            id: unitId(`${file}#lead:${vulnClass}`),
+            file,
+            relatedFiles: from.file === file ? [] : [from.file],
+            language: languageOf(file),
+            classes: [vulnClass],
+            priority: from.priority,
+            reasons: [LEAD_REASON, why],
+        });
+    }
+    return added;
 }
 
 /** Source without a framework hit still belongs at the tail of the plan. */

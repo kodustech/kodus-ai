@@ -5928,4 +5928,78 @@ describe('one investigator per area', () => {
         await run(runLens, { investigator: false });
         expect(names(runLens)).toEqual(CLASSES);
     });
+
+    it('tells the agent that takes a class over what was not read', async () => {
+        const runLens = agents(() => ({
+            findings: {
+                reasoning: `${checked('authz')}\nssrf: open | the client in lib/http.ts\ninjection: checked | nothing to see, it is safe`,
+                suggestions: [],
+            },
+        }));
+        await run(runLens);
+        expect(names(runLens)).toEqual(['investigator', 'injection', 'ssrf']);
+        const [, injection, ssrf] = runLens.mock.calls.map(
+            ([i]: any) => i.userPrompt,
+        );
+        expect(ssrf).toContain('the client in lib/http.ts');
+        expect(ssrf).toContain('never a reason to skip the rest');
+        // A "checked" that named no file is taken over without its words.
+        expect(injection).not.toContain('it is safe');
+        expect(injection).not.toContain('read this area before you');
+    });
+
+    describe('leads to other areas', () => {
+        const OTHER = 'src/orders/orders.service.ts';
+        const lead = `\nlead: ${OTHER}:3 | authz | the query takes any id`;
+        const leaves = (reasoning: string) =>
+            agents(() => ({ findings: { reasoning, suggestions: [] } }));
+
+        it('reads the area a lead of the last one opens, stored before it starts', async () => {
+            const order: string[] = [];
+            const base = leaves(checked(...CLASSES) + lead);
+            const runLens = jest.fn(async (input: any, secrets: any) => {
+                order.push(input.agentName);
+                return base(input, secrets);
+            });
+            const onPlanGrown = jest.fn(async () => {
+                order.push('stored');
+            });
+            const result = await run(runLens, { onPlanGrown });
+            expect(order).toEqual([
+                'security-scan-investigator',
+                'stored',
+                'security-scan-authz',
+            ]);
+            expect(runLens.mock.calls[1][0].userPrompt).toContain(
+                'the query takes any id',
+            );
+            expect(result.units.map((u) => u.file)).toEqual([FILE, OTHER]);
+            expect(result.progress.map((p) => p.state)).toEqual([
+                'done',
+                'done',
+            ]);
+            expect(result.finished).toBe(true);
+        });
+
+        it('never takes a lead as the evidence of a class it left open', async () => {
+            // The lead names the file it opened, right after an empty "checked".
+            const runLens = leaves(
+                `${checked('authz', 'injection')}\nssrf: checked | fine\nlead: ${FILE}:7 | authz | look again`,
+            );
+            await run(runLens);
+            expect(names(runLens)).toEqual(['investigator', 'ssrf']);
+        });
+
+        it('ends as planned when the new area cannot be stored', async () => {
+            const runLens = leaves(checked(...CLASSES) + lead);
+            const result = await run(runLens, {
+                onPlanGrown: async () => {
+                    throw new Error('down');
+                },
+            });
+            expect(names(runLens)).toEqual(['investigator']);
+            expect(result.units).toHaveLength(1);
+            expect(result.finished).toBe(true);
+        });
+    });
 });

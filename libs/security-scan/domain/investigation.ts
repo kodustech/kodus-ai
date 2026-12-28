@@ -1,3 +1,5 @@
+import { maskCredentials } from './credential-shapes';
+import { clean } from './repository-checks';
 import type { VulnClass } from './surface/surface.types';
 import {
     attackerFirst,
@@ -68,14 +70,66 @@ ${FINDING_FIELDS}
 
 When you have finished, call the submitResult tool with an object containing reasoning and suggestions. In reasoning, write one line for each of the ${classes.length} kinds, in this exact form:
 <kind>: checked | <file>:<line> <what stops it here, or what you reported>
-<kind>: open | <what you did not get to read>
-Write "checked" only for a kind you looked for in the code, and name a file you read. "open" costs nothing: another investigator takes that kind. A kind marked checked that you did not look for hides a hole from the team.
+<kind>: open | <what you did not get to read, and what you suspect there>
+Write "checked" only for a kind you looked for in the code, and name a file you read. "open" costs nothing: another investigator takes that kind and starts from your note. A kind marked checked that you did not look for hides a hole from the team.
+Following the code may have shown you something suspicious outside this area that you did not follow to the end. After the kinds, add up to ${LEADS_PER_AREA} lines for the strongest, in this exact form, or none:
+lead: <file>:<line> | <kind> | <what you saw there and what to check>
+Only what you saw in the code you read, never a guess about a file you did not reach. A lead is not a finding: what you proved goes in suggestions.
 An empty suggestions array after completing the investigation is a correct answer; a guess is not. Do not end with only prose: it does not deliver the result this scan requires.`;
 }
 
 /** The focus line of the harness, for every kind the investigator holds. */
 export function buildInvestigationFocus(classes: readonly VulnClass[]): string {
     return `Security investigator for: ${classes.map((c) => CLASS_BRIEF[c].name).join('; ')}. Its focus is an exploitable vulnerability of one of these kinds in which a named attacker crosses a security boundary.`;
+}
+
+/** Leads one investigator may leave about other areas. */
+export const LEADS_PER_AREA = 3;
+const NOTE_MAX = 400;
+
+/** What an agent wrote about the code, as the next agent may read it. */
+const noteOf = (text: string) =>
+    clean(maskCredentials(text), NOTE_MAX).replace(/^[\s|:*_-]+/, '');
+
+/** Something suspicious an investigator saw outside its area. */
+export type AreaLead = {
+    /** As the agent spelled it: admitted by leadUnits, never read as is. */
+    file: string;
+    vulnClass: VulnClass;
+    /** Its words, cleaned: a place to look, never a fact. */
+    why: string;
+};
+
+const LEAD_LINE = /^[ \t*_`-]{0,8}lead[*_`]{0,4}[ \t]*:(.*)$/gim;
+
+/**
+ * The leads of an investigator, and its reasoning without them. Taken out
+ * before its conclusions are read: a lead names a file and a kind, and must
+ * neither stand as the evidence of a "checked" nor change a mark.
+ */
+export function splitLeads(reasoning: string): {
+    leads: AreaLead[];
+    reasoning: string;
+} {
+    const leads: AreaLead[] = [];
+    const rest = reasoning.replace(LEAD_LINE, (_, line: string) => {
+        const [place = '', kind = '', ...why] = line.split('|');
+        const vulnClass = kind
+            .replace(/[\s*_`]*$|^[\s*_`]*/g, '')
+            .toLowerCase();
+        const file = place.replace(/[\s*`]/g, '').replace(/:\d+(?:-\d+)?$/, '');
+        const note = noteOf(why.join(' '));
+        if (
+            leads.length < LEADS_PER_AREA &&
+            file &&
+            note &&
+            (VULN_CLASSES as string[]).includes(vulnClass)
+        ) {
+            leads.push({ file, vulnClass: vulnClass as VulnClass, why: note });
+        }
+        return '';
+    });
+    return { leads, reasoning: rest };
 }
 
 const KIND_LINE = /^[ \t]*[*_`]*kind[*_`]*[ \t]*:[*_` \t]*([a-z_]+)[*_`]*.*$/im;
@@ -120,6 +174,41 @@ function citesOpened(said: string, files: readonly string[]): boolean {
     return cited.some((c) => files.some((f) => f === c || f.endsWith('/' + c)));
 }
 
+/** Each `<kind>: checked|open` of the reasoning, with what was said after it. */
+function marksOf(reasoning: string) {
+    const marks = [
+        ...reasoning.matchAll(
+            new RegExp(
+                `(?<![\\w/.-])[*_\`]{0,4}(${VULN_CLASSES.join('|')})[*_\`]{0,4}\\s{0,4}:[*_\`\\s]{0,12}(checked|open)\\b`,
+                'gi',
+            ),
+        ),
+    ];
+    return marks.map((mark, i) => ({
+        kind: mark[1].toLowerCase() as VulnClass,
+        checked: mark[2].toLowerCase() === 'checked',
+        said: reasoning
+            .slice(mark.index + mark[0].length, marks[i + 1]?.index)
+            // A lead on the same line names a file too: never the evidence.
+            .split(/\blead[*_`]{0,4}[ \t]*:/i)[0],
+    }));
+}
+
+/**
+ * What the investigator said it did not get to read, per kind it left open:
+ * where the agent that takes the kind starts. Only an explicit "open": a
+ * "checked" that named no file is open too, but its words say the code is
+ * safe, and would talk the next agent out of looking.
+ */
+export function openNotes(reasoning: string): Map<VulnClass, string> {
+    const notes = new Map<VulnClass, string>();
+    for (const { kind, checked, said } of marksOf(reasoning)) {
+        const note = checked ? '' : noteOf(said.trimStart().split('\n')[0]);
+        if (note) notes.set(kind, note);
+    }
+    return notes;
+}
+
 /**
  * The kinds the investigator really concluded. Only these count as read, and
  * a kind that counts as read lets the scan close its old findings: the word
@@ -134,25 +223,11 @@ export function concludedKinds(params: {
 }): VulnClass[] {
     const { reasoning, filesRead } = params;
     if (!filesRead.includes(params.file)) return [];
-    const marks = [
-        ...reasoning.matchAll(
-            new RegExp(
-                `(?<![\\w/.-])[*_\`]{0,4}(${VULN_CLASSES.join('|')})[*_\`]{0,4}\\s{0,4}:[*_\`\\s]{0,12}(checked|open)\\b`,
-                'gi',
-            ),
-        ),
-    ];
     const checked = new Set<VulnClass>();
     const open = new Set<VulnClass>();
-    marks.forEach((mark, i) => {
-        const kind = mark[1].toLowerCase() as VulnClass;
-        const said = reasoning.slice(
-            mark.index + mark[0].length,
-            marks[i + 1]?.index,
-        );
-        const names = citesOpened(said, filesRead);
-        if (mark[2].toLowerCase() === 'checked' && names) checked.add(kind);
-        else open.add(kind);
-    });
+    for (const mark of marksOf(reasoning)) {
+        const names = citesOpened(mark.said, filesRead);
+        (mark.checked && names ? checked : open).add(mark.kind);
+    }
     return params.classes.filter((c) => checked.has(c) && !open.has(c));
 }

@@ -1,8 +1,11 @@
 import type { SurfaceMap } from './surface/surface.types';
+import type { ScanUnit } from './security-scan.types';
 import {
     heuristicUnits,
     isNonProductionPath,
     languageOf,
+    LEAD_REASON,
+    leadUnits,
     mergeMapPlan,
     withRevisits,
     rankCandidates,
@@ -601,5 +604,105 @@ describe('tooling goes after the production code', () => {
         );
         expect(isNonProductionPath('src/mocks/handlers.ts')).toBe(true);
         expect(isNonProductionPath('evals/pr-risk/run.js')).toBe(true);
+    });
+});
+
+describe('leadUnits', () => {
+    const unit = (
+        n: number | string,
+        over: Partial<ScanUnit> = {},
+    ): ScanUnit => ({
+        id: `u${n}`,
+        file: `src/f${n}.ts`,
+        relatedFiles: [],
+        language: 'typescript',
+        classes: ['authz'],
+        priority: 50,
+        reasons: ['a route'],
+        ...over,
+    });
+    const files = new Set([
+        ...Array.from({ length: 80 }, (_, n) => `src/f${n}.ts`),
+        'src/f1.spec.ts',
+        '.env',
+    ]);
+    const lead = (file: string, vulnClass: any = 'ssrf') => ({
+        file,
+        vulnClass,
+        why: 'fetches a caller URL',
+    });
+    const plan = (n: number) => Array.from({ length: n }, (_, i) => unit(i));
+
+    it('opens one class of one file, tied to where it came from', () => {
+        const units = plan(10);
+        expect(
+            leadUnits({
+                units,
+                from: units[0],
+                leads: [lead('src/f70.ts')],
+                files,
+            }),
+        ).toMatchObject([
+            {
+                file: 'src/f70.ts',
+                relatedFiles: ['src/f0.ts'],
+                classes: ['ssrf'],
+                priority: 50,
+                reasons: [LEAD_REASON, 'fetches a caller URL'],
+            },
+        ]);
+    });
+
+    it.each([
+        ['a file that is not there', lead('src/nope.ts')],
+        ['a way out of the repository', lead('../../etc/passwd')],
+        ['a credential file', lead('.env')],
+        ['a test', lead('src/f1.spec.ts')],
+        ['what an area already reads', lead('src/f3.ts', 'authz')],
+        [
+            'a class the scan does not plan for',
+            lead('src/f70.ts', 'rule_abuse'),
+        ],
+        ['what an earlier scan still covers', lead('src/f60.ts')],
+    ])('opens nothing for %s', (_, l) => {
+        const units = plan(10);
+        const held = new Map([['src/f60.ts', new Set(['ssrf' as const])]]);
+        expect(
+            leadUnits({ units, from: units[0], leads: [l], files, held }),
+        ).toEqual([]);
+    });
+
+    it('holds one in ten of the plan, five at most, across a scan carried on', () => {
+        const leads = [70, 71, 72, 73, 74, 75].map((n) => lead(`src/f${n}.ts`));
+        const small = plan(5);
+        const once = leadUnits({ units: small, from: small[0], leads, files });
+        expect(once).toHaveLength(1);
+        // What is stored and read back still counts.
+        const stored = JSON.parse(JSON.stringify([...small, ...once]));
+        expect(
+            leadUnits({ units: stored, from: small[1], leads, files }),
+        ).toEqual([]);
+        const big = plan(60);
+        expect(
+            leadUnits({ units: big, from: big[0], leads, files }),
+        ).toHaveLength(5);
+    });
+
+    it('follows a trail one step: an area a lead opened opens no other', () => {
+        const units = plan(30);
+        const [opened] = leadUnits({
+            units,
+            from: units[0],
+            leads: [lead('src/f70.ts')],
+            files,
+        });
+        expect(
+            leadUnits({
+                units: [...units, opened],
+                from: opened,
+                leads: [lead('src/f71.ts')],
+                files,
+            }),
+        ).toEqual([]);
     });
 });

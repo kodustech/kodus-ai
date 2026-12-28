@@ -1220,6 +1220,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     coverage: liveCoverage,
                 });
             },
+            onPlanGrown: async (units) => {
+                if (liveCoverage)
+                    liveCoverage = {
+                        ...liveCoverage,
+                        unitsTotal: units.length,
+                    };
+                await this.ownedUpdate(scan, jobId, {
+                    units,
+                    ...(liveCoverage && { coverage: liveCoverage }),
+                });
+            },
             onUnitDone: async (progress, findings, sightedAll, covered) => {
                 // Writes nothing once this job lost the scan: timed out (the
                 // scan failed, its sandbox gone, the slice still running in

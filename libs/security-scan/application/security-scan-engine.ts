@@ -68,6 +68,9 @@ import {
     buildInvestigationFocus,
     buildInvestigationSystemPrompt,
     concludedKinds,
+    openNotes,
+    splitLeads,
+    type AreaLead,
     investigationSteps,
     splitKind,
 } from '../domain/investigation';
@@ -83,6 +86,7 @@ import {
     buildLensFocus,
     buildLensSystemPrompt,
     buildLensUserPrompt,
+    type Handoff,
     buildMapUserPrompt,
     buildReproUserPrompt,
     buildVerifyUserPrompt,
@@ -122,6 +126,7 @@ import {
     heuristicUnits,
     isNonProductionPath,
     isSourceFile,
+    leadUnits,
     mergeMapPlan,
     rankCandidates,
     withRevisits,
@@ -401,6 +406,11 @@ export interface SecurityScanEngineParams {
         languages: string[],
         forecast?: PlanForecast,
     ) => Promise<void>;
+    /**
+     * Areas an investigator's leads added to the plan while it runs: stored
+     * before they start, so a scan carried on holds them.
+     */
+    onPlanGrown?: (units: ScanUnit[]) => Promise<void>;
     onUnitDone?: (
         progress: ScanUnitProgress,
         findings: ScanFinding[],
@@ -1031,7 +1041,46 @@ export class SecurityScanEngine {
                 return entry ? [entry] : [];
             });
 
+        /**
+         * What an investigator saw outside its area opens an area of its own,
+         * read next: evidence from the code, ahead of what a pattern ranked.
+         * Bounded by leadUnits, the limit and the time, as any area is. An
+         * extra, never worth the scan: not stored, it is not read.
+         */
+        const follow = async (from: ScanUnit, leads: AreaLead[] = []) => {
+            const added = leadUnits({
+                units,
+                from,
+                leads,
+                files: existingFiles,
+                held,
+                ruleAbuse: params.ruleAbuse,
+            });
+            if (!added.length) return;
+            const at = units.findIndex((u) => u.id === from.id) + 1;
+            const grown = [...units.slice(0, at), ...added, ...units.slice(at)];
+            try {
+                await params.onPlanGrown?.(grown);
+            } catch (error) {
+                logger.warn({
+                    message:
+                        'Security scan could not store the areas its leads opened; they are not read',
+                    context: SecurityScanEngine.name,
+                    error,
+                    metadata: {
+                        organizationId: params.organizationId,
+                        teamId: params.teamId,
+                        repositoryId: params.repositoryId,
+                    },
+                });
+                return;
+            }
+            units = grown;
+            queue.unshift(...added);
+        };
+
         const fold = async (unit: ScanUnit, result: AuditResult) => {
+            await follow(unit, result.leads);
             refuted.push(...(result.refuted ?? []));
             const refutedHere = result.refuted?.length
                 ? { refuted: result.refuted.length }
@@ -1372,8 +1421,11 @@ export class SecurityScanEngine {
                 noteProvider(unit, await audit);
             }
         };
-        await Promise.all(Array.from({ length: UNIT_CONCURRENCY }, worker));
-        await folded;
+        // An area folded last may open another after every worker is gone.
+        do {
+            await Promise.all(Array.from({ length: UNIT_CONCURRENCY }, worker));
+            await folded;
+        } while (queue.length && mayStart());
 
         if (stoppedByBudget) {
             for (const unit of units) {
@@ -2077,7 +2129,13 @@ export class SecurityScanEngine {
         const sighted: ScanReportedFinding[] = [];
         // The files each class's lens read: the evidence its conclusion holds on.
         const readByClass: Partial<Record<VulnClass, string[]>> = {};
+        // What an investigator left: per class it did not conclude, where to
+        // start; and what it saw outside this area.
+        const notes = new Map<VulnClass, string>();
+        const opened: string[] = [];
+        const leads: AreaLead[] = [];
         const progressSoFar = () => ({
+            leads,
             sighted,
             refuted,
             readByClass,
@@ -2182,6 +2240,9 @@ export class SecurityScanEngine {
                     hits,
                     signal,
                     this.reportedIn(unit, [...earlier(), ...findings]),
+                    notes.has(classes[0]) && !investigating
+                        ? { note: notes.get(classes[0])!, filesRead: opened }
+                        : undefined,
                 );
                 const run = async () => {
                     this.gate.inFlight += classes.length;
@@ -2192,7 +2253,9 @@ export class SecurityScanEngine {
                         );
                         concluded = investigating
                             ? concludedKinds({
-                                  reasoning: out.findings?.reasoning ?? '',
+                                  reasoning: splitLeads(
+                                      out.findings?.reasoning ?? '',
+                                  ).reasoning,
                                   classes,
                                   file: unit.file,
                                   filesRead: filesRead(out),
@@ -2243,6 +2306,12 @@ export class SecurityScanEngine {
                     output = await run();
                 }
                 if (investigating) {
+                    const said = splitLeads(output.findings?.reasoning ?? '');
+                    leads.push(...said.leads);
+                    openNotes(said.reasoning).forEach((note, c) =>
+                        notes.set(c, note),
+                    );
+                    opened.push(...filesRead(output));
                     recordInvestigation(this.trace, {
                         classes: classes.length,
                         concluded: concluded.length,
@@ -2632,9 +2701,17 @@ export class SecurityScanEngine {
                 sighted,
                 refuted,
                 readByClass,
+                leads,
             };
         }
-        return { findings, examinedClasses, sighted, refuted, readByClass };
+        return {
+            findings,
+            examinedClasses,
+            sighted,
+            refuted,
+            readByClass,
+            leads,
+        };
     }
 
     /** What every lens and verifier runs with: the scan's sandbox and model,
@@ -2726,6 +2803,7 @@ export class SecurityScanEngine {
         hits: SurfaceHit[],
         signal: AbortSignal,
         reported: ScanReportedFinding[] = [],
+        handoff?: Handoff,
     ): AgentLoopInput {
         const m = params.model;
         const [vulnClass] = classes;
@@ -2749,6 +2827,7 @@ export class SecurityScanEngine {
                 : skillsOf(vulnClass),
             linked: linkedLines(params.linkedRepoAccess),
             reported,
+            handoff,
         };
         return {
             systemPrompt: investigating
@@ -3858,6 +3937,8 @@ export interface RefutedFinding {
 
 interface AuditResult {
     findings: ScanFinding[];
+    /** What its investigator saw outside the area and did not follow. */
+    leads?: AreaLead[];
     /** The files each class's lens read. */
     readByClass?: Partial<Record<VulnClass, string[]>>;
     /** Findings the independent check refuted: not reported. */
