@@ -69,8 +69,9 @@ export const RETIRED_MANAGED_INTEGRATION_IDS = [
 
 // The available-integrations catalog comes from a slow per-provider fetch
 // (external round-trip), but it's static-ish. Cache it briefly per
-// (org, page, size, appName). Connection state is always read live and merged
-// afterwards, so isConnected/connectionStatus never go stale on a cache hit.
+// organization: no provider pages or filters it. Connection state is always
+// read live and merged afterwards, so isConnected/connectionStatus never go
+// stale on a cache hit.
 const INTEGRATIONS_CATALOG_TTL_MS = 5 * 60 * 1000;
 
 @Injectable()
@@ -78,7 +79,7 @@ export class McpService {
     private readonly logger = new Logger(McpService.name);
 
     // Short-lived, request-independent cache of the integrations catalog
-    // (see INTEGRATIONS_CATALOG_TTL_MS). Keyed per org + pagination + filter.
+    // (see INTEGRATIONS_CATALOG_TTL_MS). Keyed by organization.
     private readonly integrationsCatalogCache = new Map<
         string,
         { expires: number; value: MCPIntegration[] }
@@ -166,7 +167,7 @@ export class McpService {
 
     async getIntegrations(query: QueryDto, organizationId: string) {
         const { page, pageSize, appName } = query;
-        const cacheKey = `${organizationId}:${page}:${pageSize}:${appName ?? ''}`;
+        const cacheKey = organizationId;
 
         let integrations = this.getCachedCatalog(cacheKey);
 

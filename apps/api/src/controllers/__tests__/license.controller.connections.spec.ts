@@ -118,6 +118,20 @@ describe('LicenseController — the Git connection a seat call names', () => {
         );
     });
 
+    it('takes an empty connection name as none', async () => {
+        const { controller, licenseService } = build({
+            restricted: ['gh-a'],
+            organizationConnections: ['gh-a'],
+        });
+
+        await controller.usersWithLicense('');
+
+        expect(licenseService.getAllUsersEverWithLicense).toHaveBeenCalledWith({
+            organizationId: 'org-1',
+            integrationId: 'gh-a',
+        });
+    });
+
     it('reads and prunes the one granted workspace connection for a member who names none', async () => {
         const { controller, prune, licenseService } = build({
             restricted: ['gh-a', 'gh-elsewhere'],

@@ -46,6 +46,8 @@ export function isByokUsageView(params: {
 }
 
 const CACHE_TTL_MS = 60 * 1000;
+/** Reads kept at once: past it, the oldest makes room. */
+const CACHE_MAX_ENTRIES = 1000;
 
 @Injectable()
 export class ResolveUsageByokViewUseCase {
@@ -77,6 +79,11 @@ export class ResolveUsageByokViewUseCase {
         }
         const read = this.resolve(params);
         const value = read.then((result) => result.byok);
+        // Set last, so the first key is always the oldest read.
+        this.cache.delete(key);
+        if (this.cache.size >= CACHE_MAX_ENTRIES) {
+            this.cache.delete(this.cache.keys().next().value!);
+        }
         this.cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
         // Only a read that got an answer is kept; after a failure (which
         // falls back to managed) the next request tries again.

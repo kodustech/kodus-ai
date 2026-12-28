@@ -432,8 +432,9 @@ export class LicenseController {
         const restriction = await this.connectionAccess.restrictionFor(
             this.request?.user,
         );
+        // An empty name (`?connectionId=`) names none.
         const connectionId =
-            requested ??
+            requested ||
             (restriction
                 ? await this.onlyGrantedConnection(restriction, teamId)
                 : undefined);
