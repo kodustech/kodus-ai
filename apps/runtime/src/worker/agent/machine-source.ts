@@ -80,7 +80,8 @@ export function machineSource(source: BaseSource, platform: BatchedReader & Pick
         const limit = Math.min(maxBytes, CLAIM_SOURCE_LIMITS.readBytes);
         // An answer carries what fits; the rest is asked for again, and each answer settles at least one path.
         for (let left = [...new Set(asked.values())]; left.length; ) {
-            const out = await ask({ op: 'files', paths: left, maxBytes: limit }, (r) => !!r.files?.some((f) => left.includes(f.path)));
+            const wanted = new Set(left);
+            const out = await ask({ op: 'files', paths: left, maxBytes: limit }, (r) => !!r.files?.some((f) => wanted.has(f.path)));
             if (!out) break;
             for (const f of out.files!) texts.set(f.path, f.text === undefined ? null : modelView(f.path, f.text, limit));
             left = left.filter((p) => !texts.has(p));
@@ -102,8 +103,9 @@ export function machineSource(source: BaseSource, platform: BatchedReader & Pick
             return (await readMany([path], maxBytes)).get(path) ?? null;
         },
         grep: async (text, { path, ignoreCase }) => {
-            const out = await ask({ op: 'grep', text, ...(path ? { path } : {}), ...(ignoreCase ? { ignoreCase } : {}) }, (r) => !!r.paths);
-            return out ? { paths: out.paths!, scanned: out.scanned ?? 0, truncated: out.truncated === true } : null;
+            const out = await ask({ op: 'grep', text, ...(path ? { path } : {}), ...(ignoreCase ? { ignoreCase } : {}) }, (r) => r.scanned !== undefined);
+            // The cell leaves an empty list out of its answer: `scanned` says it searched.
+            return out ? { paths: out.paths ?? [], scanned: out.scanned!, truncated: out.truncated === true } : null;
         },
     };
 }

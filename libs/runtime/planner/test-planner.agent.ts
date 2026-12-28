@@ -829,7 +829,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
         },
         {
             name: 'search_code',
-            description: `Finds a literal text (${SEARCH_LIMITS.minText}-${SEARCH_LIMITS.maxText} characters, not a regex) in the repository at the base commit. Without path it searches the changed files' directories first, then the rest; it reads a bounded number of files, says how many it left out, and returns at most ${SEARCH_LIMITS.matches} lines as path:line: text. Narrow with path when it says files were left out.`,
+            description: `Finds a literal text (${SEARCH_LIMITS.minText}-${SEARCH_LIMITS.maxText} characters, not a regex) in the repository at the base commit. Without path it searches the changed files' directories first, then the rest; it says how much of the repository it searched and what it left out, and returns at most ${SEARCH_LIMITS.matches} lines as path:line: text. Narrow with path when it says files were left out.`,
             inputSchema: {
                 type: 'object',
                 properties: {

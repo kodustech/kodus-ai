@@ -196,9 +196,9 @@ describe('search with a batched reader', () => {
         expect(r.matches).toEqual(['zz/far/caller.rb:1: Topic.invite_group(user)']);
         // A secret file is not shown, whoever found it.
         expect(read).toEqual(['zz/far/caller.rb']);
-        expect(searchTail(r)).toBe('[searched all 45000 files]');
+        expect(searchTail(r)).toContain('searched all 45000 files');
         expect(searchTail({ ...r, skipped: 3 })).toContain('3 more hold the text');
-        expect(searchTail({ ...r, wholeTree: { truncated: true } })).toContain('stopped before the last one');
+        expect(searchTail({ ...r, wholeTree: { truncated: true } })).toContain('not all of them');
     });
 
     it('searches the files it can read when that search does not answer', async () => {

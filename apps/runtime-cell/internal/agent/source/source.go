@@ -46,7 +46,7 @@ var notSearched = map[string]bool{"vendor": true, "dist": true, "build": true, "
 func Tree(ctx context.Context, checkout string, offset int) (protocol.StepResultBodySource, error) {
 	out := protocol.StepResultBodySource{Paths: []string{}}
 	at, size := 0, 0
-	err := walk(ctx, checkout, "", func(string) bool { return false }, func(name string) error {
+	_, err := walk(ctx, checkout, "", func(string) bool { return false }, func(name string) error {
 		if at++; at <= offset {
 			return nil
 		}
@@ -99,7 +99,8 @@ func Files(checkout string, paths []string, maxBytes int64, clean func(string) s
 }
 
 // Grep names the files under dir that hold text, a literal. It stops at the
-// most files one answer names or at budget, and says so.
+// most files one answer names or at budget, and says so, as when it could not
+// read a directory.
 func Grep(ctx context.Context, checkout, dir, text string, ignoreCase bool, budget time.Duration) (protocol.StepResultBodySource, error) {
 	out := protocol.StepResultBodySource{Paths: []string{}}
 	root, err := os.OpenRoot(checkout)
@@ -149,7 +150,7 @@ func Grep(ctx context.Context, checkout, dir, text string, ignoreCase bool, budg
 			}
 		})
 	}
-	walked := walk(ctx, checkout, dir, func(d string) bool { return notSearched[d] }, func(name string) error {
+	unread, walked := walk(ctx, checkout, dir, func(d string) bool { return notSearched[d] }, func(name string) error {
 		select {
 		case names <- name:
 			return nil
@@ -159,7 +160,7 @@ func Grep(ctx context.Context, checkout, dir, text string, ignoreCase bool, budg
 	})
 	close(names)
 	wg.Wait()
-	stopped := full || ctx.Err() != nil
+	stopped := full || unread || ctx.Err() != nil
 	if walked != nil && !stopped {
 		return out, walked
 	}
@@ -178,11 +179,12 @@ func Grep(ctx context.Context, checkout, dir, text string, ignoreCase bool, budg
 
 // walk calls visit with each regular file under dir, by its path from the
 // checkout, in lexical order. It follows no symlink, and leaves out the
-// directories an install writes and those skip names.
-func walk(ctx context.Context, checkout, dir string, skip func(name string) bool, visit func(name string) error) error {
+// directories an install writes and those skip names. unread: a directory that
+// is there could not be read.
+func walk(ctx context.Context, checkout, dir string, skip func(name string) bool, visit func(name string) error) (unread bool, err error) {
 	root, err := os.OpenRoot(checkout)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = root.Close() }()
 	start := "."
@@ -194,7 +196,8 @@ func walk(ctx context.Context, checkout, dir string, skip func(name string) bool
 			return ctx.Err()
 		}
 		if err != nil {
-			// A directory that went away, or the cell may not read, is not the repository's.
+			// One that went away while the application runs is no file of the commit.
+			unread = unread || !errors.Is(err, fs.ErrNotExist)
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
@@ -212,9 +215,9 @@ func walk(ctx context.Context, checkout, dir string, skip func(name string) bool
 		return visit(name)
 	})
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil // a directory the caller named and the checkout does not have holds nothing
+		return unread, nil // a directory the caller named and the checkout does not have holds nothing
 	}
-	return err
+	return unread, err
 }
 
 // read is at most limit bytes of the regular text file name; cut says there was more. Not ok: no such file, or not text.

@@ -53,7 +53,7 @@ export interface SearchOutcome {
     skipped: number;
     /**
      * Set when the whole tree was searched where it is kept (RepoReader.grep): `scanned` counts every file, `skipped` the ones
-     * that hold the text and are not shown, and `truncated` says it stopped before the last file.
+     * that hold the text and are not shown, and `truncated` says it did not read them all.
      */
     wholeTree?: { truncated: boolean };
 }
@@ -61,8 +61,8 @@ export interface SearchOutcome {
 /** What a search did not cover, in the words the model reads after its lines. */
 export function searchTail(r: SearchOutcome): string {
     if (!r.wholeTree) return r.skipped > 0 ? `[searched ${r.scanned} files; ${r.skipped} more were left out: narrow with path]` : `[searched ${r.scanned} files]`;
-    if (r.wholeTree.truncated) return `[searched ${r.scanned} files and stopped before the last one: narrow with path]`;
-    return r.skipped > 0 ? `[searched all ${r.scanned} files; ${r.skipped} more hold the text: narrow with path]` : `[searched all ${r.scanned} files]`;
+    if (r.wholeTree.truncated) return `[searched ${r.scanned} files, not all of them: narrow with path]`;
+    return r.skipped > 0 ? `[searched all ${r.scanned} files; ${r.skipped} more hold the text: narrow with path]` : `[searched all ${r.scanned} files, built and vendored directories and files over 1 MiB apart]`;
 }
 
 /**

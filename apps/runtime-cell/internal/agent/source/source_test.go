@@ -49,7 +49,7 @@ func TestNothingOutsideTheCheckoutIsRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := syscall.Mkfifo(filepath.Join(dir, "src/pipe"), 0o600); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(dir, "src", "pipe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tree, err := Tree(t.Context(), dir, 0)
@@ -133,7 +133,7 @@ func TestGrepSaysWhenItStopped(t *testing.T) {
 	if got := grep(t, dir, "", "needle", false); len(got.Paths) != protocol.MaxClaimSourceMatches || got.Truncated == nil {
 		t.Fatalf("%d paths, truncated %v", len(got.Paths), got.Truncated)
 	}
-	got, err := Grep(context.Background(), dir, "", "needle", false, time.Nanosecond)
+	got, err := Grep(t.Context(), dir, "", "needle", false, time.Nanosecond)
 	if err != nil || got.Truncated == nil {
 		t.Fatalf("past its budget: %+v %v", got, err)
 	}
@@ -153,5 +153,25 @@ func TestFilesFitTheFrame(t *testing.T) {
 	hidden, err := Files(dir, []string{"c.ts"}, 100, func(string) string { return "[redacted]" })
 	if err != nil || *hidden.Files[0].Text != "[redacted]" {
 		t.Fatalf("%+v %v", hidden, err)
+	}
+}
+
+// A directory the cell may not read leaves the search incomplete, and it says so; one that is not there does not.
+func TestGrepSaysWhenADirectoryCouldNotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	dir := t.TempDir()
+	closed := filepath.Join(dir, "closed")
+	if err := os.Mkdir(closed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	got, err := Grep(t.Context(), dir, "", "needle", false, time.Second)
+	if err != nil || got.Truncated == nil || !*got.Truncated {
+		t.Fatalf("grep %+v, %v", got, err)
+	}
+	if none, err := Grep(t.Context(), dir, "absent", "needle", false, time.Second); err != nil || none.Truncated != nil || none.Scanned == nil {
+		t.Fatalf("grep of no directory %+v, %v", none, err)
 	}
 }

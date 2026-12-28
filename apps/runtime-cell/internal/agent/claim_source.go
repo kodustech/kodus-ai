@@ -61,6 +61,7 @@ func (a *Agent) readSource(ctx context.Context, c *claims.Claim, checkout string
 		return source.Files(checkout, r.Paths, *r.MaxBytes, redactorOf(c).SourceText)
 	case protocol.ClaimSourceBodySourceOpGrep:
 		return source.Grep(ctx, checkout, source.Under(r.Path), *r.Text, r.IgnoreCase != nil && *r.IgnoreCase, protocol.ClaimSourceGrepMs*time.Millisecond)
+	case protocol.ClaimSourceBodySourceOpTree:
 	}
 	offset := 0
 	if r.Offset != nil {

@@ -64,6 +64,15 @@ describe('the repository read on the base machine', () => {
         expect([await machine.read('a.ts', 100), await machine.read('a.ts', 100)]).toEqual(['from the platform', 'from the machine']);
     });
 
+    it('takes a search that found nothing as an answer: the cell leaves the empty list out', async () => {
+        const platform = platformOf({});
+        let calls = 0;
+        const machine = machineSource(async () => (calls++, { scanned: 45_000 }), platform.reader, RUN);
+        for (let i = 0; i < 5; i++) expect(await machine.grep(`nothing-${i}`, {})).toEqual({ paths: [], scanned: 45_000, truncated: false });
+        expect(calls).toBe(5);
+        expect(platform.asked).toEqual([]);
+    });
+
     it('keeps two calls in flight: a claim takes four steps, the planner runs commands beside them', async () => {
         let now = 0;
         let most = 0;

@@ -43,7 +43,7 @@ export interface GrepResult {
     paths: string[];
     /** Files read. */
     scanned: number;
-    /** It stopped at a bound: a file past it may hold the text too. */
+    /** It stopped at a bound or could not read a directory: another file may hold the text too. */
     truncated: boolean;
 }
 
