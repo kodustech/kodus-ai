@@ -196,9 +196,9 @@ const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr'
  * The body of one round (one durable step of the replay): the side's claim
  * lease, the reset, the ready wait, the probe, its evidence and canary checks.
  * knownBaseline: the browser baseline known when the round starts;
- * sideHasLane: whether an earlier round of the side already gave its lane.
+ * keepsLines: whether the lines of a body that is not JSON are kept (the side's first two healthy rounds: the gate sets aside at most the first).
  */
-async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, sideHasLane: boolean): Promise<RoundOut> {
+async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, keepsLines: boolean): Promise<RoundOut> {
     const { probe, claims } = args;
     // Every call to the machine and every write of evidence first asks whether the Run was stopped: a stopped Run's round writes nothing.
     const stopped = args.cancellation;
@@ -361,8 +361,8 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // A lane only from a round that answered on a healthy machine: it shows what the app did, not a lost link.
     const lane = !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' ? laneOf({ side, round, stepId: gate.stepId, result, probe }) : undefined;
-    // A body that is not JSON has no fields to diff: the lines of the side's first healthy round are kept, cleaned and cut.
-    const text = lane && !sideHasLane && !('code' in result) && result.http && gate.fields.json === 'not_json' ? responseTextSample(result.http.body, clean) : undefined;
+    // A body that is not JSON has no fields to diff: the lines of the side's first two healthy rounds are kept, cleaned and cut.
+    const text = lane && keepsLines && !('code' in result) && result.http && gate.fields.json === 'not_json' ? responseTextSample(result.http.body, clean) : undefined;
     const nextBaseline = isBaseline && !('code' in result) ? { stepId: gate.stepId, shots: baselineShots(result, result.evidence?.refs ?? []) } : undefined;
     return { gate, leaked, ...(lane ? { lane } : {}), ...(text ? { text } : {}), ...(nextBaseline ? { baseline: nextBaseline } : {}) };
 }
@@ -374,8 +374,8 @@ const haltsRun = (r: RoundOut) => 'leaked' in r && (r.leaked || r.violation !== 
  * One round, never past the Run's deadline: at it, a round still going (a slow reset, a browser flow) ends `pastDeadline`,
  * as one that has not started does. The round's step records it, so a replay stops at the same place.
  */
-function playRound(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, sideHasLane: boolean): Promise<RoundOut> {
-    return untilDeadline<RoundOut>(args, (cancellation) => playRoundBody({ ...args, ...(cancellation ? { cancellation } : {}) }, side, round, knownBaseline, sideHasLane), () => ({ pastDeadline: true }), haltsRun);
+function playRound(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, keepsLines: boolean): Promise<RoundOut> {
+    return untilDeadline<RoundOut>(args, (cancellation) => playRoundBody({ ...args, ...(cancellation ? { cancellation } : {}) }, side, round, knownBaseline, keepsLines), () => ({ pastDeadline: true }), haltsRun);
 }
 
 /**
@@ -419,7 +419,7 @@ class ProbeReplay {
     /** The rounds of the current batch not started yet. */
     pending = { base: 0, pr: 0 };
     private readonly lanes: { base?: ReplayLane; pr?: ReplayLane } = {};
-    /** What each side answered on its healthy rounds, in order; only the first keeps the lines of a body that is not JSON. */
+    /** What each side answered on its healthy rounds, in order; only the first two keep the lines of a body that is not JSON. */
     private readonly answers: Record<'base' | 'pr', Array<{ round: number; sample: ResponseSample }>> = { base: [], pr: [] };
     /** A browser probe's baseline round (main's first healthy one): every later round diffs its screenshots against it. */
     private baseline: BrowserBaseline | undefined;
@@ -472,8 +472,8 @@ class ProbeReplay {
         const round = ++this.rounds[side];
         // The baseline this round diffs against, and whether its side has a lane: what is known when it starts.
         const knownBaseline = this.baseline;
-        const sideHasLane = !!this.lanes[side];
-        const played = this.args.step(roundName(this.args, side, round), () => playRound(this.roundArgs, side, round, knownBaseline, sideHasLane));
+        const keepsLines = this.answers[side].length < 2;
+        const played = this.args.step(roundName(this.args, side, round), () => playRound(this.roundArgs, side, round, knownBaseline, keepsLines));
         return played.then((out) => ({ probe: this, side, out }));
     }
 
@@ -556,12 +556,11 @@ class ProbeReplay {
      * finding is about. Shown, and read by the intent classifier; the verdict is already decided.
      */
     private diffOf(differing: string[], masked: string[], cold: ReadonlyArray<{ side: 'base' | 'pr'; round: number }> = []): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
-        const answerOf = (side: 'base' | 'pr') => this.answers[side].find((a) => !cold.some((c) => c.side === side && c.round === a.round))?.sample;
+        const setAside = new Set(cold.map((c) => `${c.side}:${c.round}`));
+        const answerOf = (side: 'base' | 'pr') => this.answers[side].find((a) => !setAside.has(`${side}:${a.round}`))?.sample;
         const [base, pr] = [answerOf('base'), answerOf('pr')];
         if (!base || !pr) return {};
-        // The kept lines are the first round's: when it was set aside, no line is told.
-        const linesLost = (['base', 'pr'] as const).some((side) => this.answers[side][0].sample.text && answerOf(side) !== this.answers[side][0].sample);
-        const responseDiff = linesLost ? undefined : responseDiffOf({ base, pr, differing, masked, clean: this.clean });
+        const responseDiff = responseDiffOf({ base, pr, differing, masked, clean: this.clean });
         const statusChange = statusChangeOf(base, pr);
         const sameClientError = agreedClientErrorOf(base, pr);
         return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}), ...(sameClientError ? { sameClientError } : {}) };

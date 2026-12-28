@@ -1020,6 +1020,13 @@ describe('a planner that works on the running base machine', () => {
         expect(JSON.stringify(logged)).not.toContain('curl');
     });
 
+    it('still gives the machine to a planning that has little time left', async () => {
+        const h = await fixture();
+        const calls = script([{ tool: 'submit_plan', input: signedIn('proof-7@example.com') }]);
+        await agentOf(h, machine('')).plan({ ...agentInput(h), deadline: Date.now() });
+        expect(calls[0].tools.map((t: any) => t.name)).toContain('exec_on_base');
+    });
+
     it('tells the model that commands are off once a submission used an account of the environment', async () => {
         const h = await fixture();
         const roles = runRolesOf(undefined, { admin: { service: 'api', header: 'X-Admin' } } as any)!;

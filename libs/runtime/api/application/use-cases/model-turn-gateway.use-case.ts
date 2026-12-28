@@ -21,6 +21,7 @@ import {
     HmacCanaryVault,
 } from '@libs/runtime/canary';
 import { openSecret, sealingKeyFrom } from '@libs/runtime/run';
+import { parsedJson } from '@libs/runtime/contracts/json-text';
 import { redactPatterns } from '@libs/runtime/redaction';
 import {
     decideBudget,
@@ -149,12 +150,8 @@ class RestrictedAnswerError extends Error {
 function isUnfinishedCall(part: unknown): boolean {
     const p = part as { type?: string; input?: unknown };
     if (p?.type !== 'tool-call' || typeof p.input !== 'string') return false;
-    try {
-        const input: unknown = JSON.parse(p.input);
-        return !input || typeof input !== 'object' || Array.isArray(input);
-    } catch {
-        return true;
-    }
+    const input = parsedJson(p.input);
+    return !input.ok || !input.value || typeof input.value !== 'object' || Array.isArray(input.value);
 }
 
 /**

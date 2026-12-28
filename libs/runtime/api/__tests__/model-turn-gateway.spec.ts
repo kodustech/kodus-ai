@@ -556,18 +556,18 @@ describe('a key the model writes at the end of a value of a tool call', () => {
     });
 
     it.each([
-        ['a signed text', { type: 'text', text: `use "${key}" here`, providerMetadata: { google: { thoughtSignature: 's' } } }],
-        ['a signed reasoning', { type: 'reasoning', text: `use "${key}" here`, providerMetadata: { anthropic: { signature: 's' } } }],
-        ['a field name', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: JSON.stringify({ [key]: 1 }) }],
-        ['a call cut short', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: `{"commands":["K=\\"${key}\\"` }],
-    ])('refuses the turn when it stands in %s', async (_where, part) => {
+        ['a signed text', 'RestrictedAnswerError', { type: 'text', text: `use "${key}" here`, providerMetadata: { google: { thoughtSignature: 's' } } }],
+        ['a signed reasoning', 'RestrictedAnswerError', { type: 'reasoning', text: `use "${key}" here`, providerMetadata: { anthropic: { signature: 's' } } }],
+        ['a field name', 'RestrictedAnswerError', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: JSON.stringify({ [key]: 1 }) }],
+        ['an unfinished call of a turn that was not cut', 'ModelTurnValidationError', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: `{"commands":["K=\\"${key}\\"` }],
+    ])('refuses the turn when it stands in %s', async (_where, failure, part) => {
         const h = await setup();
         const complete = h.provider.complete.getMockImplementation()!;
         h.provider.complete.mockImplementation(async (i: any) => {
             const r = await complete(i);
             return { ...r, generation: { ...r.generation, content: [part] } } as any;
         });
-        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ status: 502, failure: expect.stringMatching(/^(RestrictedAnswer|ModelTurnValidation)Error$/) });
+        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ status: 502, failure });
     });
 
     it.each([
@@ -596,7 +596,7 @@ describe('a key the model writes at the end of a value of a tool call', () => {
             return { ...r, generation: { ...r.generation, content: [{ type, text: `the header is ${key} there` }] } } as any;
         });
         const [part] = (await h.uc.execute(h.input)).generation.content as any[];
-        expect(part.text).toMatch(/^the header is \[redacted:[^\]]+\] there$/);
+        expect(part.text).toBe('the header is [redacted:stripe-access-token] there');
     });
 
     it('leaves a clean call exactly as the model wrote it, and refuses a key in one that is not JSON', async () => {

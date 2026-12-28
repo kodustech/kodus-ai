@@ -50,7 +50,7 @@ const ROUND_TIMEOUT_MS = 4 * 60_000;
 const LIVE_TIMEOUT_MS = 13 * 60_000;
 /**
  * Before a live planning's timeout, only the submission is left, so what it found stands. It holds a turn cut at its output
- * limit (95 s of thinking, measured) and the second ask, which may be twice as long.
+ * limit (95 s of thinking, measured) and the second ask, which may be twice as long. Never more than half of a short planning.
  */
 const LIVE_SUBMIT_RESERVE_MS = 5 * 60_000;
 const TIMED_OUT = 'the planning ran out of time';
@@ -468,7 +468,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
                 baseSha: context.baseSha,
                 request: call.body,
                 signal,
-                ...(live ? { finalizeAt: startedAt + timeoutMs - LIVE_SUBMIT_RESERVE_MS } : {}),
+                ...(live ? { finalizeAt: startedAt + timeoutMs - Math.min(LIVE_SUBMIT_RESERVE_MS, timeoutMs / 2) } : {}),
                 onTool: (e) => this.opts.log?.info({ msg: 'run.plan.step', runId: call.runId, round: call.body.round, ...e }),
             },
         ).catch((e: unknown) => {
