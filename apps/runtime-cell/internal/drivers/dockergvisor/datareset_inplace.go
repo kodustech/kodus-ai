@@ -118,12 +118,23 @@ CREATE DATABASE :"db" TEMPLATE :"g" OWNER :"owner";
 
 func (o *dockerDataOps) inPlace() bool { return o.golden && o.plan.inPlace != nil }
 
+// maintenanceDB is the database the scripts connect to: a session can neither
+// close nor drop the database it is in, so an app that keeps its data in
+// `postgres` (the image's default) is reset from template1. A script is the
+// only session there and ends with it.
+func maintenanceDB(db string) string {
+	if db == "postgres" {
+		return "template1"
+	}
+	return "postgres"
+}
+
 // psql runs sql against the maintenance database of a Postgres service.
 func (o *dockerDataOps) psql(ctx context.Context, pg pgInPlace, db, sql string) error {
 	pctx, cancel := context.WithTimeout(ctx, o.plan.wait)
 	defer cancel()
 	_, err := o.d.d.ExecInput(pctx, o.targets[pg.service].container, []byte(sql),
-		"psql", "-qtAX", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", pg.user, "-d", "postgres",
+		"psql", "-qtAX", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", pg.user, "-d", maintenanceDB(db),
 		"-v", "db="+db, "-v", "g="+db+goldenSuffix)
 	return err
 }
@@ -193,6 +204,12 @@ func (d *Driver) takeInPlaceGolden(ctx context.Context, ref driver.MachineRef, o
 		if m.dataPlan != nil {
 			d.log().Info("data.inplace.off", "machine", ref.MachineID, "reason", m.dataPlan.inPlaceWhy)
 		}
+		return false
+	}
+	if m.setup && m.output != nil && len(m.output.volumes) > 0 {
+		// Its volumes are baked: a golden database would double the data every
+		// claim copies, and each claim makes its own.
+		d.log().Info("data.inplace.off", "machine", ref.MachineID, "reason", "a setup whose volumes are baked")
 		return false
 	}
 	at := d.clock.Now()

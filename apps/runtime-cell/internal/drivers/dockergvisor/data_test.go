@@ -27,14 +27,41 @@ func recipeDir(t *testing.T, reset string) string {
 
 // Only a recipe that keeps its data in named volumes bakes them.
 func TestDataKeysFollowTheRecipe(t *testing.T) {
-	keys, err := dataKeys([]byte(dataCompose), recipeDir(t, "snapshot"))
-	if err != nil || strings.Join(keys, ",") != "pgdata" {
-		t.Fatalf("snapshot recipe: %v %v", keys, err)
+	for _, reset := range []string{"snapshot", "data-only"} {
+		keys, err := dataKeys([]byte(dataCompose), recipeDir(t, reset))
+		if err != nil || strings.Join(keys, ",") != "pgdata" {
+			t.Fatalf("%s recipe: %v %v", reset, keys, err)
+		}
 	}
 	for _, reset := range []string{"", "recreate", "reseed"} {
 		if keys, err := dataKeys([]byte(dataCompose), recipeDir(t, reset)); err != nil || len(keys) != 0 {
 			t.Errorf("reset %q baked data %v %v", reset, keys, err)
 		}
+	}
+}
+
+// A claim on the bake skips data.seed, so a data-only recipe whose seed may
+// have written outside the named volumes keeps starting empty and seeding.
+func TestADataOnlySeedThatMayMissTheVolumesIsNotBaked(t *testing.T) {
+	const anonymousDB = "services:\n  db:\n    image: postgres:16\n  web:\n    image: web\n    volumes: [cache:/cache]\nvolumes:\n  cache: {}\n"
+	const seed = "seed: { service: db, sql: seed.sql }"
+	for _, tc := range []struct{ name, file, data, want string }{
+		{"the database is in a named volume", dataCompose, seed, "pgdata"},
+		{"no seed", anonymousDB, "migrate: ./migrate", "cache"},
+		{"the database is in an anonymous volume", anonymousDB, seed, ""},
+		{"a named data service is in an anonymous volume", strings.Replace(anonymousDB, "postgres:16", "acme/db", 1), seed + ", services: [db]", ""},
+		{"no named volume", "services:\n  db:\n    image: postgres:16\n", "migrate: ./migrate", ""},
+		{"the app holds state of its own", dataCompose, seed + ", after_reset: ./clear", ""},
+		{"emulators", dataCompose, seed + ", in_place: { firebase: { service: emu, import_dir: /fb } }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, recipe.Path), "version: 1\ndata: { reset: data-only, "+tc.data+" }\n")
+			keys, err := dataKeys([]byte(tc.file), dir)
+			if err != nil || strings.Join(keys, ",") != tc.want {
+				t.Fatalf("keys %v %v, want %q", keys, err, tc.want)
+			}
+		})
 	}
 }
 

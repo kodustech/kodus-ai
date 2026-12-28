@@ -655,6 +655,14 @@ new keys are optional, and a cell that does not know them refuses the recipe as 
 | First boot, after setup, migrate and seed (`RunRecipe`) | stop the data services, copy each mounted volume into a volume named and labelled as a golden copy (so `Destroy` and the reaper remove it), start them, wait for health, restart the app only if it is not healthy |
 | Each `machine.reset` | stop only the data services, copy the copies back over the live volumes in place, start them, wait for health (postgres: it answers over TCP), then a cheap app check; the agent re-applies egress and re-provisions the observer SQL account (`afterSwap`) |
 
+**Where a first boot starts.** From the bake, as with `snapshot`: the setup's named volumes are baked and copied into
+each claim before its first `up`, and a reset that falls to `recreate` gets them again (`dataKeys`, `data.go`).
+`data.migrate` still runs, `data.seed` does not (the volumes hold it). A recipe whose seed may have written outside
+the named volumes bakes none, and starts empty and seeds (`seedOutsideVolumes`): it has a seed, and a data service
+without a named volume, `data.after_reset` or `data.in_place.firebase`. A bake that holds none of the project's
+volumes (made before data-only kept them) boots the same way, until the next bake; one that holds some but not all is
+refused, as with `snapshot`. A setup whose volumes are baked makes no golden database, which would double them.
+
 The app check is Docker's own: every app container runs and none reports `unhealthy`. An app that lost its
 connections and says nothing is the case the rollout gate below measures; an app with a healthcheck that touches its
 database is the case that works best.
@@ -674,7 +682,8 @@ kind (`dockergvisor/datareset_inplace.go`):
 - Postgres, found by image (or by `data.in_place.postgres`): after the first seeded boot, and before the volume copy
   (so the copy holds it too), each database the app uses gets `CREATE DATABASE <db>_kodus_golden TEMPLATE <db>`, with
   new connections to `<db>` refused and the open ones ended first. A reset ends the app's connections the same way,
-  `DROP DATABASE <db> WITH (FORCE)` and `CREATE DATABASE <db> TEMPLATE <db>_kodus_golden`, keeping the owner. It
+  `DROP DATABASE <db> WITH (FORCE)` and `CREATE DATABASE <db> TEMPLATE <db>_kodus_golden`, keeping the owner. The
+  scripts connect to `postgres`, or to `template1` when `<db>` is `postgres` itself (`maintenanceDB`). It
   needs PostgreSQL 13 or later and fails before dropping anything when the golden copy is missing. The database is
   the hint's, else `data.seed.database`, else `POSTGRES_DB`, else the user.
 - Firebase emulators, only when the recipe declares them (`data.in_place.firebase: {service, import_dir, project}`):

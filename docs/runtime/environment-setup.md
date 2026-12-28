@@ -352,8 +352,8 @@ product with the org's BYOK key, which never reaches the worker.
 - **Data-only reset:** `data.reset: data-only` (optional `data.services: [db, cache]`) keeps the app running between
   rounds: after the first migrated and seeded boot the cell copies the data services' volumes, and each reset stops
   only those, restores the copy, starts them and checks the app, restarting it only when it lost them. Any failure
-  falls back to restarting the app, then to `recreate`. It suits an app whose round state lives only in its
-  database; see [persistent-state.md](persistent-state.md) section 11.
+  falls back to restarting the app, then to `recreate`. Its named volumes are baked, as `snapshot`'s are. It suits an
+  app whose round state lives only in its database; see [persistent-state.md](persistent-state.md) section 11.
 
 ## 5. The ready check
 

@@ -276,8 +276,11 @@ type projectBoot struct {
 
 	restoreAt, upAt, upped time.Time
 	restored               int
-	cs                     []dockercli.Container
-	sources                []string
+	// dataFromBake: every data volume holds the bake's copy, put there by
+	// this Up or by the pool before it.
+	dataFromBake bool
+	cs           []dockercli.Container
+	sources      []string
 	// files are the compose files this boot rendered, removed when it ends.
 	files []string
 	// pins are, by service, the image ids the label check read (imageLabels):
@@ -747,14 +750,38 @@ func (b *projectBoot) data() error {
 	}
 	b.restoreAt = d.clock.Now()
 	restored, err := d.restoreData(ctx, ref, b.name, b.keys)
+	if errors.Is(err, errBakeHoldsNoData) && b.rec != nil && b.rec.ResetStrategy() == recipe.ResetDataOnly {
+		d.log().Info("data.restore.none", "machine", ref.MachineID, "image", ref.ImageID)
+		restored, err = 0, nil
+	}
 	if err != nil {
 		return fmt.Errorf("dockergvisor: data from the bake: %w", err)
 	}
 	b.restored = restored
+	b.dataFromBake = len(b.keys) > 0 && restored+b.pooledData() == len(b.keys)
 	if restored > 0 {
 		d.log().Info("data.restored", "machine", ref.MachineID, "volumes", restored)
 	}
 	return nil
+}
+
+// pooledData counts the data volumes the machine's pool gave it from the bake
+// before this, its first, Up: restoreData leaves them as they are.
+func (b *projectBoot) pooledData() int {
+	if b.sp != nil {
+		return 0
+	}
+	b.d.mu.Lock()
+	defer b.d.mu.Unlock()
+	m := b.d.machineLocked(b.ref.MachineID)
+	n := 0
+	for _, k := range b.keys {
+		if slices.Contains(m.poolData, k) {
+			n++
+		}
+	}
+	m.poolData = nil // a reset's down takes them
+	return n
 }
 
 // announce tells a spare's caller the addresses its containers will take
@@ -892,7 +919,7 @@ func (b *projectBoot) record() error {
 		m.exec = &at
 	}
 	// Every data volume came from the bake: its seed is in them already.
-	m.restoredData = len(b.keys) > 0 && b.restored == len(b.keys)
+	m.restoredData = b.dataFromBake
 	m.seedAtInit = b.seedAtInit
 	m.dataPlan, m.dataWhy = planDataReset(b.canonical, b.rec, b.opts.Built)
 	if b.seedInData != nil {
@@ -928,7 +955,7 @@ func (b *projectBoot) recordSpare() error {
 			sp.repoExec[alias] = t
 		}
 	}
-	sp.restoredData = len(b.keys) > 0 && b.restored == len(b.keys)
+	sp.restoredData = b.dataFromBake
 	sp.seedAtInit = b.seedAtInit
 	if b.seedInData != nil {
 		sp.seedInData = *b.seedInData
