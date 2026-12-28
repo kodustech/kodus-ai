@@ -94,6 +94,25 @@ resource "google_compute_firewall" "f" {
     ]);
 });
 
+it('reads a Google firewall that names no source as open to anywhere', () => {
+    const firewall = (source: string) =>
+        risks(`
+resource "google_compute_firewall" "f" {
+  ${source}
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+}`).map((r) => [r.rule, r.facts]);
+    expect(firewall('')).toEqual([
+        ['tf-admin-port-open', ['port 22 from 0.0.0.0/0']],
+    ]);
+    expect(firewall('source_tags = ["bastion"]')).toEqual([]);
+    expect(firewall('source_service_accounts = ["a@b"]')).toEqual([]);
+    expect(firewall('source_ranges = var.ranges')).toEqual([]);
+    expect(firewall('direction = "EGRESS"')).toEqual([]);
+});
+
 it('flags public storage, public and unencrypted databases, and wide-open policies', () => {
     expect(
         rules(`

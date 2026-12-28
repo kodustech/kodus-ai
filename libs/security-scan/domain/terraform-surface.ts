@@ -217,9 +217,16 @@ export function terraformRisks(
             kind === 'google_compute_firewall' &&
             (v.direction ?? 'INGRESS') === 'INGRESS'
         ) {
-            const open = strings(v.source_ranges).filter((c) =>
-                ANYWHERE.has(c),
-            );
+            // Google reads a rule that names no source at all as from anywhere
+            // (the provider refuses one since version 4).
+            const anySource = [
+                v.source_ranges,
+                v.source_tags,
+                v.source_service_accounts,
+            ].every((source) => !list(source).length);
+            const open = anySource
+                ? ['0.0.0.0/0']
+                : strings(v.source_ranges).filter((c) => ANYWHERE.has(c));
             const admin = new Set<string | number>();
             for (const allow of list(v.allow) as Record<string, any>[]) {
                 if (!open.length) break;

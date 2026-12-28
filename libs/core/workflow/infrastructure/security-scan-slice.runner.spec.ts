@@ -15,10 +15,14 @@ import {
     type SliceHostOptions,
 } from './security-scan-slice.runner';
 import {
+    SECURITY_SCAN_ADMIT_WAIT_MS,
+    SECURITY_SCAN_JOB_QUEUE,
+    SECURITY_SCAN_PARENT_WAIT_MS,
     SECURITY_SCAN_SLICE_EXIT_HOST_LOST,
     SECURITY_SCAN_SLICE_EXIT_PREEMPTED,
     SECURITY_SCAN_SLICE_HOST_ENV,
 } from './security-scan-runtime';
+import { WORKFLOW_JOB_QUEUE_ARGUMENTS } from './workflow-queue-arguments';
 
 class FakeHost extends EventEmitter {
     connected = true;
@@ -436,6 +440,31 @@ describe('SecurityScanSlicePool', () => {
         const error = await waiting;
         expect(isSliceChildPreemptedExit(error)).toBe(true);
         expect(error.signal).toBe('no-room');
+    });
+
+    it('waits and runs within the time the broker gives one delivery', async () => {
+        expect(
+            SECURITY_SCAN_ADMIT_WAIT_MS + SECURITY_SCAN_PARENT_WAIT_MS,
+        ).toBeLessThan(
+            (WORKFLOW_JOB_QUEUE_ARGUMENTS as any)[SECURITY_SCAN_JOB_QUEUE][
+                'x-consumer-timeout'
+            ],
+        );
+        jest.useFakeTimers();
+        const a = new FakeHost();
+        const b = new FakeHost();
+        const p = pool([a, b]);
+        void p.run('job-1').catch(() => undefined);
+        await jest.advanceTimersByTimeAsync(0);
+        void p.run('job-2').catch(() => undefined);
+        await jest.advanceTimersByTimeAsync(0);
+        a.heap(900);
+        b.heap(900);
+        const waiting = p.run('job-3').catch((e) => e);
+        await jest.advanceTimersByTimeAsync(
+            SECURITY_SCAN_ADMIT_WAIT_MS + 5_000,
+        );
+        expect((await waiting).signal).toBe('no-room');
     });
 
     it('starts a waiting slice as soon as a host has room', async () => {

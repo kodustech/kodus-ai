@@ -65,3 +65,10 @@ export { CLAIM_CONFLICT_REQUEUE_DELAY_MS } from '../domain/errors/claim-conflict
  * the AMQP delivery until x-consumer-timeout (40 min).
  */
 export const SECURITY_SCAN_PARENT_WAIT_MS = 36 * 60 * 1000;
+
+/**
+ * How long a slice waits for a host with room before it goes back to its
+ * queue. The wait holds the same AMQP delivery as the slice after it, so
+ * both together stay under x-consumer-timeout.
+ */
+export const SECURITY_SCAN_ADMIT_WAIT_MS = 3 * 60 * 1000;

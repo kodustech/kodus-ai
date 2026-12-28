@@ -9,6 +9,7 @@ import {
 } from '@libs/core/workflow/domain/errors/slice-child-exit.error';
 
 import {
+    SECURITY_SCAN_ADMIT_WAIT_MS,
     SECURITY_SCAN_PARENT_WAIT_MS,
     SECURITY_SCAN_SLICE_EXIT_HOST_LOST,
     SECURITY_SCAN_SLICE_EXIT_PREEMPTED,
@@ -547,7 +548,7 @@ export class SecurityScanSlicePool {
         pick: () => SecurityScanSliceHost | undefined,
         start: (host: SecurityScanSliceHost) => Promise<void>,
     ): Promise<void> {
-        const waitMs = this.options.admitWaitMs ?? 10 * 60 * 1000;
+        const waitMs = this.options.admitWaitMs ?? SECURITY_SCAN_ADMIT_WAIT_MS;
         const pollMs = this.options.admitPollMs ?? 2_000;
         const until = Date.now() + waitMs;
         let logged = false;
