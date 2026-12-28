@@ -161,15 +161,16 @@ func DeclareArgs(dockerfile []byte, names []string) []byte {
 		return dockerfile
 	}
 	lines := strings.Split(string(dockerfile), "\n")
-	isFrom := func(l string) bool {
-		f := strings.Fields(l)
-		return len(f) > 0 && strings.EqualFold(f[0], "FROM")
+	starts := instructionStarts(lines)
+	isFrom := func(i int) bool {
+		f := strings.Fields(lines[i])
+		return starts[i] && len(f) > 0 && strings.EqualFold(f[0], "FROM")
 	}
-	declared := func(stage []string) map[string]bool {
+	declared := func(from, to int) map[string]bool {
 		out := map[string]bool{}
-		for _, l := range stage {
-			f := strings.Fields(l)
-			if len(f) < 2 || !strings.EqualFold(f[0], "ARG") {
+		for i := from; i < to; i++ {
+			f := strings.Fields(lines[i])
+			if !starts[i] || len(f) < 2 || !strings.EqualFold(f[0], "ARG") {
 				continue
 			}
 			for _, a := range f[1:] {
@@ -181,18 +182,18 @@ func DeclareArgs(dockerfile []byte, names []string) []byte {
 	var out []string
 	for i := 0; i < len(lines); i++ {
 		out = append(out, lines[i])
-		if !isFrom(lines[i]) {
+		if !isFrom(i) {
 			continue
 		}
-		for strings.HasSuffix(strings.TrimRight(lines[i], " \t\r"), "\\") && i+1 < len(lines) {
+		for continues(lines[i]) && i+1 < len(lines) {
 			i++
 			out = append(out, lines[i])
 		}
 		end := i + 1
-		for end < len(lines) && !isFrom(lines[end]) {
+		for end < len(lines) && !isFrom(end) {
 			end++
 		}
-		have := declared(lines[i+1 : end])
+		have := declared(i+1, end)
 		for _, n := range names {
 			if !have[n] {
 				out = append(out, "ARG "+n)
@@ -200,4 +201,84 @@ func DeclareArgs(dockerfile []byte, names []string) []byte {
 		}
 	}
 	return []byte(strings.Join(out, "\n"))
+}
+
+func continues(line string) bool {
+	return strings.HasSuffix(strings.TrimRight(line, " \t\r"), "\\")
+}
+
+// instructionStarts says which lines start an instruction. A line that
+// continues the one before it, or is in the body of a heredoc (RUN, COPY and
+// ADD take them), may be any text: a SQL script with "FROM orders" on a line
+// of its own is not a stage.
+func instructionStarts(lines []string) []bool {
+	starts := make([]bool, len(lines))
+	var instruction strings.Builder
+	open := false // the instruction goes on in the next line
+	for i := 0; i < len(lines); i++ {
+		text := strings.TrimSpace(lines[i])
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue // also between the lines of an instruction
+		}
+		if !open {
+			starts[i] = true
+			instruction.Reset()
+		}
+		open = continues(lines[i])
+		instruction.WriteString(strings.TrimSuffix(text, "\\") + " ")
+		if open {
+			continue
+		}
+		for _, h := range heredocs(instruction.String()) {
+			if end := h.end(lines, i+1); end > 0 {
+				i = end
+			}
+		}
+	}
+	return starts
+}
+
+// heredoc is one "<<NAME" of an instruction; tabs: "<<-NAME", whose lines may
+// start with tabs.
+type heredoc struct {
+	name string
+	tabs bool
+}
+
+// heredocWord is a whole word of the instruction, as BuildKit reads it:
+// "$((1<<2))" and "<<<" are not heredocs.
+var heredocWord = regexp.MustCompile(`^[0-9]*<<(-?)([^<]+)$`)
+
+func heredocs(instruction string) []heredoc {
+	f := strings.Fields(instruction)
+	if len(f) > 0 && strings.EqualFold(f[0], "ONBUILD") {
+		f = f[1:]
+	}
+	if len(f) == 0 || !strings.EqualFold(f[0], "RUN") && !strings.EqualFold(f[0], "COPY") && !strings.EqualFold(f[0], "ADD") {
+		return nil
+	}
+	var out []heredoc
+	for _, w := range f[1:] {
+		if m := heredocWord.FindStringSubmatch(w); m != nil {
+			if name := strings.Trim(m[2], `"'`); name != "" {
+				out = append(out, heredoc{name: name, tabs: m[1] != ""})
+			}
+		}
+	}
+	return out
+}
+
+// end is the line that closes the heredoc, or 0: a word that only looks like
+// one closes nowhere, and the lines after it are read as before.
+func (h heredoc) end(lines []string, from int) int {
+	for i := from; i < len(lines); i++ {
+		l := strings.TrimSuffix(lines[i], "\r")
+		if h.tabs {
+			l = strings.TrimLeft(l, "\t")
+		}
+		if l == h.name {
+			return i
+		}
+	}
+	return 0
 }
