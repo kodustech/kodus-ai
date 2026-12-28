@@ -70,6 +70,11 @@ const (
 	HeaderBodySHA256    = "x-kodus-observer-body-sha256"
 )
 
+// defaultMaxBody is the most of a body that always fits a frame: JSON may
+// write each byte as six (\u003c), and a frame holds 1 MiB
+// (protocol.MaxFrameBytes). The tool list of one MCP server passed 64 KiB.
+const defaultMaxBody = 128 << 10
+
 type Config struct {
 	ImageID string
 	Targets []Target
@@ -108,7 +113,7 @@ func New(cfg Config) *Prober {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	cfg.HTTP = &client
 	if cfg.MaxBody == 0 {
-		cfg.MaxBody = 64 << 10
+		cfg.MaxBody = defaultMaxBody
 	}
 	if cfg.MaxRows == 0 {
 		cfg.MaxRows = 1000

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,17 @@ func TestCutBodyCarriesItsLengthAndHash(t *testing.T) {
 	sum := sha256.Sum256([]byte(full))
 	if len(res.HTTP.Body) != 50 || res.HTTP.Headers[HeaderBodyTruncated] != "114" || res.HTTP.Headers[HeaderBodySHA256] != hex.EncodeToString(sum[:]) {
 		t.Fatalf("%+v", res.HTTP)
+	}
+}
+
+// The kept body of the worst answer, each byte escaped as six, leaves the frame room for the rest of the result.
+func TestTheKeptBodyAlwaysFitsAFrame(t *testing.T) {
+	raw, err := json.Marshal(strings.Repeat("<", defaultMaxBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room := protocol.MaxFrameBytes - len(raw); room < 128<<10 {
+		t.Fatalf("%d bytes left for the headers and the request log", room)
 	}
 }
 
