@@ -37,9 +37,8 @@ export async function untilDeadline<T>(o: UntilDeadline, body: (cancellation: Un
         wait();
     });
     const played = body(() => (over.signal.aborted ? over.signal : o.cancellation?.()));
-    // The body left behind ends on its own (its next call is refused): nobody waits for it.
-    played.catch(() => undefined);
     try {
+        // The body left behind ends on its own (its next call is refused); the race has already taken its rejection.
         return await Promise.race([played, reached]);
     } finally {
         clearTimeout(timer);
