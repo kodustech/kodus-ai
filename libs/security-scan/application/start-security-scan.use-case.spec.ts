@@ -302,7 +302,12 @@ describe('StartSecurityScanUseCase — running again continues', () => {
             const { scans, start } = useCaseWith(
                 null,
                 'GITHUB',
-                Object.assign(new Error('Bad credentials'), { status }),
+                // The shape octokit throws: what was asked and the answer.
+                Object.assign(new Error('Bad credentials'), {
+                    status,
+                    request: { url: 'https://api.github.com/repos/acme/shop' },
+                    response: { status, headers: {} },
+                }),
             );
 
             await expect(start()).rejects.toThrow(
