@@ -6,6 +6,10 @@ import {
     type AiSdkUsage,
     type AiSdkUsageInput,
 } from './ai-sdk-usage';
+import {
+    recordTokens,
+    type UsagePayer,
+} from '@libs/core/infrastructure/activity/job-cost';
 import { createLogger } from '@libs/core/log/logger';
 
 const logger = createLogger('UsageMeter');
@@ -16,6 +20,8 @@ export interface UsageObservation {
     /** `provider:model` as the call ran it (a fallback reports its own). */
     modelName?: string;
     runName?: string;
+    /** Whose key answered it (see `usagePayer`). */
+    payer?: UsagePayer;
 }
 
 /**
@@ -200,18 +206,21 @@ export async function meteredRequest<T>(
     modelName: string | undefined,
     runName: string,
     signal?: AbortSignal,
+    payer?: UsagePayer,
 ): Promise<T> {
     try {
         const result = await request();
-        reportUsage((result as any)?.usage, { modelName, runName });
+        reportUsage((result as any)?.usage, { modelName, runName, payer });
         return result;
     } catch (error) {
-        reportUsageFromError(error, { modelName, runName }, signal);
+        reportUsageFromError(error, { modelName, runName, payer }, signal);
         throw error;
     }
 }
 
 function record(usage: AiSdkUsage, meta: Omit<UsageObservation, 'usage'>) {
+    // The job's own total, whatever meter runs inside it.
+    recordTokens(meta.payer ?? 'system', usage);
     const store = meterStore.getStore();
     if (!store) {
         return;

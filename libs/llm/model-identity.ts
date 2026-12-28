@@ -11,8 +11,11 @@
  * `getModelName`, both here — so agents, code-review, and observability all
  * import the SAME derivation instead of re-implementing it.
  */
+import type { UsagePayer } from '@libs/core/infrastructure/activity/job-cost';
+
 import type { NormalizedModel } from './byok-config';
 import { getModelName } from './managed-slot';
+import { isPlatformFundedProvider } from './platform-funded-provider';
 
 export interface ModelIdentity {
     /** `provider:model` for a BYOK slot, the env/managed default name when there
@@ -42,4 +45,10 @@ export function agentModelIdentity(
         byokModelId: slot?.byokModelId,
         credentialId: slot?.credentialId,
     };
+}
+
+/** Who pays for a call on this slot; no slot is the deployment's default key. */
+export function usagePayer(slot: NormalizedModel | undefined): UsagePayer {
+    if (!slot) return 'system';
+    return isPlatformFundedProvider(slot.provider) ? 'kodus_credits' : 'byok';
 }

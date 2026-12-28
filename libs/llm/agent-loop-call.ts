@@ -39,7 +39,7 @@ import type { LanguageModelV4CallOptions, LanguageModelV4Usage } from '@ai-sdk/p
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
-import { agentModelIdentity } from '@libs/llm/model-identity';
+import { agentModelIdentity, usagePayer } from '@libs/llm/model-identity';
 import { applyCacheBreakpoints } from '@libs/llm/prompt-cache';
 import { repairInvalidToolInput } from '@libs/llm/repair-tool-call';
 import { getLlmObservability } from '@libs/llm/llm-observability';
@@ -546,7 +546,11 @@ export async function runAgentLoopCall(
     const onStepFinish = (event: any) => {
         inFlightPrompt = undefined;
         finishedSteps.add(event?.usage);
-        reportUsage(event?.usage, { modelName: inv.modelName, runName });
+        reportUsage(event?.usage, {
+            modelName: inv.modelName,
+            runName,
+            payer: usagePayer(slot),
+        });
         return loop.onStepFinish?.(event);
     };
 
@@ -598,6 +602,7 @@ export async function runAgentLoopCall(
                                     inv.modelName,
                                     `${runName}-tool-repair`,
                                     signal,
+                                    usagePayer(slot),
                                 ),
                             false,
                         ),

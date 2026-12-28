@@ -1,3 +1,4 @@
+import { recordStage } from '@libs/core/infrastructure/activity/job-cost';
 import { createLogger } from '@libs/core/log/logger';
 import { updateActivity } from '@libs/core/infrastructure/activity/activity-registry';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
@@ -238,7 +239,11 @@ export class PipelineExecutor<TContext extends PipelineContext> {
             }
 
             try {
-                context = await stage.execute(context);
+                try {
+                    context = await stage.execute(context);
+                } finally {
+                    recordStage(stage.stageName, Date.now() - start);
+                }
 
                 if (!stage.silent) {
                     await this.notifyStageCompletion(

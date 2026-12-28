@@ -20,6 +20,7 @@
  *   Test 5 — reaper cleans crashed-worker lease (Phase 1 criterion 3)
  */
 
+import { runWithJobCost } from '@libs/core/infrastructure/activity/job-cost';
 import { RateLimitError, Sandbox } from 'e2b';
 import { SandboxLeaseManager } from './sandbox-lease-manager.service';
 import { SandboxLeaseReaperService } from './sandbox-lease-reaper.service';
@@ -1961,6 +1962,31 @@ describe('SandboxLeaseManager', () => {
                 usage!.stopAt!.getTime() - usage!.releasedAt!.getTime();
             expect(idleMs).toBeGreaterThanOrEqual(29_000);
             expect(idleMs).toBeLessThanOrEqual(30_000);
+        });
+
+        it('reports the sandbox on the job that held it', async () => {
+            const emit = jest.fn();
+
+            await runWithJobCost(async () => {
+                const { sandbox, leaseId } = await acquireCreated();
+                await sandbox.remoteCommands.read('src/a.ts', 1, 10);
+                await sandbox.run('git status');
+                await goQuiet();
+                releasedWith(0);
+                await manager.release(leaseId, { idleMs: 30_000 });
+            }, emit);
+
+            const [hold] = emit.mock.calls[0][0].sandboxes;
+            expect(hold).toMatchObject({
+                type: 'e2b',
+                consumer: 'review',
+                created: true,
+                commands: 2,
+            });
+            expect(hold.busyMs).toBeLessThanOrEqual(hold.heldMs);
+            expect(hold.idleMs).toBeGreaterThanOrEqual(29_000);
+            expect(hold.idleMs).toBeLessThanOrEqual(30_000);
+            expect(hold.open).toBeUndefined();
         });
 
         // The review does not await its release (#2628)

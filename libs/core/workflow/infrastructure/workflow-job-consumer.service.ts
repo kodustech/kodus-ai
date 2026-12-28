@@ -2,8 +2,13 @@ import * as os from 'os';
 import { GraphWorkerShutdownError } from '@libs/code-review/domain/graph-job-attempt';
 import {
     activitySnapshot,
+    currentActivity,
     runActivity,
 } from '@libs/core/infrastructure/activity/activity-registry';
+import {
+    runWithJobCost,
+    type JobCostReport,
+} from '@libs/core/infrastructure/activity/job-cost';
 import {
     INBOX_RELEASE_TIMEOUT_MS,
     parseDrainTimeoutMs,
@@ -283,11 +288,15 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
                         unwrappedMessage.jobId,
                         { queue: queueName },
                         () =>
-                            this.executeJob(
-                                unwrappedMessage.jobId,
-                                queueName,
-                                messageId,
-                                consumerId,
+                            runWithJobCost(
+                                () =>
+                                    this.executeJob(
+                                        unwrappedMessage.jobId,
+                                        queueName,
+                                        messageId,
+                                        consumerId,
+                                    ),
+                                (cost) => this.logJobCost(cost),
                             ),
                     );
 
@@ -395,6 +404,27 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
                 'workflow.operation': 'process_job',
             },
         );
+    }
+
+    /** One line per job run, so cost per PR is read and not shared out. */
+    private logJobCost(cost: JobCostReport): void {
+        const job = currentActivity();
+        this.logger.log({
+            message: `Job cost: ${job?.workflowType ?? 'unknown'} ${cost.outcome} in ${cost.durationMs}ms`,
+            context: 'JobCost',
+            metadata: {
+                jobId: job?.jobId,
+                queue: job?.queue,
+                workflowType: job?.workflowType,
+                organizationId: job?.organizationId,
+                repository: job?.repository,
+                prNumber: job?.prNumber,
+                platform: job?.platform,
+                changedFiles: job?.changedFiles,
+                changedLines: job?.changedLines,
+                ...cost,
+            },
+        });
     }
 
     protected async executeJob(

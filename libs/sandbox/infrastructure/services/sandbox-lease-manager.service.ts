@@ -31,6 +31,12 @@ import { ConfigService } from '@nestjs/config';
 import { Sandbox } from 'e2b';
 import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
+import {
+    commandSettled,
+    commandStarted,
+    recordSandboxHold,
+    type SandboxHold,
+} from '@libs/core/infrastructure/activity/job-cost';
 
 import { SandboxLeaseRepository } from '../repositories/sandbox-lease.repository';
 import {
@@ -357,6 +363,7 @@ export class SandboxLeaseManager
                 ? await this.takeSlot(prKey, consumer, signal)
                 : null;
             try {
+                const startedAt = Date.now();
                 const result = await this.acquireLease(
                     prKey,
                     consumer,
@@ -372,6 +379,8 @@ export class SandboxLeaseManager
                         result.sandbox,
                         result.leaseId,
                         consumer,
+                        result.wasCreated,
+                        Date.now() - startedAt,
                     ),
                 };
             } catch (err) {
@@ -2063,11 +2072,30 @@ export class SandboxLeaseManager
         sandbox: SandboxInstance,
         leaseId: string,
         consumer: string,
+        created: boolean,
+        acquireMs: number,
     ): SandboxInstance {
         if (sandbox.type === 'null') return sandbox;
 
         const use: SandboxUsage = { consumer, acquiredAt: new Date() };
         this.leaseIdToUse.set(leaseId, use);
+        const busy = { running: 0, since: 0, ms: 0, commands: 0 };
+        // Read when the job ends: `use` gets its release times later.
+        const jobHold: SandboxHold = {
+            type: sandbox.type,
+            consumer,
+            created,
+            acquireMs,
+            acquiredAt: use.acquiredAt,
+            get releasedAt() {
+                return use.releasedAt;
+            },
+            get stopAt() {
+                return use.stopAt;
+            },
+            busy,
+        };
+        recordSandboxHold(jobHold);
         const inFlight: InFlightCommands = { running: 0, waiters: [] };
         this.leaseIdToInFlight.set(leaseId, inFlight);
 
@@ -2087,6 +2115,7 @@ export class SandboxLeaseManager
             <A extends unknown[], R>(command: (...args: A) => Promise<R>) =>
             async (...args: A): Promise<R> => {
                 inFlight.running += 1;
+                commandStarted(jobHold);
                 try {
                     if (use.releasedAt) {
                         if (
@@ -2113,6 +2142,7 @@ export class SandboxLeaseManager
                         if (!use.releasedAt) use.lastUsedAt = new Date();
                     }
                 } finally {
+                    commandSettled(jobHold);
                     settled();
                 }
             };

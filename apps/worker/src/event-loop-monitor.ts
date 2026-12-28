@@ -1,4 +1,4 @@
-import { monitorEventLoopDelay } from 'perf_hooks';
+import { monitorEventLoopDelay, performance } from 'perf_hooks';
 import { activityCounts } from '@libs/core/infrastructure/activity/activity-registry';
 import { readMemoryGauges } from '@libs/core/infrastructure/memory/memory-gauges';
 import { createLogger } from '@libs/core/log/logger';
@@ -56,6 +56,11 @@ export function startEventLoopMonitor(
     // how much the process held, how many jobs of what size held it, and
     // whether the thread was blocked.
     const memory = startMemorySampler();
+    // The whole process (its threads and GC too) and how much of the window
+    // the main thread was busy. Jobs share that thread, so this is the only
+    // honest CPU figure: divide it by the jobs on the same line.
+    let cpu = process.cpuUsage();
+    let loop = performance.eventLoopUtilization();
 
     const timer = setInterval(() => {
         // A throw inside a timer callback would crash the process — this is
@@ -63,6 +68,10 @@ export function startEventLoopMonitor(
         try {
             const maxMs = histogram.max / NS_PER_MS;
             const probe = getLastHealthProbe();
+            const used = process.cpuUsage(cpu);
+            cpu = process.cpuUsage();
+            const busy = performance.eventLoopUtilization(loop);
+            loop = performance.eventLoopUtilization();
             const payload = {
                 message: `Event loop delay max=${Math.round(maxMs)}ms`,
                 context: 'EventLoopMonitor',
@@ -74,6 +83,11 @@ export function startEventLoopMonitor(
                     windowMs: intervalMs,
                     msSinceLastProbe: probe ? Date.now() - probe.at : null,
                     lastProbeStatus: probe?.status ?? null,
+                    cpu: {
+                        userMs: Math.round(used.user / 1_000),
+                        systemMs: Math.round(used.system / 1_000),
+                        mainThreadBusy: Number(busy.utilization.toFixed(3)),
+                    },
                     memory: memory.take(),
                     jobs: activityCounts(),
                     gauges: readMemoryGauges(),

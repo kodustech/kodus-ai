@@ -134,6 +134,31 @@ describe('startEventLoopMonitor', () => {
         });
     });
 
+    it('reports the CPU of the window alone, not since the start', () => {
+        const logger = { log: jest.fn(), warn: jest.fn() };
+        const total = [100, 350, 400].map((ms) => ({
+            user: ms * 1_000,
+            system: 0,
+        }));
+        let at = 0;
+        const cpuUsage = jest
+            .spyOn(process, 'cpuUsage')
+            .mockImplementation((since) =>
+                since
+                    ? { user: total[++at].user - since.user, system: 0 }
+                    : total[at],
+            );
+        stop = startEventLoopMonitor({ intervalMs: 100, logger });
+
+        jest.advanceTimersByTime(200);
+        cpuUsage.mockRestore();
+
+        const cpu = logger.log.mock.calls.map(([line]) => line.metadata.cpu);
+        expect(cpu.map((c) => c.userMs)).toEqual([250, 50]);
+        expect(cpu[0].mainThreadBusy).toBeGreaterThanOrEqual(0);
+        expect(cpu[0].mainThreadBusy).toBeLessThanOrEqual(1);
+    });
+
     it('warns with the measured delay when the histogram reports a blocked thread', () => {
         const logger = { log: jest.fn(), warn: jest.fn() };
         histogram.max = 400e6;

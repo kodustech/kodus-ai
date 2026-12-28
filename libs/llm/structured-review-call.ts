@@ -64,7 +64,7 @@ import {
     resolveModelConfig,
 } from '@libs/llm/model-invocation';
 import { declaredEnvModel, resolveEnvProvider } from '@libs/llm/managed-slot';
-import { agentModelIdentity } from '@libs/llm/model-identity';
+import { agentModelIdentity, usagePayer } from '@libs/llm/model-identity';
 import {
     tracedGenerateText,
     timeoutSignal,
@@ -616,6 +616,7 @@ async function runReviewCallOnce<T>(
     // that only the dedup pass used to record by hand. Caller context
     // (organizationId + attrs.prNumber/…) rides the attrs, applied at span start.
     const identity = agentModelIdentity(mainSlot);
+    const payer = usagePayer(mainSlot);
     const spanAttrs = {
         ...(attrs ?? {}),
         fallback: (attrs?.fallback as boolean | undefined) ?? false,
@@ -761,12 +762,16 @@ async function runReviewCallOnce<T>(
 
         return run.then(
             (r: any) => {
-                reportUsage(r?.usage, { modelName, runName });
+                reportUsage(r?.usage, { modelName, runName, payer });
                 return (override?.extract ?? mode.extract)(r);
             },
             (error: unknown) => {
                 // A failed parse was still answered and billed.
-                reportUsageFromError(error, { modelName, runName }, signal);
+                reportUsageFromError(
+                    error,
+                    { modelName, runName, payer },
+                    signal,
+                );
                 throw error;
             },
         );

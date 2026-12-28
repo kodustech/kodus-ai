@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Inject } from '@nestjs/common';
 import { updateActivity } from '@libs/core/infrastructure/activity/activity-registry';
+import { recordJobRow } from '@libs/core/infrastructure/activity/job-cost';
 import { jobFields } from '@libs/core/infrastructure/activity/job-fields';
 import { createLogger } from '@libs/core/log/logger';
 
@@ -73,6 +74,7 @@ export class JobProcessorRouterService
         // Names the job in stall reports even when no pipeline runs
         // (webhooks, chat, AST, sync); a pipeline refines it with its stage.
         updateActivity({ workflowType: job.workflowType, ...jobFields(job) });
+        recordJobRow(job);
 
         const processor = this.getProcessor(job.workflowType);
         const timeoutMs = this.getProcessTimeoutMs(job.workflowType);

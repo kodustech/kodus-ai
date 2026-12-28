@@ -3,6 +3,8 @@ jest.mock('@libs/core/log/logger', () => {
     return { createLogger: jest.fn(() => logger) };
 });
 
+import { runWithJobCost } from '@libs/core/infrastructure/activity/job-cost';
+
 import {
     meteredRequest,
     reportUsage,
@@ -177,5 +179,40 @@ describe('usage meter', () => {
         });
         // Neither the raw error nor anything else from the context is logged.
         expect(entry.error).toBeUndefined();
+    });
+
+    it('adds every request to its job, under a meter of its own too, by payer', async () => {
+        const emit = jest.fn();
+
+        await runWithJobCost(async () => {
+            reportUsage({ inputTokens: 10, outputTokens: 1 } as any, {
+                payer: 'byok',
+            });
+            await runWithUsageMeter({ record: () => undefined }, async () =>
+                reportUsage({ inputTokens: 5, outputTokens: 2 } as any, {
+                    payer: 'byok',
+                }),
+            );
+            await meteredRequest(
+                async () => ({ usage: { inputTokens: 7, outputTokens: 3 } }),
+                undefined,
+                'repair',
+                undefined,
+                'kodus_credits',
+            );
+        }, emit);
+
+        expect(emit.mock.calls[0][0].tokens).toEqual({
+            byok: expect.objectContaining({
+                requests: 2,
+                input: 15,
+                output: 3,
+            }),
+            kodus_credits: expect.objectContaining({
+                requests: 1,
+                input: 7,
+                output: 3,
+            }),
+        });
     });
 });

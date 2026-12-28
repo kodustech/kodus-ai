@@ -40,6 +40,7 @@ jest.mock('@libs/llm/repair-tool-call', () => ({
     repairInvalidToolInput: jest.fn(),
 }));
 jest.mock('@libs/llm/model-identity', () => ({
+    ...jest.requireActual('@libs/llm/model-identity'),
     agentModelIdentity: jest.fn(),
 }));
 jest.mock('@libs/core/log/langfuse', () => ({
