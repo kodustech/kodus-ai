@@ -64,7 +64,8 @@ export interface AgentPlan {
      * The reconnaissance pass (plan-recon.ts): http probes sent to base once,
      * how many had a doubt, and whether a planner round revised the plan.
      */
-    recon?: { probes: number; doubts: number; revised: boolean };
+    /** unplayed: probes the machine gave no answer for in the last rehearsal, so nothing is known of them. */
+    recon?: { probes: number; doubts: number; revised: boolean; unplayed?: number };
     /** The planner version (TEST_PLANNER_VERSION) and the key a later Run of the same head reuses this plan by (run/plan-reuse.ts). */
     plannerVersion?: string;
     reuseKey?: string;
@@ -318,7 +319,8 @@ export class RuntimeAgent {
                 if (live?.seen.rehearsals) {
                     // Rehearsed inside the round: the status each probe was first predicted to answer stands here too.
                     const kept = withoutHtmlAnsweredApiProbes(keepFirstStatuses(plan.probes, live.seen.first), live.seen.answers);
-                    return { ...plan, probes: kept.probes, cannotProve: [...plan.cannotProve, ...kept.cannotProve], recon: { probes: live.seen.answers.length, doubts: live.seen.answers.filter((a) => a.doubts.length).length, revised: live.seen.rehearsals > 1 } };
+                    const unplayed = live.seen.answers.filter((a) => a.error).length;
+                    return { ...plan, probes: kept.probes, cannotProve: [...plan.cannotProve, ...kept.cannotProve], recon: { probes: live.seen.answers.length, doubts: live.seen.answers.filter((a) => a.doubts.length).length, revised: live.seen.rehearsals > 1, ...(unplayed ? { unplayed } : {}) } };
                 }
                 if (first) {
                     // An API request base answered with an HTML page, sent again unchanged, proves nothing: it goes to cannotProve, never to the gate.

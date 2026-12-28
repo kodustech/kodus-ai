@@ -6,7 +6,7 @@ import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import { emptyJsonAnswer, refusedJsonAnswer } from '@libs/runtime/gate/gate';
 import { effectiveCompare, normalizeFields, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
 import type { Probe } from '@libs/runtime/probe';
-import type { ProbeHold } from '@libs/runtime/protocol';
+import type { EvidenceRequest, ProbeHold } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { type Canary, CanaryLeakError, containsCanary, redactCanaries } from '../canary/canary';
@@ -37,6 +37,9 @@ export const RECON_LIMITS = {
     /** One request per probe (two for a GET, to see whether the body varies), at most this long each. */
     timeoutMs: 15_000,
 } as const;
+
+/** A cell opens a page only for a step that asks for the browser capture. No upload goes with it: the rehearsal keeps no screenshot. */
+const BROWSER_PLAY: EvidenceRequest = { capture: ['browser'] };
 
 const HTML = /^text\/html\b/i;
 const JSON_TYPE = /\bjson\b/i;
@@ -199,19 +202,23 @@ export async function reconOnBase(args: {
         probe = roleRead.probe;
         if (spec.kind === 'browser') {
             let violation: string | undefined;
+            let notPlayed: string | undefined;
             const shown = await args.browser!.answerOf(p, probe, {
                 added: added.has(p.entryPoint),
                 clean,
                 play: async (sending, n) => {
-                    const sent = await args.env.probe(args.baseClaimId, sending, args.stepIdOf(index, n), undefined, hold);
+                    const sent = await args.env.probe(args.baseClaimId, sending, args.stepIdOf(index, n), BROWSER_PLAY, hold);
                     const r = args.roles ? args.roles.redact(sent) : sent;
                     if (isSecurityViolation(r)) violation = r.signature;
                     if (containsCanary(JSON.stringify(r), args.canaries)) throw new CanaryLeakError('probe_output');
+                    if (isEnvError(r)) notPlayed = r.code === 'transport_lost' && r.browserRefusal ? `${r.code}: ${r.browserRefusal}` : r.code;
+                    else if (r.transport !== 'ok' || !r.browser) notPlayed = 'no browser result';
                     return isEnvError(r) || r.transport !== 'ok' ? undefined : r.browser;
                 },
             });
             if (violation) return { answers, securityViolation: violation };
-            answers.push(shown);
+            // No doubt, which is a word on the probe, and not silent: a machine that plays no screen would read as a plan base agrees with.
+            answers.push(notPlayed && !shown.doubts.length ? { ...shown, error: notPlayed } : shown);
             continue;
         }
         for (let n = 0; n < times; n++) {

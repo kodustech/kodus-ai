@@ -47,7 +47,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
         probes,
         cannotProve: lines(plan.cannotProve),
         rejected: lines(plan.rejected.map((r) => r.reason)),
-        ...(plan.recon ? { recon: { probes: plan.recon.probes, doubts: plan.recon.doubts, revised: plan.recon.revised } } : {}),
+        ...(plan.recon ? { recon: { probes: plan.recon.probes, doubts: plan.recon.doubts, revised: plan.recon.revised, ...(plan.recon.unplayed ? { unplayed: plan.recon.unplayed } : {}) } } : {}),
         ...(plan.candidates && Object.keys(plan.candidates).length
             ? {
                   candidates: Object.fromEntries(

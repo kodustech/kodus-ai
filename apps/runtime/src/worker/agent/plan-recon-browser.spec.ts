@@ -10,7 +10,9 @@ const planned = (id: string, steps: Step[]): PlannedProbe =>
 /** A screen that has `there`, and whose main region reads `text`. */
 function screen(there: string[], text: string) {
     const sent: Step[][] = [];
-    const probe = jest.fn(async (_claim: string, p: { spec: { steps: Step[] } }, stepId: string) => {
+    const probe = jest.fn(async (_claim: string, p: { spec: { steps: Step[] } }, stepId: string, evidence?: { capture: string[] }) => {
+        // As the cell (internal/agent/browser.go playsBrowser): a page opens only for a step that asks for the browser capture.
+        if (!evidence?.capture.includes('browser')) return { code: 'transport_lost', stepId, browserRefusal: 'runner_unavailable' };
         sent.push(p.spec.steps);
         let failed = false;
         const steps = p.spec.steps.map((step, index) => {
@@ -55,6 +57,13 @@ describe('the rehearsal of browser probes on base', () => {
         expect(a.doubts).toEqual(['on base step 2 (expectText "main") reads the text in bodyStart, not the one expected: expect text base shows']);
         expect(a.bodyStart).toBe('Retorno do tráfego pago Sem dados no período');
         expect(s.sent).toHaveLength(1);
+    });
+
+    // Behavior (2026-12-28): the machine refused every screen in 0.1 s, and the rehearsal reported three probes and no doubt.
+    it('a screen the machine did not play is no doubt, and is said', async () => {
+        const probe = jest.fn(async (_claim: string, _p: unknown, stepId: string) => ({ code: 'transport_lost', stepId, browserRefusal: 'runner_unavailable' }));
+        const answers = await play({ probe, exec: jest.fn() }, [planned('a', [{ goto: '/results' }, { waitFor: '#x' }])], new BrowserRehearsal());
+        expect(answers).toEqual([{ probeId: 'a', request: 'browser', doubts: [], error: 'transport_lost: runner_unavailable' }]);
     });
 
     it('a probe that passed, or that the planner kept after its doubt, is not played or doubted again', async () => {
