@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { FakeEnvironmentRuntime, type FakeEnvironment } from '@libs/runtime/environment';
 import { pullRequestRunView } from '@libs/runtime/api/domain/pull-request-runs';
 import { RuntimeRunReportSchema } from '@libs/runtime/run/run-report';
@@ -11,7 +13,7 @@ import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
 
 // The intent oracle in a Run (docs/runtime/intent-oracle.md): the intent
-// author writes probes from the PR's description before the replay, they run
+// author writes probes from the PR's description beside the replay, they run
 // on base and PR through the same gate as the plan's, and what they find
 // never fails the check on its own.
 
@@ -197,20 +199,12 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         const empty: RecordedTurn = { ...authored('/orders/2'), text: JSON.stringify({ probes: [{ ...JSON.parse(authored('/orders/2').text).probes[0], assertions: [] }] }) };
         const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), empty, authored('/orders/2')]);
         // Which step each model turn ran in: a resumed workflow returns the step's record and never asks again.
-        let current: string | undefined;
+        const current = new AsyncLocalStorage<string>();
         const step = h.deps.step;
-        h.deps.step = async (name, fn) => {
-            const outer = current;
-            current = name;
-            try {
-                return await step(name, fn);
-            } finally {
-                current = outer;
-            }
-        };
+        h.deps.step = (name, fn) => step(name, () => current.run(name, fn));
         const turnSteps: Array<string | undefined> = [];
         const complete = h.llm.complete.bind(h.llm);
-        h.llm.complete = (r) => (r.task === 'runtime.intent_author' && turnSteps.push(current), complete(r));
+        h.llm.complete = (r) => (r.task === 'runtime.intent_author' && turnSteps.push(current.getStore()), complete(r));
         await seed(h);
         await runRuntimeRun(h.req, h.deps);
         expect(turnSteps).toEqual(['intent:author', 'intent:author']);
@@ -221,6 +215,46 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         // The repair turn is counted in the Run's usage: the two plan turns and both author turns.
         const finished = h.logged.find((l) => l.msg === 'run.finished')!;
         expect(finished.inputTokens).toBe(900 + 1_000 + 700 + 700);
+    });
+
+    it('the plan\'s probes do not wait for the author, whose probes play after them', async () => {
+        const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), authored('/orders/2')]);
+        const author = h.deps.intentAuthor!;
+        const order: string[] = [];
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        let planPlayed!: () => void;
+        const played = new Promise<void>((ok) => (planPlayed = ok));
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => {
+            const out = await probe(claimId, p, ...rest);
+            order.push(p.id);
+            if (p.id === 'order-1') planPlayed();
+            return out;
+        });
+        // The author answers only once a probe of the plan has played: were it awaited first, the Run would never go on.
+        h.deps.intentAuthor = { author: async (...args) => (await played, order.push('author'), author.author(...args)) };
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        expect(order.indexOf('author')).toBeGreaterThan(order.indexOf('order-1'));
+        expect(order.indexOf('intent-1')).toBeGreaterThan(order.lastIndexOf('order-1'));
+        expect((await h.projection.get(h.req.runId))!.intentChecks).toMatchObject({ state: 'checked', probes: 1 });
+    });
+
+    it('a replay stopped by its deadline stops the author\'s turn too', async () => {
+        const h = harness(shopWith({ order1Pr: order1 }), [plan()]);
+        jest.spyOn(h.deps.env, 'probe').mockRejectedValue(new RunDeadlineError());
+        let stopped = false;
+        h.deps.intentAuthor = {
+            author: (_input, _ctx, opts) =>
+                new Promise((answer) =>
+                    opts!.signal!.addEventListener('abort', () => {
+                        stopped = true;
+                        answer({ status: 'unavailable', version: 'test', reason: 'aborted' });
+                    }),
+                ),
+        };
+        await seed(h);
+        expect((await runRuntimeRun(h.req, h.deps)).state).toBe('timed_out');
+        expect(stopped).toBe(true);
     });
 
     it('run.finished counts the intent probes apart from the planner\'s: the decided probes are never more than those played', async () => {
