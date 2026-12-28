@@ -51,6 +51,12 @@ describe('given requests (probe-given.ts)', () => {
         expect(captureFrom(createProduct[0], '{"id":"p_1"}')).toEqual({ vars: { product_id: 'p_1' } });
         expect(captureFrom(createProduct[0], '{"id":42}')).toEqual({ vars: { product_id: '42' } });
         expect(captureFrom(createProduct[0], '<html>')).toEqual({ missing: 'product_id' });
+        // A route that answers a bare token: the whole text is the value, under `$` only.
+        const bare = { ...createProduct[0], capture: { token: '$' } };
+        expect(captureFrom(bare, 'eyJh.eyJz.c2ln\n')).toEqual({ vars: { token: 'eyJh.eyJz.c2ln' } });
+        expect(captureFrom(createProduct[0], 'eyJh.eyJz.c2ln')).toEqual({ missing: 'product_id' });
+        for (const body of ['', '<html></html>', 'two\nlines', 'x'.repeat(5_000)]) expect(captureFrom(bare, body)).toEqual({ missing: 'token' });
+        expect(captureFrom(bare, '[redacted:jwt]')).toEqual({ masked: 'token' });
         expect(captureFrom(createProduct[0], '{"data":{"id":"p_1"}}')).toEqual({ missing: 'product_id' });
         expect(captureFrom(createProduct[0], '{"id":{"nested":true}}')).toEqual({ missing: 'product_id' });
     });

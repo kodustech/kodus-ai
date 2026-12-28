@@ -609,7 +609,7 @@ const INTENDED_BY_TEXT: Record<Exclude<NonNullable<ReportPath['intendedBy']>, 't
 /** One sentence on what an intended change rests on. A quote is the PR author's, so the reader is asked to confirm it. */
 const intendedByText = (p: ReportPath): string => {
     if (p.intendedBy !== 'text') return INTENDED_BY_TEXT[p.intendedBy ?? 'test'];
-    return p.intendedQuote ? `This change is what ${sourceWords(p.intendedQuote.source)} asks for: ${quoteSpan(p.intendedQuote.quote)}. Confirm this is the change you want.` : "This PR's text asks for it. Confirm this is the change you want.";
+    return p.intendedQuote ? `This change is what ${sourceWords(p.intendedQuote.source)} asks for: ${quoteSpan(p.intendedQuote.quote)}. Confirm this is the change you want.` : "Kody read it as asked for by this PR's text, but the sentence is not available. Confirm whether this is the change you want.";
 };
 /** A route the PR adds, absent on main and answered on the PR: new behavior, informational. */
 const isNewEndpoint = (p: ReportPath) => p.verdict === 'new_endpoint';

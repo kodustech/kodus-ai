@@ -4,6 +4,7 @@ import { FakeEnvironmentRuntime, type ExecRequest } from '@libs/runtime/environm
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { HmacCanaryVault } from '../canary/canary';
 import type { StepRunner } from '../run/ports';
+import { LATE_HALT_MS } from '../run/run-deadline';
 import { stableStepId } from '../run/step-id';
 import { runPlannedTests, TEST_END_MARGIN_MS } from './test-runs';
 import { InMemoryEvidenceStore } from '../../shared/evidence/testing';
@@ -44,7 +45,7 @@ describe("runPlannedTests at the end of the Run's time", () => {
         const exec = jest.spyOn(env, 'exec').mockImplementation(() => new Promise(() => undefined));
         jest.useFakeTimers();
         const runs = runPlannedTests({ run: RUN, tests, claims, env, step, deadlineAt: Date.now() + 20_000 });
-        await jest.advanceTimersByTimeAsync(20_000);
+        await jest.advanceTimersByTimeAsync(20_000 + LATE_HALT_MS);
         expect((await runs)[0]).toMatchObject({ base: 'not_run', pr: 'not_run' });
         expect(exec).toHaveBeenCalledTimes(1);
     });

@@ -1,4 +1,5 @@
-import { untilDeadline } from './run-deadline';
+import { CanaryLeakError } from '../canary/canary';
+import { LATE_HALT_MS, untilDeadline } from './run-deadline';
 
 describe('untilDeadline', () => {
     const never = () => new Promise<string>(() => undefined);
@@ -22,6 +23,25 @@ describe('untilDeadline', () => {
         expect(asked!()).toBe(stop.signal);
         await played;
         expect(asked!()!.aborted).toBe(true);
+    });
+
+    // Behavior: a call open at the deadline that brought a canary back stops the Run; any other late answer is dropped.
+    it('waits a little for a late answer that stops the Run, and for no other', async () => {
+        const at = () => ({ deadlineAt: Date.now() + 10 });
+        const after = <T>(answer: () => T | Promise<T>) => () => new Promise<T>((resolve, reject) => setTimeout(() => Promise.resolve().then(answer).then(resolve, reject), 40));
+        const halts = (r: string) => r === 'leaked';
+        await expect(untilDeadline(at(), after(() => 'leaked'), () => 'late', halts)).resolves.toBe('leaked');
+        await expect(untilDeadline(at(), after(() => 'done'), () => 'late', halts)).resolves.toBe('late');
+        await expect(untilDeadline(at(), after<string>(() => Promise.reject(new CanaryLeakError('exec_output'))), () => 'late', halts)).rejects.toBeInstanceOf(CanaryLeakError);
+        await expect(untilDeadline(at(), after<string>(() => Promise.reject(new Error('lost'))), () => 'late', halts)).resolves.toBe('late');
+        jest.useFakeTimers();
+        try {
+            const hung = untilDeadline(at(), never, () => 'late', halts);
+            await jest.advanceTimersByTimeAsync(10 + LATE_HALT_MS);
+            await expect(hung).resolves.toBe('late');
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it("passes the body's own error on", async () => {

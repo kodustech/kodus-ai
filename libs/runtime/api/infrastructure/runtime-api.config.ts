@@ -13,7 +13,7 @@ import type { RuntimeApiConfig } from '../domain/ports';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, type PushSetupConfig } from '../domain/push-setup';
 import { DEFAULT_E2E_REPAIRS_PER_DAY, type E2eRepairConfig, MAX_E2E_REPAIRS_PER_DAY } from '../domain/e2e-repair';
 import { type WebhookReconcilerConfig } from '../domain/webhook-reconciler';
-import { logMalformedOrgDayOnce, orgDayDefaultOf } from './org-day-default';
+import { logMalformedLimitOnce, orgDayDefaultOf, tokenLimitOf } from './org-day-default';
 
 const MINUTE = 60_000;
 
@@ -76,24 +76,20 @@ const usdPrice = (value: string | undefined) => {
 
 const int = (value: string | undefined, fallback: number) => envIntOr(value, fallback, 1);
 
-/** An operator's token limit: set only by a whole number of 1 or more; unset, blank or anything else, no limit. */
-const limitOf = <K extends 'perRun' | 'perPullRequest'>(name: K, value: string | undefined): { [P in K]?: number } => {
-    const n = envIntOr(value, 0, 1);
-    return (n > 0 ? { [name]: n } : {}) as { [P in K]?: number };
-};
-
 /**
  * Runtime settings of the API, from the environment. The product backend reads API_RUNTIME_* names (the API_ prefix
  * says which service reads a variable); where apps/runtime reads the same setting it is RUNTIME_<same rest> there,
  * and both must hold the same value.
  */
-export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logError: (message: string) => void = logMalformedOrgDayOnce): RuntimeApiConfig {
+export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logError: (message: string) => void = logMalformedLimitOnce): RuntimeApiConfig {
     // The production image (NODE_ENV=production, as apps/runtime reads it) never signs with the dev composes' secrets.
     const production = env.NODE_ENV === 'production' || env.API_RUNTIME_PRODUCTION_IMAGE === '1';
     assertProductionSecret('API_RUNTIME_RUN_TOKEN_SECRET', env.API_RUNTIME_RUN_TOKEN_SECRET, production);
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
     const orgDayDefault = orgDayDefaultOf(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, logError);
+    const perRun = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_RUN (or API_RUNTIME_MAX_TOKENS_PER_RUN)', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN ?? env.API_RUNTIME_MAX_TOKENS_PER_RUN, 400_000, logError);
+    const perPullRequest = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_PR', env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 1_200_000, logError);
     return {
         a2aBaseUrl: env.API_RUNTIME_A2A_BASE_URL || undefined,
         runTokenSecret: env.API_RUNTIME_RUN_TOKEN_SECRET || undefined,
@@ -106,8 +102,8 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logEr
         ...(evidenceStore === 's3' ? { evidenceS3: loadS3EvidenceConfig(env, 'API_RUNTIME_') } : {}),
         llmBudget: {
             // None unless an operator sets one: a Run is bounded by its steps and its time (domain/budget.ts).
-            ...limitOf('perRun', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN ?? env.API_RUNTIME_MAX_TOKENS_PER_RUN),
-            ...limitOf('perPullRequest', env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR),
+            ...(perRun !== undefined ? { perRun } : {}),
+            ...(perPullRequest !== undefined ? { perPullRequest } : {}),
             // The day of an org that set no budget of its own (Settings), only when an operator sets it;
             // unset, blank or 0, none; malformed, 5,000,000 and one error (org-day-default.ts).
             ...(orgDayDefault ? { perOrgPerDay: orgDayDefault } : {}),

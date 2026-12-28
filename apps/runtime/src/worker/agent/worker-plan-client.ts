@@ -55,7 +55,7 @@ const TIMED_OUT = 'the planning ran out of time';
 const MODEL_RETRY_WAITS_MS = [10_000, 30_000, 60_000];
 /** Output tokens of a turn asked again because the first was cut or called no tool: a model that thinks counts its thinking here. */
 const SECOND_ASK_OUTPUT_TOKENS = 32_000;
-const SECOND_ASK = 'Your last turn ended before you called a tool, so nothing of it was kept. Think less and call one of the tools now: the plan counts only when it is submitted.';
+export const SECOND_ASK = 'Your last turn ended before you called a tool, so nothing of it was kept. Think less and call one of the tools now: the plan counts only when it is submitted.';
 
 type Generation = Awaited<ReturnType<LanguageModelV4['doGenerate']>>;
 /** A turn the planning can go on from: whole, with a tool call. A text alone ends the loop with no plan. */

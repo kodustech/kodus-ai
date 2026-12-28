@@ -40,6 +40,8 @@ export interface IntentContext {
     sources: ReadonlyArray<{ source: string; text: string }>;
     /** What each probe sent, by probe id: whether the PR means a change depends on the values. */
     requests?: ReadonlyMap<string, unknown>;
+    /** The probes the PR answered with a 5xx on some round, main too: a verdict carries its status only when the two differ. */
+    serverErrors?: ReadonlySet<string>;
     tests: TestRun[];
 }
 
@@ -90,14 +92,16 @@ type Answer = { intent?: Intent; testId?: string; quote?: string; source?: strin
 
 /** The answer without the thinking some models write ahead of it; undefined when that thinking never ends, so nothing after it is an answer. */
 function afterThinking(text: string): string | undefined {
-    let rest = text.trimStart();
-    for (;;) {
-        const open = /^<(think|thinking)>/i.exec(rest);
-        if (!open) return rest;
-        const close = rest.toLowerCase().indexOf(`</${open[1].toLowerCase()}>`);
-        if (close < 0) return undefined;
-        rest = rest.slice(close + open[1].length + 3).trimStart();
+    // Sticky, so each block is read from where the last one ended: one pass over the text, however many blocks it opens.
+    const open = /\s*<(think|thinking)>/iy;
+    let at = 0;
+    for (let m = open.exec(text); m; m = open.exec(text)) {
+        const close = new RegExp(`</${m[1]}>`, 'gi');
+        close.lastIndex = open.lastIndex;
+        if (!close.test(text)) return undefined;
+        at = open.lastIndex = close.lastIndex;
     }
+    return text.slice(at);
 }
 
 function parseIntent(answer: string): Answer {
@@ -118,17 +122,17 @@ function parseIntent(answer: string): Answer {
 export type RethrowPredicate = (e: unknown) => boolean;
 
 /** Whether the text may explain the finding at all: never a failure whatever the PR says. */
-const mayBeIntended = (v: ProbeVerdict) =>
-    goesToJudge({ ...v, prServerError: (v.statusChange?.pr ?? 0) >= 500 });
+const mayBeIntended = (v: ProbeVerdict, serverErrors?: ReadonlySet<string>) =>
+    goesToJudge({ ...v, prServerError: (v.statusChange?.pr ?? 0) >= 500 || (serverErrors?.has(v.probeId) ?? false) });
 
 /** The most of a quote a verdict carries. */
 const QUOTE_CHARS = 500;
 
 /** The classifier's answer held to the contract: `intended` only with a sentence found in the PR's own text. */
-function decide(answer: Answer, evidence: TestRun[], finding: ProbeVerdict, sources: IntentContext['sources']): IntentDecision {
+function decide(answer: Answer, evidence: TestRun[], finding: ProbeVerdict, { sources, serverErrors }: Pick<IntentContext, 'sources' | 'serverErrors'>): IntentDecision {
     if (!answer.intent) return { intent: 'uncertain', reason: 'intent classifier answered outside the contract' };
     if (answer.intent !== 'intended') return { intent: answer.intent, reason: `classifier: ${answer.intent}` };
-    if (!mayBeIntended(finding)) return { intent: 'uncertain', reason: "a failure of the app is never intended, whatever the PR's text says" };
+    if (!mayBeIntended(finding, serverErrors)) return { intent: 'uncertain', reason: "a failure of the app is never intended, whatever the PR's text says" };
     const quote = answer.quote && answer.source ? authorQuoteOf({ quote: answer.quote, source: answer.source }, sources) : undefined;
     if (quote && quote.length <= QUOTE_CHARS) return { intent: 'intended', quote: { source: answer.source!, quote }, reason: `the PR's ${answer.source} asks for this change` };
     const backing = evidence.find((t) => t.testId === answer.testId);
@@ -195,7 +199,7 @@ export class IntentClassifier implements FindingIntentClassifier {
             return { intent: 'uncertain', reason: `intent classifier unavailable: ${(e as Error)?.message ?? 'error'}`.slice(0, 300) };
         }
 
-        return { ...decide(answer, evidence, finding, ctx.sources), usage };
+        return { ...decide(answer, evidence, finding, ctx), usage };
     }
 }
 
@@ -227,7 +231,7 @@ export async function classifyIntents(args: {
         if (!d) return v;
         if (d.usage) args.onUsage?.(d.usage);
         // Guard the contract here too: a classifier can only downgrade, and to `intended` only with the sentence that asks for it.
-        const quoted = d.intent === 'intended' && d.quote && mayBeIntended(v) ? d.quote : undefined;
+        const quoted = d.intent === 'intended' && d.quote && mayBeIntended(v, args.ctx.serverErrors) ? d.quote : undefined;
         const proposed = d.intent === 'intended' && !quoted ? 'uncertain' : d.intent;
         return { ...v, intent: downgrade(v.intent, proposed), ...(quoted ? { intendedQuote: quoted } : {}) };
     });

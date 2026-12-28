@@ -220,10 +220,16 @@ const resolveAt = (root: unknown, path: JsonPathSegment[]): unknown => {
     return at;
 };
 
+/** A text answer that is one value: never a page, never nothing. The cell reads it the same way (held_values.go bareText). */
+const bareText = (body: string): string | undefined => {
+    const text = body.trim();
+    return text && !text.startsWith('<') ? text : undefined;
+};
+
 /**
  * The values request `r` captures from the body it answered, or the name of
- * the first one it could not read: a body that is not JSON, a path that finds
- * nothing, or a value that is not a string or a number (or longer than valueChars).
+ * the first one it could not read: a path that finds
+ * nothing (a body that is not JSON has only `$`, its one line of text: a token some routes answer bare), or a value that is not a string or a number (or longer than valueChars).
  * `held` are the names the cell kept: they are not read here. A value the
  * redaction masked and nobody kept is `masked`: its marker is never a value.
  */
@@ -231,11 +237,9 @@ export function captureFrom(r: GivenRequest, body: string, held: readonly string
     const entries = Object.entries(r.capture ?? {}).filter(([name]) => !held.includes(name));
     if (!entries.length) return { vars: {} };
     const parsed = parsedJson(body);
-    if (!parsed.ok) return { missing: entries[0][0] };
-    const json = parsed.value;
     const vars: GivenVars = {};
     for (const [name, path] of entries) {
-        const value = resolveAt(json, parseJsonPath(path) ?? []);
+        const value = parsed.ok ? resolveAt(parsed.value, parseJsonPath(path) ?? []) : path === '$' ? bareText(body) : undefined;
         if ((typeof value !== 'string' && typeof value !== 'number') || String(value).length > GIVEN_LIMITS.valueChars || /[\r\n]/.test(String(value))) return { missing: name };
         if (String(value).includes('[redacted:')) return { masked: name };
         vars[name] = String(value);

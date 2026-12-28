@@ -108,7 +108,7 @@ export async function runPlannedTests(args: {
                 const cut = res.exitCode !== 0 && timeoutMs < TEST_TIMEOUT_MS && res.durationMs >= timeoutMs;
                 return { outcome: cut ? 'not_run' : res.exitCode === 0 ? 'pass' : 'fail', leaked, ...(cast ? { cast } : {}) };
             };
-            const r = await step(name, () => untilDeadline<Played>(args, play, () => ({ outcome: 'not_run', leaked: false })));
+            const r = await step(name, () => untilDeadline<Played>(args, play, () => ({ outcome: 'not_run', leaked: false }), (r) => 'leaked' in r && (r.leaked || r.violation !== undefined)));
             if ('claimFailure' in r) throwClaimLeaseFailure(r.claimFailure);
             if (r.cast) casts[s] = r.cast;
             if (r.violation) throw new SecurityViolationError(s, r.violation);

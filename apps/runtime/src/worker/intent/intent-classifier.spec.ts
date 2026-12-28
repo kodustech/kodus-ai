@@ -111,6 +111,13 @@ describe('IntentClassifier', () => {
         expect((await new IntentClassifier(llm(answer).gateway).classify(refused, ctx())).intent).toBe('uncertain');
     });
 
+    it('a 5xx on both sides is never intended, though the statuses do not differ', async () => {
+        const said = JSON.stringify({ intent: 'intended', source: 'description', quote: 'An order with an empty cart is now refused instead of created.' });
+        const verdict = { ...finding(), statusChange: undefined };
+        expect((await new IntentClassifier(llm(said).gateway).classify(verdict, ctx())).intent).toBe('intended');
+        expect((await new IntentClassifier(llm(said).gateway).classify(verdict, ctx({ serverErrors: new Set([verdict.probeId]) }))).intent).toBe('uncertain');
+    });
+
     it("a fork's text, handed as no source, never turns a failure into a question", async () => {
         expect((await new IntentClassifier(llm(QUOTED).gateway).classify(refused, ctx({ sources: [] }))).intent).toBe('uncertain');
     });
@@ -150,6 +157,9 @@ describe('IntentClassifier', () => {
         expect(await intentOf(`<think>${draft}</think>\n{"intent":"unintended"}`)).toBe('unintended');
         expect(await intentOf(`<think>a</think><thinking>${draft}</thinking>{"intent":"unintended"}`)).toBe('unintended');
         expect(await intentOf('<think>{"intent":"unintended"}')).toBe('uncertain');
+        const start = performance.now();
+        expect(await intentOf(`${'<think>x</think>'.repeat(50_000)}{"intent":"unintended"}`)).toBe('unintended');
+        expect(performance.now() - start).toBeLessThan(500);
     });
 
     it('the classifier can keep unintended', async () => {

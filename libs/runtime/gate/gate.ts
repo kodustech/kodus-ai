@@ -249,7 +249,7 @@ function setAsideColdRound(side: GateStep[], maxRounds: number): { steps: GateSt
     const cold = side.find((s) => s.warmup === true && s.round === 1);
     const warm = side.filter((s) => s !== cold);
     if (!cold || warm.length === 0) return { steps: side };
-    const unmeasured = new Set(Object.keys(cold.fields).filter((f) => isMeasureField(f) && warm.some((s) => !(f in s.fields))));
+    const unmeasured = new Set(Object.keys(cold.fields).filter((f) => isMeasureField(f) && warm.some((s) => !Object.hasOwn(s.fields, f))));
     if (new Set(warm.map((s) => signatureOf(s))).size > 1 || signatureOf(cold, unmeasured) === signatureOf(warm[0], unmeasured)) return { steps: side };
     if (warm.length === 1) return side.length < maxRounds ? { steps: side, more: true } : { steps: side };
     return { steps: warm, set: cold };

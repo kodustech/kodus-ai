@@ -366,12 +366,15 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     return { gate, leaked, ...(lane ? { lane } : {}), ...(text ? { text } : {}), ...(nextBaseline ? { baseline: nextBaseline } : {}) };
 }
 
+/** What a round answered that stops the Run whenever it is known, its deadline passed or not. */
+const haltsRun = (r: RoundOut) => 'leaked' in r && (r.leaked || r.violation !== undefined);
+
 /**
  * One round, never past the Run's deadline: at it, a round still going (a slow reset, a browser flow) ends `pastDeadline`,
  * as one that has not started does. The round's step records it, so a replay stops at the same place.
  */
 function playRound(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, sideHasLane: boolean): Promise<RoundOut> {
-    return untilDeadline<RoundOut>(args, (cancellation) => playRoundBody({ ...args, ...(cancellation ? { cancellation } : {}) }, side, round, knownBaseline, sideHasLane), () => ({ pastDeadline: true }));
+    return untilDeadline<RoundOut>(args, (cancellation) => playRoundBody({ ...args, ...(cancellation ? { cancellation } : {}) }, side, round, knownBaseline, sideHasLane), () => ({ pastDeadline: true }), haltsRun);
 }
 
 /**

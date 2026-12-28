@@ -19,9 +19,9 @@ export const IntendedNote = ({
         return (
             <div className="flex flex-col gap-1 text-sm" role="note">
                 <p className="text-text-secondary">
-                    This pull request&apos;s text asks for this change, so it is
-                    not counted as a regression. Confirm it is the change you
-                    want.
+                    {finding.intendedQuote
+                        ? "This pull request's text asks for this change, so it is not counted as a regression. Confirm it is the change you want."
+                        : "Kody read this change as asked for by this pull request's text, but the sentence is not available. Confirm whether it is the change you want."}
                 </p>
                 {finding.intendedQuote && (
                     <blockquote className="text-text-primary border-l-2 pl-3 break-words">

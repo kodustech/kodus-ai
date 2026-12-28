@@ -678,15 +678,15 @@ function routeRulesFor(
     ruleOnly: ReadonlySet<IntentProbeLike>,
 ): StatedIntentCheck[] {
     const onRoute = intentsOnRoute(planned, intents);
-    const sameShape = onRoute.filter((ip) => sameRequestShape(planned.probe, ip.probe));
-    const statuses = new Set(sameShape.flatMap((ip) => ip.intentAssertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []))));
+    const sameShape = new Set(onRoute.filter((ip) => sameRequestShape(planned.probe, ip.probe)));
+    const statuses = new Set([...sameShape].flatMap((ip) => ip.intentAssertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []))));
     const lendStatus = statuses.size === 1;
     const routeFailed = onRoute.some((ip) => failed.has(ip.probe.id));
     const lendRefusal = statuses.size > 1 && !twins.length && !routeFailed;
     const refusal = (ip: IntentProbeLike) =>
-        lendRefusal && sameShape.includes(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
+        lendRefusal && sameShape.has(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
     const lent = (ip: IntentProbeLike, a: IntentAssertion) =>
-        isRouteInvariant(a) || (a.kind === 'status' && !a.anyOfClass && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
+        isRouteInvariant(a) || (a.kind === 'status' && !a.anyOfClass && sameShape.has(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
     return onRoute
         .filter((ip) => !twins.includes(ip))
         .map((ip) => {

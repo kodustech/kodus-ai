@@ -1999,6 +1999,7 @@ function withinReserve({ deps, deadlineAt }: RunScope): RunDeps['intent'] {
                 { deadlineAt: deadlineAt + RUN_CLASSIFY_GRACE_MS, now: () => deps.now().getTime() },
                 () => deps.intent.classify(finding, ctx),
                 () => ({ intent: 'uncertain', reason: "the Run's time ended before the intent classifier answered" }),
+                () => false,
             ),
     };
 }
@@ -2049,6 +2050,7 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
                     diff: req.diff.map((d) => ({ path: d.path, patch: d.patch })),
                     sources: intentSourcesOf(req.pullRequest),
                     requests: new Map([...t.plan.probes, ...t.intentProbes].map((p) => [p.probe.id, sentBy(p.probe)])),
+                    serverErrors: new Set(t.allSteps.filter((s) => s.side === 'pr' && Number(s.fields.status) >= 500).map((s) => s.probeId)),
                     tests: t.testRuns,
                 },
                 classifier: withinReserve(run),

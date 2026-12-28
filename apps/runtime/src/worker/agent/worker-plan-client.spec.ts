@@ -29,7 +29,7 @@ import { canaryKeyFrom, HmacCanaryVault } from '@libs/runtime/canary';
 import { sealingKeyFrom } from '@libs/runtime/run';
 import type { RuntimeGitPort } from '@libs/runtime/api/domain/ports';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
-import { WorkerRunPlanClient } from './worker-plan-client';
+import { SECOND_ASK, WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
 import { configureDegrade } from '../../shared/observability/degrade';
@@ -1104,7 +1104,7 @@ describe('a planner that works on the running base machine', () => {
         expect(logged.filter((l) => l.msg === 'run.plan.asked_again')).toEqual([expect.objectContaining({ cut })]);
         const again = calls.at(-1);
         expect(again.maxOutputTokens).toBe(32_000);
-        expect(JSON.stringify(again.prompt.at(-1))).toContain('Your last turn ended before you called a tool');
+        expect(again.prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: SECOND_ASK }] });
         // The lost turn was paid for too: three turns of the plan and the second reader's.
         expect(out.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
     });
