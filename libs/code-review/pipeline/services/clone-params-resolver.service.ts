@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { isCommitId } from '@libs/common/utils/commit-id';
 import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -15,10 +16,7 @@ import {
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { CliReviewPipelineContext } from '@libs/cli-review/pipeline/context/cli-review-pipeline.context';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
-import {
-    isCommitId,
-    isFetchableRemote,
-} from '@libs/sandbox/domain/git-fetch-target';
+import { isFetchableRemote } from '@libs/sandbox/domain/git-fetch-target';
 
 /**
  * Extract the host of a git remote, accepting both URL forms we deal with

@@ -260,6 +260,18 @@ describe('GitLabMergeRequestHandler: default branch pushes', () => {
         );
     });
 
+    it('takes the 64-character ids of a SHA-256 repository, from a push and from a merge request', async () => {
+        const sha256 = 'c'.repeat(64);
+        const t = make();
+        await run(t.handler, push('refs/heads/main', sha256));
+        await run(t.handler, mrHook({ action: 'open', last_commit: { id: sha256 } }));
+        expect(written(t.outbox)).toMatchObject([
+            { branch: 'main', headSha: sha256 },
+            { event: 'opened', headSha: sha256 },
+        ]);
+        expect(t.handler.canHandle(push('refs/heads/main', '0'.repeat(64)) as any)).toBe(false);
+    });
+
     it('does not take another branch, a deleted branch, or any push without the gate', () => {
         const t = make();
         expect(t.handler.canHandle(push('refs/heads/feature') as any)).toBe(false);

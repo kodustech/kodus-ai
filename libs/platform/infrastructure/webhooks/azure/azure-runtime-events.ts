@@ -1,12 +1,11 @@
+import { COMMIT_ID_PATTERN, isZeroCommitId } from '@libs/common/utils/commit-id';
+
 import type { RuntimePullRequestEvent } from '../runtime-webhook-events';
 
 /**
  * Azure Repos webhooks translated for the Kody Runtime. Payload shapes:
  * https://learn.microsoft.com/en-us/azure/devops/service-hooks/events?view=azure-devops
  */
-
-const SHA = /^[0-9a-f]{40}$/;
-const ZERO_SHA = /^0{40}$/;
 
 /**
  * `git.pullrequest.updated` names no change (only a localized message
@@ -29,7 +28,7 @@ export function azureRuntimePullRequestEvent(
     if (stored && (stored.merged === true || stored.status === 'closed' || stored.status === 'merged')) return 'reopened';
     if (stored?.isDraft === true && resource.isDraft === false) return 'ready_for_review';
     const head = resource.lastMergeSourceCommit?.commitId;
-    if (typeof head !== 'string' || !SHA.test(head)) return null;
+    if (typeof head !== 'string' || !COMMIT_ID_PATTERN.test(head)) return null;
     const seen = (stored?.commits ?? []).some((c) => c?.sha === head);
     return seen ? null : 'synchronize';
 }
@@ -80,7 +79,7 @@ export function azureDefaultBranchPushOf(
     if (!repository?.id || !repository?.name || typeof defaultRef !== 'string' || !defaultRef.startsWith('refs/heads/')) return null;
     const update = (Array.isArray(resource?.refUpdates) ? resource.refUpdates : []).find((u: any) => u?.name === defaultRef);
     const headSha = typeof update?.newObjectId === 'string' ? update.newObjectId.toLowerCase() : '';
-    if (!SHA.test(headSha) || ZERO_SHA.test(headSha)) return null;
+    if (!COMMIT_ID_PATTERN.test(headSha) || isZeroCommitId(headSha)) return null;
     return {
         repositoryId: String(repository.id),
         repositoryName: repository.name,

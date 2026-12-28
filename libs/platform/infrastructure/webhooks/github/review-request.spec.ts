@@ -1,4 +1,4 @@
-import { requestedReviewerOf } from './review-request';
+import { isCurrentApproval, requestedReviewerOf } from './review-request';
 
 const kody = { login: 'kody-ai[bot]', node_id: 'BOT_kody', type: 'Bot' };
 const payload = (over: Record<string, unknown> = {}) => ({
@@ -74,5 +74,27 @@ describe('requestedReviewerOf', () => {
         ['no payload', 'pull_request', undefined],
     ])('answers nothing for %s', (_name, event, body) => {
         expect(requestedReviewerOf(event, body)).toBeNull();
+    });
+});
+
+describe('isCurrentApproval', () => {
+    const approval = (head: string, commit_id = head) => ({
+        action: 'submitted',
+        review: { state: 'approved', commit_id },
+        pull_request: { head: { sha: head } },
+    });
+
+    it.each([40, 64])(
+        'takes an approval of the head, a %i-character id',
+        (n) => {
+            expect(isCurrentApproval(approval('a'.repeat(n)))).toBe(true);
+            expect(
+                isCurrentApproval(approval('a'.repeat(n), 'b'.repeat(n))),
+            ).toBe(false);
+        },
+    );
+
+    it('refuses a head that is not a full commit id', () => {
+        expect(isCurrentApproval(approval('a'.repeat(41)))).toBe(false);
     });
 });

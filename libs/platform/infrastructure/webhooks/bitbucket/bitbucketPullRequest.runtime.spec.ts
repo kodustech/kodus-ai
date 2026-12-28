@@ -106,6 +106,21 @@ describe('BitbucketPullRequestHandler for the Kody Runtime', () => {
         expect(p).toMatchObject({ event: expected, prNumber: 9, repository: { id: '7' }, headSha: SHA, draft: false });
     });
 
+    it('takes the 64-character head of a SHA-256 repository, from a pull request and from a push', async () => {
+        const sha256 = 'e'.repeat(64);
+        const dc = build();
+        const pr = dcPr();
+        await run(dc.handler, 'pr:opened', { ...pr, pullrequest: { ...pr.pullrequest, fromRef: { latestCommit: sha256 } } });
+        expect(dc.written()[0]).toMatchObject({ event: 'opened', headSha: sha256 });
+        const cloud = build();
+        await run(cloud.handler, 'repo:push', {
+            isDataCenterEvent: false,
+            repository: { uuid: '{repo-1}', name: 'app', full_name: 'ws/app' },
+            push: { changes: [{ new: { type: 'branch', name: 'main', target: { hash: sha256 } } }] },
+        });
+        expect(cloud.written()[0]).toMatchObject({ branch: 'main', headSha: sha256 });
+    });
+
     it('writes nothing without the gate, and does not take Runtime-only events', async () => {
         const t = build(false);
         await run(t.handler, 'pullrequest:created', cloudPr());

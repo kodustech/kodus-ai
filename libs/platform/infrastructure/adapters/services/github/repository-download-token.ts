@@ -3,6 +3,8 @@
 // the lifetime of an installation token at 1 h and takes no shorter one, so
 // 1 h is the shortest lifetime there is.
 
+import { COMMIT_ID_PATTERN } from '@libs/common/utils/commit-id';
+
 /** The only permissions the token may carry. GitHub adds metadata:read to every installation token. */
 export const DOWNLOAD_TOKEN_PERMISSIONS = { contents: 'read' } as const;
 
@@ -33,8 +35,8 @@ export class RepositoryDownloadTokenError extends Error {
     }
 }
 
-/** A full commit SHA, the only ref the source tarball route takes. */
-export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+/** A full commit SHA (SHA-1 or SHA-256), the only ref the source tarball route takes. */
+export const COMMIT_SHA_PATTERN = COMMIT_ID_PATTERN;
 
 export interface RepositoryDownloadToken {
     token: string;

@@ -86,6 +86,13 @@ describe('BitbucketCloudService Kody Runtime source', () => {
         await expect(service.repositorySourceApiHost(org)).rejects.toBeInstanceOf(RepositoryDownloadTokenError);
     });
 
+    it('downloads a 64-character commit', async () => {
+        const sha = 'd'.repeat(64);
+        fetchMock.mockResolvedValue(new Response(new ReadableStream(), { status: 200 }));
+        expect(await make(infoApi()).streamRepositoryArchive({ ...request, sha })).toMatchObject({ status: 200 });
+        expect(String(fetchMock.mock.calls[0][0])).toBe(`https://bitbucket.org/acme-ws/app/get/${sha}.tar.gz`);
+    });
+
     it('refuses anything but a full commit SHA', async () => {
         await expect(make(infoApi()).streamRepositoryArchive({ ...request, sha: 'main' })).rejects.toBeInstanceOf(RepositoryDownloadTokenError);
         expect(fetchMock).not.toHaveBeenCalled();

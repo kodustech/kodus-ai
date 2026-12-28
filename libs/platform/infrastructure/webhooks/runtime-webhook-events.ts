@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 
+import { COMMIT_ID_PATTERN } from '@libs/common/utils/commit-id';
 import type { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { IOutboxMessageRepository } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import { createLogger } from '@libs/core/log/logger';
@@ -59,7 +60,6 @@ export interface RuntimeDefaultBranchPushFacts {
 }
 
 const EVENTS: ReadonlySet<RuntimePullRequestEvent> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize', 'approved', 'closed', 'comment']);
-const SHA = /^[0-9a-f]{40}$/;
 
 export class RuntimeWebhookEvents {
     private readonly logger = createLogger('RuntimeWebhookEvents');
@@ -137,7 +137,7 @@ export class RuntimeWebhookEvents {
                 },
                 prNumber: Number(input.prNumber),
                 event: input.event,
-                ...(typeof input.headSha === 'string' && SHA.test(input.headSha)
+                ...(this.isHead(input, input.headSha)
                     ? { headSha: input.headSha }
                     : {}),
                 ...(typeof input.draft === 'boolean'
@@ -196,6 +196,32 @@ export class RuntimeWebhookEvents {
     }
 
     /**
+     * Whether the webhook's head is a full commit id. An abbreviated one is dropped quietly (Bitbucket Cloud sends 12
+     * characters and the trigger reads the head back); one as long as a full id but of no known shape is dropped and said.
+     */
+    private isHead(
+        event: { repository: { id: string }; prNumber?: number },
+        headSha: unknown,
+    ): headSha is string {
+        if (typeof headSha === 'string' && COMMIT_ID_PATTERN.test(headSha))
+            return true;
+        if (typeof headSha === 'string' && headSha.length >= 40) {
+            this.logger.warn({
+                message:
+                    'Webhook head is not a full commit id; dropped for Kody Runtime',
+                context: RuntimeWebhookEvents.name,
+                metadata: {
+                    platform: this.deps.platform,
+                    repositoryId: event.repository.id,
+                    prNumber: event.prNumber,
+                    headLength: headSha.length,
+                },
+            });
+        }
+        return false;
+    }
+
+    /**
      * A push to a branch the handler says is the default one (R6). Only a
      * first filter: the Runtime reads the default branch and its head back
      * from the Git API before it sets the environment up again.
@@ -207,7 +233,7 @@ export class RuntimeWebhookEvents {
             !this.deps.gate ||
             !input.repository.id ||
             !input.repository.name ||
-            !SHA.test(input.headSha)
+            !this.isHead(input, input.headSha)
         )
             return;
         try {

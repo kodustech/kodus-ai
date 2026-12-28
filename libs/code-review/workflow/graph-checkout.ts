@@ -3,10 +3,9 @@ import {
     MAX_GRAPH_INCREMENTAL_FILES,
 } from '@libs/code-review/domain/graph-job-attempt';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import { isCommitId } from '@libs/common/utils/commit-id';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
-
-const GIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
 export async function graphCheckoutSha(
     sandbox: SandboxInstance,
@@ -50,7 +49,7 @@ export async function graphCheckoutHasAncestor(
     head: string,
     signal?: AbortSignal,
 ): Promise<boolean> {
-    if (!GIT_SHA.test(ancestor)) return false;
+    if (!isCommitId(ancestor)) return false;
     signal?.throwIfAborted();
     // git exits 1 for "not an ancestor" and 128 for a commit missing from the
     // clone. E2B rejects a non-zero exit instead of returning it, so the shell
@@ -73,7 +72,7 @@ export async function graphCheckoutFiles(
     signal?: AbortSignal,
 ): Promise<string[] | null> {
     signal?.throwIfAborted();
-    if (!baseline || !GIT_SHA.test(baseline)) return null;
+    if (!baseline || !isCommitId(baseline)) return null;
     if (baseline === head) return [];
     const git = `git -C ${shSingleQuote(sandbox.repoDir)}`;
     // The sandbox fetches the parent at clone time. A more distant base can be outside its shallow history.

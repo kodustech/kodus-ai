@@ -13,6 +13,12 @@ describe('a push that moved the default branch', () => {
         expect(defaultBranchPushOf('push', payload())).toEqual({ branch: 'main', after: SHA });
     });
 
+    it('takes the commit of a SHA-256 repository, and its deletion is still none', () => {
+        const after = 'a'.repeat(64);
+        expect(defaultBranchPushOf('push', payload({ after }))).toEqual({ branch: 'main', after });
+        expect(defaultBranchPushOf('push', payload({ after: '0'.repeat(64) }))).toBeNull();
+    });
+
     it('can forward branch candidates to the configuration gate while still excluding tags, forks and deletions', () => {
         const ref = 'refs/heads/releases/shop';
         expect(defaultBranchPushOf('push', payload({ ref }), true)).toEqual({ branch: 'releases/shop', after: SHA });

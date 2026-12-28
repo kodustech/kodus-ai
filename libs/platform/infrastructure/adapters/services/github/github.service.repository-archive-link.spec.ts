@@ -110,6 +110,14 @@ describe('GithubService.repositoryArchiveLink (the Runtime cell downloads from G
         expect(JSON.stringify(out)).not.toContain(PAT);
     });
 
+    it('asks for the 64-character commit of a SHA-256 repository', async () => {
+        const sha256 = 'd'.repeat(64);
+        const signed = `https://codeload.github.com/acme/widgets/legacy.tar.gz/${sha256}?token=SIGNEDtoken123`;
+        fetchMock.mockResolvedValue(redirect(signed));
+        await expect(makeService(pat()).service.repositoryArchiveLink({ organizationAndTeamData: org, repository, sha: sha256 })).resolves.toMatchObject({ kind: 'link', location: signed });
+        expect(fetchMock.mock.calls[0][0]).toBe(`https://api.github.com/repositories/123456/tarball/${sha256}`);
+    });
+
     it('a GHES server is never a link (cells must not reach a private host): nothing is called', async () => {
         const t = makeService(pat({ host: 'ghes.example.test/' }));
 

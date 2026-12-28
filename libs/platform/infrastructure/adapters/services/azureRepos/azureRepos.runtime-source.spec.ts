@@ -108,6 +108,14 @@ describe('AzureReposService Kody Runtime source', () => {
             expect(fetchMock).not.toHaveBeenCalled();
         });
 
+        it('downloads a 64-character commit', async () => {
+            const sha = 'd'.repeat(64);
+            fetchMock.mockResolvedValue(new Response(streamOf('PK'), { status: 200 }));
+            const answer = await makeService(services()).streamRepositoryArchive({ organizationAndTeamData: ORG, repository: REPO, sha });
+            expect(answer.status).toBe(200);
+            expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get('versionDescriptor.version')).toBe(sha);
+        });
+
         it('refuses anything but a full commit SHA', async () => {
             await expect(
                 makeService(services()).streamRepositoryArchive({ organizationAndTeamData: ORG, repository: REPO, sha: 'main' }),

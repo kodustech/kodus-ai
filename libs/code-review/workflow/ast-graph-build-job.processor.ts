@@ -6,6 +6,7 @@ import {
     GraphJobAttempt,
     StaleGraphJobError,
 } from '@libs/code-review/domain/graph-job-attempt';
+import { isCommitId } from '@libs/common/utils/commit-id';
 import { createLogger } from '@libs/core/log/logger';
 import { Injectable, Inject } from '@nestjs/common';
 
@@ -60,8 +61,6 @@ interface AstGraphBuildJobPayload {
     platform: string;
     organizationAndTeamData: OrganizationAndTeamData;
 }
-
-const GIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
 @Injectable()
 export class AstGraphBuildJobProcessor implements IJobProcessorService {
@@ -446,7 +445,7 @@ export class AstGraphBuildJobProcessor implements IJobProcessorService {
             payload: {
                 repositoryId: payload.repositoryId,
                 changedFiles: [],
-                newSha: GIT_SHA.test(mergedDuringBuild)
+                newSha: isCommitId(mergedDuringBuild)
                     ? mergedDuringBuild
                     : undefined,
                 cloneUrl: '',

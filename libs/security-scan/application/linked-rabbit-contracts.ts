@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 
+import { COMMIT_ID_PATTERN, isCommitId } from '@libs/common/utils/commit-id';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { loadCodeReviewConfigValue } from '@libs/code-review/application/use-cases/custom-agents/custom-agent-context';
@@ -71,7 +72,7 @@ export function refCandidates(ref: string): Array<{
     branch: string;
     checkoutSha?: string;
 }> {
-    if (/^[a-f\d]{40}$/i.test(ref)) return [{ branch: ref, checkoutSha: ref }];
+    if (isCommitId(ref)) return [{ branch: ref, checkoutSha: ref }];
     if (ref.startsWith('refs/heads/'))
         return [{ branch: ref.slice('refs/heads/'.length) }];
     if (ref.startsWith('refs/tags/'))
@@ -92,10 +93,7 @@ async function snapshot(
         });
     const head = await git('rev-parse HEAD');
     const revision = head.stdout.trim();
-    if (
-        head.exitCode !== 0 ||
-        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)
-    )
+    if (head.exitCode !== 0 || !COMMIT_ID_PATTERN.test(revision))
         throw new Error('Missing revision');
     const match = await git(
         `grep -Ilz --no-textconv -F -e '@golevelup/nestjs-rabbitmq' ${revision} -- '*.ts'`,

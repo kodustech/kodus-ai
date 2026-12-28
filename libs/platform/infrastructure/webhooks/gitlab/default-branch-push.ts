@@ -1,5 +1,7 @@
-const FULL_SHA = /^[0-9a-f]{40}$/;
-const ZERO_SHA = /^0{40}$/;
+import {
+    COMMIT_ID_PATTERN,
+    isZeroCommitId,
+} from '@libs/common/utils/commit-id';
 
 /** Default branch push or a candidate for the configuration gate. Ignore deleted branches. */
 export function gitlabDefaultBranchPushOf(
@@ -20,8 +22,8 @@ export function gitlabDefaultBranchPushOf(
         !defaultBranch ||
         !branch ||
         (!includeConfigurationBranches && branch !== defaultBranch) ||
-        !FULL_SHA.test(after) ||
-        ZERO_SHA.test(after)
+        !COMMIT_ID_PATTERN.test(after) ||
+        isZeroCommitId(after)
     ) {
         return null;
     }

@@ -275,10 +275,36 @@ describe('ForgejoPullRequestHandler — Kody Runtime', () => {
             ]);
         });
 
+        it('records the 64-character head of a SHA-256 repository, from a push and from a pull request', async () => {
+            const sha256 = 'd'.repeat(64);
+            const { handler, runtimeRows } = setup();
+            await handler.execute(
+                params('push', push('refs/heads/main', { after: sha256 })),
+            );
+            const opened = pullRequestPayload('opened');
+            await handler.execute(
+                params('pull_request', {
+                    ...opened,
+                    pull_request: {
+                        ...opened.pull_request,
+                        head: { sha: sha256, ref: 'feature' },
+                    },
+                }),
+            );
+            expect(runtimeRows()).toEqual([
+                expect.objectContaining({ branch: 'main', headSha: sha256 }),
+                expect.objectContaining({ event: 'opened', headSha: sha256 }),
+            ]);
+        });
+
         it.each([
             ['another branch', push('refs/heads/feature')],
             ['a tag', push('refs/tags/main')],
             ['a deletion', push('refs/heads/main', { after: '0'.repeat(40) })],
+            [
+                'a deletion in a SHA-256 repository',
+                push('refs/heads/main', { after: '0'.repeat(64) }),
+            ],
             [
                 'a fork',
                 push('refs/heads/main', {
