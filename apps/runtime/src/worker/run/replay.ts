@@ -536,7 +536,7 @@ class ProbeReplay {
                 unreachable,
             };
         }
-        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}) });
+        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}), ...(this.args.assertions?.bodyIncludes || this.args.intent?.length ? { namesAnswer: true } : {}) });
         if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields, d.coldStart) };
         this.decisions++;
         if (this.decisions < this.maxRounds * 2 + 2 && this.rounds.base + d.base <= this.maxRounds && this.rounds.pr + d.pr <= this.maxRounds) {

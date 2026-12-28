@@ -1,4 +1,4 @@
-import { checkClaims, EMPTY_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -20,7 +20,7 @@ const step = (side: 'base' | 'pr', round: number, fields: Record<string, string>
 });
 
 const opts = { pinnedImageId: IMAGE };
-const decide = (steps: GateStep[]) => decideProbe(steps, opts);
+const decide = (steps: GateStep[], over: Partial<typeof opts> & { namesAnswer?: boolean } = {}) => decideProbe(steps, { ...opts, ...over });
 
 describe('decideProbe (ADR-050)', () => {
     it('preserves stable pixel-only evidence without calling it a regression (ADR-017)', () => {
@@ -470,6 +470,33 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
         const d = decide([step('base', 1, empty), step('base', 2, empty), step('pr', 1, empty), step('pr', 2, empty)]);
         expect(d).toMatchObject({ verdict: 'inconclusive' });
         expect(d.kind === 'verdict' && d.reason.startsWith(EMPTY_ON_BOTH_SIDES)).toBe(true);
+    });
+
+    // Behavior (2026-12-28): three tool calls were all told "I did not find this video", in a 200, on both sides, and passed as the same result.
+    it.each([
+        ['a tool result that failed', { 'json.jsonrpc': '"2.0"', 'json.result.structuredContent.status': '"failed"' }],
+        ['a tool error', { 'json.result.isError': 'true', 'json.result.content': '[{"type":"text","text":"no"}]' }],
+        ['a protocol error', { 'json.jsonrpc': '"2.0"', 'json.error.code': '-32602', 'json.error.message': '"Invalid params"' }],
+        ['an envelope that did not succeed', { 'json.success': 'false', 'json.message': '"no such store"' }],
+        ['a JSend error', { 'json.status': '"error"', 'json.message': '"no"' }],
+        ['GraphQL errors', { 'json.data': 'null', 'json.errors': '[{"message":"no"}]' }],
+    ])('%s in a 200 on every round of both sides is inconclusive, unless the probe names it', (_what, fields) => {
+        const refused = { status: '200', ...fields };
+        const steps = [step('base', 1, refused), step('base', 2, refused), step('pr', 1, refused), step('pr', 2, refused)];
+        const d = decide(steps);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
+        expect(d.kind === 'verdict' && d.reason.startsWith(REFUSED_ON_BOTH_SIDES)).toBe(true);
+        expect(decide(steps, { namesAnswer: true })).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+    });
+
+    it.each([
+        ['a record that says failed', { 'json.id': '1', 'json.status': '"failed"' }],
+        ['an envelope with no error', { 'json.success': 'true', 'json.error': 'null', 'json.errors': '[]' }],
+        ['a tool result that worked', { 'json.result.isError': 'false', 'json.result.structuredContent.status': '"queued"' }],
+        ['a list whose items carry an error', { 'json.items': '[{"error":"x"}]' }],
+    ])('%s is an answer like any other', (_what, fields) => {
+        const said = { status: '200', ...fields };
+        expect(decide([step('base', 1, said), step('base', 2, said), step('pr', 1, said), step('pr', 2, said)])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
     });
 
     it('an envelope whose lists are empty and whose counts are zero is as empty as []', () => {

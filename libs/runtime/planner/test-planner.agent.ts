@@ -46,7 +46,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-28.3';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-28.4';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -146,7 +146,7 @@ const WORK_ROUNDS = `Most plans need the diff, a search or two for what reaches 
 const WORK_LIVE = `Then work as a tester with the application open in front of you:
 1. Read the diff and find in the code the request that runs the changed lines, with its full path, its guards and its valid input.
 2. When a guard asks for a signed-in user, get signed in next, before you read more of the changed code: read the sign-up and sign-in handlers (required fields, password rules, confirmation, the field that returns the token), then in your first commands create an account, sign in and call the route with that token. Reading everything first leaves no budget to test.
-3. Call the route on the base machine. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input. None of them is the end: read the code behind that answer, fix the request and call again until the handler answers.
+3. Call the route on the base machine. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input; a 200 whose body says it failed or found nothing is a refusal too. None of them is the end: read the code behind that answer, fix the request and call again until the handler answers.
 4. When it needs data (a team, a repository, an id), make it through the app's own routes, on the machine, and see each step work.
 5. Write that sequence as the probe with its given requests, and submit. Kody plays it on the base machine as you wrote it and answers what base said: fix what it doubts and submit again.
 A plan is done when its probe reached the changed code on base, not when it looks right. Decline a file only after you tried, and say in cannotProve what you called and what it answered.`;
@@ -159,7 +159,7 @@ const ROUND_PLAYS = 'once: when an answer raises a doubt, one more round starts 
 const WORK_TRIES = `Then work in short tries:
 1. Read the diff and find in the code the request that runs the changed lines, with its full path, its guards and its valid input.
 2. When a guard asks for a signed-in user, read the sign-up and sign-in handlers and write the account as given requests.
-3. Submit early, as soon as you have a request worth trying: what base answers tells you more than another file. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input. Fix it from the code and submit again.`;
+3. Submit early, as soon as you have a request worth trying: what base answers tells you more than another file. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input; a 200 whose body says it failed or found nothing is a refusal too. Fix it from the code and submit again.`;
 const WORK_SECRET = `${WORK_TRIES}
 4. A changed file only a browser shows (a page's text, a style, a component) goes in cannotProve at once, with the reason "${NO_BROWSER_WITH_APP_SECRET}" and the cause other. Do not trace it.`;
 const SAME_MACHINE = 'Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit.';

@@ -120,6 +120,8 @@ export interface GateOptions {
      * ceiling; a PR that differs only on one of them is never decided on it.
      */
     knownUnstableFields?: string[];
+    /** The probe names what the answer says (a text, or a rule of the pull request's own words): a refusal it reads is what it tests. */
+    namesAnswer?: boolean;
 }
 
 /**
@@ -183,6 +185,31 @@ export function emptyJsonAnswer(fields: Record<string, string>): boolean {
     const leaves = Object.entries(fields).filter(([k]) => k === 'json' || k.startsWith('json.') || k.startsWith('json['));
     if (!leaves.length) return false;
     return leaves.every(([, v]) => EMPTY_JSON_LEAVES.has(v)) && leaves.some(([, v]) => v === '[]' || v === '{}');
+}
+/** The start of the reason of a probe both sides refused inside a 2xx answer: the refusal came before what the probe meant to run. */
+export const REFUSED_ON_BOTH_SIDES = 'both sides refused the request in the body of a successful answer';
+/** Where an answer says how the request went: its root, a JSON-RPC result, and an MCP tool's own result inside it. */
+const REFUSED_FLAG = /^json(\.result(\.structuredContent)?)?\.(isError|success|ok|error|errors)(\.[^.]+)?$/;
+const REFUSED_WORD: ReadonlyArray<[field: string, words: RegExp]> = [
+    // JSend's words only: at the root of a record, `failed` is its data (a job that failed).
+    ['json.status', /^"(error|fail)"$/i],
+    ['json.result.structuredContent.status', /^"(error|fail|failed|failure|refused|rejected|denied)"$/i],
+];
+
+/**
+ * A 2xx answer that says the request was refused: `isError: true`, `success: false`, an `error` with something in it. An
+ * MCP server and many APIs answer that way, and it reads as an answer of the changed code when none of it ran. The
+ * reconnaissance asks the planner for a request that goes through on the same rule (plan-recon.ts).
+ */
+export function refusedJsonAnswer(fields: Record<string, string>): boolean {
+    if (!/^2\d\d$/.test(fields.status ?? '')) return false;
+    if (REFUSED_WORD.some(([field, words]) => words.test(fields[field] ?? ''))) return true;
+    return Object.entries(fields).some(([field, value]) => {
+        const [, , , flag, inside] = REFUSED_FLAG.exec(field) ?? [];
+        if (flag === 'isError') return !inside && value === 'true';
+        if (flag === 'success' || flag === 'ok') return !inside && value === 'false';
+        return !!flag && value !== 'false' && !EMPTY_JSON_LEAVES.has(value);
+    });
 }
 /**
  * The start of the reason of a probe whose request errored the same way on both sides against its own expectation (a 5xx,
@@ -494,6 +521,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         }
         if (rounds.every((s) => emptyJsonAnswer(s.fields))) {
             return verdict('inconclusive', `${EMPTY_ON_BOTH_SIDES}: give it data its request selects (given requests that create the items)`, { maskedFields: masked });
+        }
+        if (!opts.namesAnswer && rounds.every((s) => refusedJsonAnswer(s.fields))) {
+            return verdict('inconclusive', `${REFUSED_ON_BOTH_SIDES}: send a request the app accepts, or name the refusal it tests in bodyIncludes`, { maskedFields: masked });
         }
         return verdict('not_reproduced', 'same result on base and PR', { maskedFields: masked });
     }

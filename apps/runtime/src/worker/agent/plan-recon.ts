@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
-import { emptyJsonAnswer } from '@libs/runtime/gate/gate';
+import { emptyJsonAnswer, refusedJsonAnswer } from '@libs/runtime/gate/gate';
 import { effectiveCompare, normalizeFields, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
 import type { Probe } from '@libs/runtime/probe';
 import type { ProbeHold } from '@libs/runtime/protocol';
@@ -59,9 +59,10 @@ const doubtOf = (text: string): string => (text.length <= RUN_PLAN_LIMITS.reconD
 
 /**
  * What the reconnaissance read of an answer beyond what the planner is sent: base's whole body selected nothing (the gate's
- * empty-answer rule on the fields it compares), so base and the PR would compare two empty answers.
+ * empty-answer rule on the fields it compares), so base and the PR would compare two empty answers; or it refused the
+ * request in the body of a 2xx (the gate's rule too).
  */
-type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean };
+type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean; refusedOnBase?: boolean };
 
 /** A test account that did not sign in will not in the replay either: the plan has to get in another way. */
 const ACCOUNT_UNUSABLE = 'Do not name this role again in this plan: sign up and sign in with given requests, as the app does';
@@ -107,6 +108,11 @@ export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<En
     if (a.emptyOnBase)
         doubts.push(
             'base answered an empty result (no item, zero counts): base and the PR would compare two empty answers; create what the request selects with given (an item the changed condition keeps and one it drops, dated inside its window) or match seeded data',
+        );
+    // A refusal the probe names is what it tests.
+    if (a.refusedOnBase && !p.assertions?.bodyIncludes)
+        doubts.push(
+            `base answered ${a.status}, but its body says the request was refused, so the changed code may not have run: read why and the code behind it, make what it asks for with given, or cannotProve; if the refusal is what you test, name its text in assertions.bodyIncludes`,
         );
     const compare = effectiveCompare(p.probe);
     if (!json && !html && a.status !== undefined && a.status < 400 && compare.includes('json') && !p.assertions?.bodyIncludes && (a.bodyStart ?? '') !== '')
@@ -225,18 +231,20 @@ export async function reconOnBase(args: {
             if (n === 0) {
                 const contentType = headerOf(r.http.headers, 'content-type');
                 const includes = p.assertions?.bodyIncludes;
+                const fields = normalizeFields(probe, r);
                 answer = {
                     ...answer,
                     status: r.http.status,
                     ...(contentType ? { contentType: clean(contentType).slice(0, 200) } : {}),
                     bodyStart: clean(r.http.body.slice(0, RUN_PLAN_LIMITS.reconBodyChars * 2)).slice(0, RUN_PLAN_LIMITS.reconBodyChars),
                     ...(includes ? { bodyIncludesOnBase: r.http.body.includes(includes) } : {}),
-                    ...(emptyJsonAnswer(normalizeFields(probe, r)) ? { emptyOnBase: true } : {}),
+                    ...(emptyJsonAnswer(fields) ? { emptyOnBase: true } : {}),
+                    ...(refusedJsonAnswer(fields) ? { refusedOnBase: true } : {}),
                 };
             }
         }
         if (bodies.length === 2) answer = { ...answer, varies: comparedBody(bodies[0]) !== comparedBody(bodies[1]) };
-        const { emptyOnBase: _read, ...sent } = answer;
+        const { emptyOnBase: _empty, refusedOnBase: _refused, ...sent } = answer;
         answers.push({ ...sent, doubts: reconDoubts(p, answer, args.entryPoints, Object.keys(args.roles?.roles ?? {})) });
     }
     return { answers };
