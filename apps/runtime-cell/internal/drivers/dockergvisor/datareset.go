@@ -337,6 +337,9 @@ func (d *Driver) ResetData(ctx context.Context, ref driver.MachineRef) (driver.D
 	if cmd := m.dataPlan.afterReset; cmd != "" {
 		if err := d.runStep(ctx, m.exec, "after_reset", "data.after_reset", cmd); err != nil {
 			d.log().Warn("data.reset.after_reset_failed", "machine", ref.MachineID, "err", err)
+			// Remembered as a fallback is: a command that waits for what never answers took 36 s of every round, then the
+			// machine was recreated all the same (seen live, 2026-12-28).
+			d.learnDataMode(ref, from, driver.ResetModeRecreate)
 			return recreate("data.after_reset: " + err.Error())
 		}
 	}

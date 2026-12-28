@@ -529,6 +529,19 @@ func TestAFailedAfterResetCommandRecreates(t *testing.T) {
 	if err != nil || got.Mode != driver.ResetModeRecreate || !strings.Contains(got.Why, "data.after_reset") {
 		t.Fatalf("reset %+v, %v", got, err)
 	}
+	// The next round recreates at once: the command is not waited for again.
+	docker.mu.Lock()
+	docker.execs = nil
+	docker.mu.Unlock()
+	got, err = d.ResetData(context.Background(), ref)
+	if err != nil || got.Mode != driver.ResetModeRecreate {
+		t.Fatalf("second reset %+v, %v", got, err)
+	}
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	if len(docker.execs) != 0 {
+		t.Fatalf("the failed command ran again: %v", docker.execs)
+	}
 }
 
 // noDatabaseMachine is a data-only machine whose app holds all its state
