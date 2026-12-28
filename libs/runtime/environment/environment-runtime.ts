@@ -6,7 +6,7 @@ import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as Shared
 import type { EvidenceRef, Probe, ProbeResult } from '@libs/runtime/probe';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
-import type { BootPhases, BrowserRefusal, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle, ProbeHold } from '@libs/runtime/protocol';
+import type { BootPhases, BrowserRefusal, BuildSteps, CellFeature, ClaimCanary, ExitedService, ClaimRunIdentity, ClaimSourceRequest, ClaimSourceResult, EvidenceRequest, ExercisedRequest, ExercisedResult, FailureBundle, ProbeHold } from '@libs/runtime/protocol';
 
 // The one door every consumer uses to get "this app up at this SHA"
 // (docs §5, ADR-002). The control plane never talks to a cloud or a machine:
@@ -136,11 +136,12 @@ export interface RecipeForClaim {
 
 export interface Claim {
     /**
-     * What the owning cell negotiated: `browserExplore`, local native browser exploration; `loginSessions`, a sign-in kept
+     * What the owning cell negotiated: `browserExplore`, local native browser exploration; `claimSource`, the
+     * checkout of the base side read and searched on its machine; `loginSessions`, a sign-in kept
      * per claim and role (session.open; docs/runtime/environment-login.md); `environmentBindings`, the environment's credentials
      * read in the cell. Each absent when the cell does not name it, and the last two when the hub cannot mint their token.
      */
-    capabilities?: { browserExplore?: 'v1'; loginSessions?: 'v1'; environmentBindings?: 'v1' };
+    capabilities?: { browserExplore?: 'v1'; claimSource?: 'v1'; loginSessions?: 'v1'; environmentBindings?: 'v1' };
     /**
      * The environment gives this claim's app a secret (an `app` binding): its cell refuses every command, browser exploration,
      * and browser or shell probe on it (credential_scope), since each could show the value. HTTP and SQL probes play.
@@ -488,6 +489,11 @@ export interface EnvironmentRuntime {
      * environment cannot ask.
      */
     exercisedLines?(claimId: string, stepId: string, request: ExercisedRequest): Promise<ExercisedResult | undefined | EnvError>;
+    /**
+     * claim.source on the base claim (feature claimSource): its checkout listed, read or searched on the machine. Undefined when
+     * the cell does not name the feature or could not read it. Absent where the environment cannot ask.
+     */
+    source?(claimId: string, stepId: string, request: ClaimSourceRequest): Promise<ClaimSourceResult | undefined | EnvError>;
     release(claimId: string): Promise<void>;
     /** Writes files into the claim's checkout (the protocol's upload); absent where a driver has none. */
     upload?(claimId: string, req: UploadRequest): Promise<void | EnvError>;

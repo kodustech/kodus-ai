@@ -7,6 +7,7 @@ The runtime-worker's clients of the product's model and planner endpoints, and t
 - The reconnaissance pass: `plan-recon.ts` `reconOnBase` sends each http probe to base once, `reconDoubts` reads what is wrong with it, and one revision round may fix paths and compares, never the expected status (`keepFirstStatuses`).
 - Model turns: `llm-gateway.ts` (the `LlmGateway` port, `RecordedLlmGateway` for recorded fixtures), `http-llm-gateway.ts` `HttpLlmGateway` (`/internal/runtime/llm`).
 - Planner clients: `http-run-plan.ts` `HttpRunPlanClient` (`/internal/runtime/plan`, planner in the product) and `CanaryGuardedRunPlanClient`; `worker-plan-client.ts` `WorkerRunPlanClient` (planner in this worker, `RUNTIME_PLANNER_HOST=worker`) over `http-model-turn.ts` `HttpModelTurnClient` (`/internal/runtime/model-turn`) and the product's scoped source reads (`PLANNER_SOURCE_PATH`); `model-turn-frames.ts` is the pure SDK framing.
+- The base commit read on the base machine: `machine-source.ts` `machineSource` (a `RepoReader` over `claim.source`, with the product's planner source behind it for what the machine does not answer).
 - Setup clients: `http-recipe-author.ts` `HttpRecipeAuthorClient` (Kody writes a missing recipe), `http-setup-repo-tokens.ts` `HttpSetupRepoTokensClient` (fresh sealed download tokens for another boot).
 - When a call to the product is sent again: `product-call.ts` `postToProduct`, `neverReached`, `mayHaveReached`.
 
@@ -37,7 +38,7 @@ The runtime-worker's clients of the product's model and planner endpoints, and t
 
 ## Module map
 
-Files (14, tests apart): `http-llm-gateway.ts`, `http-model-turn.ts`, `http-recipe-author.ts`, `http-run-plan.ts`, `http-run-repo-tokens.ts`, `http-setup-repo-tokens.ts`, `llm-gateway.ts`, `login-learner.ts`, `login-model-loop.ts`, `model-turn-frames.ts`, `plan-recon.ts`, `product-call.ts`, `runtime-agent.ts`, `worker-plan-client.ts`
+Files (15, tests apart): `http-llm-gateway.ts`, `http-model-turn.ts`, `http-recipe-author.ts`, `http-run-plan.ts`, `http-run-repo-tokens.ts`, `http-setup-repo-tokens.ts`, `llm-gateway.ts`, `login-learner.ts`, `login-model-loop.ts`, `machine-source.ts`, `model-turn-frames.ts`, `plan-recon.ts`, `product-call.ts`, `runtime-agent.ts`, `worker-plan-client.ts`
 
 Imports these Runtime modules:
 

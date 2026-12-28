@@ -740,6 +740,22 @@ describe("a Run side's round snapshot through the hub", () => {
     });
 });
 
+describe("the base claim's source through the hub", () => {
+    const request = { op: 'grep' as const, text: 'createOrder' };
+    const result = { paths: ['src/orders.ts'], scanned: 3 };
+    it("asks the claim's replica; a cell without claimSource, a refusal or an answer out of contract is undefined", async () => {
+        const calls: Call[] = [];
+        const env = runtime(client(async (url, headers, body) => {
+            await recording(calls)(url, headers, body);
+            return { status: 200, text: JSON.stringify({ source: result }) };
+        }));
+        expect(await env.source('claim-1', 's1', request)).toEqual(result);
+        expect(calls[0]).toMatchObject({ url: 'https://hub-1/internal/claims/claim-1/source', body: { organizationId: 'org-a', runId: 'run-1', stepId: 's1', source: request } });
+        for (const answer of [{ status: 200, text: '{"source":null}' }, { status: 200, text: '{"source":{"paths":[""]}}' }, { status: 409, text: JSON.stringify({ code: 'refused', message: 'no' }) }])
+            expect(await runtime(client(async () => answer)).source('claim-1', 's2', request)).toBeUndefined();
+    });
+});
+
 describe("the PR claim's exercised lines through the hub", () => {
     const request = { files: [{ path: 'src/x.js', lines: [3] }] };
     const result = { language: 'node', files: [{ path: 'src/x.js', changedLines: 1, exercisedLines: 1, status: 'measured' }] };

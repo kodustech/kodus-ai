@@ -51,6 +51,18 @@ export interface SearchOutcome {
     scanned: number;
     /** Candidates past the per-search bound, not read. */
     skipped: number;
+    /**
+     * Set when the whole tree was searched where it is kept (RepoReader.grep): `scanned` counts every file, `skipped` the ones
+     * that hold the text and are not shown, and `truncated` says it stopped before the last file.
+     */
+    wholeTree?: { truncated: boolean };
+}
+
+/** What a search did not cover, in the words the model reads after its lines. */
+export function searchTail(r: SearchOutcome): string {
+    if (!r.wholeTree) return r.skipped > 0 ? `[searched ${r.scanned} files; ${r.skipped} more were left out: narrow with path]` : `[searched ${r.scanned} files]`;
+    if (r.wholeTree.truncated) return `[searched ${r.scanned} files and stopped before the last one: narrow with path]`;
+    return r.skipped > 0 ? `[searched all ${r.scanned} files; ${r.skipped} more hold the text: narrow with path]` : `[searched all ${r.scanned} files]`;
 }
 
 /**
@@ -138,7 +150,11 @@ async function readBatch(reader: RepoReader, group: string[], cache: Map<string,
 export async function searchCode(reader: RepoReader, query: SearchQuery, changedPaths: string[], cache: Map<string, string | null>): Promise<SearchOutcome> {
     const under = query.path !== undefined && query.path !== '' ? repoPath(query.path, { dir: true }) : undefined;
     const batched = !!reader.paths && !!reader.readMany;
-    const candidates = batched
+    // The files that hold the text, found where the commit is kept: only those are read here, to hide their secrets and pick the lines.
+    const found = batched && reader.grep ? await reader.grep(query.text, { ...(under ? { path: under } : {}), ...(query.ignoreCase ? { ignoreCase: true } : {}) }) : null;
+    const candidates = found
+        ? rankedForSearch(found.paths, changedPaths)
+        : batched
         ? rankedForSearch((await reader.paths!()).filter((p) => !under || p === under || p.startsWith(`${under}/`)), changedPaths)
         : await searchCandidates(reader, under !== undefined ? [under] : searchRoots(changedPaths));
     const fold = (text: string) => (query.ignoreCase ? text.toLowerCase() : text);
@@ -177,5 +193,6 @@ export async function searchCode(reader: RepoReader, query: SearchQuery, changed
             }
         }
     }
+    if (found) return { matches, scanned: found.scanned, skipped: candidates.length - scanned, wholeTree: { truncated: found.truncated } };
     return { matches, scanned, skipped: candidates.length - scanned };
 }

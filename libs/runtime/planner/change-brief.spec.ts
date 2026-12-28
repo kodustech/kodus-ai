@@ -3,7 +3,7 @@ jest.mock('@libs/llm/model-invocation', () => ({ resolveModelConfig: jest.fn() }
 import type { RunPlanRequest } from '@libs/runtime/contracts/run-plan';
 
 import { BRIEF_LIMITS, briefedFiles, briefForPrompt, type ChangeBrief, intentForPrompt, readChangeBrief, testsNamedAfter } from './change-brief';
-import { rankedForSearch, searchCode } from './code-search';
+import { rankedForSearch, searchCode, searchTail } from './code-search';
 import type { RepoReader } from './repo-reader';
 import { testPlannerPrompt } from './test-planner.agent';
 
@@ -183,6 +183,27 @@ describe('search with a batched reader', () => {
         const reader = batched(files, { readMany: refuse, read: async (p) => (p === 'a/big.rb' ? refuse() : 'invite_group') });
         expect((await searchCode(reader, { text: 'invite_group' }, ['a/x.rb'], new Map())).matches).toEqual(['a/caller.rb:1: invite_group']);
         await expect(searchCode(batched(files, { readMany: refuse, read: refuse }), { text: 'invite_group' }, [], new Map())).rejects.toThrow('too large');
+    });
+
+    it('reads only the files that hold the text when the reader searches the whole commit itself', async () => {
+        const read: string[] = [];
+        const files = { ...many, 'zz/far/caller.rb': 'Topic.invite_group(user)', '.env': 'KEY=invite_group' };
+        const reader = batched(files, {
+            readMany: async (paths) => (read.push(...paths), new Map(paths.map((p) => [p, (files as Record<string, string>)[p]]))),
+            grep: async () => ({ paths: ['.env', 'zz/far/caller.rb'], scanned: 45_000, truncated: false }),
+        });
+        const r = await searchCode(reader, { text: 'invite_group' }, ['app/topic.rb'], new Map());
+        expect(r.matches).toEqual(['zz/far/caller.rb:1: Topic.invite_group(user)']);
+        // A secret file is not shown, whoever found it.
+        expect(read).toEqual(['zz/far/caller.rb']);
+        expect(searchTail(r)).toBe('[searched all 45000 files]');
+        expect(searchTail({ ...r, skipped: 3 })).toContain('3 more hold the text');
+        expect(searchTail({ ...r, wholeTree: { truncated: true } })).toContain('stopped before the last one');
+    });
+
+    it('searches the files it can read when that search does not answer', async () => {
+        const r = await searchCode(batched({ 'a/caller.rb': 'invite_group' }, { grep: async () => null }), { text: 'invite_group' }, ['a/x.rb'], new Map());
+        expect(r).toEqual({ matches: ['a/caller.rb:1: invite_group'], scanned: 1, skipped: 0 });
     });
 
     it('reads what sits beside the change, of any kind, before the rest', () => {

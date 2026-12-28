@@ -75,7 +75,8 @@
         "bakeFailureDetail",
         "submodules",
         "loginSessions",
-        "heldValues"
+        "heldValues",
+        "claimSource"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

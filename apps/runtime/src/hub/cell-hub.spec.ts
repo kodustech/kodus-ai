@@ -2273,6 +2273,46 @@ describe('claim.exercised', () => {
     });
 });
 
+describe('claim.source', () => {
+    const request = { op: 'grep' as const, text: 'createOrder' };
+    const answer = { paths: ['src/orders.ts'], scanned: 45_000 };
+
+    it('asks the base claim of a cell that names claimSource and returns what its checkout holds', async () => {
+        const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: ['claimSource'] });
+        const claim = await t.acquireOn(c, 'cell-a');
+        if ('status' in claim) throw new Error('blocked');
+        expect(claim.capabilities).toMatchObject({ claimSource: 'v1' });
+        const id = randomUUID(); const out = t.hub.source(ref(claim.claimId), id, request);
+        await tick(); await tick();
+        expect(c.sock.last('claim.source')).toMatchObject({ claimId: claim.claimId, body: { stepId: id, source: request } });
+        await c.onMessage(frame('cell-a', 'step.result', { stepId: id, executor: 'vm', imageId: 'img-1', vmHealth: 'ok', source: answer }, { claimId: claim.claimId }));
+        expect(await out).toEqual(answer);
+    });
+
+    it('is undefined when the cell could not read its checkout', async () => {
+        const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: ['claimSource'] });
+        const claim = await t.acquireOn(c, 'cell-a');
+        if ('status' in claim) throw new Error('blocked');
+        const id = randomUUID(); const out = t.hub.source(ref(claim.claimId), id, request);
+        await tick(); await tick();
+        await c.onMessage(frame('cell-a', 'step.result', { stepId: id, executor: 'vm', imageId: 'img-1', vmHealth: 'ok' }, { claimId: claim.claimId }));
+        expect(await out).toBeUndefined();
+    });
+
+    it('sends no frame when the cell does not name claimSource, or the claim is the PR side', async () => {
+        const t = setup(); const c = await t.connect('cell-a', 'kodus', { features: [] });
+        const claim = await t.acquireOn(c, 'cell-a');
+        if ('status' in claim) throw new Error('blocked');
+        expect(await t.hub.source(ref(claim.claimId), randomUUID(), request)).toBeUndefined();
+        const t2 = setup(); const c2 = await t2.connect('cell-a', 'kodus', { features: ['claimSource'] });
+        const pr = await t2.acquireOn(c2, 'cell-a');
+        if ('status' in pr) throw new Error('blocked');
+        t2.store.claims.get(pr.claimId)!.side = 'pr';
+        expect(await t2.hub.source(ref(pr.claimId), randomUUID(), request)).toBeUndefined();
+        expect([...c.sock.sent, ...c2.sock.sent].some(m => m.type === 'claim.source')).toBe(false);
+    });
+});
+
 const sessionRequest = {
     role: 'admin',
     script: {

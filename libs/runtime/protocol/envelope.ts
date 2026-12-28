@@ -107,6 +107,7 @@ export const CLAIM_SCOPED_TYPES: ReadonlySet<MessageType> = new Set<MessageType>
     'preview.unroute',
     'claim.snapshot',
     'claim.exercised',
+    'claim.source',
     'toollayer.built',
     'toollayer.failed',
     'image.pushed',

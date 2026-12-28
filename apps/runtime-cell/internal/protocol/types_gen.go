@@ -36,6 +36,7 @@ const (
 	MessageTypeMachineReset    MessageType = "machine.reset"
 	MessageTypeClaimSnapshot   MessageType = "claim.snapshot"
 	MessageTypeClaimExercised  MessageType = "claim.exercised"
+	MessageTypeClaimSource     MessageType = "claim.source"
 	MessageTypeStepResult      MessageType = "step.result"
 	MessageTypeStepStream      MessageType = "step.stream"
 	MessageTypeImageBake       MessageType = "image.bake"
@@ -1157,6 +1158,29 @@ type ClaimExercisedBody struct {
 	Exercised ClaimExercisedBodyExercised `json:"exercised"`
 }
 
+type ClaimSourceBodySourceOp string
+
+const (
+	ClaimSourceBodySourceOpTree  ClaimSourceBodySourceOp = "tree"
+	ClaimSourceBodySourceOpFiles ClaimSourceBodySourceOp = "files"
+	ClaimSourceBodySourceOpGrep  ClaimSourceBodySourceOp = "grep"
+)
+
+type ClaimSourceBodySource struct {
+	Op         ClaimSourceBodySourceOp `json:"op"`
+	Offset     *int64                  `json:"offset,omitempty"`
+	Paths      []string                `json:"paths,omitempty"`
+	MaxBytes   *int64                  `json:"maxBytes,omitempty"`
+	Text       *string                 `json:"text,omitempty"`
+	Path       *string                 `json:"path,omitempty"`
+	IgnoreCase *bool                   `json:"ignoreCase,omitempty"`
+}
+
+type ClaimSourceBody struct {
+	StepID string                `json:"stepId"`
+	Source ClaimSourceBodySource `json:"source"`
+}
+
 type Executor string
 
 const (
@@ -1506,6 +1530,19 @@ type StepResultBodyExercised struct {
 	Files    []StepResultBodyExercisedFilesItem `json:"files"`
 }
 
+type StepResultBodySourceFilesItem struct {
+	Path string  `json:"path"`
+	Text *string `json:"text,omitempty"`
+}
+
+type StepResultBodySource struct {
+	Paths     []string                        `json:"paths,omitempty"`
+	Next      *int64                          `json:"next,omitempty"`
+	Files     []StepResultBodySourceFilesItem `json:"files,omitempty"`
+	Scanned   *int64                          `json:"scanned,omitempty"`
+	Truncated *bool                           `json:"truncated,omitempty"`
+}
+
 type StepResultBody struct {
 	StepID             string                        `json:"stepId"`
 	Executor           Executor                      `json:"executor"`
@@ -1521,6 +1558,7 @@ type StepResultBody struct {
 	Sandbox            *SandboxResult                `json:"sandbox,omitempty"`
 	Snapshot           *StepResultBodySnapshot       `json:"snapshot,omitempty"`
 	Exercised          *StepResultBodyExercised      `json:"exercised,omitempty"`
+	Source             *StepResultBodySource         `json:"source,omitempty"`
 	Redactions         *int64                        `json:"redactions,omitempty"`
 	DurationMs         *int64                        `json:"durationMs,omitempty"`
 }
@@ -1752,6 +1790,8 @@ func newBody(t MessageType) (any, bool) {
 		return new(ClaimSnapshotBody), true
 	case MessageTypeClaimExercised:
 		return new(ClaimExercisedBody), true
+	case MessageTypeClaimSource:
+		return new(ClaimSourceBody), true
 	case MessageTypeStepResult:
 		return new(StepResultBody), true
 	case MessageTypeStepStream:
@@ -1845,6 +1885,8 @@ func bodyType(body any) (MessageType, bool) {
 		return MessageTypeClaimSnapshot, true
 	case ClaimExercisedBody, *ClaimExercisedBody:
 		return MessageTypeClaimExercised, true
+	case ClaimSourceBody, *ClaimSourceBody:
+		return MessageTypeClaimSource, true
 	case StepResultBody, *StepResultBody:
 		return MessageTypeStepResult, true
 	case StepStreamBody, *StepStreamBody:

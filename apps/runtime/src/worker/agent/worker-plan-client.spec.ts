@@ -1087,6 +1087,74 @@ describe('a planner that works on the running base machine', () => {
         expect(read.mock.calls.length).toBeLessThan(120);
     });
 
+    describe('with the repository on the base machine (claimSource)', () => {
+        const repo: Record<string, string> = Object.fromEntries(Array.from({ length: 45_000 }, (_, i) => [`far/away/m${i}.ts`, 'export const x = 1;']));
+        repo['src/routes.ts'] = 'app.get("/orders", handler)';
+        repo['zz/other/caller.ts'] = 'const token = createOrder(user);';
+        const withSource = (asked: string[], source?: (r: any) => unknown) => ({
+            ...machine('ok'),
+            source: async (claimId: string, _stepId: string, r: any) => {
+                asked.push(`${claimId} ${r.op}`);
+                if (source) return source(r);
+                const names = Object.keys(repo);
+                if (r.op === 'tree') return { paths: names.slice(r.offset, r.offset + 10_000), ...(r.offset + 10_000 < names.length ? { next: r.offset + 10_000 } : {}) };
+                if (r.op === 'grep') return { paths: names.filter((n) => repo[n].includes(r.text)), scanned: names.length };
+                return { files: r.paths.map((path: string) => ({ path, ...(repo[path] !== undefined ? { text: repo[path] } : {}) })) };
+            },
+        });
+        const turns = (email: string) => [{ tool: 'search_code', input: { text: 'createOrder' } }, { tool: 'submit_plan', input: signedIn(email) }];
+        const opsAsked = (h: Awaited<ReturnType<typeof fixture>>) => h.fetchCalls.filter((c) => c.url.endsWith('/planner-source')).map((c) => JSON.parse(c.init.body)).map((b) => `${b.op}${b.side ? `:${b.side}` : ''}`);
+        const v1 = { baseCapabilities: { claimSource: 'v1' as const } };
+
+        it('searches every file there, and asks the product for no base file', async () => {
+            const h = await fixture();
+            const calls = script(turns('proof-20@example.com'));
+            const asked: string[] = [];
+            const out = await agentOf(h, withSource(asked)).plan({ ...agentInput(h), ...v1 } as any);
+            expect(out.probes).toHaveLength(1);
+            expect(asked).toContain('base grep');
+            const seen = JSON.stringify(calls[1]);
+            expect(seen).toContain('zz/other/caller.ts:1');
+            expect(seen).toContain('searched all 45002 files');
+            expect(opsAsked(h).filter((op) => ['tree', 'files', 'read:base', 'list:base', 'exists:base'].includes(op))).toEqual([]);
+        });
+
+        it('reads the platform when the machine does not answer, or shows a decoy of the Run', async () => {
+            for (const answer of [async () => undefined, async () => ({ code: 'cell_unavailable', cellId: 'c' }), async () => Promise.reject(new Error('hub down'))]) {
+                const h = await fixture();
+                script(turns('proof-21@example.com'));
+                accounts.clear();
+                expect((await agentOf(h, withSource([], answer)).plan({ ...agentInput(h), ...v1 } as any)).probes).toHaveLength(1);
+                expect(opsAsked(h)).toContain('tree');
+            }
+            const h = await fixture();
+            const calls = script(turns('proof-22@example.com'));
+            accounts.clear();
+            const decoy = h.vault.forRun(h.call)[0].value;
+            await agentOf(h, withSource([], (r) => (r.op === 'files' ? { files: r.paths.map((path: string) => ({ path, text: decoy })) } : { paths: ['src/routes.ts'], scanned: 1 }))).plan({ ...agentInput(h), ...v1 } as any);
+            expect(JSON.stringify(calls)).not.toContain(decoy);
+            expect(opsAsked(h)).toContain('files');
+        });
+
+        it('is not asked when its cell cannot, or its app holds a secret', async () => {
+            for (const extra of [{}, { ...v1, holdsAppSecret: true }]) {
+                const h = await fixture();
+                script(turns('proof-23@example.com'));
+                accounts.clear();
+                const asked: string[] = [];
+                await agentOf(h, withSource(asked)).plan({ ...agentInput(h), ...extra } as any);
+                expect(asked).toEqual([]);
+            }
+        });
+
+        it('ends the planning on a security stop', async () => {
+            const h = await fixture();
+            script(turns('proof-24@example.com'));
+            const out = await agentOf(h, withSource([], async () => ({ code: 'security_violation', signature: 'escape' }))).plan({ ...agentInput(h), ...v1 } as any);
+            expect(out).toMatchObject({ probes: [], securityViolation: { side: 'base', signature: 'escape' } });
+        });
+    });
+
     describe('a planning that runs out of its own time', () => {
         const late = async (turns: any[], over: { caller?: boolean; violation?: boolean } = {}) => {
             const h = await fixture();
