@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 const sourceStep = "8f0b8b3c-6d0e-4c43-9a53-3f1f1d6a0c11"
@@ -61,5 +62,18 @@ func TestTheBaseClaimAnswersFromItsCheckout(t *testing.T) {
 
 	if got := nackCode(h.handle("claim-pr", protocol.MessageTypeClaimSource, sourceBody(protocol.ClaimSourceBodySourceOpTree, nil))); got != "exploration_scope" {
 		t.Fatalf("the PR side answered %q", got)
+	}
+}
+
+// A file the application named after a secret is left out, and the answer says it is not whole.
+func TestAPathThatHoldsASecretIsLeftOut(t *testing.T) {
+	r := redact.New(redact.Known{Label: "env", Value: "s3cr3t-value-42"})
+	got := protocol.StepResultBodySource{Paths: []string{"a.ts", "tmp/s3cr3t-value-42.json", "b.ts"}}
+	if withoutSecretPaths(&got, r); !slices.Equal(got.Paths, []string{"a.ts", "b.ts"}) || got.Truncated == nil || !*got.Truncated {
+		t.Fatalf("%+v", got)
+	}
+	clean := protocol.StepResultBodySource{Paths: []string{"a.ts", "b.ts"}}
+	if withoutSecretPaths(&clean, r); len(clean.Paths) != 2 || clean.Truncated != nil {
+		t.Fatalf("%+v", clean)
 	}
 }

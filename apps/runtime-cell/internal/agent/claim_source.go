@@ -3,11 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/source"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // claimSource admits a claim.source: a listing, a read or a search of the
@@ -44,6 +47,7 @@ func (a *Agent) runSource(ctx context.Context, c *claims.Claim, b *protocol.Clai
 			return
 		}
 		if err == nil {
+			withoutSecretPaths(&got, redactorOf(c))
 			res.Source = &got
 		} else {
 			// Never the error's text: it may name a path of the customer's.
@@ -53,6 +57,22 @@ func (a *Agent) runSource(ctx context.Context, c *claims.Claim, b *protocol.Clai
 	d := a.clock.Now().Sub(start).Milliseconds()
 	res.DurationMs = &d
 	a.sendStepResult(ctx, c, "claim.source", res)
+}
+
+// withoutSecretPaths leaves out each path that holds a value the cell hides: the
+// application names files in its checkout too. A path is never rewritten, it
+// would name another file; the answer says it is not whole, so the worker lists
+// from the platform.
+func withoutSecretPaths(got *protocol.StepResultBodySource, r *redact.Redactor) {
+	if r.HitsBesideTokens(strings.Join(got.Paths, "\n")) == 0 {
+		return
+	}
+	kept := slices.DeleteFunc(got.Paths, func(p string) bool { return r.HitsBesideTokens(p) > 0 })
+	if len(kept) < len(got.Paths) {
+		partial := true
+		got.Truncated = &partial
+	}
+	got.Paths = kept
 }
 
 func (a *Agent) readSource(ctx context.Context, c *claims.Claim, checkout string, r protocol.ClaimSourceBodySource) (protocol.StepResultBodySource, error) {
