@@ -296,6 +296,22 @@ describe('StartSecurityScanUseCase — running again continues', () => {
         );
     });
 
+    it.each([401, 403])(
+        'says the connection has to be renewed when the provider answers %i',
+        async (status) => {
+            const { scans, start } = useCaseWith(
+                null,
+                'GITHUB',
+                Object.assign(new Error('Bad credentials'), { status }),
+            );
+
+            await expect(start()).rejects.toThrow(
+                /refused Kodus access.*in Repositories/,
+            );
+            expect(scans.create).not.toHaveBeenCalled();
+        },
+    );
+
     it('starts nothing when the provider cannot say which branch is the default', async () => {
         const { scans, start, jobQueue } = useCaseWith(
             null,

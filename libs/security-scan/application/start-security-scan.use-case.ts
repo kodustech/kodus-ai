@@ -27,6 +27,7 @@ import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enu
 import { HandlerType } from '@libs/core/workflow/domain/enums/handler-type.enum';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
+import { codeHostCredentialRefusal } from '@libs/platform/infrastructure/adapters/services/code-host-credential-refusal';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { PricingResolver } from '@libs/analytics/application/use-cases/usage/pricing-resolver';
 import { SpendLimitConfigService } from '@libs/analytics/application/spend-limit/spend-limit-config.service';
@@ -107,6 +108,10 @@ export const SCAN_MODEL_NOT_FOUND_MESSAGE =
 
 export const DEFAULT_BRANCH_UNREADABLE_MESSAGE =
     "Could not read the repository's default branch from its Git provider. Try again in a moment.";
+
+/** A refused credential stays refused: trying again would not help. */
+export const REPOSITORY_ACCESS_REFUSED_MESSAGE =
+    'Your Git provider refused Kodus access to this repository. The saved credential may have expired or lost its permission. Renew the connection in Repositories, then start the scan again.';
 
 export const NO_DEFAULT_BRANCH_MESSAGE =
     "The repository's Git provider gave no default branch. If the repository is empty, push to it or set its main branch on the provider; otherwise try again in a moment.";
@@ -289,7 +294,12 @@ export class StartSecurityScanUseCase {
                           },
                           git.platform,
                       )
-                      .catch(() => {
+                      .catch((error) => {
+                          if (codeHostCredentialRefusal(error)) {
+                              throw new BadRequestException(
+                                  REPOSITORY_ACCESS_REFUSED_MESSAGE,
+                              );
+                          }
                           throw new ServiceUnavailableException(
                               DEFAULT_BRANCH_UNREADABLE_MESSAGE,
                           );
