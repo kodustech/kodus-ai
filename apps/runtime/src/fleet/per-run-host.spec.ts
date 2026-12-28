@@ -536,6 +536,18 @@ describe('the perRun host workflow', () => {
         expect(failed).toEqual(['provider_refused']);
     });
 
+    // The preview's two hours count from its app being up, the host's from its create: with the same limit the host went first and
+    // left a preview that read as open on a machine already gone.
+    it("a preview's host outlives the preview's own limit by the boot, and still ends", async () => {
+        const w = world({ boundKey: 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1' });
+        const before = w.clock.t;
+        w.runEndsAt(before + 24 * 3_600_000);
+        expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'expired' });
+        expect(w.clock.t - before).toBeGreaterThanOrEqual((120 + 25) * 60_000);
+        expect(w.clock.t - before).toBeLessThan((120 + 30) * 60_000);
+        expect(w.hub.retired).toEqual([w.hostId]);
+    });
+
     it('a Run that keeps asking past maxRunMinutes loses its host: the dead-man bound holds even when the Run does not end', async () => {
         const w = world();
         w.runEndsAt(w.clock.t + 24 * 3_600_000);

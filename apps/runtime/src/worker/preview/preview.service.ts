@@ -475,6 +475,9 @@ export class PreviewService {
         const recipe = recipeForClaimOf(setup.recipe);
         // Ended (or started again) while it waits for its machine: it stops asking, and the fleet drops the host once the ask lapses.
         const waiting = new AbortController();
+        const stopIfEnded = async () => {
+            if (!(await this.startingStill(row))) waiting.abort();
+        };
         let claim: Claim;
         try {
             const r = await acquireWaitingForRoom(
@@ -496,7 +499,7 @@ export class PreviewService {
                     ...(!row.withoutSecrets && !row.forkPullRequest ? { previewSecrets: true } : {}),
                     ...(canaries.length ? { canaries } : {}),
                 },
-                { until: this.now().getTime() + (this.deps.capacityWaitMs ?? 10 * MINUTE), now: this.now, signal: waiting.signal, onWait: async () => void ((await this.startingStill(row)) || waiting.abort()), ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}) },
+                { until: this.now().getTime() + (this.deps.capacityWaitMs ?? 10 * MINUTE), now: this.now, signal: waiting.signal, onWait: stopIfEnded, ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}) },
             );
             if (isBlocked(r.claim)) {
                 const capacity = 'capacity' in r.claim && r.claim.capacity;
