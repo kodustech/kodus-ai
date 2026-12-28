@@ -630,6 +630,8 @@ export function statedIntentChecksFor(
  * only with the message it quotes, so `laptop` refused with `unknown item` is
  * that refusal (kr-shop #44, release v1l), and a bare status lends nothing.
  * Lent checks that do not hold on the planned answer are dropped there.
+ * A status the text states only in words ("is refused", `anyOfClass`) is
+ * never lent: it does not say which values it is about.
  * Never when a sentence of the route failed on its own request: a PR that
  * refuses `keyboard` would answer the refusal's message too.
  */
@@ -653,7 +655,7 @@ function routeRulesFor(
     const refusal = (ip: IntentProbeLike) =>
         lendRefusal && sameShape.includes(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
     const lent = (ip: IntentProbeLike, a: IntentAssertion) =>
-        isRouteInvariant(a) || (a.kind === 'status' && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
+        isRouteInvariant(a) || (a.kind === 'status' && !a.anyOfClass && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
     return onRoute
         .filter((ip) => !twins.includes(ip))
         .map((ip) => ({ ...checkOf(ip, ip.intentAssertions.filter((a) => lent(ip, a))), lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) }))

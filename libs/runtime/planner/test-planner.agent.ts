@@ -36,7 +36,6 @@ import { redactForModel, READ_LIMITS, type RepoReader, RepoPathError, repoPath }
 import { SEARCH_LIMITS, searchCode } from './code-search';
 import { changedLinesByFile, mergeRanges, type Range, WINDOW_LIMITS, windowedView } from './file-window';
 import type { EntryCandidate } from './import-graph/entry-finder';
-import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { entriesReaching, GRAPH_BUDGET_STOPS, type GraphOutcome, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
 import type { RunFileTexts } from './run-file-texts';
 
@@ -47,7 +46,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-24.4';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-28.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -66,11 +65,8 @@ export const TEST_PLANNER_LIMITS = {
     /**
      * Input plus output tokens of the first round, which reads the code (each
      * step resends the conversation, so a long trace costs more than its length).
-     * The use case lowers it to what the Run's budget reserved. The later rounds
-     * (laterRoundTokens) restart from the notes, so they need less: the three
-     * together are 80k + 50k + 50k = 180k, the 3 x 60k a Run's default 200k
-     * (DEFAULT_MAX_TOKENS_PER_RUN) already held, moved to the round that needs
-     * it. A Run stays under 200k and a PR (600k) under three Runs.
+     * The use case lowers it to what is left of a limit someone set. The later
+     * rounds (laterRoundTokens) restart from the notes, so they need less.
      */
     maxTokens: 80_000,
     laterRoundTokens: 50_000,
@@ -87,8 +83,10 @@ export const TEST_PLANNER_LIMITS = {
     stepGrowth: 8_000,
     /**
      * A live plan (LivePlanner): one conversation, whose commands and rehearsals answer in place, instead of three rounds
-     * that restart from notes. It may use the Run's tokens but these (livePlanTokens): the model gateway reserves each turn
-     * by the bytes it sends, three to four times its tokens, and refuses a turn that does not fit.
+     * that restart from notes. Its steps, its searches and its time bound it, never its tokens: each step sends the
+     * conversation again, so a plan on a large repository was cut after four to six steps, before its first request. Only
+     * when an operator set a limit per Run (RUNTIME_MAX_TOKENS_PER_RUN) does it keep these free (livePlanTokens): the model
+     * gateway reserves each turn by the bytes it sends, three to four times its tokens, and refuses a turn that does not fit.
      */
     liveTokensKept: 160_000,
     /**
@@ -124,7 +122,7 @@ export interface LivePlanner {
     rehearse(probes: PlannedProbe[], routeWords?: () => Promise<ReadonlySet<string>>): Promise<ReconAnswer[]>;
     /** Plays an exploration in a fresh browser on base and answers what the page showed; undefined: withheld, a credential was in it. */
     browse?(request: BrowserExploreRequest): Promise<BrowserExploreResult | undefined>;
-    /** What the Run may spend, when it is not the default (livePlanTokens). */
+    /** What the Run may spend, when an operator set a limit (livePlanTokens); absent, no limit. */
     maxTokensPerRun?: number;
     /** The app holds a secret (Claim.holdsAppSecret): the machine refuses commands and browsers. The planner tries its requests by submitting them (rehearse). */
     holdsAppSecret?: boolean;
@@ -135,9 +133,9 @@ export interface LivePlanner {
 /** The tokens a round of the plan may use: the first reads the repository, the later ones start from notes. */
 export const plannerRoundTokens = (round: number): number => (round === 0 ? TEST_PLANNER_LIMITS.maxTokens : TEST_PLANNER_LIMITS.laterRoundTokens);
 
-/** The tokens a live plan may use of a Run's: all but the larger of liveTokensKept and a fifth, and never under a first round's. */
-export const livePlanTokens = (perRun: number = DEFAULT_MAX_TOKENS_PER_RUN): number =>
-    Math.max(Math.min(perRun, TEST_PLANNER_LIMITS.maxTokens), perRun - Math.max(TEST_PLANNER_LIMITS.liveTokensKept, Math.ceil(perRun / 5)));
+/** The tokens a live plan may use of a Run's limit: all but the larger of liveTokensKept and a fifth, and never under a first round's. No limit set, no bound. */
+export const livePlanTokens = (perRun?: number): number =>
+    perRun === undefined ? Infinity : Math.max(Math.min(perRun, TEST_PLANNER_LIMITS.maxTokens), perRun - Math.max(TEST_PLANNER_LIMITS.liveTokensKept, Math.ceil(perRun / 5)));
 
 const EXEC_ROUNDS = `- ${EXEC_ON_BASE_TOOL}: shell commands on the base machine, which runs the built application and may hold no source code (only binaries and config). Calling it ends your round: the commands run, and a new round starts with their output, your notes and what Kody kept of your searches and reads. Use it for a fact only the running machine knows: a port, a config value, which prefix a route is really served under, and whether a candidate request reaches the code the diff changed (call it with curl, wget or node, whichever the image has; one command tries a path or two). Never to read source. The replay calls the probes on both machines, so do not use it to rehearse a finished plan: use it to find the request, then submit. Its image is often minimal (no curl, no compiler): try wget or node -e with fetch before you give up on a call.`;
 const EXEC_LIVE = `- ${EXEC_ON_BASE_TOOL}: shell commands on the base machine, where this application is running right now. They answer at once and you go on in the same conversation. This is how you test: call the app, read what it answers, correct the request, call again. Each command is its own shell: to use a value from one request in the next, chain them in one command with a variable (T=$(... sign in, take the token ...); curl -H "Authorization: Bearer $T" ...) or keep it in a file under /tmp; Kody masks tokens in what you read, so never copy one into a command. The image is often minimal (no curl, no compiler): try wget or node -e with fetch before you give up on a call. The machine may hold no source: read code with search_code and read_file. Commands and the browser end with the first submission that uses an account of the environment (a probe's or a given request's "role"): do what needs them before it.`;

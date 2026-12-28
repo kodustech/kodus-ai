@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type BrowserIntent, type BrowserIntentAssertion, BrowserIntentAssertionSchema, BROWSER_INTENT_LIMITS } from '@libs/runtime/contracts/browser-intent';
 import { type IntentAssertion, IntentAssertionSchema, INTENT_ASSERTION_LIMITS, isRouteInvariant, KODY_SUMMARY_SOURCE, type StatedIntent } from '@libs/runtime/contracts/probe-assertions';
 import type { IntentProbe, PlannedProbe } from '@libs/runtime/contracts/run-plan';
+import { requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import { HttpProbeSchema, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { redactPatterns } from '@libs/runtime/redaction';
 
@@ -17,7 +18,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-22.1';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-28.1';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -51,6 +52,19 @@ export interface RequestTemplate {
     body?: unknown;
 }
 
+export interface HttpTarget {
+    service: string;
+    port: number;
+}
+
+/** A route of the diff as a planned request reached it: the service that answers it and the path it is mounted below. */
+export interface ServedRoute {
+    entryPoint: string;
+    target: HttpTarget;
+    /** What the request's path carries before the route the diff declares (`/project/us-central1/fn`); empty when it is served as declared. */
+    prefix: string;
+}
+
 export interface IntentAuthorInput {
     title?: string;
     description?: string;
@@ -58,8 +72,12 @@ export interface IntentAuthorInput {
     linkedTasks?: ReadonlyArray<{ source: string; id: string; title?: string; body: string }>;
     /** The diff's HTTP entry points (`POST /orders/quote`) and whether the diff adds each. */
     entryPoints: ReadonlyArray<{ id: string; added?: boolean }>;
-    /** Where the probes go: the environment's HTTP service. */
-    target: { service: string; port: number };
+    /** Where a probe goes when nothing says which service answers its route: the environment's first HTTP service. */
+    target: HttpTarget;
+    /** More than one HTTP service is exposed: a route whose service no planned request shows is never played, as the first one may be the page server. */
+    severalTargets?: boolean;
+    /** Where the planner's requests found each route (`servedRoutesOf`): never shown to the model, read when its probes are addressed. */
+    servedRoutes?: ReadonlyArray<ServedRoute>;
     /** What the base answered to the planned probes, when known: status and the start of the body. */
     baseAnswers?: ReadonlyArray<{ request: string; status?: number; bodyStart?: string }>;
     /** The planner's requests to these routes (`requestTemplatesOf`): the shape of a request the app takes. */
@@ -137,6 +155,49 @@ export function requestTemplatesOf(planned: readonly PlannedProbe[], routes: rea
         if (out.length >= INTENT_AUTHOR_LIMITS.requestTemplates) break;
     }
     return out;
+}
+
+const pathSegments = (path: string) => path.split(/[?#]/)[0].split('/').filter(Boolean);
+/** The entry point's route, without its method. */
+const declaredRoute = (entryPoint: string) => /^[A-Z]+\s+(\/\S*)$/.exec(entryPoint)?.[1];
+
+/**
+ * Where the planner's requests found the diff's routes. The planner read the recipe and the code, so its requests carry
+ * the service and the mount; the author reads neither, and a probe sent to the environment's first HTTP service may
+ * reach the page server, which answers any path with its `index.html`.
+ */
+export function servedRoutesOf(planned: readonly PlannedProbe[]): ServedRoute[] {
+    const out: ServedRoute[] = [];
+    for (const p of planned) {
+        const { spec } = p.probe;
+        const route = declaredRoute(p.entryPoint);
+        if (spec.kind !== 'http' || !route) continue;
+        if (!requestMatchesEntryPoint(p.entryPoint, { method: spec.method, route: spec.path.split('?')[0] })) continue;
+        const sent = pathSegments(spec.path);
+        const mount = sent.slice(0, Math.max(0, sent.length - pathSegments(route).length));
+        const served: ServedRoute = { entryPoint: p.entryPoint, target: { service: spec.target.service, port: spec.target.port }, prefix: mount.map((s) => `/${s}`).join('') };
+        if (!out.some((o) => o.entryPoint === served.entryPoint && sameAddress(o, served))) out.push(served);
+    }
+    return out;
+}
+
+const sameAddress = (a: ServedRoute, b: ServedRoute) => a.target.service === b.target.service && a.target.port === b.target.port && a.prefix === b.prefix;
+/** The one address every route given shares; undefined with none, or with two. */
+const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.every((r) => sameAddress(r, routes[0])) ? routes[0] : undefined);
+
+/**
+ * The author's request sent where the app answers its route: the service and the mount a planned request to that route
+ * used, else the one every planned request shares. Unchanged, to the first HTTP service, when no planned request says;
+ * undefined when several services are exposed and none is known to answer it.
+ */
+function addressed<R extends { method: string; path: string }>(request: R, input: IntentAuthorInput): { request: R; target: HttpTarget } | undefined {
+    const served = input.servedRoutes ?? [];
+    const [path] = request.path.split('?');
+    const own = served.filter((r) => requestMatchesEntryPoint(r.entryPoint, { method: request.method, route: path }));
+    const at = oneAddress(own) ?? (own.length ? undefined : oneAddress(served));
+    if (!at) return input.severalTargets ? undefined : { request, target: input.target };
+    const mounted = at.prefix === '' || path === at.prefix || path.startsWith(`${at.prefix}/`);
+    return { request: mounted ? request : { ...request, path: `${at.prefix}${request.path}` }, target: at.target };
 }
 
 const SUMMARY_START = '<!-- kody-pr-summary:start -->';
@@ -493,6 +554,15 @@ export interface CheckedIntentProbes {
 }
 
 /**
+ * A status whose number its source never gives is the model's guess ("is refused" as 400, where the app answers 422):
+ * the text states how the request ends, so any status of that class holds. A number the source gives stays exact.
+ */
+function statedStatus(a: IntentAssertion, sourceText: string): IntentAssertion {
+    if (a.kind !== 'status') return a;
+    return hasToken(sourceText, String(a.status)) ? { kind: 'status', status: a.status } : { kind: 'status', status: a.status, anyOfClass: true };
+}
+
+/**
  * The author's answer, checked: each probe's quote must be a substring of the
  * source it cites (whitespace normalized), its request one the observer
  * sends, its assertions inside the closed set (the rest are dropped, and a
@@ -544,7 +614,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         for (const a of item.data.assertions.slice(0, INTENT_AUTHOR_LIMITS.maxAssertionsPerProbe)) {
             const parsed = IntentAssertionSchema.safeParse(a);
             if (parsed.success && namesNoText(parsed.data, sourceText)) dropped.push({ reason: `${at}: an includes of a word its source never quotes was dropped` });
-            else if (parsed.success) assertions.push(parsed.data);
+            else if (parsed.success) assertions.push(statedStatus(parsed.data, sourceText));
             else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, every, includes, sorted, computed) was dropped` });
         }
         if (!assertions.length) {
@@ -553,26 +623,31 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         }
         const intent: StatedIntent = { quote: quoted, source: source as StatedIntent['source'] };
         const anyRecord = assertions.every(isRouteInvariant);
-        const request = anyRecord ? withTemplatePath(item.data.request, input) : item.data.request;
+        const written = anyRecord ? withTemplatePath(item.data.request, input) : item.data.request;
+        const address = addressed(written, input);
+        const request = address?.request ?? written;
+        const target = address?.target ?? input.target;
         const placeholder = placeholderOf(request, input.entryPoints);
         const invented = anyRecord || placeholder ? undefined : inventedValue(request, sourceText, input);
-        if (placeholder || invented) {
+        if (placeholder || invented || !address) {
             dropped.push({
                 reason: placeholder
                     ? `${at}: its request sends ${cutCodePoints(placeholder, 60)}, a placeholder and not a value`
-                    : `${at}: its request sends ${invented!.key}=${cutCodePoints(invented!.value, 60)}, which its source never gives`,
+                    : !invented
+                      ? `${at}: several HTTP services are exposed and no planned request shows which one answers its route`
+                      : `${at}: its request sends ${invented.key}=${cutCodePoints(invented.value, 60)}, which its source never gives`,
             });
             // The sentence is the PR's own: kept as a rule the gate may only lend, never played (it cannot make the data).
             if (source !== KODY_SUMMARY_SOURCE) {
                 // A placeholder segment is spelled `{{name}}`, which the gate reads as one path parameter (stated-intent.ts intentRouteOf).
                 const [route, query] = request.path.split('?');
                 const path = route.split('/').map((s) => (isPlaceholderSegment(s) ? `{{${decoded(s).replace(/^\W+|\W+$/g, '')}}}` : s)).join('/');
-                const rule = intentProbeOf(`intent-rule-${rules.length + 1}`, { ...request, path: query === undefined ? path : `${path}?${query}` }, intent, assertions, input.target);
+                const rule = intentProbeOf(`intent-rule-${rules.length + 1}`, { ...request, path: query === undefined ? path : `${path}?${query}` }, intent, assertions, target);
                 if (typeof rule !== 'string') rules.push(rule);
             }
             continue;
         }
-        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, input.target);
+        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, target);
         if (typeof built === 'string') {
             refuse(i, `${at}: ${built}`);
             continue;
@@ -657,6 +732,18 @@ function citeProblem(at: string, { quote, source }: { quote: string; source: str
         return `${at}: the quote is not in the ${source === 'description' ? 'description' : source === KODY_SUMMARY_SOURCE ? 'summary' : 'task it cites'}`;
     }
     return undefined;
+}
+
+/**
+ * The quote as the author's own text holds it, whitespace normalized; undefined when it is not in the source named, is
+ * about the PR's tests or the problem it fixes, or the source is Kody's summary (written from the diff, it states a bug
+ * as intended). What the intent classifier may rest `intended` on (apps/runtime intent-classifier.ts).
+ */
+export function authorQuoteOf(cite: { quote: string; source: string }, sources: ReadonlyArray<{ source: string; text: string }>): string | undefined {
+    if (cite.source === KODY_SUMMARY_SOURCE) return undefined;
+    const raw = new Map(sources.map((s) => [s.source, s.text]));
+    const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
+    return citeProblem('intent', cite, texts) || quoteProblem('intent', cite, raw) ? undefined : normalized(cite.quote);
 }
 
 /**

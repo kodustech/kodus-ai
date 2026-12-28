@@ -249,6 +249,17 @@ function setAsideColdRound(side: GateStep[], maxRounds: number): { steps: GateSt
     return { steps: warm, set: cold };
 }
 
+/**
+ * What a browser round records beside its steps: the console's error count and the requests the page made. A real page
+ * polls, retries and races its own calls, so both vary between two rounds of the same code. The probe's verdict rests
+ * on its steps (what the page showed); these two are compared only while main repeats them, and set aside otherwise.
+ */
+const BACKGROUND_FIELDS: ReadonlySet<string> = new Set(['console', 'network']);
+const isBackgroundOf = (rounds: readonly GateStep[]) => {
+    const browser = rounds.some((s) => 'steps' in s.fields);
+    return (field: string) => browser && BACKGROUND_FIELDS.has(field);
+};
+
 export function decideProbe(steps: GateStep[], opts: GateOptions): GateDecision {
     const note: { coldStart: Array<{ side: ProbeSide; round: number }> } = { coldStart: [] };
     const d = decideRounds(steps, opts, note);
@@ -332,6 +343,10 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     const rounds = [...base, ...pr];
     const stepsAgree = rounds.every((s) => s.fields.steps === base[0].fields.steps);
     for (const f of [...fields]) if (isMeasureField(f) && (!stepsAgree || rounds.some((s) => !(f in s.fields)))) fields.delete(f);
+    const isBackground = isBackgroundOf(rounds);
+    // A page that logs errors on every round of both sides logs another number of them each time: 95 and then 94 is no behavior.
+    // Compared only where one side's console is clean on some round.
+    if (isBackground('console') && rounds.every((s) => s.fields.console !== '0')) fields.delete('console');
     const masked = [...fields].filter((f) => new Set(base.map((s) => s.fields[f])).size > 1);
     // Fields the history names that this Run's base happened to agree on are masked too (ADR-050 history).
     // A clock reading every round answered as a number is masked even when the base's rounds repeat it: 2 ms twice on one machine
@@ -340,7 +355,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     masked.push(...timing.filter((f) => !masked.includes(f)));
     const fromHistory = (opts.knownUnstableFields ?? []).filter((f) => fields.has(f) && !masked.includes(f));
     masked.push(...fromHistory);
-    const maskedDecisive = masked.filter(isDecisive);
+    const maskedDecisive = masked.filter((f) => isDecisive(f) && !isBackground(f));
     if (maskedDecisive.length > 0) {
         return verdict('inconclusive', `the base itself varies on ${maskedDecisive.join(', ')}, which the verdict rests on`, { maskedFields: masked });
     }
@@ -370,7 +385,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // A field only the history masks that differs on the PR: the base may vary on it again, or the PR changed it.
     // Neither is told apart by masking it away, so the base plays again and, at the ceiling, the probe stays inconclusive.
     // A status that stably differs is told apart without them: the refusal that replaced main's answer simply lacks those fields.
-    const historyDiffers = fromHistory.filter((f) => !isVersion(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
+    const historyDiffers = fromHistory.filter((f) => !isVersion(f) && !isBackground(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
     if (historyDiffers.length > 0 && !stablyDiffers('status')) {
         if (base.length < maxRounds) return { kind: 'more_rounds', base: 1, pr: 0, reason: `the PR differs on ${historyDiffers.join(', ')}, which earlier Runs saw vary on the base` };
         return verdict('inconclusive', `the PR differs only where earlier Runs saw the base vary (${historyDiffers.join(', ')})`, { maskedFields: masked });

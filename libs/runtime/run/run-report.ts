@@ -71,7 +71,7 @@ export const ReportBrowserStepSchema = z.strictObject({
 });
 export type ReportBrowserStep = z.infer<typeof ReportBrowserStepSchema>;
 
-export const INTENDED_BY = ['diff', 'test'] as const;
+export const INTENDED_BY = ['diff', 'test', 'text'] as const;
 
 /** The verdict source of a probe the intent author wrote (ProbeVerdict.source). */
 export const INTENT_PROBE_SOURCE = 'intent' as const;
@@ -187,8 +187,10 @@ export const ReportPathSchema = z.strictObject({
     verdict: z.enum(VERDICTS),
     findingKind: z.enum(FINDING_KINDS).optional(),
     intent: z.enum(FINDING_INTENTS).optional(),
-    /** What shows an intended change: the PR's diff spells it out (gate/intended-change.ts), or a test that existed on main expects it. */
+    /** What shows an intended change: the PR's diff spells it out (gate/intended-change.ts), a test that existed on main expects it, or a sentence of the PR's own text asks for it (`intendedQuote`). */
     intendedBy: z.enum(INTENDED_BY).optional(),
+    /** With `intendedBy: 'text'`: the sentence, found in that source by the worker. PR text: the comment escapes it. */
+    intendedQuote: z.strictObject({ source: z.string().min(1).max(300), quote: z.string().min(1).max(500) }).optional(),
     base: ObservedSchema.optional(),
     pr: ObservedSchema.optional(),
     differingFields: z.array(z.string().min(1).max(128)).max(5).optional(),

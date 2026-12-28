@@ -123,7 +123,10 @@ export function normalizeFields(probe: Probe, result: ProbeResult, opts: { basel
         if (c === 'lines' && result.http) fields.lines = String(result.http.body.split('\n').length);
         if (c === 'db_count' && result.sql) fields.db_count = String(result.sql.rows.length);
         if (c === 'dom' && result.browser?.dom !== undefined) fields.dom = result.browser.dom;
-        if (c === 'network' && result.browser) fields.network = JSON.stringify(result.browser.network.map((n) => `${n.method} ${n.url} ${n.status}`));
+        if (c === 'network' && result.browser) {
+            // Which requests the page made and how each was answered, not their order nor how often a poll repeated: both race.
+            fields.network = JSON.stringify([...new Set(result.browser.network.map((n) => `${n.method} ${n.url} ${n.status}`))].sort());
+        }
         if (c === 'console' && result.browser) fields.console = String(result.browser.console.filter((m) => m.level === 'error').length);
     }
     return fields;

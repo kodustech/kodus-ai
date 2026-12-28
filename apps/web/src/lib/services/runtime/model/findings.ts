@@ -89,8 +89,10 @@ export type Finding = {
     leafChanges?: NonNullable<ProbeVerdict["leafChanges"]>;
     /** Where the diff changes the code this probe reaches. */
     diffRef?: DiffRef;
-    /** What shows an intended finding is intended: the PR's diff spells it out, or a test that existed on main expects it. */
-    intendedBy?: "diff" | "test";
+    /** What shows an intended finding is intended: the PR's diff spells it out, a sentence of its text asks for it, or a test that existed on main expects it. */
+    intendedBy?: "diff" | "text" | "test";
+    /** The sentence of the PR's text that asks for the change (only with `intendedBy: "text"`). */
+    intendedQuote?: NonNullable<ProbeVerdict["intendedQuote"]>;
     /** The values the diff swaps: main's and this PR's literal, and the added line (only with `intendedBy: "diff"`). */
     intendedChange?: NonNullable<ProbeVerdict["intendedChange"]>;
     /**
@@ -327,9 +329,15 @@ export const buildFindings = (
                     ? {
                           intendedBy: p.intendedChange?.length
                               ? ("diff" as const)
-                              : ("test" as const),
+                              : p.intendedQuote
+                                ? ("text" as const)
+                                : ("test" as const),
                       }
                     : {}),
+                ...optional(
+                    "intendedQuote",
+                    p.intent === "intended" ? p.intendedQuote : undefined,
+                ),
                 ...optional(
                     "intendedChange",
                     p.intent === "intended" && p.intendedChange?.length

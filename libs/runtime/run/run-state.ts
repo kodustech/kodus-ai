@@ -215,6 +215,12 @@ export interface ProbeVerdict {
      */
     intendedChange?: Array<{ field: string; base: string; pr: string; file: string; line: number }>;
     /**
+     * The sentence of the PR's own text (`title`, `description`, `task:<id>`) that asks for this difference, as the intent
+     * classifier found it and the worker checked it is there. Set, a finding is the PR's intended change: the check waits
+     * for a person, never green.
+     */
+    intendedQuote?: { source: string; quote: string };
+    /**
      * Where the probe came from when it is not the Run's plan: a kept check
      * (docs/runtime/kept-checks.md), played on base and PR through the same gate,
      * or an intent probe the intent author wrote from the PR's text

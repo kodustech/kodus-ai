@@ -30,9 +30,8 @@ export const RUN_PLAN_LIMITS = {
      */
     maxExplore: 8,
     /**
-     * Rounds that ran commands; the round after the last one has no exec tool. Rounds 0, 1 and 2 already spend
-     * 80k + 50k + 50k of a Run's default 200k tokens (DEFAULT_MAX_TOKENS_PER_RUN): a fourth round would end the Run on
-     * the budget, so more exploring goes into commands, not rounds.
+     * Rounds that ran commands; the round after the last one has no exec tool. Rounds 0, 1 and 2 may spend
+     * 80k + 50k + 50k tokens (plannerRoundTokens); more exploring goes into commands, not rounds.
      */
     maxExecRounds: 2,
     /** Observed output of one command the model reads. */

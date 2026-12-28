@@ -23,6 +23,8 @@ import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 // entry points, probe ids, HTTP status or exit code per side. Never the body
 // of a response, the agent's prose or a test's output.
 
+/** What an intended change rests on: the diff's own lines, a sentence of the PR's text, else a test that existed on main. */
+const intendedByOf = (p: Pick<ProbeVerdict, 'intendedChange' | 'intendedQuote'>) => (p.intendedChange?.length ? ('diff' as const) : p.intendedQuote ? ('text' as const) : ('test' as const));
 const clip = (s: string, max: number) => (s.length > max ? s.slice(0, max) : s);
 
 /** What one side answered on its first round: the normalized status, the exit code, or a browser probe's steps passed. */
@@ -217,7 +219,7 @@ export function buildReport(args: {
         verdict: p.verdict,
         ...(p.findingKind ? { findingKind: p.findingKind } : {}),
         ...(p.intent ? { intent: p.intent } : {}),
-        ...(p.verdict === 'finding' && p.intent === 'intended' ? { intendedBy: p.intendedChange?.length ? ('diff' as const) : ('test' as const) } : {}),
+        ...(p.verdict === 'finding' && p.intent === 'intended' ? { intendedBy: intendedByOf(p), ...(p.intendedQuote ? { intendedQuote: { source: clip(p.intendedQuote.source, 300), quote: clip(p.intendedQuote.quote, 500) } } : {}) } : {}),
         ...withSide('base', observedOf(args.steps, p.baseStepIds)),
         ...withSide('pr', observedOf(args.steps, p.prStepIds)),
         ...(p.differingFields?.length ? { differingFields: p.differingFields.slice(0, 5).map((f) => clip(f, 128)) } : {}),

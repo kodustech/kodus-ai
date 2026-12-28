@@ -622,7 +622,7 @@ describe('Fork approval', () => {
         expect(issued).toHaveLength(0);
     });
 
-    it('carries fresh tokens sealed for the Run, the Run token on the fork budget', async () => {
+    it('carries fresh tokens sealed for the Run, the Run token marked as a fork\'s', async () => {
         const { r, outbox, uc, issued } = await setup();
         await uc.execute({ user: repoAdmin, runId: r.runId });
         const { workflowType: _t, ...body } = outbox.rows[0].payload.payload;
@@ -633,7 +633,7 @@ describe('Fork approval', () => {
         expect(openSealed(sent.tokens!.repoToken, r.runId)).toBe('fresh-repo-token');
         expect(openSealed(sent.tokens!.prRepoToken!, r.runId)).toBe('fresh-repo-token');
         const claims = verifyRunToken(openSealed(sent.tokens!.runToken, r.runId), SECRET, NOW);
-        expect(claims).toMatchObject({ runId: r.runId, maxTokens: Math.floor(config().llmBudget.perRun / 4), fork: true });
+        expect(claims).toMatchObject({ runId: r.runId, maxTokens: config().llmBudget.perRun, fork: true });
     });
 
     it('a refused approver gets no tokens minted', async () => {

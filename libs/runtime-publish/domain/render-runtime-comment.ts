@@ -195,7 +195,7 @@ function quoteSpan(value: string): string {
 }
 
 /** Where a quoted sentence comes from, as the reader knows it. */
-const sourceWords = (source: string) => (source.startsWith('task:') ? `task ${code(source.slice('task:'.length))}` : source === 'kody-summary' ? "Kody's summary of this pull request" : 'the description');
+const sourceWords = (source: string) => (source.startsWith('task:') ? `task ${code(source.slice('task:'.length))}` : source === 'kody-summary' ? "Kody's summary of this pull request" : source === 'title' ? 'the title' : 'the description');
 
 /**
  * A code span inside a table row: a pipe would end the cell. The splitter reads
@@ -602,9 +602,14 @@ const isNewEndpointError = (p: ReportPath) =>
 const isIntended = (p: ReportPath) =>
     provedFinding(p) && p.intent === 'intended';
 /** Why Kody reads a finding as intended: never page text, only which evidence holds. */
-const INTENDED_BY_TEXT: Record<NonNullable<ReportPath['intendedBy']>, string> = {
+const INTENDED_BY_TEXT: Record<Exclude<NonNullable<ReportPath['intendedBy']>, 'text'>, string> = {
     diff: "What differs is what this PR's diff changes: main shows what a changed line removes, this PR what it adds.",
     test: 'A test that already existed on main expects it.',
+};
+/** One sentence on what an intended change rests on. A quote is the PR author's, so the reader is asked to confirm it. */
+const intendedByText = (p: ReportPath): string => {
+    if (p.intendedBy !== 'text') return INTENDED_BY_TEXT[p.intendedBy ?? 'test'];
+    return p.intendedQuote ? `This change is what ${sourceWords(p.intendedQuote.source)} asks for: ${quoteSpan(p.intendedQuote.quote)}. Confirm this is the change you want.` : "This PR's text asks for it. Confirm this is the change you want.";
 };
 /** A route the PR adds, absent on main and answered on the PR: new behavior, informational. */
 const isNewEndpoint = (p: ReportPath) => p.verdict === 'new_endpoint';
@@ -1798,7 +1803,7 @@ export function renderReportComment(
         }
         for (const p of intended) {
             items.push({
-                full: [`- 🟡 **Intended change** ${pathLine(p, links, report.paths)} ${INTENDED_BY_TEXT[p.intendedBy ?? 'test']}`],
+                full: [`- 🟡 **Intended change** ${pathLine(p, links, report.paths)} ${intendedByText(p)}`],
                 short: [`- 🟡 **Intended change** ${shownPath(p)}`],
             });
         }

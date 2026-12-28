@@ -22,8 +22,10 @@ const ctx = (over: Partial<IntentContext> = {}): IntentContext => ({
     organizationId: 'org-demo',
     runToken: 'fake-run-token',
     diff: [{ path: 'src/orders/orders.controller.ts', patch: '@@ -1 +1 @@\n-a\n+b' }],
-    title: 'Return 500 on empty cart',
-    description: 'Intentional: the cart check moved to the client.',
+    sources: [
+        { source: 'title', text: 'Validate the cart' },
+        { source: 'description', text: 'An order with an empty cart is now refused instead of created.\n\n## Problem\nCurrently an empty cart answers 201 with no items.' },
+    ],
     tests: [preExisting],
     ...over,
 });
@@ -86,6 +88,44 @@ describe('IntentClassifier', () => {
         expect((await new IntentClassifier(llm('{"intent":"intended","testId":"nope"}').gateway).classify(finding(), ctx())).intent).toBe('uncertain');
     });
 
+    const QUOTED = '{"intent":"intended","source":"description","quote":"An order with an empty cart is now refused instead of created."}';
+    const refused = finding({ statusChange: { base: 201, pr: 422 }, responseDiff: { fields: [{ path: 'status', base: '201', pr: '422' }], truncated: false } });
+
+    // PR 9143-shaped false alarm (2026-12-28): the text asked for the refusal and nobody read it, so three intended refusals failed the check.
+    it("a sentence of the PR's own text that asks for the change is intended, and is carried", async () => {
+        const { gateway, sent } = llm(QUOTED);
+        const d = await new IntentClassifier(gateway).classify(refused, ctx({ requests: new Map([[refused.probeId, { method: 'POST', path: '/orders', body: '{"items":[]}' }]]) }));
+        expect(d).toMatchObject({ intent: 'intended', quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' } });
+        // It judges the request's values and both answers against the text.
+        const user = JSON.parse(sent[0].messages[1].content);
+        expect(user.request).toEqual({ method: 'POST', path: '/orders', body: '{"items":[]}' });
+        expect(user.answers.status).toEqual({ base: 201, pr: 422 });
+        expect(user.pullRequestText.map((s: { source: string }) => s.source)).toEqual(['title', 'description']);
+    });
+
+    it.each([
+        ['is not in the text', '{"intent":"intended","source":"description","quote":"Empty carts are refused with 422 on purpose."}'],
+        ['describes the problem the PR fixes', '{"intent":"intended","source":"description","quote":"Currently an empty cart answers 201 with no items."}'],
+        ['names a source the PR does not have', '{"intent":"intended","source":"task:ABC-1","quote":"An order with an empty cart is now refused instead of created."}'],
+    ])('a quote that %s backs nothing', async (_, answer) => {
+        expect((await new IntentClassifier(llm(answer).gateway).classify(refused, ctx())).intent).toBe('uncertain');
+    });
+
+    it("a fork's text, handed as no source, never turns a failure into a question", async () => {
+        expect((await new IntentClassifier(llm(QUOTED).gateway).classify(refused, ctx({ sources: [] }))).intent).toBe('uncertain');
+    });
+
+    it.each([
+        ['a 5xx', finding({ statusChange: { base: 200, pr: 500 } })],
+        ['a machine the PR brings down', finding({ findingKind: 'pr_destabilizes_machine' })],
+        ['an error on a new endpoint', finding({ findingKind: 'new_endpoint_error' })],
+        ['a setup request that fails on the PR', finding({ differingFields: ['given'] })],
+    ])('%s is never intended, whatever the text says', async (_, f) => {
+        expect((await new IntentClassifier(llm(QUOTED).gateway).classify(f, ctx())).intent).toBe('uncertain');
+        const [out] = await classifyIntents({ verdicts: [f], ctx: ctx(), classifier: new IntentClassifier(llm(QUOTED).gateway), step: direct });
+        expect(out).not.toHaveProperty('intendedQuote');
+    });
+
     it('pr_destabilizes_machine is never intended', async () => {
         const d = await new IntentClassifier(llm(INTENDED).gateway).classify(finding({ findingKind: 'pr_destabilizes_machine' }), ctx());
         expect(d.intent).toBe('uncertain');
@@ -110,6 +150,13 @@ describe('IntentClassifier', () => {
 });
 
 describe('classifyIntents', () => {
+    it('an intended finding stays a finding and carries the sentence it rests on', async () => {
+        const quote = { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' };
+        const says = { classify: async () => ({ intent: 'intended' as const, quote, reason: 'x' }) };
+        const out = await classifyIntents({ verdicts: [finding()], ctx: ctx(), classifier: says, step: direct });
+        expect(out[0]).toMatchObject({ verdict: 'finding', intent: 'intended', intendedQuote: quote });
+    });
+
     it('never removes a finding, never changes a verdict, only moves intent toward intended', async () => {
         const verdicts: ProbeVerdict[] = [
             finding(),

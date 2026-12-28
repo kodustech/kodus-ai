@@ -53,6 +53,21 @@ const LIVE_SUBMIT_RESERVE_MS = 2 * 60_000;
 const TIMED_OUT = 'the planning ran out of time';
 /** Waits before asking a turn again when the model did not answer: a provider's short outage must not cost a Run that booted. */
 const MODEL_RETRY_WAITS_MS = [10_000, 30_000, 60_000];
+/** Output tokens of a turn asked again because the first was cut or called no tool: a model that thinks counts its thinking here. */
+const SECOND_ASK_OUTPUT_TOKENS = 32_000;
+const SECOND_ASK = 'Your last turn ended before you called a tool, so nothing of it was kept. Think less and call one of the tools now: the plan counts only when it is submitted.';
+
+type Generation = Awaited<ReturnType<LanguageModelV4['doGenerate']>>;
+/** A turn the planning can go on from: whole, with a tool call. A text alone ends the loop with no plan. */
+const acts = (g: Generation) => g.finishReason.unified !== 'length' && g.content.some((part) => part.type === 'tool-call');
+/** Both turns were paid for: what the planning spent is their sum, and unknown stays unknown. */
+const bothUsages = (a: Generation['usage'], b: Generation['usage']): Generation['usage'] => {
+    const sum = (x?: number, y?: number) => (x === undefined || y === undefined ? undefined : x + y);
+    return {
+        inputTokens: { total: sum(a.inputTokens.total, b.inputTokens.total), noCache: sum(a.inputTokens.noCache, b.inputTokens.noCache), cacheRead: sum(a.inputTokens.cacheRead, b.inputTokens.cacheRead), cacheWrite: sum(a.inputTokens.cacheWrite, b.inputTokens.cacheWrite) },
+        outputTokens: { total: sum(a.outputTokens.total, b.outputTokens.total), text: sum(a.outputTokens.text, b.outputTokens.text), reasoning: sum(a.outputTokens.reasoning, b.outputTokens.reasoning) },
+    };
+};
 
 function frame(options: LanguageModelV4CallOptions) {
     // Reject tuning/media/provider extensions not in the agreed wire contract.
@@ -93,7 +108,7 @@ function frame(options: LanguageModelV4CallOptions) {
 export function workerPlannerInvoker(
     call: RunPlanCall,
     client: WorkerModelTurnClient,
-    retry: { waitsMs?: readonly number[]; onRetry?: (waitMs: number) => void } = {},
+    retry: { waitsMs?: readonly number[]; onRetry?: (waitMs: number) => void; onSecondAsk?: (cut: boolean) => void } = {},
 ): AgentLoopInvoker {
     return async (invocation) => {
         if (
@@ -129,23 +144,34 @@ export function workerPlannerInvoker(
                 }),
             ).generation;
         };
+        const answered = async (options: LanguageModelV4CallOptions) => {
+            // Each try is a turn of its own: the gateway never runs a turn id twice, and it keeps what a lost one may have cost.
+            for (const waitMs of retry.waitsMs ?? MODEL_RETRY_WAITS_MS) {
+                try {
+                    return await ask(options);
+                } catch (error) {
+                    if (!(error instanceof ModelTurnUnavailableError) || options.abortSignal?.aborted) throw error;
+                    retry.onRetry?.(waitMs);
+                    await sleep(waitMs, undefined, { signal: options.abortSignal });
+                }
+            }
+            return ask(options);
+        };
         const model: LanguageModelV4 = {
             specificationVersion: 'v4',
             provider: 'kodus-runtime-gateway',
             modelId: 'runtime.plan',
             supportedUrls: {},
             doGenerate: async (options) => {
-                // Each try is a turn of its own: the gateway never runs a turn id twice, and it keeps what a lost one may have cost.
-                for (const waitMs of retry.waitsMs ?? MODEL_RETRY_WAITS_MS) {
-                    try {
-                        return await ask(options);
-                    } catch (error) {
-                        if (!(error instanceof ModelTurnUnavailableError) || options.abortSignal?.aborted) throw error;
-                        retry.onRetry?.(waitMs);
-                        await sleep(waitMs, undefined, { signal: options.abortSignal });
-                    }
-                }
-                return ask(options);
+                const first = await answered(options);
+                if (!options.tools?.length || acts(first)) return first;
+                retry.onSecondAsk?.(first.finishReason.unified === 'length');
+                const second = await answered({
+                    ...options,
+                    prompt: [...options.prompt, { role: 'user', content: [{ type: 'text', text: SECOND_ASK }] }],
+                    maxOutputTokens: SECOND_ASK_OUTPUT_TOKENS,
+                });
+                return { ...second, usage: bothUsages(first.usage, second.usage) };
             },
             doStream: async () => {
                 throw new LlmUnavailableError(
@@ -426,6 +452,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
                     incompleteUsage = true;
                     this.opts.log?.info({ msg: 'run.plan.model_retry', runId: call.runId, round: call.body.round, waitMs });
                 },
+                onSecondAsk: (cut) => this.opts.log?.info({ msg: 'run.plan.asked_again', runId: call.runId, round: call.body.round, cut }),
             }),
         );
         const planned = await planTests(

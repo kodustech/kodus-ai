@@ -13,6 +13,7 @@ import { RuntimeTestPlannerUseCase } from '@libs/runtime/api/application/use-cas
 import { RuntimeModelTurnGatewayUseCase } from '@libs/runtime/api/application/use-cases/model-turn-gateway.use-case';
 import { RuntimePlannerSourceUseCase } from '@libs/runtime/api/application/use-cases/planner-source.use-case';
 import { ByokRuntimeModelTurnProvider } from '@libs/runtime/api/infrastructure/byok-model-turn.provider';
+import { DEFAULT_OUTPUT_TOKENS } from '@libs/runtime/api/domain/budget';
 import { signRunToken } from '@libs/runtime/api/domain/run-token';
 import {
     clock,
@@ -67,8 +68,11 @@ function script(
         { tool: 'read_file', input: { path: 'src/routes.ts' } },
         { tool: 'submit_plan', input: plan },
     ],
+    /** A turn that comes before `turns[at]` and calls no tool. */
+    lost?: { at: number; turn: any },
 ) {
     const calls: any[] = [];
+    let given = 0;
     const model = new MockLanguageModelV3({
         doGenerate: async (options) => {
             // The second reader of a live plan (plan-challenger.ts) has no tool: it goes through the same gateway and finds no gap here.
@@ -80,7 +84,8 @@ function script(
                     warnings: [],
                 };
             calls.push(options);
-            const t = turns[calls.length - 1];
+            if (lost && calls.length - 1 === lost.at) return lost.turn;
+            const t = turns[given++];
             if (!t) throw new Error('unexpected extra model call');
             return {
                 content: [
@@ -822,7 +827,7 @@ it('leases failed primary and fallback independently, preserves measured usage i
         measurement: 'partial',
     });
     expect(caps).toHaveLength(6);
-    expect(caps.every((cap) => cap <= 8192)).toBe(true);
+    expect(caps.every((cap) => cap <= DEFAULT_OUTPUT_TOKENS)).toBe(true);
     expect(
         h.usage.rows.filter((row) => !row.pending).map((row) => row.model),
     ).toEqual(['fallback-model', 'fallback-model', 'fallback-model']);
@@ -1064,6 +1069,25 @@ describe('a planner that works on the running base machine', () => {
         expect(logged.filter((l) => l.msg === 'run.plan.model_retry')).toHaveLength(2);
         down = Infinity;
         await expect(agent().plan(agentInput(h))).rejects.toBeInstanceOf(LlmUnavailableError);
+    });
+
+    // Behavior: a turn cut while the model still thinks, or one that answers in words, is asked once more with more room; the plan is not lost.
+    it.each([
+        ['cut before a tool was called', { content: [{ type: 'reasoning', text: 'still thinking' }], finishReason: { unified: 'length', raw: 'length' } }, true],
+        ['answered in words', { content: [{ type: 'text', text: 'I would call GET /orders.' }], finishReason: { unified: 'stop', raw: 'stop' } }, false],
+    ])('asks a turn again when it was %s', async (_what, lost, cut) => {
+        const h = await fixture();
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+        const calls = script([{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-5@example.com') }], { at: 1, turn: { ...lost, usage, warnings: [] } });
+        const logged: Record<string, unknown>[] = [];
+        const out = await agentOf(h, machine('ok'), { info: (f) => logged.push(f) }).plan(agentInput(h));
+        expect(out.probes).toHaveLength(1);
+        expect(logged.filter((l) => l.msg === 'run.plan.asked_again')).toEqual([expect.objectContaining({ cut })]);
+        const again = calls.at(-1);
+        expect(again.maxOutputTokens).toBe(32_000);
+        expect(JSON.stringify(again.prompt.at(-1))).toContain('Your last turn ended before you called a tool');
+        // The lost turn was paid for too: three turns of the plan and the second reader's.
+        expect(out.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
     });
 
     it('offers the browser for a change of a screen, in a turn the gateway accepts', async () => {

@@ -117,6 +117,9 @@ export function rpcData(body: unknown): unknown {
         ? (body as { data: unknown }).data
         : body;
 }
+/** One turn's time. A thinking model writes ~125 tokens a second, so a turn of 32,000 (worker-plan-client.ts) takes over four minutes. */
+const TURN_TIMEOUT_MS = 290_000;
+
 export class HttpModelTurnClient implements WorkerModelTurnClient {
     constructor(
         private readonly baseUrl: string,
@@ -144,7 +147,7 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
         } catch {
             throw new LlmUnavailableError('Invalid Run context');
         }
-        const timeout = AbortSignal.timeout(this.opts.timeoutMs ?? 120_000);
+        const timeout = AbortSignal.timeout(this.opts.timeoutMs ?? TURN_TIMEOUT_MS);
         const signal = call.signal
             ? AbortSignal.any([call.signal, timeout])
             : timeout;

@@ -16,7 +16,8 @@ import {
 } from '@libs/runtime/gate';
 import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { DeclinedCause, IntentProbe } from '@libs/runtime/contracts/run-plan';
-import { authorTextOf, hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
+import type { Probe } from '@libs/runtime/probe/probe.schema';
+import { authorTextOf, hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf, servedRoutesOf } from '@libs/runtime/planner/intent-author';
 import {
     canTransition,
     decideRunVerdict,
@@ -60,7 +61,7 @@ import type { AgentInput, AgentPlan } from '../agent/runtime-agent';
 import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
 import { Canary, canaryLeakSite, containsCanary, isCanaryLeak, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
-import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
+import { classifyIntents, intentSourcesOf } from '../intent/intent-classifier';
 import { runPlannedTests, TestRun } from '../intent/test-runs';
 import { buildComment } from './comment';
 import { diagnosisOf } from './run-diagnosis';
@@ -1909,6 +1910,8 @@ function intentAuthorInput(req: RuntimeRunRequested, behavior: EntryPoint[], tar
         ...(req.pullRequest.linkedTasks?.length ? { linkedTasks: req.pullRequest.linkedTasks } : {}),
         entryPoints: [...routes].map(([id, added]) => ({ id, ...(added ? { added } : {}) })),
         target,
+        ...(req.environment.expose.filter((e) => e.kind === 'http').length > 1 ? { severalTargets: true } : {}),
+        servedRoutes: servedRoutesOf(planned),
         ...requestTemplatesIn(planned, [...routes.keys()]),
         ...pageTemplatesIn(planned),
     };
@@ -1976,6 +1979,10 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     });
 }
 
+/** What a probe sends, as the classifier reads it: never its headers (a credential may be there), purpose or expectation (the planner read the diff). */
+const sentBy = ({ spec }: Probe): unknown =>
+    spec.kind === 'http' ? { method: spec.method, path: spec.path, ...(spec.body ? { body: spec.body.slice(0, 2_000) } : {}) } : spec.kind === 'browser' ? { browserSteps: spec.steps } : undefined;
+
 /** A finding the diff already explains is intended: no classifier turn is spent on it. */
 const needsIntent = (v: ProbeVerdict) => v.verdict === 'finding' && v.intent !== 'intended';
 
@@ -2019,8 +2026,8 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
                     organizationId: req.organizationId,
                     runToken: req.runToken,
                     diff: req.diff.map((d) => ({ path: d.path, patch: d.patch })),
-                    title: INTENT_READS_PR_TITLE ? req.pullRequest.title : undefined,
-                    description: INTENT_READS_PR_DESCRIPTION ? req.pullRequest.description : undefined,
+                    sources: intentSourcesOf(req.pullRequest),
+                    requests: new Map([...t.plan.probes, ...t.intentProbes].map((p) => [p.probe.id, sentBy(p.probe)])),
                     tests: t.testRuns,
                 },
                 classifier: deps.intent,

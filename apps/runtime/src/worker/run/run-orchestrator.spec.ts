@@ -1,4 +1,5 @@
 import { FakeEnvironmentRuntime } from '@libs/runtime/environment';
+import { IntentClassifier } from '../intent/intent-classifier';
 
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { shopRunRequest } from '../../e2e/fixtures';
@@ -995,20 +996,6 @@ describe('intent', () => {
         expect(commands.some((c) => c.startsWith('true '))).toBe(false);
     });
 
-    it('does not hand the pull request title to the intent classifier, whose eval has not run with one', async () => {
-        const { env } = envWithTests({ base: 0, pr: 0 });
-        const { deps, projection } = inMemoryRunDeps({ env, turns: turnsWith([ORDERS_SPEC], '{"intent":"intended","testId":"orders-spec"}') });
-        const classify = jest.spyOn(deps.intent, 'classify');
-        const base = shopRunRequest();
-        const req = { ...base, pullRequest: { ...base.pullRequest, title: 'Return 500 on empty cart' } };
-        await seed(projection, req);
-
-        await runRuntimeRun(req, deps);
-
-        expect(classify).toHaveBeenCalled();
-        for (const [, ctx] of classify.mock.calls) expect(ctx.title).toBeUndefined();
-    });
-
     it('a test the PR changes keeps the regression', async () => {
         const { env } = envWithTests({ base: 0, pr: 0 });
         const { deps, projection } = inMemoryRunDeps({ env, turns: turnsWith([ORDERS_SPEC], '{"intent":"intended","testId":"orders-spec"}') });
@@ -1614,6 +1601,43 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
     it('a PR answer the diff does not add stays a regression', async () => {
         const { result } = await run(() => http(500, '{"error":"internal"}'));
         expect(result).toMatchObject({ state: 'regression', conclusion: 'failure', title: '1 regression' });
+    });
+});
+
+describe("a difference the PR's own text asks for (three intended refusals failed the check, 2026-12-28)", () => {
+    const http = (status: number, body: string) => ({ http: { status, headers: {}, body } });
+    const QUOTE = 'An order with no items is refused before the database is read.';
+    const run = async (pr: ReturnType<typeof http>, from: { fork?: boolean } = {}) => {
+        const fake = new FakeEnvironmentRuntime({
+            shop: { ...SCENARIOS.shop, probes: { 'orders-empty-cart': { base: () => http(200, '{"id":1}'), pr: () => pr } } },
+        });
+        const h = inMemoryRunDeps({ env: fake });
+        const base = shopRunRequest();
+        const req = { ...base, pullRequest: { ...base.pullRequest, ...from, title: 'Validate orders', description: QUOTE } };
+        const plan = JSON.parse(shopTurns[1].text);
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [plan.probes[0]], tests: [], claims: [], rejected: [], cannotProve: [], explored: 0 });
+        const classifier = new IntentClassifier({ complete: async () => ({ text: JSON.stringify({ intent: 'intended', source: 'description', quote: QUOTE }), usage: { inputTokens: 1, outputTokens: 1 } }) });
+        const classify = jest.spyOn(classifier, 'classify');
+        h.deps.intent = classifier;
+        await seed(h.projection, req);
+        return { ...h, result: await runRuntimeRun(req, h.deps, { forkApproved: true }), classify };
+    };
+
+    it('waits for a person, with the sentence beside it, instead of failing the check', async () => {
+        const { result, published, classify } = await run(http(422, '{"message":"no items"}'));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 1 intended change' });
+        const [, ctx] = classify.mock.calls[0];
+        expect(ctx.sources).toEqual([{ source: 'title', text: 'Validate orders' }, { source: 'description', text: QUOTE }]);
+        expect(ctx.requests!.get('orders-empty-cart')).toMatchObject({ method: 'POST', path: '/orders' });
+        const comment = finalOnly(published).find((p) => p.kind === 'comment')!;
+        expect(comment.report!.paths[0]).toMatchObject({ intent: 'intended', intendedBy: 'text', intendedQuote: { source: 'description', quote: QUOTE } });
+    });
+
+    it.each([
+        ['the PR answers a 5xx', http(500, '{"message":"boom"}'), {}],
+        ['the text comes from a fork', http(422, '{"message":"no items"}'), { fork: true }],
+    ])('stays a regression when %s', async (_, pr, from) => {
+        expect((await run(pr, from)).result).toMatchObject({ state: 'regression', conclusion: 'failure' });
     });
 });
 

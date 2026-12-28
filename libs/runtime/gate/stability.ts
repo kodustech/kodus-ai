@@ -20,7 +20,7 @@ import { GateStep, healthyStep, isMeasureField } from './gate';
  * version. Bump it when a field is renamed, split or normalized differently;
  * history written under another version is then ignored, never reinterpreted.
  */
-export const NORMALIZER_VERSION = 'fields/1';
+export const NORMALIZER_VERSION = 'fields/2';
 
 /** The version of the policy below; part of its snapshot. */
 export const STABILITY_POLICY_VERSION = 1;

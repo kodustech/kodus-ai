@@ -15,7 +15,6 @@ import { planWithoutModel } from './plan-without-model';
 import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-notes';
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
-import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
@@ -1034,14 +1033,10 @@ describe('the entry point that reaches a changed function (kr: a helper under a 
 });
 
 describe('the planner budget fits a large monorepo inside a Run', () => {
-    // Behavior: the three rounds of one plan stay inside what a Run may spend by default, and the round that reads gets the most.
-    it('keeps the three rounds under a Run\'s default tokens, the first round with the largest share', () => {
-        const total = [0, 1, 2].reduce((n, round) => n + plannerRoundTokens(round), 0);
-        expect(total).toBeLessThanOrEqual(DEFAULT_MAX_TOKENS_PER_RUN);
+    // Behavior: the round that reads gets the most.
+    it('gives the first round the largest share', () => {
         expect(plannerRoundTokens(0)).toBeGreaterThan(plannerRoundTokens(1));
         expect(plannerRoundTokens(1)).toBe(plannerRoundTokens(2));
-        // A PR (600k by default) holds at least three Runs of it.
-        expect(3 * total).toBeLessThanOrEqual(600_000);
     });
 
     // Behavior: the round that reads has the steps to trace a call chain; later rounds, that start from notes, have fewer.
@@ -1262,7 +1257,8 @@ describe('a live plan (the base machine answers in the same conversation)', () =
     const toolOf = (tools: any[], name: string) => tools.find((t) => t.name === name);
 
     it('uses what the Run may spend but the room the gateway reserves a turn from', () => {
-        expect(livePlanTokens()).toBe(240_000);
+        // No limit set by an operator: tokens never cut a plan.
+        expect(livePlanTokens()).toBe(Infinity);
         expect(livePlanTokens(1_000_000)).toBe(800_000);
         expect(livePlanTokens(60_000)).toBe(60_000);
         expect(livePlanTokens(200_000)).toBe(TEST_PLANNER_LIMITS.maxTokens);
