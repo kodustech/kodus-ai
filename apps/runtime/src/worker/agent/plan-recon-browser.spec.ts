@@ -40,7 +40,11 @@ describe('the rehearsal of browser probes on base', () => {
             ['a', 'Retorno do tráfego pago Sem dados no período'],
             ['b', 'Retorno do tráfego pago Sem dados no período'],
         ]);
-        for (const a of answers) expect(a.doubts).toEqual([expect.stringContaining('step 2 (waitFor "#numbers button") never came')]);
+        for (const a of answers) {
+            expect(a.doubts).toEqual([
+                'on base step 2 (waitFor "#numbers button") never came: bodyStart is what the screen shows instead. Test what it shows, make the data the step needs with given, or cannotProve; keep the step only when the PR adds it',
+            ]);
+        }
         expect(s.sent).toHaveLength(2);
         expect(s.sent[1]).toEqual([{ goto: '/results' }, { expectText: [expect.stringContaining('main'), expect.any(String)] }]);
     });
@@ -48,8 +52,8 @@ describe('the rehearsal of browser probes on base', () => {
     it('a text base does not show is told with the text it shows, in one play', async () => {
         const s = screen([], EMPTY);
         const [a] = await play(s.env, [planned('a', [{ goto: '/results' }, { expectText: ['main', 'R$ 10'] }])], new BrowserRehearsal());
-        expect(a.doubts).toEqual([expect.stringContaining('expect text base shows')]);
-        expect(a.bodyStart).toContain('Sem dados');
+        expect(a.doubts).toEqual(['on base step 2 (expectText "main") reads the text in bodyStart, not the one expected: expect text base shows']);
+        expect(a.bodyStart).toBe('Retorno do tráfego pago Sem dados no período');
         expect(s.sent).toHaveLength(1);
     });
 

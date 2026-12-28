@@ -800,6 +800,13 @@ describe('where a probe goes, and the status it asserts', () => {
             input({ description: `${other} \`POST /v1/carts\` answers 400.`, entryPoints: [{ id: 'POST /v1/orders' }] }),
         );
         expect(both.probes[0].intentAssertions).toEqual([{ kind: 'status', status: 403 }]);
+        // The same guess in a sentence that gives no number: the other route's 400 does not make it exact.
+        const refused = '`POST /v1/orders` with quantity 0 is refused.';
+        const elsewhere = checkIntentProbes(
+            answer([{ quote: refused, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),
+            input({ description: `${refused} \`POST /v1/carts\` answers 400.`, entryPoints: [{ id: 'POST /v1/orders' }] }),
+        );
+        expect(elsewhere.probes[0].intentAssertions).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);
         const exact = '`POST /v1/orders` with quantity 0 answers 400.';
         const out = checkIntentProbes(
             answer([{ quote: exact, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),

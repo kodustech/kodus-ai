@@ -4,6 +4,7 @@
 
 import type { BrowserRefusal, FindingKind as SharedFindingKind, ProbeSide, Verdict as SharedVerdict } from '@libs/runtime/contracts/enums';
 import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
+import { parsedJson } from '@libs/runtime/contracts/json-text';
 
 import type { IntendedChange } from './intended-change';
 
@@ -266,13 +267,16 @@ const isBackgroundOf = (rounds: readonly GateStep[]) => {
     return (field: string) => browser && BACKGROUND_FIELDS.has(field);
 };
 
-/** One request of a round's list, as `probe-fields.ts` writes `network`: `"GET /a 200"`. */
-const REQUEST_LINE = /"((?:[^"\\]|\\.)*) ([^" ]+)"/g;
+/** One request of a round's list, as `probe-fields.ts` writes `network` (a JSON array of these): `GET /a 200`. */
+const REQUEST_LINE = /^(.*) (\S+)$/s;
 
-/** A round's requests, each with whether the server failed it. */
+/** A round's requests, each with whether the server failed it. A list that does not read as one names no request: nothing is steady then. */
 function requestsOf(s: GateStep): Map<string, boolean> {
     const out = new Map<string, boolean>();
-    for (const [, request, status] of (s.fields.network ?? '').matchAll(REQUEST_LINE)) {
+    const list = parsedJson(s.fields.network);
+    const lines = list.ok && Array.isArray(list.value) ? list.value.map((line) => (typeof line === 'string' ? REQUEST_LINE.exec(line) : null)) : [];
+    if (!lines.every((line) => line !== null)) return out;
+    for (const [, request, status] of lines) {
         const failed = Number(status) >= 500;
         // The same request answered both ways in one round is not steady: it says nothing.
         out.set(request, out.has(request) && out.get(request) !== failed ? false : failed);

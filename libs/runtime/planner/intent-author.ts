@@ -554,16 +554,15 @@ export interface CheckedIntentProbes {
 }
 
 /**
- * A status whose number its source never gives is the model's guess ("is refused" as 400, where the app answers 422):
- * the text states how the request ends, so any status of that class holds. A number the source gives stays exact, and
- * the one its own sentence gives takes the place of another guess.
+ * A status whose number its own sentence never gives is the model's guess ("is refused" as 400, where the app answers
+ * 422): the sentence states how the request ends, so any status of that class holds. A number elsewhere in the text may
+ * be another route's. One the sentence gives stays exact, and takes the place of another guess.
  */
-function statedStatus(a: IntentAssertion, sourceText: string, quoted: string): IntentAssertion {
+function statedStatus(a: IntentAssertion, quoted: string): IntentAssertion {
     if (a.kind !== 'status') return a;
     const named = REFUSALS.filter((s) => hasToken(quoted, String(s)));
-    // The quoted sentence first: another sentence of the text may give the guessed number to another route.
     if (a.status >= 400 && a.status < 500 && named.length === 1) return { kind: 'status', status: named[0] };
-    if (hasToken(sourceText, String(a.status))) return { kind: 'status', status: a.status };
+    if (hasToken(quoted, String(a.status))) return { kind: 'status', status: a.status };
     return { kind: 'status', status: a.status, anyOfClass: true };
 }
 
@@ -622,7 +621,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         for (const a of item.data.assertions.slice(0, INTENT_AUTHOR_LIMITS.maxAssertionsPerProbe)) {
             const parsed = IntentAssertionSchema.safeParse(a);
             if (parsed.success && namesNoText(parsed.data, sourceText)) dropped.push({ reason: `${at}: an includes of a word its source never quotes was dropped` });
-            else if (parsed.success) assertions.push(statedStatus(parsed.data, sourceText, quoted));
+            else if (parsed.success) assertions.push(statedStatus(parsed.data, quoted));
             else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, every, includes, sorted, computed) was dropped` });
         }
         if (!assertions.length) {

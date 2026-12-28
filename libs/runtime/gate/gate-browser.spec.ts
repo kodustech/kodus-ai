@@ -194,7 +194,11 @@ describe('what a page does beside its steps (console, network)', () => {
         const same = [1, 2].map((round) => step('base', round, { ...OKS, network: '["GET /a 200"]' }));
         const known = { knownUnstableFields: ['network'] };
         expect(decide([...same, ...pr('["GET /a 500"]', '["GET /a 500"]')], known)).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });
-        expect(decide([...same, ...pr('["GET /a 200","GET /b 200"]', '["GET /a 200","GET /b 200"]')], known)).not.toMatchObject({ verdict: 'finding' });
+        expect(decide([...same, ...pr('["GET /a 200","GET /b 200"]', '["GET /a 200","GET /b 200"]')], known)).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        // A list that is not one, whole, names no request.
+        for (const cut of ['["GET /a 500","GET /po', '{"GET /a 500":1}', '["GET /a 500",7]']) {
+            expect(decide([...base, ...pr(cut, cut)])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        }
         // Main made it on one round only: nothing steady to compare with.
         expect(decide([...base, ...pr('["GET /a 200","GET /poll 500"]', '["GET /a 200","GET /poll 500"]')])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
     });
