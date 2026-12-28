@@ -223,6 +223,27 @@ describe('search with a batched reader', () => {
         asked.length = 0;
         await searchCode(reader, { text: 'logger' }, Array.from({ length: 30 }, (_, i) => `d${i}/a.ts`), new Map());
         expect(asked).toHaveLength(9);
+        // The deepest directory goes first, whatever order the change lists them in.
+        asked.length = 0;
+        await searchCode(reader, { text: 'logger' }, ['src/a.ts', 'src/z/y/b.ts'], new Map());
+        expect(asked).toEqual([undefined, 'src/z/y', 'src']);
+    });
+
+    it('starts no more searches beside the change once their time is spent', async () => {
+        let now = 0;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const asked: Array<string | undefined> = [];
+            const grep = async (_text: string, { path }: { path?: string }) => {
+                asked.push(path);
+                if (path) now += 6_000;
+                return { paths: [], scanned: 1, truncated: true };
+            };
+            await searchCode(batched({}, { grep }), { text: 'logger' }, Array.from({ length: 6 }, (_, i) => `d${i}/a.ts`), new Map());
+            expect(asked).toEqual([undefined, 'd0', 'd1']);
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('says how many files hold the text where it cannot show the line', async () => {

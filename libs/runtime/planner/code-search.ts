@@ -26,6 +26,9 @@ export const SEARCH_LIMITS = {
     fileBytes: 256 * 1024,
     /** Changed files' directories searched on their own when the search of the whole commit stopped early. */
     dirsBesideChange: 8,
+    /** Of those, in flight, and how long after the first one a new one may still start. */
+    dirsAtOnce: 2,
+    besideMs: 10_000,
     /** Matching lines one search returns: every one is re-sent on each later step of the round. */
     matches: 25,
     lineChars: 200,
@@ -158,9 +161,16 @@ async function grepNearChange(grep: NonNullable<RepoReader['grep']>, query: Sear
     const fold = query.ignoreCase ? { ignoreCase: true } : {};
     const found = await grep(query.text, { ...(under ? { path: under } : {}), ...fold });
     if (!found?.truncated || under) return found;
-    const dirs = searchRoots(changedPaths).filter(Boolean).slice(0, SEARCH_LIMITS.dirsBesideChange);
-    const beside = await Promise.all(dirs.map((path) => grep(query.text, { path, ...fold })));
-    return { ...found, paths: [...new Set([...found.paths, ...beside.flatMap((b) => b?.paths ?? [])])] };
+    // The deepest first: a directory above another may stop early too, before it reaches the one below.
+    const depth = (dir: string) => dir.split('/').length;
+    const dirs = searchRoots(changedPaths).filter(Boolean).sort((a, b) => depth(b) - depth(a)).slice(0, SEARCH_LIMITS.dirsBesideChange);
+    const paths = new Set(found.paths);
+    const until = Date.now() + SEARCH_LIMITS.besideMs;
+    for (let i = 0; i < dirs.length && Date.now() < until; i += SEARCH_LIMITS.dirsAtOnce) {
+        const beside = await Promise.all(dirs.slice(i, i + SEARCH_LIMITS.dirsAtOnce).map((path) => grep(query.text, { path, ...fold })));
+        for (const b of beside) for (const p of b?.paths ?? []) paths.add(p);
+    }
+    return { ...found, paths: [...paths] };
 }
 
 /** Runs one literal search; the reader's failures reach the caller. */
