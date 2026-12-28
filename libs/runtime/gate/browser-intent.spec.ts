@@ -151,6 +151,10 @@ describe('browser intent checks', () => {
             ["+  const title = 'Orders by status';", { failures: 1, inconclusive: 0 }],
             ['+    label="Orders by status"\n+  <h2>Orders by status</h2>', { failures: 1, inconclusive: 0 }],
             ['-    label="Orders by status"', { failures: 1, inconclusive: 0 }],
+            ['-  <h2>Orders by status</h2>\n+    label="Orders by status"', { failures: 1, inconclusive: 0 }],
+            ['+  // aria-label="Orders by status"', { failures: 1, inconclusive: 0 }],
+            ['+  <!-- Orders by status -->\n+    label="Orders by status"', { failures: 0, inconclusive: 1 }],
+            [`+  <p title="Orders by status">${'x'.repeat(2_000)}</p>`, { failures: 1, inconclusive: 0 }],
         ])('the diff has %j', (patch, expected) => {
             expect(read(PR_LIST, [{ patch }])).toEqual(expected);
         });

@@ -112,6 +112,9 @@ function coversEveryDifference(differing: string[], spec: BrowserSpec, selectors
 
 /** A quoted value right after `name=`, as markup writes an attribute (`label="…"`, `title={'…'}`); an assignment has spaces around its `=`. */
 const ATTRIBUTE_BEFORE = /(?:^|\s)[\w:@.-]+=\{?["'`]$/;
+/** A diff row that is only a comment: it shows nothing, and declares no attribute. */
+const COMMENT_LINE = /^[+-]\s*(?:\/\/|\/\*|\*|<!--|\{\/\*|#\s)/;
+const MAX_ROW_CHARS = 2_000;
 
 /**
  * Whether the diff adds this text only as whole values of markup attributes. An attribute may be read aloud
@@ -119,12 +122,15 @@ const ATTRIBUTE_BEFORE = /(?:^|\s)[\w:@.-]+=\{?["'`]$/;
  */
 export function addedOnlyInAttributes(text: string, files: readonly { patch?: string }[]): boolean {
     let found = false;
-    for (const line of files.flatMap((f) => (f.patch ?? '').split('\n'))) {
-        if (!line.startsWith('+')) continue;
-        const code = line.slice(1);
-        for (let i = code.indexOf(text); i >= 0; i = code.indexOf(text, i + text.length)) {
-            if (!ATTRIBUTE_BEFORE.test(code.slice(0, i)) || !/^["'`]/.test(code.slice(i + text.length))) return false;
-            found = true;
+    for (const row of files.flatMap((f) => (f.patch ?? '').split('\n'))) {
+        if (!/^[+-]/.test(row) || COMMENT_LINE.test(row) || !row.includes(text)) continue;
+        // Generated or minified code is not read: the failure stands.
+        if (row.length > MAX_ROW_CHARS) return false;
+        for (let i = row.indexOf(text); i >= 0; i = row.indexOf(text, i + text.length)) {
+            const attribute = ATTRIBUTE_BEFORE.test(row.slice(1, i)) && /["'`]/.test(row.charAt(i + text.length));
+            // Shown as text on the PR, or on main until this PR: a page without it lacks it.
+            if (!attribute) return false;
+            found ||= row.startsWith('+');
         }
     }
     return found;
