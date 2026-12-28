@@ -237,3 +237,44 @@ it("is not made when the results could not be loaded", async () => {
     );
     expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
 });
+
+it("counts only the issues of its own repository", async () => {
+    jest.mocked(getSecurityScan).mockResolvedValue(
+        scan({
+            applicationReport: { sources: [], buckets: [], partial: false },
+        }) as never,
+    );
+    const finding = (id: string, repo: string) =>
+        ({
+            uuid: id,
+            title: "Issue " + id,
+            status: "open",
+            severity: "high",
+            source: "security_scan",
+            filePath: "src/" + id + ".ts",
+            evidence: { verified: true },
+            repository: { ...repository, id: repo, fullName: "org/" + repo },
+        }) as never;
+    const summary = async (findings: never[]) => {
+        const { unmount } = renderWithQuery(
+            <SecurityReportButton
+                scans={[
+                    scan({
+                        repository: { ...repository, fullName: "org/1" },
+                    }),
+                ]}
+                findings={findings}
+            />,
+        );
+        fireEvent.click(
+            screen.getByRole("button", { name: "Report to share" }),
+        );
+        await screen.findByRole("button", { name: "Download" });
+        const text = screen.getByRole("dialog").textContent;
+        unmount();
+        return text;
+    };
+    const own = await summary([finding("a", "1")]);
+    expect(await summary([])).not.toBe(own);
+    expect(await summary([finding("a", "1"), finding("b", "2")])).toBe(own);
+});

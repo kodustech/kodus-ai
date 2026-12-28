@@ -632,6 +632,7 @@ export class SecurityScansController {
             "Repository checks the team decided not to act on, with why and a review date within the year. Listing needs read access to the repository's scans; accepting or undoing, the right to scan it.",
     })
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async acceptedRisks(@Body() body: AcceptedRiskDto) {
         await this.ensureRepository(
@@ -672,6 +673,7 @@ export class SecurityScansController {
             'A finding of a deep scan is dismissed with a category, a comment (required for an accepted risk) and an optional review date after which it reopens, or reopened. Each is kept in the decision log with who did it. Agreeing keeps the finding open and records who agreed; withdraw takes that back. History lists them. Needs the right to update issues of its repository.',
     })
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async issueDecisions(@Body() body: IssueDecisionDto) {
         if (!this.scanDecisions) throw new BadRequestException();
@@ -704,6 +706,7 @@ export class SecurityScansController {
             "The sensitive areas scans deduced (who can reach each one, the data it handles, why) and the team's corrections, which win and are never overwritten. Both only raise where scans look first; they never lower a severity or drop a finding. `mark` sets the team's version (`removed: true` says it is not an area); `clear` goes back to what Kodus deduced. Listing needs read access to the repository's scans; the rest, the right to scan it.",
     })
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async threatModel(@Body() body: ThreatModelDto) {
         await this.ensureRepository(
@@ -736,6 +739,7 @@ export class SecurityScansController {
             "Reads or sets, for one repository, whether scans send its package names and versions to OSV.dev to find known vulnerabilities, and whether alerts repeat that between scans. Off until set. Reading needs read access to the repository's scans; setting, the right to scan it.",
     })
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async packageCheck(@Body() body: PackageCheckDto) {
         await this.ensureRepository(

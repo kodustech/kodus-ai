@@ -181,15 +181,61 @@ describe('SecurityScansController.cancel', () => {
 describe('SecurityScansController — reads by a member granted some Git connections', () => {
     // The guard lets a connection-scoped read through only to a handler marked
     // as narrowing it itself.
-    it.each(['list', 'get', 'listSchedules'] as const)(
-        '%s is marked as narrowing itself',
-        (handler) => {
-            expect(
-                Reflect.getMetadata(
-                    'applies_connection_scope',
-                    SecurityScansController.prototype[handler],
-                ),
-            ).toBe(true);
+    it.each([
+        'list',
+        'get',
+        'listSchedules',
+        'acceptedRisks',
+        'issueDecisions',
+        'threatModel',
+        'packageCheck',
+    ] as const)('%s is marked as narrowing itself', (handler) => {
+        expect(
+            Reflect.getMetadata(
+                'applies_connection_scope',
+                SecurityScansController.prototype[handler],
+            ),
+        ).toBe(true);
+    });
+
+    it.each([
+        ['acceptedRisks', { operation: 'list', repositoryId: 'repo-gl' }],
+        ['threatModel', { operation: 'list', repositoryId: 'repo-gl' }],
+        ['packageCheck', { operation: 'read', repositoryId: 'repo-gl' }],
+        ['issueDecisions', { operation: 'list', issueId: 'i1' }],
+    ] as const)(
+        '%s refuses a repository outside the grant',
+        async (handler, body) => {
+            const refuse = jest
+                .fn()
+                .mockRejectedValue(new ForbiddenException());
+            const read = jest.fn();
+            const controller = Object.assign(
+                Object.create(SecurityScansController.prototype),
+                {
+                    request: { user: { organization: { uuid: 'org-1' } } },
+                    authorizationService: { ensure: refuse },
+                    acceptedRisk: { list: read },
+                    threatModels: { list: read },
+                    advisoryMonitor: { settings: read },
+                    scanDecisions: {
+                        load: async () => ({ repository: { id: 'repo-gl' } }),
+                        history: read,
+                    },
+                    organizationId: async () => 'org-1',
+                },
+            );
+
+            await expect(controller[handler](body)).rejects.toThrow(
+                ForbiddenException,
+            );
+            expect(refuse).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    action: 'read',
+                    repoIds: ['repo-gl'],
+                }),
+            );
+            expect(read).not.toHaveBeenCalled();
         },
     );
 

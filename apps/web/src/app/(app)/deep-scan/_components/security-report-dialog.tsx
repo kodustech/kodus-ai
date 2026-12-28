@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "@components/ui/button";
 import {
     Dialog,
@@ -28,6 +28,7 @@ import type { SecurityScan } from "@services/security-scans/types";
 import { useQuery } from "@tanstack/react-query";
 import { DownloadIcon, FileTextIcon } from "lucide-react";
 
+import { repositoryKey } from "./repository-filter";
 import { ENDED, includesArea, reportPresent } from "./security-overview";
 import {
     reportHtml,
@@ -81,7 +82,13 @@ export function SecurityReportButton({ scans, findings }: Props) {
     );
 }
 
-function Report({ scans, findings }: Props) {
+function Report({ scans, findings: all }: Props) {
+    // The page may show every repository: the report is of this one alone.
+    const key = repositoryKey(scans[0].repository);
+    const findings = useMemo(
+        () => all.filter((f) => repositoryKey(f.repository) === key),
+        [all, key],
+    );
     const { rows, loading, unreadable, cut, notRead } = useSecurityRows({
         scans,
         findings,
