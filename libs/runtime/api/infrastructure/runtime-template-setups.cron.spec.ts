@@ -56,12 +56,12 @@ describe('RuntimeTemplateSetupsCron', () => {
         const failed = setup({ run: async () => Promise.reject(new Error('x')) });
         await failed.cron.handleCron();
         expect(failed.release).toHaveBeenCalledTimes(1);
-        expect(logger.error).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Runtime template setups: pass failed' }));
+        expect(logger.error).toHaveBeenLastCalledWith({ message: 'Runtime template setups: pass failed', context: 'RuntimeTemplateSetupsCron', error: new Error('x') });
 
         const locks = setup({ acquire: async () => Promise.reject(new Error('db down')) });
         await locks.cron.handleCron();
         expect(locks.run).not.toHaveBeenCalled();
-        expect(logger.error).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Runtime template setups: lock failed' }));
+        expect(logger.error).toHaveBeenLastCalledWith({ message: 'Runtime template setups: lock failed', context: 'RuntimeTemplateSetupsCron', error: new Error('db down') });
     });
 
     it('says nothing on a pass that asked for nothing', async () => {
