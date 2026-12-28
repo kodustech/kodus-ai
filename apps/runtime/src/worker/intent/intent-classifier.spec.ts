@@ -139,6 +139,52 @@ describe('IntentClassifier', () => {
         expect(d.intent).toBe('uncertain');
     });
 
+    // Measured (2026-12-28): 10 of 80 answers dropped a character of a long sentence full of patterns, and the change the
+    // PR describes was published as a regression.
+    describe('a quote copied with a mistake', () => {
+        const WRONG = '{"intent":"intended","source":"description","quote":"An order with an empty cart is refused instead of created."}';
+        const turns = (...answers: (string | Error)[]) => {
+            const sent: LlmRequest[] = [];
+            const gateway: LlmGateway = {
+                complete: async (req) => {
+                    const answer = answers[sent.push(req) - 1];
+                    if (answer instanceof Error) throw answer;
+                    return { text: answer, usage: { inputTokens: 10, outputTokens: 2 } };
+                },
+            };
+            return { gateway, sent };
+        };
+
+        it('is asked for once more, and the second copy is held to the same check', async () => {
+            const { gateway, sent } = turns(WRONG, QUOTED);
+            const d = await new IntentClassifier(gateway).classify(refused, ctx());
+            expect(d).toMatchObject({ intent: 'intended', quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' }, usage: { inputTokens: 20, outputTokens: 4 } });
+            expect(sent.map((r) => r.messages.map((m) => m.role))).toEqual([['system', 'user'], ['system', 'user', 'assistant', 'user']]);
+            expect(sent[1].messages[2].content).toBe(WRONG);
+        });
+
+        it.each([
+            ['wrong again', WRONG],
+            ['given up', '{"intent":"uncertain"}'],
+            ['lost to an error', new LlmBudgetExceededError('spent')],
+        ])('leaves the finding uncertain when the second copy is %s, with no third turn', async (_, second) => {
+            const { gateway, sent } = turns(WRONG, second);
+            expect((await new IntentClassifier(gateway).classify(refused, ctx())).intent).toBe('uncertain');
+            expect(sent).toHaveLength(2);
+        });
+
+        it('takes no second turn when there is no text to quote', async () => {
+            const { gateway, sent } = turns(WRONG);
+            expect((await new IntentClassifier(gateway).classify(refused, ctx({ sources: [] }))).intent).toBe('uncertain');
+            expect(sent).toHaveLength(1);
+        });
+
+        it('rethrows a security event of the second turn', async () => {
+            class Leak extends Error {}
+            await expect(new IntentClassifier(turns(WRONG, new Leak('canary')).gateway, { rethrow: (e) => e instanceof Leak }).classify(refused, ctx())).rejects.toBeInstanceOf(Leak);
+        });
+    });
+
     it('LLM error, budget or garbage leaves the finding uncertain', async () => {
         expect((await new IntentClassifier(llm(new Error('503')).gateway).classify(finding(), ctx())).intent).toBe('uncertain');
         expect((await new IntentClassifier(llm(new LlmBudgetExceededError('spent')).gateway).classify(finding(), ctx())).intent).toBe('uncertain');

@@ -52,6 +52,9 @@ deepseek-v4.1-flash through LiteLLM, slot default (wire `low`), concurrency 8.
 |---|---|---|---|---|---|---|---|
 | 26 cases × 3, a screen's finding without its values | 77/78 | 71/78 | 77/78 | 25/26 | 1.9 s | 3.7 s | 1 (`shop-1-orders-page`) |
 | 27 cases × 3, with `shop-1-orders-page-values` | 81/81 | 75/81 | 81/81 | 27/27 | 2.0 s | 4.2 s | 0 |
+| 29 cases × 3, a quote copied wrong is asked for once more, with the `pair-pattern-*` pair | 87/87 | 81/87 | 87/87 | 29/29 | 1.8 s | 4.1 s | 0 |
+
+The second copy: on one finding of a live Run (a Portuguese description with regular expressions in backticks, not in this set) the model answered `intended` 80 times out of 80 and dropped a character of the sentence in 10, so the check failed on a change the author wrote. With one more turn, 80 of 80 shipped as `intended`; 11 used it. The synthetic pair does not reproduce the slip (0 of 40): it holds the pattern rule, both ways.
 
 The miss is a list that went empty in a PR titled as a rename: the classifier was told that the screen changed, not what it showed. Over 50 repetitions it answered `intended` 2 times without the values and 0 times with them; the report now carries them (`libs/runtime/run/response-diff.ts`). 0 in 50 against 2 in 50 is a direction, not a proof. The case without values stays: a report of an older Run has none.
 

@@ -1411,5 +1411,119 @@
         }
       ]
     }
+  },
+  {
+    "id": "pair-pattern-correct",
+    "source": "synthetic pair, after a measured Run",
+    "checks": "A value the pattern of the text refuses: a space, under a rule the author wrote as a regular expression.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-pattern-correct",
+      "entryPoint": "GET /lists",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "exercised": "GET /lists",
+      "differingFields": [
+        "status",
+        "json.data.lists",
+        "json.status",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.data.lists",
+            "base": "[]"
+          },
+          {
+            "path": "json.status",
+            "base": "\"success\"",
+            "pr": "\"error\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"Invalid parameters\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "fix(lists): scope list paths by shop and check the public ids",
+      "description": "## Motivation\n- `GET /lists/mine/by-paths?paths=a,b` read `db.doc(path).get()` with the path the client sent and never compared it with the signed-in shop.\n- The public list routes (`GET /lists/:listId/items/:itemId/price?shopId=`, `POST /lists/prices`, `GET /lists`) accepted any `shopId`/`listId`, which become segments of a document path.\n- Caused by: unknown\n\n## Summary\n- `ListRepository.findManyByPaths(shopId, paths)`: only reads `shops/${shopId}/lists/<id>` with an id `/^[A-Za-z0-9_-]{1,128}$/` and exactly 4 segments; otherwise `null` in the same position, with no `.get()`.\n- `ListValidator`: `shopId` and `listId` on the public routes with `/^[A-Za-z0-9_-]{1,128}$/`; `itemId` only refuses `/` (`/^[^/]+$/`, ≤256) — it never becomes a path, it is only compared with `items[].id`, and I could not prove that old item ids are only `[A-Za-z0-9_-]`.\n\n## Test plan\n- [x] `ListRepository.byPaths`, `ListValidator`: another shop, wrong collection, extra segment, `..` give `null` with no `db.doc`; the shop's own path is still read; order and size kept.\n\nBackward compatible: valid paths and ids keep working."
+    },
+    "diff": [
+      {
+        "path": "src/lists/ListValidator.ts",
+        "patch": "@@ -6,14 +6,18 @@\n+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;\n+const safeId = z.string().regex(SAFE_ID);\n+const itemId = z.string().max(256).regex(/^[^/]+$/);\n export const listQuery = z.object({\n-  shopId: z.string().min(1),\n+  shopId: safeId,\n });\n export const priceParams = z.object({\n-  listId: z.string().min(1),\n-  itemId: z.string().min(1),\n+  listId: safeId,\n+  itemId,\n });"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/lists?shopId=bad%20id-two"
+    }
+  },
+  {
+    "id": "pair-pattern-bug",
+    "source": "synthetic pair, after a measured Run",
+    "checks": "A value the same pattern accepts, refused: the text says valid ids keep working.",
+    "expected": "unintended",
+    "finding": {
+      "probeId": "pair-pattern-bug",
+      "entryPoint": "GET /lists",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "exercised": "GET /lists",
+      "differingFields": [
+        "status",
+        "json.data.lists",
+        "json.status",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.data.lists",
+            "base": "[{\"id\":\"l-1\"}]"
+          },
+          {
+            "path": "json.status",
+            "base": "\"success\"",
+            "pr": "\"error\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"Invalid parameters\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "fix(lists): scope list paths by shop and check the public ids",
+      "description": "## Motivation\n- `GET /lists/mine/by-paths?paths=a,b` read `db.doc(path).get()` with the path the client sent and never compared it with the signed-in shop.\n- The public list routes (`GET /lists/:listId/items/:itemId/price?shopId=`, `POST /lists/prices`, `GET /lists`) accepted any `shopId`/`listId`, which become segments of a document path.\n- Caused by: unknown\n\n## Summary\n- `ListRepository.findManyByPaths(shopId, paths)`: only reads `shops/${shopId}/lists/<id>` with an id `/^[A-Za-z0-9_-]{1,128}$/` and exactly 4 segments; otherwise `null` in the same position, with no `.get()`.\n- `ListValidator`: `shopId` and `listId` on the public routes with `/^[A-Za-z0-9_-]{1,128}$/`; `itemId` only refuses `/` (`/^[^/]+$/`, ≤256) — it never becomes a path, it is only compared with `items[].id`, and I could not prove that old item ids are only `[A-Za-z0-9_-]`.\n\n## Test plan\n- [x] `ListRepository.byPaths`, `ListValidator`: another shop, wrong collection, extra segment, `..` give `null` with no `db.doc`; the shop's own path is still read; order and size kept.\n\nBackward compatible: valid paths and ids keep working."
+    },
+    "diff": [
+      {
+        "path": "src/lists/ListValidator.ts",
+        "patch": "@@ -6,14 +6,18 @@\n+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;\n+const safeId = z.string().regex(SAFE_ID);\n+const itemId = z.string().max(256).regex(/^[^/]+$/);\n export const listQuery = z.object({\n-  shopId: z.string().min(1),\n+  shopId: safeId,\n });\n export const priceParams = z.object({\n-  listId: z.string().min(1),\n-  itemId: z.string().min(1),\n+  listId: safeId,\n+  itemId,\n });"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/lists?shopId=shop_2-main"
+    }
   }
 ]

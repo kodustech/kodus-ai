@@ -4,7 +4,7 @@ import { authorQuoteOf, statedIntentSources } from '@libs/runtime/planner/intent
 import { clipChars } from '@libs/runtime/redaction';
 import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
 
-import type { LlmGateway, LlmResponse } from '../agent/llm-gateway';
+import { addUsage, type LlmGateway, type LlmMessage, type LlmResponse } from '../agent/llm-gateway';
 import type { StepRunner } from '../run/ports';
 import type { TestRun } from './test-runs';
 
@@ -88,6 +88,14 @@ const SYSTEM = [
     'The diff shows how the change was made, never that it was wanted: code that does it is not a reason for "intended". A sentence that only says the pull request is safe or that the difference is expected, without saying what the app must do, is not one either. A test proves nothing alone.',
 ].join('\n');
 
+/**
+ * The one more turn an `intended` gets when its quote is not in the text: models drop a character of a long sentence full
+ * of patterns and backticks (measured: 10 of 80 answers on one such description), and the change the author wrote was
+ * then a regression. The second quote is held to the same check.
+ */
+const COPY_AGAIN =
+    'The quote is not in pullRequestText word for word, so nobody can find it. Answer the same JSON once more: as "quote", only the shortest part of that sentence that asks for this change, copied character by character. If the text has no such sentence, answer "uncertain".';
+
 type Answer = { intent?: Intent; testId?: string; quote?: string; source?: string };
 
 /** The answer without the thinking some models write ahead of it; undefined when that thinking never ends, so nothing after it is an answer. */
@@ -128,13 +136,19 @@ const mayBeIntended = (v: ProbeVerdict, serverErrors?: ReadonlySet<string>) =>
 /** The most of a quote a verdict carries. */
 const QUOTE_CHARS = 500;
 
+/** The answer's quote as the PR's own text holds it; undefined when it is not there or states nothing the app must do. */
+function quoteOf(answer: Answer, sources: IntentContext['sources']): string | undefined {
+    const quote = answer.quote && answer.source ? authorQuoteOf({ quote: answer.quote, source: answer.source }, sources) : undefined;
+    return quote && quote.length <= QUOTE_CHARS ? quote : undefined;
+}
+
 /** The classifier's answer held to the contract: `intended` only with a sentence found in the PR's own text. */
 function decide(answer: Answer, evidence: TestRun[], finding: ProbeVerdict, { sources, serverErrors }: Pick<IntentContext, 'sources' | 'serverErrors'>): IntentDecision {
     if (!answer.intent) return { intent: 'uncertain', reason: 'intent classifier answered outside the contract' };
     if (answer.intent !== 'intended') return { intent: answer.intent, reason: `classifier: ${answer.intent}` };
     if (!mayBeIntended(finding, serverErrors)) return { intent: 'uncertain', reason: "a failure of the app is never intended, whatever the PR's text says" };
-    const quote = answer.quote && answer.source ? authorQuoteOf({ quote: answer.quote, source: answer.source }, sources) : undefined;
-    if (quote && quote.length <= QUOTE_CHARS) return { intent: 'intended', quote: { source: answer.source!, quote }, reason: `the PR's ${answer.source} asks for this change` };
+    const quote = quoteOf(answer, sources);
+    if (quote) return { intent: 'intended', quote: { source: answer.source!, quote }, reason: `the PR's ${answer.source} asks for this change` };
     const backing = evidence.find((t) => t.testId === answer.testId);
     if (!backing) return { intent: 'uncertain', reason: "intended without a sentence of the PR's own text that asks for it" };
     // The PR's machine ran the test: its pass never clears a finding (S1-02). It is named for the person who decides.
@@ -178,21 +192,26 @@ export class IntentClassifier implements FindingIntentClassifier {
                 .map((t) => ({ id: t.testId, path: t.path, entryPoint: t.entryPoint, base: t.base, pr: t.pr, changedByPr: changed.has(norm(t.path)) })),
         };
 
-        let answer: { intent?: Intent; testId?: string };
+        const messages: LlmMessage[] = [
+            { role: 'system', content: SYSTEM },
+            { role: 'user', content: JSON.stringify(user) },
+        ];
+        const ask = (more: LlmMessage[] = []) =>
+            this.llm.complete({ runId: ctx.runId, organizationId: ctx.organizationId, runToken: ctx.runToken, task: 'runtime.intent', messages: [...messages, ...more] });
+
+        let answer: Answer;
         let usage: LlmResponse['usage'];
         try {
-            const res = await this.llm.complete({
-                runId: ctx.runId,
-                organizationId: ctx.organizationId,
-                runToken: ctx.runToken,
-                task: 'runtime.intent',
-                messages: [
-                    { role: 'system', content: SYSTEM },
-                    { role: 'user', content: JSON.stringify(user) },
-                ],
-            });
+            const res = await ask();
             answer = parseIntent(res.text);
             usage = res.usage;
+            if (answer.intent === 'intended' && answer.quote && ctx.sources.length && mayBeIntended(finding, ctx.serverErrors) && !quoteOf(answer, ctx.sources)) {
+                const again = await this.copyAgain(() => ask([{ role: 'assistant', content: res.text }, { role: 'user', content: COPY_AGAIN }]));
+                if (again) {
+                    answer = { ...parseIntent(again.text), testId: answer.testId };
+                    usage = addUsage(usage, again.usage);
+                }
+            }
         } catch (e) {
             if (this.opts.rethrow?.(e)) throw e;
             // ADR-007: an LLM error never hides a finding; it stays uncertain.
@@ -200,6 +219,16 @@ export class IntentClassifier implements FindingIntentClassifier {
         }
 
         return { ...decide(answer, evidence, finding, ctx), usage };
+    }
+
+    /** The second turn is a help, not a need: when it fails, the first answer stands. */
+    private async copyAgain(ask: () => Promise<LlmResponse>): Promise<LlmResponse | undefined> {
+        try {
+            return await ask();
+        } catch (e) {
+            if (this.opts.rethrow?.(e)) throw e;
+            return undefined;
+        }
     }
 }
 

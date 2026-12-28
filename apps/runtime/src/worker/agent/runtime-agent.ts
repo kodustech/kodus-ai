@@ -30,7 +30,7 @@ import type { RunPlanClient } from './http-run-plan';
 import { keepFirstStatuses, notSentAnswer, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
 import { eachCheckOnce } from './same-probes';
 import { BrowserRehearsal } from './plan-recon-browser';
-import { LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
+import { addUsage, LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
 
 // The agent explores the base machine and writes probes (docs §4). It never
 // sees the gate, and its words never create a finding: only the probes it
@@ -156,10 +156,6 @@ export function spentTokensOf(error: unknown): LlmResponse['usage'] | undefined 
     return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[SPENT] as LlmResponse['usage'] | undefined) : undefined;
 }
 
-const addUsage = (a: LlmResponse['usage'], b: LlmResponse['usage']): LlmResponse['usage'] => {
-    const inputTokens = a.inputTokens + b.inputTokens, outputTokens = a.outputTokens + b.outputTokens;
-    return { inputTokens, outputTokens, ...(a.measurement || b.measurement ? { measurement: inputTokens + outputTokens > 0 ? 'partial' as const : 'unknown' as const } : {}) };
-};
 const SYSTEM = [
     'You test a pull request by writing typed probes (http, sql, browser) that run outside the VM, on base and PR.',
     'Answer only JSON. Turn 1: {"explore":[shell commands to read the base machine]}. Turn 2: {"probes":[{"entryPoint","probe"}],"tests":[{"id","path","command","entryPoint"}],"claims":[{"text","probeId"}],"cannotProve":[...]}.',
