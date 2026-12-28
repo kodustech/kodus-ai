@@ -150,12 +150,12 @@ describe('the role value never leaves the worker', () => {
         const ok = (req: any, stdout: string, exitCode = 0) => ({ stepId: req.stepId, exitCode, stdout, stderr: '', truncated: false, durationMs: 1, transport: 'ok' });
 
         it.each([
-            ['masked by the cell', '[redacted:jwt]\n', 0, 'the cell masked the value'],
-            ['not set', '', 1, 'is not set in that service'],
-            ['too short', 'abc\n', 0, 'is shorter than'],
+            ['masked by the cell', '[redacted:jwt]\n', 0, 'could not be read: the cell masked the value, so it cannot be sent'],
+            ['not set', '', 1, 'is not set in that service (printenv exited 1)'],
+            ['too short', 'abc\n', 0, 'is shorter than 8 characters: too short to mask in an answer without damaging it'],
         ])('is asked once when it is %s, and its probe is refused with the reason', async (_name, stdout, exitCode, reason) => {
             const { execs, roles, env } = await primed((_n, req) => ok(req, stdout, exitCode));
-            expect(await prepareRole(roles, { env, claimId: 'b', probe: adminProbe, stepId: 'round-1' })).toEqual({ failure: expect.stringContaining(reason) });
+            expect(await prepareRole(roles, { env, claimId: 'b', probe: adminProbe, stepId: 'round-1' })).toEqual({ failure: `role "admin" (X-Admin-Token from ADMIN_TOKEN of app) ${reason}` });
             expect(execs).toHaveLength(1);
         });
 
@@ -164,6 +164,13 @@ describe('the role value never leaves the worker', () => {
             expect(execs).toHaveLength(3);
             expect(new Set(execs.map((e) => e.req.stepId)).size).toBe(3);
             expect(execs[0].req.stepId).toBe('prime-0');
+        });
+
+        it('two reads that overlap take two step ids', async () => {
+            const { env, execs } = machines({ exec: (_c, req) => ({ ...ok(req, ''), transport: 'lost' }) });
+            const roles = runRolesOf({ admin: ROLES.admin })!;
+            await Promise.all([roles.prime(env, 'b', () => 'prime'), roles.prime(env, 'b', () => 'prime')]);
+            expect(new Set(execs.map((e) => e.req.stepId)).size).toBe(2);
         });
     });
 

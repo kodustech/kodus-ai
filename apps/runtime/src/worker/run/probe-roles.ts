@@ -287,12 +287,11 @@ export class RunRoles {
         const refused = this.refused.get(key);
         if (refused !== undefined) return { failure: refused };
         const lost = this.unanswered.get(key) ?? 0;
+        // Counted before the wait: a read of the same variable that starts meanwhile takes the next step id, never this one.
+        this.unanswered.set(key, lost + 1);
         const out = await env.exec(claimId, { stepId: lost ? retryStepId(stepId, lost) : stepId, command: `printenv ${source.env}`, service: source.service, timeoutMs: ROLE_EXEC_TIMEOUT_MS });
         if (isSecurityViolation(out)) return { error: out };
-        if (isEnvError(out) || out.transport !== 'ok') {
-            this.unanswered.set(key, lost + 1);
-            return { failure: `${what} could not be read: ${isEnvError(out) ? out.code : 'the connection to the machine was lost'}` };
-        }
+        if (isEnvError(out) || out.transport !== 'ok') return { failure: `${what} could not be read: ${isEnvError(out) ? out.code : 'the connection to the machine was lost'}` };
         const value = out.stdout.replace(/\r?\n$/, '');
         const problem = unusable(out.stdout, out.exitCode, value);
         if (problem) {
