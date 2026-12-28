@@ -58,6 +58,14 @@ it("checks once, on the click, and refreshes the list", async () => {
     expect(configureAdvisories).toHaveBeenCalledWith("scan", true);
     expect(getSecurityScan).toHaveBeenCalledWith("scan", { parts: "report" });
     expect(onChecked).toHaveBeenCalledWith({ enabled: true, tracked: 4 });
+    // Still on screen when another source stays unchecked: it can run again.
+    await waitFor(() =>
+        expect(
+            screen
+                .getByRole("button", { name: "Check now" })
+                .hasAttribute("disabled"),
+        ).toBe(false),
+    );
 });
 
 it("asks for someone who manages the repository, with no button", () => {

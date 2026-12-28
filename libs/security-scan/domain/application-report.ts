@@ -733,11 +733,14 @@ export function inventory(
                 }
             } else if (/(^|\/)Dockerfile(\.|$)/.test(path)) {
                 const stages = new Set<string>();
+                let line = 1;
+                let counted = 0;
                 for (const m of body.matchAll(
                     /^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim,
                 )) {
+                    for (; counted < m.index; counted++)
+                        if (body.charCodeAt(counted) === 10) line++;
                     if (!stages.has(m[1].toLowerCase())) {
-                        const line = body.slice(0, m.index).split('\n').length;
                         declare(path, 'image', m[1], undefined, line);
                         pinRuntime(imageRuntime(m[1], path, line));
                     }

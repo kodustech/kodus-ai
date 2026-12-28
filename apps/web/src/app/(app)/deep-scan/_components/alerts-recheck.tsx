@@ -63,6 +63,7 @@ export function AlertsRecheck({
             onChecked(fresh ?? monitoring);
         } catch {
             setError(true);
+        } finally {
             setBusy(false);
         }
     }

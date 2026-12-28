@@ -75,6 +75,25 @@ resource "aws_security_group" "web" {
     ).toEqual([]);
 });
 
+it('reads every allow block of a Google firewall', () => {
+    const found = risks(`
+resource "google_compute_firewall" "f" {
+  source_ranges = ["0.0.0.0/0"]
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+  allow {
+    protocol = "tcp"
+    ports    = ["11434", "3389"]
+  }
+}`);
+    expect(found.map((r) => [r.rule, r.facts])).toEqual([
+        ['tf-ai-port-open', ['port 11434 from 0.0.0.0/0']],
+        ['tf-admin-port-open', ['port 22 and 3389 from 0.0.0.0/0']],
+    ]);
+});
+
 it('flags public storage, public and unencrypted databases, and wide-open policies', () => {
     expect(
         rules(`
@@ -101,7 +120,8 @@ resource "aws_cloudtrail" "t" {
   name = "main"
 }`),
     ).toEqual([
-        'tf-storage-public',
+        // Turned off, it lets a bucket be public; it does not make it so.
+        'tf-storage-guard-off',
         'tf-storage-public',
         'tf-database-public',
         'tf-database-unencrypted',

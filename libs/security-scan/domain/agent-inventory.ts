@@ -58,7 +58,6 @@ export type AgentEntry = {
     workflow?: { jobs: string[] };
 };
 
-/** What changed in one entry, as the values above: never file text. */
 /**
  * Agent files of one class that were found and not read, with the cause.
  * `count`: past the file cap; `bytes`: past the size budget; `size`: one file
@@ -74,6 +73,7 @@ export type AgentUnread = {
     reason: 'count' | 'bytes' | 'size' | 'failed' | 'denied';
 };
 
+/** What changed in one entry, as the values above: never file text. */
 export type AgentChangeDetail = {
     field: string;
     before?: string;

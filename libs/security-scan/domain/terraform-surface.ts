@@ -9,6 +9,7 @@ export type TerraformRule =
     | 'tf-all-ports-open'
     | 'tf-ai-port-open'
     | 'tf-storage-public'
+    | 'tf-storage-guard-off'
     | 'tf-database-public'
     | 'tf-database-unencrypted'
     | 'tf-disk-unencrypted'
@@ -200,6 +201,7 @@ export function terraformRisks(
             const open = strings(v.source_ranges).filter((c) =>
                 ANYWHERE.has(c),
             );
+            const admin = new Set<string | number>();
             for (const allow of list(v.allow) as Record<string, any>[]) {
                 if (!open.length) break;
                 if (strings(allow.ports).includes(String(AI_PORT)))
@@ -218,16 +220,15 @@ export function terraformRisks(
                 });
                 if (!strings(allow.ports).length && allow.protocol === 'tcp')
                     ports.push(...ADMIN_PORTS);
-                if (ports.length) {
-                    add('tf-admin-port-open', 'high', kind, label, [
-                        'port ' +
-                            [...new Set(ports)].join(' and ') +
-                            ' from ' +
-                            open.join(' and '),
-                    ]);
-                    break;
-                }
+                for (const port of ports) admin.add(port);
             }
+            if (admin.size)
+                add('tf-admin-port-open', 'high', kind, label, [
+                    'port ' +
+                        [...admin].join(' and ') +
+                        ' from ' +
+                        open.join(' and '),
+                ]);
         }
         const azureRules =
             kind === 'azurerm_network_security_rule'
@@ -275,7 +276,7 @@ export function terraformRisks(
                 'restrict_public_buckets',
             ].filter((k) => isFalse(v[k]));
             if (off.length)
-                add('tf-storage-public', 'high', kind, label, [
+                add('tf-storage-guard-off', 'medium', kind, label, [
                     off.join(', ') + ' turned off',
                 ]);
         }
