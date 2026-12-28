@@ -224,7 +224,7 @@ func TestARoleExplorationOfASessionTheBrowserCannotRestoreIsRefused(t *testing.T
 		explore bool
 	}{
 		{"no browser state", `{"cookies":[],"origins":[]}`, false},
-		{"an httpOnly session cookie", `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.kody.internal","path":"/","expires":-1,"httpOnly":true}],"origins":[]}`, true},
+		{"an httpOnly session cookie", `{"cookies":[{"name":"app","value":"synthetic-cookie-0001","domain":"app.localhost","path":"/","expires":-1,"httpOnly":true}],"origins":[]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &explorationRunner{}

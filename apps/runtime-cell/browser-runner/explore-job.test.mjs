@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 const impl = await import('./explore-job.mjs').catch(()=>({}));
 const req = () => ({steps:[{goto:'/'},{fill:['#name','--config evil']}],viewport:{width:640,height:480},timeoutMs:3000});
-const origin='http://app.kody.internal:3000';
+const origin='http://app.localhost:3000';
 function fake({failure,deny,via,redirect=false,frames=1,targets=1,huge=false,content='- main\n  - status\n    - StaticText "Order for widget placed"',contentError}={}){
  const calls=[];const page={frames:()=>Array.from({length:frames},()=>({})),locator:selector=>({count:async()=>1,first:()=>({fill:async value=>calls.push(['page.fill',selector,value]),click:async()=>{}})}),close:async()=>calls.push(['page.close'])};
  const context=new EventEmitter();let route;
@@ -64,7 +64,7 @@ test('exploration refuses a network that is not the closed map before any browse
 });
 test('exploration passes the claim\'s services to Chromium\'s resolver untouched: only the app host is excluded',async()=>{
  const f=fake();await run(f,req(),{network});
- assert.ok(f.calls.find(x=>x[0]==='launch')[1].args.includes('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE app.kody.internal'));
+ assert.ok(f.calls.find(x=>x[0]==='launch')[1].args.includes('--host-resolver-rules=MAP app.localhost app.kody.internal, MAP * ~NOTFOUND, EXCLUDE app.kody.internal'));
 });
 test('redirect is unsupported, aborts the job and disposes the fetched response',async()=>{
  const f=fake({redirect:true});const result=await run(f);

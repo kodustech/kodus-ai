@@ -12,7 +12,7 @@ import { runJob } from './run-job.mjs';
 const EMAIL = 'QA.Synthetic@Example.test';
 const LOCAL = 'QA.Synthetic';
 const MASK = [EMAIL, EMAIL.toLowerCase(), EMAIL.toUpperCase(), LOCAL, LOCAL.toLowerCase(), LOCAL.toUpperCase()];
-const ORIGIN = 'http://app.kody.internal:3000';
+const ORIGIN = 'http://app.localhost:3000';
 const leak = /qa\.synthetic/i;
 
 function fake() {

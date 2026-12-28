@@ -283,7 +283,7 @@ test('the values: the email, plus its local part from 3 characters', () => {
 });
 
 test('a job carries the mask list and refuses a malformed one', () => {
-    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.kody.internal:3000', timeoutMs: 5000 };
+    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.localhost:3000', timeoutMs: 5000 };
     assert.deepEqual(checkJob({ ...base, privacyMask: ['a@b.test'] }).privacyMask, ['a@b.test']);
     assert.equal(checkJob(base).privacyMask, undefined);
     assert.throws(() => checkJob({ ...base, privacyMask: 'a@b.test' }), /privacy mask/);
@@ -296,7 +296,7 @@ test('a job takes up to 32 mask values (8 accounts x email + local part + the re
     assert.equal(checkPrivacyMask(many(32)).length, 32);
     assert.equal(checkPrivacyMask(many(18)).length, 18);
     assert.equal(checkPrivacyMask(many(33)), null);
-    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.kody.internal:3000', timeoutMs: 5000 };
+    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.localhost:3000', timeoutMs: 5000 };
     assert.equal(checkJob({ ...base, privacyMask: many(32) }).privacyMask.length, 32);
     assert.throws(() => checkJob({ ...base, privacyMask: many(33) }), /privacy mask/);
 });

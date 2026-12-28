@@ -145,7 +145,7 @@ func harJSON() []byte {
 	b, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{
 		{
 			"startedDateTime": t0.Add(400 * time.Millisecond).Format(time.RFC3339Nano), "time": 12.4,
-			"request":  map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders/42?key=" + secret},
+			"request":  map[string]any{"method": "GET", "url": "http://app.localhost:3000/orders/42?key=" + secret},
 			"response": map[string]any{"status": 200},
 		},
 		{
@@ -205,7 +205,7 @@ func TestCaptureReturnsStepsArtifactsAndThePixelDiffOfTheSameStep(t *testing.T) 
 	// The runner got the closed list, the app's origin and the session bound.
 	var job map[string]any
 	_ = json.Unmarshal(r.job, &job)
-	if job["origin"] != "http://app.kody.internal:3000" || job["timeoutMs"] != float64(30_000) || job["clock"] != "2030-01-01T00:00:00.000Z" {
+	if job["origin"] != "http://app.localhost:3000" || job["timeoutMs"] != float64(30_000) || job["clock"] != "2030-01-01T00:00:00.000Z" {
 		t.Fatalf("job %s", r.job)
 	}
 	if r.spec.Deadline != 30*time.Second+StartGrace || r.spec.Service != "app" {
@@ -368,6 +368,25 @@ func TestSessionIsBoundedSoTheVideoIsToo(t *testing.T) {
 	if Session(p) != MinSession {
 		t.Fatalf("session %v", Session(p))
 	}
+	p.TimeoutMs, p.Login = 30_000, &protocol.BrowserProbeLogin{}
+	if Session(p) != MaxSession {
+		t.Fatalf("a probe that signs in: session %v", Session(p))
+	}
+}
+
+// The sign-in is not one of the probe's steps, and the whole round still ends
+// before the hub gives it up (BROWSER_ROUND_GRACE_MS + 10 s past the probe).
+func TestARoundThatSignsInGetsItsOwnTimeForIt(t *testing.T) {
+	r := &fakeRunner{stream: tarOf(t, entry{"video.webm", webm()})}
+	p := ordersProbe()
+	p.Login = loginOf()
+	_, _ = newCapture(r, nil).Run(context.Background(), Request{Probe: p, Spec: RunSpec{Port: 3000}, T0: t0})
+	if r.spec.Deadline != MaxSession+SignInGrace+StartGrace {
+		t.Fatalf("deadline %v", r.spec.Deadline)
+	}
+	if r.spec.Deadline > 130*time.Second {
+		t.Fatalf("deadline %v is past what the hub waits", r.spec.Deadline)
+	}
 }
 
 // The result rides one step.result frame (1 MB): a page that logs and
@@ -379,7 +398,7 @@ func TestCaptureKeepsTheResultWithinAFrame(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		entries = append(entries, map[string]any{
 			"startedDateTime": t0.Format(time.RFC3339Nano), "time": 1,
-			"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/" + long}, "response": map[string]any{"status": 200},
+			"request": map[string]any{"method": "GET", "url": "http://app.localhost:3000/" + long}, "response": map[string]any{"status": 200},
 		})
 		console = append(console, map[string]any{"level": "log", "text": long[:2_000], "at": 1})
 	}
@@ -430,8 +449,8 @@ func TestCaptureKeepsThePartialEvidenceOfARunnerFailure(t *testing.T) {
 		},
 		"console": []map[string]any{{"level": "error", "text": "runner failed: runner deadline", "at": 30_000}},
 		"network": []map[string]any{
-			{"method": "GET", "url": "http://app.kody.internal:3000/", "at": 60, "complete": true, "status": 200, "ms": 20},
-			{"method": "GET", "url": "http://app.kody.internal:3000/slow", "at": 100, "complete": false},
+			{"method": "GET", "url": "http://app.localhost:3000/", "at": 60, "complete": true, "status": 200, "ms": 20},
+			{"method": "GET", "url": "http://app.localhost:3000/slow", "at": 100, "complete": false},
 		},
 		"networkComplete": false, "networkTruncated": false,
 	}
@@ -471,5 +490,29 @@ func TestCaptureStillRejectsAnIncompleteNetworkOfARunnerThatDidNotFail(t *testin
 	r := &fakeRunner{stream: tarOf(t, entry{"result.json", body})}
 	if _, err := newCapture(r, nil).Run(context.Background(), Request{Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0}); err == nil {
 		t.Fatal("an incomplete network without a runner failure was accepted")
+	}
+}
+
+func TestAFileTheAppServedCountsForCoverageAndNotForTheNetwork(t *testing.T) {
+	var rr map[string]any
+	_ = json.Unmarshal(resultJSON(t, "x"), &rr)
+	rr["network"] = []map[string]any{{"method": "GET", "url": "http://app.localhost:3000/orders/42", "at": 12, "complete": true, "status": 200, "ms": 4}}
+	rr["networkComplete"], rr["networkTruncated"] = true, false
+	rr["servedFiles"] = []map[string]any{
+		{"method": "GET", "url": "http://app.localhost:3000/api/avatar/1", "at": 20, "status": 200},
+		{"method": "GET", "url": "http://app.localhost:4000/api/other/1", "at": 21, "status": 200},
+		{"method": "GET", "url": "http://app.localhost:3000/api/bad", "at": 22, "status": 0},
+	}
+	raw, _ := json.Marshal(rr)
+	r := &fakeRunner{stream: tarOf(t, entry{"result.json", raw}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
+	out, err := newCapture(r, nil).Run(context.Background(), Request{Evidence: ptr(protocol.EvidenceLevelLean), Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Browser.Network) != 1 {
+		t.Fatalf("network %+v", out.Browser.Network)
+	}
+	if len(out.Requests) != 2 || out.Requests[0].Route != "/orders/:id" || out.Requests[1].Route != "/api/avatar/:id" || out.Requests[1].Status != 200 || out.Requests[1].At == nil {
+		t.Fatalf("coverage %+v", out.Requests)
 	}
 }

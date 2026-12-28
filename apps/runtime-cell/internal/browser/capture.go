@@ -212,6 +212,14 @@ type runnerResult struct {
 	} `json:"network"`
 	NetworkComplete  *bool `json:"networkComplete"`
 	NetworkTruncated *bool `json:"networkTruncated"`
+	// ServedFiles are the static files the app served and the page loaded, left out of the network above: read for the
+	// coverage log alone (a route of the app may answer an <img>). One out of bounds is skipped, never a refusal.
+	ServedFiles []struct {
+		Method string `json:"method"`
+		URL    string `json:"url"`
+		At     int64  `json:"at"`
+		Status int64  `json:"status"`
+	} `json:"servedFiles"`
 	// Failure is set when the runner itself failed mid-round (a deadline, a
 	// crash): the steps, console and files are what was captured until then.
 	Failure        *string `json:"failure"`
@@ -264,6 +272,9 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	}
 	spec := req.Spec
 	spec.Deadline = Session(req.Probe) + StartGrace
+	if req.Probe.Login != nil {
+		spec.Deadline += SignInGrace
+	}
 	rctx, cancel := context.WithTimeout(ctx, spec.Deadline)
 	defer cancel()
 	pr, pw := io.Pipe()
@@ -450,6 +461,15 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 			}
 			at, ms := clampMs(*n.At+offset), *n.Ms
 			c.network(req, protocol.BrowserNetworkEntry{Method: n.Method, URL: u, Status: *n.Status, At: &at, Ms: &ms}, out)
+		}
+		// After the calls, so files never take a call's place in the log.
+		for _, s := range rr.ServedFiles {
+			u, err := safeURL(s.URL)
+			if err != nil || !validNetworkMethod(s.Method) || s.Status < 100 || s.Status > 599 || s.At < 0 || s.At > maxSinceT0 {
+				continue
+			}
+			at := clampMs(s.At + offset)
+			c.request(req, protocol.BrowserNetworkEntry{Method: s.Method, URL: c.red(u, maxURL, &textRedactions), Status: s.Status, At: &at}, out)
 		}
 	} else if lean || f.har == nil || rr.NetworkComplete != nil || rr.NetworkTruncated != nil {
 		return nil, errors.New("browser: no network measurement")
@@ -638,6 +658,12 @@ func (c Capture) network(req Request, entry protocol.BrowserNetworkEntry, out *O
 	var n int64
 	entry.URL = c.red(entry.URL, maxURL, &n)
 	out.Browser.Network = append(out.Browser.Network, entry)
+	c.request(req, entry, out)
+}
+
+// request adds one answered request of the page to the coverage log, when it went to the target. entry.URL is redacted.
+func (c Capture) request(req Request, entry protocol.BrowserNetworkEntry, out *Outcome) {
+	var n int64
 	if pu, err := url.Parse(entry.URL); err == nil && pu.Host == AppHost+":"+strconv.Itoa(req.Spec.Port) && len(out.Requests) < maxEntries {
 		route := c.red(observer.Route(pu.Path), maxRoute, &n)
 		out.Requests = append(out.Requests, protocol.RequestLogEntry{Method: entry.Method, Route: route, Status: entry.Status, At: entry.At})

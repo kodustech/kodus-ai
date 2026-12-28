@@ -83,7 +83,12 @@ sequenceDiagram
    app's own origin (a POST-redirect-GET sign-in) as a new navigation the guard routes again, its cookies kept; a
    subresource answered with a redirect (an avatar behind a blob redirect) is aborted, never followed, and the sign-in
    goes on; any other redirect (a top-level one to another host or port, a loopback name, or a streamed request) stops
-   the sign-in at its step with that step's code, and a probe's context still refuses every redirect. The reply is `ok` or a closed
+   the sign-in at its step with that step's code, and a probe's context still refuses every redirect. Every page, here and in a
+   probe, is opened at `http://app.localhost:<port>`: Chromium gives plain http a secure context there only, so
+   `crypto.randomUUID` and Secure cookies work as they do for the app's developers (`browser-runner/app-host.mjs`). Once the
+   state is read, what a signed-in app keeps asking for (polling, a listener) is aborted without failing the sign-in. The signed-in element is waited for up to 45 s (`SIGNED_IN_TIMEOUT_MS`): the sign-in is
+   the first use of an app just reset. A probe that signs in inside its own round gets the longest session, 60 s, and up to 30 s more for the sign-in (`Session`, `SignInGrace`,
+   `internal/browser/browser.go`). The reply is `ok` or a closed
    failure code with the step index. The session's token-like values join the redactor too (cookies, token keys and
    JWTs in local storage and IndexedDB, never a stored profile). A browser probe of the role is refused when a browser
    restored from the session would be signed out: no browser state at all, or, for a session that sent an

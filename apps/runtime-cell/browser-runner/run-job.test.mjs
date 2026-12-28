@@ -7,8 +7,8 @@ import { test } from 'node:test';
 
 const { runJob } = await import('./run-job.mjs').catch(() => ({ runJob: undefined }));
 // The guard's bound on one upstream request; 3 s before it was exported.
-const { UPSTREAM_TIMEOUT_MS = 3_000 } = await import('./network-guard.mjs');
-const input = (evidence) => ({ evidence, steps: [{ goto: '/' }, { screenshot: 'home' }], origin: 'http://app.kody.internal:3000', viewport: { width: 1280, height: 720 }, timeoutMs: 30_000 });
+const { DRAIN_TIMEOUT_MS } = await import('./network-guard.mjs');
+const input = (evidence) => ({ evidence, steps: [{ goto: '/' }, { screenshot: 'home' }], origin: 'http://app.localhost:3000', viewport: { width: 1280, height: 720 }, timeoutMs: 30_000 });
 function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeFails = false } = {}) {
     const calls = [];
     const observed = [];
@@ -17,7 +17,7 @@ function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeF
     let options;
     let time = 0;
     const network = async (spec) => {
-        const req = { method: () => spec.method ?? 'GET', url: () => spec.url ?? 'http://app.kody.internal:3000/asset.js', response: async () => ({ status: () => spec.status ?? 200 }) };
+        const req = { method: () => spec.method ?? 'GET', url: () => spec.url ?? 'http://app.localhost:3000/asset.js', response: async () => ({ status: () => spec.status ?? 200 }), ...(spec.type ? { resourceType: () => spec.type } : {}) };
         observed.push(req); context.emit('request', req); time += 5;
         if (spec.routed) {
             // The guard's route for a subresource whose upstream fails: aborted, then the browser reports it failed.
@@ -79,7 +79,7 @@ test('lean plays the same page with explicit screenshots and no full recording o
     assert.ok(!lean.calls.some(([name]) => name.startsWith('trace.')));
     assert.equal(leanOptions.serviceWorkers, 'block'); assert.equal(leanOptions.acceptDownloads, false);
     assert.equal(a.result.networkComplete, true); assert.equal(a.result.networkTruncated, false);
-    assert.deepEqual(a.result.network, [{ method: 'GET', url: 'http://app.kody.internal:3000/asset.js', at: 0, complete: true, status: 201, ms: 5 }]);
+    assert.deepEqual(a.result.network, [{ method: 'GET', url: 'http://app.localhost:3000/asset.js', at: 0, complete: true, status: 201, ms: 5 }]);
 });
 
 test('omitting evidence keeps full and lean retains failure screenshots and closes resources', async () => {
@@ -106,7 +106,7 @@ test('same-origin ordinary assets use zero-redirect fetch in both recording mode
     for (const evidence of ['lean','full']) {
         const f=fakePlaywright(),results=[];
         f.page.goto=async()=>f.context.routeHandler({
-            request:()=>({url:()=> 'http://app.kody.internal:3000/app.js',frame:()=>({page:()=>f.page})}),
+            request:()=>({url:()=> 'http://app.localhost:3000/app.js',frame:()=>({page:()=>f.page})}),
             fetch:async options=>{assert.equal(options.maxRedirects,0);return {status:()=>200,headers:()=>({}),body:async()=>Buffer.from('asset'),dispose:async()=>results.push('dispose')};},
             fulfill:async()=>results.push('fulfill'),abort:async()=>results.push('abort'),
         });
@@ -153,10 +153,10 @@ test('bounded quiescence observes a response finishing after the final page acti
 });
 
 // The orders page after "Place order": the last step reads the status line while the
-// list's GET /orders is still in flight, and it answers 600 ms later, inside the guard's
-// per-request bound. The round's network is complete: the cell drops a round whose
+// list's GET /orders is still in flight, and it answers 600 ms later, inside the drain's
+// bound. The round's network is complete: the cell drops a round whose
 // network is not, with its steps, screenshots and video.
-test('a request still in flight after the last step is waited for up to the per-request bound', async () => {
+test('a request still in flight after the last step is waited for up to the bound of the drain', async () => {
     const f = fakePlaywright({ requests: [{ pending: true }] });
     const answerAt = 600;
     const out = await execute(f, input('lean'), { sleep: async (ms) => {
@@ -168,11 +168,39 @@ test('a request still in flight after the last step is waited for up to the per-
     assert.equal(out.result.networkComplete, true); assert.equal(out.result.network[0].status, 200);
 });
 
-test('a request that never answers ends the wait near the per-request bound, incomplete', async () => {
+test('a request that never answers ends the wait near the bound of the drain, incomplete', async () => {
     const f = fakePlaywright({ requests: [{ pending: true }] });
     const out = await execute(f);
     assert.equal(out.result.networkComplete, false);
-    assert.ok(f.now() <= UPSTREAM_TIMEOUT_MS + 300, `waited ${f.now()} ms`);
+    assert.ok(f.now() <= DRAIN_TIMEOUT_MS + 300, `waited ${f.now()} ms`);
+});
+
+// A signed-in dashboard keeps calling its API: one such POST left as the round ended, before the guard had it, and the
+// cell dropped the whole round for it.
+test('a request the page sends as the round ends does not make its network incomplete', async () => {
+    const f = fakePlaywright({ requests: [{}] }); let sent = 0;
+    const out = await execute(f, input('lean'), { sleep: async (ms) => {
+        f.advance(f.now() + ms); sent++;
+        f.context.emit('request', { method: () => 'POST', url: () => 'http://app.localhost:3000/api/check', resourceType: () => 'xhr', isNavigationRequest: () => false });
+    } });
+    assert.ok(sent > 0); assert.equal(out.result.networkComplete, true);
+    assert.deepEqual(out.result.network.map((r) => r.method), ['GET']);
+});
+
+test('files the guard cut are not held: thousands of them leave the round complete', async () => {
+    const cut = Array.from({ length: 2_100 }, (_, i) => ({ url: `http://app.localhost:3000/assets/${i}.js`, type: 'script', routed: 'script' }));
+    const out = await execute(fakePlaywright({ requests: [...cut, { url: 'http://app.localhost:3000/api' }] }));
+    assert.equal(out.result.networkComplete, true); assert.equal(out.result.networkTruncated, false);
+    assert.deepEqual(out.result.network.map((r) => r.url), ['http://app.localhost:3000/api']);
+});
+
+test('a page still loading as the round ends keeps its network incomplete', async () => {
+    const f = fakePlaywright({ requests: [{}] }); let sent = false;
+    const out = await execute(f, input('lean'), { sleep: async (ms) => {
+        f.advance(f.now() + ms);
+        if (!sent) { sent = true; f.context.emit('request', { method: () => 'GET', url: () => 'http://app.localhost:3000/next', resourceType: () => 'document', isNavigationRequest: () => true }); }
+    } });
+    assert.equal(out.result.networkComplete, false);
 });
 
 test('a Chromium launch resolving after the deadline is immediately closed', async () => {
@@ -190,7 +218,7 @@ test('a Chromium launch resolving after the deadline is immediately closed', asy
 test('elapsed timestamps stay integer milliseconds for the Go decoder', async () => {
     const f = fakePlaywright();
     f.page.goto = async () => {
-        const req = { method: () => 'GET', url: () => 'http://app.kody.internal:3000/api' };
+        const req = { method: () => 'GET', url: () => 'http://app.localhost:3000/api' };
         f.advance(1.25); f.context.emit('request', req);
         f.advance(2.5); f.context.emit('response', { request: () => req, status: () => 200 });
         f.advance(3.75); f.context.emit('requestfinished', req);
@@ -252,7 +280,7 @@ test('a page loading public third-party scripts still completes its round', asyn
 // drops an incomplete round whole. It is no measurement of the app, so the list leaves it out; the app's own stay.
 test('an aborted public third-party request is not a network measurement', async () => {
     const out = await execute(fakePlaywright({ requests: [{ url: 'https://unpkg.com/leaflet.js', failed: true }, { status: 200 }, { url: 'https://www.googletagmanager.com/gtm.js', failed: true }] }));
-    assert.equal(out.result.networkComplete, true); assert.deepEqual(out.result.network.map((r) => r.url), ['http://app.kody.internal:3000/asset.js']);
+    assert.equal(out.result.networkComplete, true); assert.deepEqual(out.result.network.map((r) => r.url), ['http://app.localhost:3000/asset.js']);
     const own = await execute(fakePlaywright({ requests: [{ url: 'http://127.0.0.1:9099/x', failed: true }] }));
     assert.equal(own.result.networkComplete, false);
 });
@@ -274,11 +302,11 @@ test('a denied round rejects with the denial category and never the URL', async 
 // A Firebase app's listener (a long-poll to its own emulator) whose upstream fails: aborted by the guard and counted, the
 // round goes on. It is left out of the round's network measurement, which stays complete, and only counts leave the runner.
 test('a subresource the guard aborted is counted in the result and the log, and the network stays complete', async () => {
-    const f = fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'xhr', method: 'POST' }] });
+    const f = fakePlaywright({ requests: [{ url: 'http://app.localhost:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'xhr', method: 'POST' }] });
     const lines = [];
     const out = await execute(f, input('lean'), { log: (event, extra) => lines.push([event, extra]) });
     assert.equal(out.result.networkComplete, true);
-    assert.deepEqual(out.result.network.map((n) => n.url), ['http://app.kody.internal:3000/api']);
+    assert.deepEqual(out.result.network.map((n) => n.url), ['http://app.localhost:3000/api']);
     assert.deepEqual(out.result.subresources, { failed: { xhr: 1 } });
     assert.deepEqual(lines.filter(([e]) => e === 'network.subresources'), [['network.subresources', { failed: { xhr: 1 } }]]);
     assert.ok(!JSON.stringify(lines).includes('PRIVATE'));
@@ -286,13 +314,53 @@ test('a subresource the guard aborted is counted in the result and the log, and 
 // A Firestore listener's GET holds its channel open: it streams to the claim's service (network-guard STREAMED_TYPES),
 // is neither counted as aborted nor measured, and the round keeps its result.
 test('a long-lived GET to the claim\'s own service streams: not counted, not measured, the round goes on', async () => {
-    const f = fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'fetch' }] });
+    const f = fakePlaywright({ requests: [{ url: 'http://app.localhost:3000/api' }, { url: 'http://127.0.0.1:8080/Listen/channel?PRIVATE', routed: 'fetch' }] });
     const out = await execute(f);
     assert.deepEqual(f.calls.filter(([c]) => c === 'continue'), [['continue', 'http://127.0.0.1:8080/Listen/channel?PRIVATE']]);
     assert.equal(out.result.subresources, undefined);
-    assert.deepEqual(out.result.network.map((n) => n.url), ['http://app.kody.internal:3000/api']);
+    assert.deepEqual(out.result.network.map((n) => n.url), ['http://app.localhost:3000/api']);
 });
 test('a round with no aborted subresource carries no summary', async () => {
-    const out = await execute(fakePlaywright({ requests: [{ url: 'http://app.kody.internal:3000/api' }] }));
+    const out = await execute(fakePlaywright({ requests: [{ url: 'http://app.localhost:3000/api' }] }));
     assert.equal(out.result.subresources, undefined);
+});
+
+// A built single-page app asks for hundreds of chunks on its first page: past the cap of 200 every round of it was dropped as
+// incomplete, although the page and its API calls were all answered.
+test('files the app served do not count towards the network cap and are not measured', async () => {
+    const chunks = ['script', 'stylesheet', 'image', 'font', 'media'].flatMap((type) => Array.from({ length: 500 }, (_, i) => ({ type, url: `http://app.localhost:3000/assets/${type}-${i}.98bb69e4` })));
+    const f = fakePlaywright({ requests: [...chunks, { type: 'xhr', url: 'http://app.localhost:3000/api/me' }, { type: 'document', url: 'http://app.localhost:3000/' }] });
+    const { result } = await execute(f);
+    assert.equal(result.networkComplete, true); assert.equal(result.networkTruncated, false);
+    assert.deepEqual(result.network.map((n) => n.url), ['http://app.localhost:3000/api/me', 'http://app.localhost:3000/']);
+});
+
+test('a file the app could not serve is measured, and one that broke leaves the round incomplete', async () => {
+    const missing = await execute(fakePlaywright({ requests: [{ type: 'script', status: 404 }] }));
+    assert.equal(missing.result.networkComplete, true); assert.deepEqual(missing.result.network.map((n) => n.status), [404]);
+    const broken = await execute(fakePlaywright({ requests: [{ type: 'script', failed: true }] }));
+    assert.equal(broken.result.networkComplete, false);
+});
+
+test('more than 200 calls or 200 broken files still leave the round truncated', async () => {
+    for (const requests of [Array.from({ length: 201 }, () => ({ type: 'xhr' })), Array.from({ length: 201 }, () => ({ type: 'image', status: 404 }))]) {
+        const { result } = await execute(fakePlaywright({ requests }));
+        assert.equal(result.networkTruncated, true); assert.equal(result.networkComplete, false); assert.equal(result.network.length, 200);
+    }
+});
+
+test('files the app served are returned apart for coverage: once per path, routes before chunks, no query, no other host', async () => {
+    const chunks = Array.from({ length: 300 }, (_, i) => ({ type: 'script', url: `http://app.localhost:3000/assets/${i}.js` }));
+    const { result } = await execute(fakePlaywright({ requests: [
+        ...chunks,
+        { type: 'image', url: 'http://app.localhost:3000/charts/7.png' },
+        { type: 'image', url: 'http://app.localhost:3000/api/avatar/1?token=x' }, { type: 'image', url: 'http://app.localhost:3000/api/avatar/1?token=y' },
+        { type: 'image', url: 'http://localhost:4000/api/avatar/2' }, { type: 'image', url: 'data:image/png;base64,AAAA' },
+        { type: 'image', url: 'http://app.localhost:3000/api/avatar/404', status: 404 },
+    ] }));
+    assert.equal(result.networkComplete, true);
+    assert.deepEqual(result.network.map((n) => n.status), [404]);
+    assert.equal(result.servedFiles.length, 200);
+    assert.deepEqual(result.servedFiles.slice(0, 3).map((f) => f.url), ['http://app.localhost:3000/api/avatar/1', 'http://app.localhost:3000/charts/7.png', 'http://app.localhost:3000/assets/0.js']);
+    assert.deepEqual(Object.keys(result.servedFiles[0]).sort(), ['at', 'method', 'status', 'url']);
 });

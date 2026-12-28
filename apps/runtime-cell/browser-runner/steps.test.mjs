@@ -2,17 +2,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { checkJob, JobError, playSteps } from './steps.mjs';
+import { checkJob, JobError, playSteps, ROUND_END_MS } from './steps.mjs';
 import { tarEntry, TAR_END } from './tar.mjs';
 
-const job = (steps) => ({ steps, viewport: { width: 1280, height: 720 }, origin: 'http://app.kody.internal:3000', timeoutMs: 30_000 });
+const job = (steps) => ({ steps, viewport: { width: 1280, height: 720 }, origin: 'http://app.localhost:3000', timeoutMs: 30_000 });
 
 test('the job is the closed list: anything else is refused', () => {
     assert.ok(checkJob(job([{ goto: '/' }, { screenshot: 'home' }])));
     for (const bad of [[{ evaluate: 'document.cookie' }], [{ goto: '/', click: '#a' }], [{ goto: '//evil.example/' }], [{ goto: '/.git/config' }], [{ goto: '/.env.local' }], [{ press: 'Enter; rm' }], [{ fill: ['#a'] }], []]) {
         assert.throws(() => checkJob(job(bad)), JobError, JSON.stringify(bad));
     }
-    assert.throws(() => checkJob({ ...job([{ goto: '/' }]), origin: 'https://app.kody.internal:3000/x' }), JobError);
+    assert.throws(() => checkJob({ ...job([{ goto: '/' }]), origin: 'https://app.localhost:3000/x' }), JobError);
     assert.throws(() => checkJob({ ...job([{ goto: '/' }]), timeoutMs: 120_000 }), JobError);
 });
 
@@ -49,14 +49,14 @@ test('plays every step on locators, never page script, and stops at the first fa
     const shots = [];
     const out = await playSteps({
         steps: [{ goto: '/' }, { getAttribute: ['#place', 'type'] }, { expectText: ['#orders', 'keyboard'] }, { click: '#place' }],
-        origin: 'http://app.kody.internal:3000',
+        origin: 'http://app.localhost:3000',
         page,
         shoot: async (name) => (shots.push(name), shots.length - 1),
         now: () => (t += 50),
         deadline: 60_000,
         sleep: async () => {},
     });
-    assert.deepEqual(calls[0], ['goto', 'http://app.kody.internal:3000/']);
+    assert.deepEqual(calls[0], ['goto', 'http://app.localhost:3000/']);
     assert.equal(out[1].value, 'submit');
     // The empty list is a mismatch with what it read, not a timeout.
     assert.equal(out[2].ok, false);
@@ -92,4 +92,26 @@ test('evidence is an explicit lean/full grant and omission preserves full', () =
     assert.equal(checkJob({ ...input, evidence: 'lean' }).evidence, 'lean');
     assert.equal(checkJob({ ...input, evidence: 'full' }).evidence, 'full');
     for (const evidence of ['', 'auto', null, 0, {}, ['lean']]) assert.throws(() => checkJob({ ...input, evidence }), JobError);
+});
+
+test('a step that fails at the end of the round keeps its outcome, its value and time for its screenshot', async () => {
+    // The clock only moves by what each wait takes: the element is found after `foundAfter`, and its text never holds.
+    const play = async (step, foundAfter) => {
+        let t = 0; const shotAt = [];
+        const spend = (ms, timeout) => { t += Math.min(ms, timeout); if (ms > timeout) throw Object.assign(new Error(`Timeout ${timeout}ms exceeded`), { name: 'TimeoutError' }); };
+        const element = { waitFor: async ({ timeout }) => spend(foundAfter, timeout), innerText: async () => 'orders', click: async ({ timeout }) => spend(foundAfter, timeout) };
+        const out = await playSteps({
+            steps: [step], origin: 'http://h:1', page: { locator: () => ({ first: () => element }) },
+            shoot: async () => (shotAt.push(t), 0), now: () => t, deadline: 30_000, sleep: async (ms) => { t += ms; },
+        });
+        assert.ok(shotAt[0] <= 30_000 - ROUND_END_MS + 100, `the screenshot starts at ${shotAt[0]} ms`);
+        assert.equal(out[0].screenshot, 0);
+        return out[0];
+    };
+    const changed = await play({ expectText: ['h1', 'invoices'] }, 100);
+    assert.deepEqual([changed.error, changed.value], ['mismatch', 'orders']);
+    // Finding the element late does not start the step's time again.
+    const late = await play({ expectText: ['h1', 'invoices'] }, 20_000);
+    assert.deepEqual([late.error, late.value], ['mismatch', 'orders']);
+    assert.equal((await play({ click: '#gone' }, Infinity)).error, 'not_found');
 });

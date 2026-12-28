@@ -50,7 +50,7 @@ COPY --from=browser-source /ms-playwright/ffmpeg-1013/ /ms-playwright/ffmpeg-101
 WORKDIR /runner
 COPY package.json package-lock.json ./
 COPY --from=dependencies /runner/node_modules/ ./node_modules/
-COPY tar.mjs steps.mjs run-job.mjs runner.mjs network-guard.mjs ./
+COPY tar.mjs steps.mjs run-job.mjs runner.mjs network-guard.mjs app-host.mjs ./
 COPY agent-browser-client.mjs explore-job.mjs login-job.mjs runner-job.mjs service-routes.mjs login.mjs login-check.mjs privacy-mask.mjs job-error.mjs agent-browser.json ./
 
 # Keep package copyright files and browser licenses. Record actual APT versions

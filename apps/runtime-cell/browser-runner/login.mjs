@@ -112,7 +112,7 @@ export function scrubHar(data, login, extra = [], tokens = []) {
  * recorded context uses minus the recording ones; `guard` is installNetworkGuard's settings, so the login page is held
  * to the same network policy. A failure is a LoginError with a code, never the page's own message.
  */
-export async function signIn({ browser, login, origin, options, guard, timeout, install = installNetworkGuard }) {
+export async function signIn({ browser, login, origin, options, guard, timeout, signedInTimeout = () => timeout, install = installNetworkGuard }) {
     const context = await browser.newContext(options);
     try {
         const net = await install(context, { origin, ...guard });
@@ -131,9 +131,9 @@ export async function signIn({ browser, login, origin, options, guard, timeout, 
         await step('email_field', () => page.locator(login.emailSelector).first().fill(login.email, { timeout }));
         await step('password_field', () => page.locator(login.passwordSelector).first().fill(login.password, { timeout }));
         await step('submit', () => page.locator(login.submitSelector).first().click({ timeout }));
-        await step('not_signed_in', () => page.locator(login.signedInSelector).first().waitFor({ state: 'visible', timeout }));
+        await step('not_signed_in', () => page.locator(login.signedInSelector).first().waitFor({ state: 'visible', timeout: signedInTimeout() }));
         const state = await context.storageState();
-        await net.finish();
+        net.retire();
         return state;
     } finally {
         await context.close().catch(() => {});

@@ -4,6 +4,7 @@ import {mkdtemp,mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {checkJob,JobError,kindOf,STEP_TIMEOUT_MS} from './steps.mjs';
 import {AgentBrowserClient} from './agent-browser-client.mjs';
+import {APP_HOST,appOrigin,disabledFeatures,resolverRules} from './app-host.mjs';
 import {installNetworkGuard} from './network-guard.mjs';
 import {checkNetwork} from './service-routes.mjs';
 import {checkPrivacyMask,maskInit} from './privacy-mask.mjs';
@@ -35,7 +36,7 @@ export function checkExploreRequest(raw){
     if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).sort().join(',')!=='steps,timeoutMs,viewport')throw new JobError('invalid exploration request');
     if(!Array.isArray(raw.steps)||raw.steps.length<1||raw.steps.length>10||!Object.hasOwn(raw.steps[0]??{},'goto')||!Number.isInteger(raw.timeoutMs)||raw.timeoutMs<1000||raw.timeoutMs>30000)throw new JobError('invalid exploration bounds');
     if(!raw.viewport||typeof raw.viewport!=='object'||Array.isArray(raw.viewport)||Object.keys(raw.viewport).sort().join(',')!=='height,width')throw new JobError('invalid exploration viewport');
-    checkJob({...raw,origin:'http://app.kody.internal:3000',evidence:'lean'});
+    checkJob({...raw,origin:`http://${APP_HOST}:3000`,evidence:'lean'});
     for(const step of raw.steps){const kind=kindOf(step);if(!KINDS.has(kind))throw new JobError('invalid exploration action');const selector=['click','waitFor'].includes(kind)?step[kind]:['fill','select'].includes(kind)?step[kind][0]:undefined;if(selector!==undefined&&selectorProblem(selector))throw new JobError('exploration requires CSS');}
     return raw;
 }
@@ -56,8 +57,7 @@ async function boundedCleanup(action){let timer;try{await Promise.race([Promise.
 export async function runExplore(raw,{origin,network:given,chromium,storageState,privacyMask,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
     const request=checkExploreRequest(raw);
     const {mask,emails}=maskOf(privacyMask);
-    const app=new URL(origin);
-    if(app.protocol!=='http:'||app.hostname!=='app.kody.internal'||app.username||app.password||app.pathname!=='/'||app.search||app.hash)throw new JobError('invalid exploration origin');
+    const app=appOrigin(origin);if(!app)throw new JobError('invalid exploration origin');
     const network=checkNetwork(given);
     const started=now(),result={status:'failed',snapshot:'',candidates:[],content:{text:'',truncated:false},actionsCompleted:0,durationMs:0,cliCalls:0,truncated:false};
     const controller=new AbortController();let browser,context,page,client,work,networkGuard,ended=false,denied=false;
@@ -87,7 +87,7 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         work=await mkdtemp(join(workRoot,'browser-explore-'));active();
         await mkdir(join(work,'home'),{mode:0o700});await mkdir(join(work,'sockets'),{mode:0o700});active();
         browser=await chromium.launch({headless:true,chromiumSandbox:false,timeout:remaining(),args:['--remote-debugging-port=9222','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-default-apps','--disable-sync','--no-first-run',
-            '--disable-features=WebMCPTesting,DevToolsWebMCPSupport,LocalNetworkAccessChecks',`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${app.hostname}`]});
+            disabledFeatures('WebMCPTesting','DevToolsWebMCPSupport'),resolverRules]});
         if(ended){await boundedCleanup(()=>browser.close());browser=undefined;active();}active();
         context=await browser.newContext({viewport:request.viewport,serviceWorkers:'block',acceptDownloads:false,...(storageState?{storageState}:{})});
         if(ended){await boundedCleanup(()=>context.close());context=undefined;active();}active();

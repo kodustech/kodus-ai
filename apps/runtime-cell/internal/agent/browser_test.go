@@ -45,12 +45,12 @@ func (s *stubRunner) Run(_ context.Context, spec browser.RunSpec, job []byte, ou
 		"t0Epoch": s.t0.UnixMilli(), "videoStartMs": 5, "steps": []map[string]any{
 			{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20},
 			{"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0},
-		}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
+		}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.localhost:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
 		"subresources": map[string]any{"timed_out": map[string]any{"fetch": 2}, "pending_at_fence": map[string]any{"eventsource": 1}},
 	})
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": s.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
-		"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download"}, "response": map[string]any{"status": 200},
+		"request": map[string]any{"method": "GET", "url": "http://app.localhost:3000/orders?t=ghs_download"}, "response": map[string]any{"status": 200},
 	}}}})
 	tw := tar.NewWriter(out)
 	for _, f := range []struct {
@@ -164,7 +164,7 @@ func TestBrowserProbePlayedInTheRunnerAndUploaded(t *testing.T) {
 	runner.mu.Lock()
 	spec, job := runner.spec, string(runner.job)
 	runner.mu.Unlock()
-	if spec.Service != "app" || spec.Port != 3000 || spec.ClaimID != "claim-1" || !strings.Contains(job, `"origin":"http://app.kody.internal:3000"`) {
+	if spec.Service != "app" || spec.Port != 3000 || spec.ClaimID != "claim-1" || !strings.Contains(job, `"origin":"http://app.localhost:3000"`) {
 		t.Fatalf("runner spec %+v job %s", spec, job)
 	}
 	if p.Evidence == nil || len(p.Evidence.Refs) != 2 {
