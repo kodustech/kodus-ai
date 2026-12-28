@@ -604,6 +604,20 @@ describe("opening a row", () => {
         );
     });
 
+    it("never lists a check as open before the team's decisions are read", async () => {
+        report("s", [source(repository, secret)], lodash);
+        let answer: (value: unknown) => void = () => undefined;
+        jest.mocked(axiosAuthorized.post).mockImplementation(
+            (() => new Promise((resolve) => (answer = resolve))) as never,
+        );
+        show({ scans: [scan("s")] });
+
+        await screen.findByText("lodash@4.17.0");
+        expect(titles()).toEqual(["lodash@4.17.0"]);
+        answer({ data: [] });
+        await screen.findByText("Credential written in the repository");
+    });
+
     it("takes a check the team accepted out of the open ones, with who and why under Dismissed", async () => {
         report("s", [source(repository, secret)]);
         marks = [

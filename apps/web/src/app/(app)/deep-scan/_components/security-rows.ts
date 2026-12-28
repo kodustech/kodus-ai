@@ -532,9 +532,11 @@ export function useSecurityRows({
             return;
         }
         if (areas.includes("cloud")) cut.push(...cloudCut(report));
-        const checks = readChecks
-            ? repositoryChecks(report.sources as never)
-            : [];
+        // Until the marks are read, an accepted check would show as open.
+        const checks =
+            readChecks && !marks[n]?.isLoading
+                ? repositoryChecks(report.sources as never)
+                : [];
         const { open, accepted } = splitAccepted(checks, marks[n]?.data ?? []);
         const add = (
             items: QueueItem[],
@@ -634,7 +636,10 @@ export function useSecurityRows({
     return {
         rows: rows.sort((a, b) => compareQueueItems(a.item, b.item)),
         /** Reports still being read: the list is not all there is yet. */
-        loading: reports.some((r) => r.isPending) || earlierCloud.isLoading,
+        loading:
+            reports.some((r) => r.isPending) ||
+            marks.some((m) => m.isLoading) ||
+            earlierCloud.isLoading,
         /** Scans whose report could not be read: their rows are missing. */
         unreadable,
         /** Cloud accounts with more findings than the report lists. */

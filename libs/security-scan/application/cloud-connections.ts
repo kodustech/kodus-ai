@@ -615,8 +615,10 @@ export class CloudConnections {
             );
         if (
             !history.length &&
-            (await this.ignoredOf(org, id, found.ignored ?? [])).length >=
-                MAX_IGNORED
+            // One past its review date is open again, so it takes no room.
+            (await this.ignoredOf(org, id, found.ignored ?? [])).filter(
+                (view) => !view.expired,
+            ).length >= MAX_IGNORED
         )
             throw new BadRequestException(
                 'Run a deep scan with Cloud first, or undo older ignored issues.',
