@@ -150,7 +150,7 @@ export function requestTemplatesOf(planned: readonly PlannedProbe[], routes: rea
     const out: RequestTemplate[] = [];
     for (const p of planned) {
         const spec = p.probe.spec;
-        if (spec.kind !== 'http' || !routes.includes(p.entryPoint)) continue;
+        if (spec.kind !== 'http' || !routes.includes(routeOfDiff(p.entryPoint, routes))) continue;
         const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).filter(([name]) => !SECRET_HEADER.test(name)));
         let body: unknown = spec.body;
         if (typeof spec.body === 'string') {
@@ -192,23 +192,36 @@ const pathSegments = (path: string) => path.split(/[?#]/)[0].split('/').filter(B
 const declaredRoute = (entryPoint: string) => /^[A-Z]+\s+(\/\S*)$/.exec(entryPoint)?.[1];
 
 /**
- * Where the planner's requests found the diff's routes. The planner read the recipe and the code, so its requests carry
+ * The diff's route a planned probe is about. The planner may name the route as the app serves it, below its mount
+ * (`GET /reports-api/today` for the `GET /today` the diff declares): that is the diff's route when it is the only one it fits.
+ */
+function routeOfDiff(entryPoint: string, declared: readonly string[]): string {
+    const [method] = entryPoint.split(' ');
+    const route = declaredRoute(entryPoint);
+    if (!route || declared.includes(entryPoint)) return entryPoint;
+    const fits = declared.filter((d) => requestMatchesEntryPoint(d, { method, route }));
+    return fits.length === 1 ? fits[0] : entryPoint;
+}
+
+/**
+ * Where the planner's requests found the diff's routes (`declared`). The planner read the recipe and the code, so its requests carry
  * the service and the mount; the author reads neither, and a probe sent to the environment's first HTTP service may
  * reach the page server, which answers any path with its `index.html`.
  */
-export function servedRoutesOf(planned: readonly PlannedProbe[]): ServedRoute[] {
+export function servedRoutesOf(planned: readonly PlannedProbe[], declared: readonly string[]): ServedRoute[] {
     const out = new Map<string, ServedRoute>();
     for (const p of planned) {
         const { spec } = p.probe;
-        const route = declaredRoute(p.entryPoint);
+        const entryPoint = routeOfDiff(p.entryPoint, declared);
+        const route = declaredRoute(entryPoint);
         if (spec.kind !== 'http' || !route) continue;
-        if (!requestMatchesEntryPoint(p.entryPoint, { method: spec.method, route: spec.path.split('?')[0] })) continue;
+        if (!requestMatchesEntryPoint(entryPoint, { method: spec.method, route: spec.path.split('?')[0] })) continue;
         const sent = pathSegments(spec.path);
         const mount = sent.slice(0, Math.max(0, sent.length - pathSegments(route).length));
         const headers = headersThat(spec.headers, (name) => HOST_HEADER.test(name));
         const signIn = signInOf(p);
         const served: ServedRoute = {
-            entryPoint: p.entryPoint,
+            entryPoint,
             target: { service: spec.target.service, port: spec.target.port },
             prefix: mount.map((s) => `/${s}`).join(''),
             ...(headers ? { headers } : {}),
@@ -622,7 +635,8 @@ function statedStatus(a: IntentAssertion, quoted: string, request: { method: str
  */
 function statusOfAnotherRoute(status: number, quoted: string, request: { method: string; path: string }): boolean {
     // Every mention of the number has to be another route's: a bare one, or one whose message names no path parameter, may be this route's.
-    const mentions = [...quoted.matchAll(new RegExp(`(?<![\\w.])${status}(?![\\w])(?:\\W{1,6}(?:invalid|missing|unknown|malformed)\\W{1,3}([a-z_]\\w*))?`, 'gi'))];
+    // In a path (`/orders/400`) or a range (`400-499`) it is no status of anyone.
+    const mentions = [...quoted.matchAll(new RegExp(`(?<![\\w./]|\\d[-–])${status}(?!\\w|[-–]\\d)(?:\\W{1,6}(?:invalid|missing|unknown|malformed)\\W{1,3}([a-z_]\\w*))?`, 'gi'))];
     const routes = quoted.match(ROUTE_IN_TEXT) ?? [];
     const route = request.path.split('?')[0];
     return mentions.length > 0 && mentions.every(([, param]) => {

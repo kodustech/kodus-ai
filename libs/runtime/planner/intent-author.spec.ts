@@ -249,6 +249,11 @@ describe('requestTemplatesOf (kr-shop #7, #13, #14: the author wrote bodies the 
         expect(JSON.stringify(templates)).not.toMatch(/charge|predicted|status|assertions/);
     });
 
+    it('a request to a route of the diff named with its mount is a template too', () => {
+        const mounted = planned('GET /reports-api/today/mine', { method: 'GET', path: '/reports-api/today/mine?tz=utc' });
+        expect(requestTemplatesOf([mounted], ['GET /today/mine'])).toEqual([{ method: 'GET', path: '/reports-api/today/mine?tz=utc' }]);
+    });
+
     it('the prompt carries the templates, and says the PR text wins where it names a parameter or a field', () => {
         const templates = [{ method: 'GET', path: '/orders?items=keyboard' }];
         const [system, user] = intentAuthorMessages(input({ requestTemplates: templates }));
@@ -759,13 +764,24 @@ describe('where a probe goes, and the status it asserts', () => {
         );
     const planned = (path: string, entryPoint = 'POST /v1/orders', service = 'api', port = 5001) =>
         ({ entryPoint, probe: { id: 'p', spec: { kind: 'http', method: 'POST', path, target: { service, port } } } }) as unknown as PlannedProbe;
-    const served = servedRoutesOf([planned('/shop-dev/us-central1/checkout/v1/orders')]);
+    const DECLARED = ['POST /v1/orders'];
+    const served = servedRoutesOf([planned('/shop-dev/us-central1/checkout/v1/orders')], DECLARED);
 
     // Behavior: the page server is the first HTTP service of some environments and answers any path; the planner's request knows who answers the route.
     it('goes to the service and below the mount a planned request to the route used', () => {
         expect(served).toEqual([{ entryPoint: 'POST /v1/orders', target: { service: 'api', port: 5001 }, prefix: '/shop-dev/us-central1/checkout' }]);
         const out = ask({ target: { service: 'web', port: 8080 }, severalTargets: true, servedRoutes: served });
         expect(out.probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/shop-dev/us-central1/checkout/v1/orders', target: { service: 'api', port: 5001 } }]);
+    });
+
+    // Seen live (2026-12-28): the planner named the route with its mount, so the check of the PR's text went to the bare path and read 404 on both sides.
+    it('finds the mount when the planner names the route as the app serves it', () => {
+        const mounted = planned('/checkout-api/v1/orders', 'POST /checkout-api/v1/orders');
+        expect(servedRoutesOf([mounted], DECLARED)).toEqual([{ entryPoint: 'POST /v1/orders', target: { service: 'api', port: 5001 }, prefix: '/checkout-api' }]);
+        expect(ask({ servedRoutes: servedRoutesOf([mounted], DECLARED) }).probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/checkout-api/v1/orders' }]);
+        // A route the diff declares by that very name is its own, and one that fits two says nothing.
+        expect(servedRoutesOf([mounted], [...DECLARED, 'POST /checkout-api/v1/orders'])[0]).toMatchObject({ entryPoint: 'POST /checkout-api/v1/orders', prefix: '' });
+        expect(servedRoutesOf([mounted], [...DECLARED, 'POST /v1/:kind'])[0]).toMatchObject({ entryPoint: 'POST /checkout-api/v1/orders' });
     });
 
     // Seen live (2026-12-28): one port served several apps by a host header and behind a sign-in, so all 7 checks of a PR
@@ -780,30 +796,30 @@ describe('where a probe goes, and the status it asserts', () => {
         const signedIn = request({ headers: { 'X-Forwarded-Host': 'orders.shop.dev', authorization: 'Bearer {{token}}', accept: 'text/csv' } }, [LOGIN, CART]);
 
         it('takes both from the planned request to the route, and nothing else of it', () => {
-            const [p] = ask({ servedRoutes: servedRoutesOf([signedIn]) }).probes;
+            const [p] = ask({ servedRoutes: servedRoutesOf([signedIn], DECLARED) }).probes;
             expect(p.probe.spec).toMatchObject({ headers: { 'Content-Type': 'application/json', 'X-Forwarded-Host': 'orders.shop.dev', authorization: 'Bearer {{token}}' } });
             expect(p.probe.spec).not.toHaveProperty('headers.accept');
             expect(p.given).toEqual([LOGIN]);
         });
 
         it('takes the role a planned request signed in with', () => {
-            const [p] = ask({ servedRoutes: servedRoutesOf([request({ role: 'buyer' })]) }).probes;
+            const [p] = ask({ servedRoutes: servedRoutesOf([request({ role: 'buyer' })], DECLARED) }).probes;
             expect(p.probe.spec).toMatchObject({ role: 'buyer' });
         });
 
         it('never carries a literal credential', () => {
-            expect(servedRoutesOf([request({ headers: { authorization: 'Bearer abc' } })])[0]).not.toHaveProperty('signIn');
+            expect(servedRoutesOf([request({ headers: { authorization: 'Bearer abc' } })], DECLARED)[0]).not.toHaveProperty('signIn');
         });
 
         it('a check that the route refuses a request with no sign-in is sent with none', () => {
-            const [p] = ask({ servedRoutes: servedRoutesOf([signedIn]) }, 401).probes;
+            const [p] = ask({ servedRoutes: servedRoutesOf([signedIn], DECLARED) }, 401).probes;
             expect(p.probe.spec).not.toHaveProperty('headers.authorization');
             expect(p).not.toHaveProperty('given');
         });
 
         it('two hosts for one route say nothing', () => {
             const other = request({ headers: { 'X-Forwarded-Host': 'admin.shop.dev' } });
-            expect(ask({ servedRoutes: servedRoutesOf([signedIn, other]) }).probes).toEqual([]);
+            expect(ask({ servedRoutes: servedRoutesOf([signedIn, other], DECLARED) }).probes).toEqual([]);
         });
     });
 
@@ -819,7 +835,7 @@ describe('where a probe goes, and the status it asserts', () => {
     });
 
     it('two planned requests that reached the route in two places say nothing', () => {
-        const two = servedRoutesOf([planned('/a/v1/orders'), planned('/b/v1/orders')]);
+        const two = servedRoutesOf([planned('/a/v1/orders'), planned('/b/v1/orders')], DECLARED);
         expect(ask({ severalTargets: true, servedRoutes: two }).probes).toEqual([]);
         expect(ask({ servedRoutes: two }).probes).toEqual([]);
     });
@@ -842,6 +858,8 @@ describe('where a probe goes, and the status it asserts', () => {
             '`POST /order/payment` → 400 `Invalid orderId`; `GET /cart/:cartId` → 400 `Invalid cartId`.',
             '`POST /order/payment` answers 400; `GET /cart/:cartId` → 400 `Invalid cartId`.',
         ]) expect(statusOf('POST', '/order/payment', both)).toEqual([{ kind: 'status', status: 400 }]);
+        // A path or a range that holds the number says nothing of a status.
+        expect(statusOf('POST', '/order/payment', '`POST /order/payment` and `GET /cart/:cartId` → 400 `Invalid cartId`, as `/orders/400` and any 400-499.')).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);
         // The message names a field, not a path parameter: every route of the sentence is held to it.
         expect(statusOf('POST', '/order/payment', '`POST /order/payment` and `GET /cart/:cartId` → 400 `Invalid orderId`.')).toEqual([{ kind: 'status', status: 400 }]);
     });

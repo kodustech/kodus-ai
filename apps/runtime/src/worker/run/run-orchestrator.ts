@@ -1920,7 +1920,7 @@ function intentAuthorInput(req: RuntimeRunRequested, behavior: EntryPoint[], tar
         entryPoints: [...routes].map(([id, added]) => ({ id, ...(added ? { added } : {}) })),
         target,
         ...(req.environment.expose.filter((e) => e.kind === 'http').length > 1 ? { severalTargets: true } : {}),
-        servedRoutes: servedRoutesOf(planned),
+        servedRoutes: servedRoutesOf(planned, [...routes.keys()]),
         ...requestTemplatesIn(planned, [...routes.keys()]),
         ...pageTemplatesIn(planned),
     };
