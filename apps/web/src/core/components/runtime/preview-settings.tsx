@@ -58,6 +58,7 @@ const draftOf = (v: RuntimePreviewSettingsView): PreviewSettingsDraft => ({
     idleMinutes: String(v.settings.idleMinutes),
     ceilingMinutes: v.settings.ceilingMinutes,
     monthlyMachineMinutes: v.settings.monthlyMachineMinutes === null ? "" : String(v.settings.monthlyMachineMinutes),
+    whilePullRequestOpen: v.settings.whilePullRequestOpen ?? false,
 });
 
 const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => {
@@ -121,6 +122,20 @@ const PreviewSettingsForm = ({ view }: { view: RuntimePreviewSettingsView }) => 
                     <span className="text-text-primary">Previews {draft.enabled ? "on" : "off"}</span>
                     <span className="text-text-tertiary text-xs">
                         Members open a finished Run&apos;s app from the Run page or the pull request comment. Only members with access to the repository can open it.
+                    </span>
+                </span>
+            </label>
+            <label className="flex items-center gap-3 text-sm">
+                <Switch
+                    checked={draft.whilePullRequestOpen}
+                    disabled={disabled || !draft.enabled}
+                    onCheckedChange={(whilePullRequestOpen) => setAndSave({ whilePullRequestOpen })}
+                    aria-label="Keep previews while the pull request is open"
+                />
+                <span className="flex flex-col">
+                    <span className="text-text-primary">Keep previews while the pull request is open</span>
+                    <span className="text-text-tertiary text-xs">
+                        The link works until the pull request closes or a newer Run replaces it, instead of 1 day. The app still stops when nobody uses it: the next visit starts it again, and data typed in it is lost.
                     </span>
                 </span>
             </label>

@@ -31,7 +31,7 @@ import type { RunEngine } from './run-engine.port';
 
 /** Ends the previews of a pull request's older Runs, or of all its Runs when it closed (docs/runtime/preview-urls.md §5.2). */
 export interface PullRequestPreviews {
-    expirePullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; keepRunId?: string; why: 'newer_run' | 'pr_closed' }): Promise<number>;
+    expirePullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; environmentId?: string; keepRunId?: string; why: 'newer_run' | 'pr_closed' }): Promise<number>;
 }
 
 /** Best effort: a preview that is not ended here still ends at its idle stop and its 1-day record; the Run never waits on it. */
@@ -241,8 +241,8 @@ export class RunRequestedHandler implements CommandHandler {
                 await this.engine.start(req);
                 this.logger.log({ msg: 'run.enqueued', runId: req.runId, organizationId: req.organizationId });
                 await this.announceQueued(req);
-                // A newer Run of the PR replaces its older Runs' previews (the comment now opens this one).
-                await expirePreviews(this.opts.previews, this.logger, { ...scope, keepRunId: req.runId, why: 'newer_run' });
+                // A newer Run of the PR replaces the previews of its older Runs of the same environment (the comment now opens this one).
+                await expirePreviews(this.opts.previews, this.logger, { ...scope, environmentId: req.environment.environmentId, keepRunId: req.runId, why: 'newer_run' });
             }),
             req.traceparent,
         );

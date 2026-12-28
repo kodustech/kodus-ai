@@ -6,7 +6,7 @@ import { In, Repository } from 'typeorm';
 import { createLogger } from '@libs/core/log/logger';
 import { PARTLY_TESTED_CHECKS, type PartlyTestedCheck } from '@libs/runtime/contracts/enums';
 import { isMachineSizePreset } from '@libs/runtime/contracts/machine-size';
-import { type PreviewSettings, PreviewSettingsSchema, previewSettingsOf } from '@libs/runtime/contracts/preview';
+import { type PreviewSettings, type PreviewSettingsUpdate, PreviewSettingsUpdateSchema, previewSettingsOf } from '@libs/runtime/contracts/preview';
 import { MAX_WORKSPACE_REPOSITORIES, REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 
 import {
@@ -374,9 +374,16 @@ export class TypeOrmRuntimeSettingsStore implements RuntimeSettingsStore, Runtim
         return previewSettingsOf(m?.preview);
     }
 
-    async setPreviewSettings(organizationId: string, settings: PreviewSettings) {
-        // Only the preview column: the token budget of an existing row is kept.
-        await this.org.upsert({ organizationId, preview: PreviewSettingsSchema.parse(settings) }, { conflictPaths: ['organizationId'] });
+    async setPreviewSettings(organizationId: string, settings: PreviewSettingsUpdate) {
+        // Only the preview column, merged in one statement: an option left out keeps what another save stored meanwhile.
+        await this.org.createQueryBuilder().insert().values({ organizationId }).orIgnore().execute();
+        await this.org
+            .createQueryBuilder()
+            .update()
+            .set({ preview: () => `CASE WHEN jsonb_typeof("preview") = 'object' THEN "preview" ELSE '{}'::jsonb END || CAST(:settings AS jsonb)` })
+            .where('organization_id = :organizationId', { organizationId })
+            .setParameter('settings', JSON.stringify(PreviewSettingsUpdateSchema.parse(settings)))
+            .execute();
     }
 
     async listRepositories(organizationId: string): Promise<RuntimeRepositorySettingsRecord[]> {

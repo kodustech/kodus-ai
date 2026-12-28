@@ -47,7 +47,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-24.4';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-26.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -874,7 +874,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
             inputSchema: {
                 type: 'object',
                 properties: {
-                    probes: { type: 'array', items: { type: 'object' }, description: `Each {entryPoint, via?, probe, assertions?, given?}; given is up to ${GIVEN_LIMITS.maxRequests} requests {method, path, headers?, body?, role?, capture?:{name:"$.json.path"}} that create the data the probe needs before it (the probe writes {{name}}); HTTP assertions are {kind:"http",status:100..599,bodyIncludes?:literal substring}. Every nonempty HTTP body declares its Content-Type in spec.headers.` },
+                    probes: { type: 'array', items: { type: 'object' }, description: `Each {entryPoint, via?, probe, assertions?, given?}; given is up to ${GIVEN_LIMITS.maxRequests} requests {method, path, headers?, body?, role?, capture?:{name:"$.data.id"}} that create the data the probe needs before it (the probe writes {{name}}; a capture path reads the answer's JSON body, so $.data.id, never $.json.data.id); HTTP assertions are {kind:"http",status:100..599,bodyIncludes?:literal substring}. Every nonempty HTTP body declares its Content-Type in spec.headers.` },
                     // A test belongs to one of entryPoints: with none, the plan has no tests field to fill.
                     ...(scope.mapped.length && !scope.holdsAppSecret ? { tests: { type: 'array', items: { type: 'object' }, description: 'Each {id, path, command, entryPoint}: entryPoint one of entryPoints.' } } : {}),
                     claims: { type: 'array', items: { type: 'object' }, description: 'Each {text, probeId?}.' },

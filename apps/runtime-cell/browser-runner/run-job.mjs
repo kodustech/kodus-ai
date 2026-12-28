@@ -155,7 +155,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
                 '--disable-dev-shm-usage',
                 `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`,
                 '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run',
-                '--disable-features=Translate,OptimizationHints,MediaRouter',
+                '--disable-features=Translate,OptimizationHints,MediaRouter,LocalNetworkAccessChecks',
             ],
         });
         try { browserVersion = String(browser.version?.() ?? '').slice(0, MAX_VERSION) || undefined; } catch { browserVersion = undefined; }

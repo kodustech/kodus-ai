@@ -84,6 +84,11 @@ export interface AcquireRequest {
      * bound to it (`setup:<org>/<hash>`). Placement alone reads it; the worker never sends it to the cell or the hub.
      */
     setupKey?: string;
+    /**
+     * A preview's claim (consumer `preview`): the preview and which start of it, which name the perRun host bound to it
+     * (`boundKeyOfPreview`). Placement alone reads it; the worker never sends it to the cell or the hub.
+     */
+    previewStart?: { previewId: string; start: number };
     /** The default branch's recipe the cell boots with (content null: there is none), never the checkout's. */
     recipe?: RecipeForClaim;
     /** The environment's machine size for the workload's builds and services; absent: the cell's default. */

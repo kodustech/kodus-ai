@@ -211,6 +211,22 @@ const ORG_B = 'org-b';
             expect(await store().getOrganization(org)).toEqual({ tokenBudgetPerDay: 5_000, exercisedLinesThresholdPercent: 30, machineUsdPerHostHour: null, partlyTestedCheck: null });
         });
 
+        it('a preview option the write leaves out keeps its stored value, and the other settings stay', async () => {
+            const org = `org-${randomUUID()}`;
+            const other = `org-${randomUUID()}`;
+            const old = { enabled: true, forks: 'off', idleMinutes: 20, ceilingMinutes: 60, monthlyMachineMinutes: 600 } as const;
+            await store().setPreviewSettings(org, old);
+            expect(await store().getPreviewSettings(org)).toEqual({ ...old, whilePullRequestOpen: false });
+            await store().setTokenBudget(org, 5_000);
+            await store().setPreviewSettings(org, { ...old, whilePullRequestOpen: true });
+            await store().setPreviewSettings(org, { ...old, enabled: false, monthlyMachineMinutes: null });
+            expect(await store().getPreviewSettings(org)).toEqual({ ...old, enabled: false, monthlyMachineMinutes: null, whilePullRequestOpen: true });
+            expect(await store().getOrganization(org)).toMatchObject({ tokenBudgetPerDay: 5_000 });
+            await store().setTokenBudget(other, 1);
+            await store().setPreviewSettings(other, old);
+            expect(await store().getPreviewSettings(other)).toEqual({ ...old, whilePullRequestOpen: false });
+        });
+
         it("the partly tested check is written apart from the other settings, and an unknown value reads as the default", async () => {
             const org = `org-${randomUUID()}`;
             await store().setTokenBudget(org, 5_000);

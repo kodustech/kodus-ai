@@ -59,11 +59,14 @@ export interface PreviewLinks {
     base: string;
     prOff?: string;
     idleMinutes: number;
+    whilePullRequestOpen?: boolean;
 }
 
 /** What the product decided about previews for this Run: on with these minutes, and whether its PR side opens. */
 export interface PreviewOffer {
     idleMinutes: number;
+    /** The links open for as long as the pull request is open. */
+    whilePullRequestOpen?: boolean;
     /** The PR side's reason not to open (a fork's PR with fork previews off); absent: it opens. */
     prOff?: string;
 }
@@ -73,7 +76,7 @@ export function previewLinks(baseUrl: string | undefined, runId: string, offer: 
     const base = baseUrl?.trim().replace(/\/+$/, '');
     if (!base || !/^https?:\/\/[^\s]+$/.test(base)) return undefined;
     const page = (side: 'pr' | 'base') => `${base}/runtime/runs/${encodeURIComponent(runId)}/preview?side=${side}`;
-    return { ...(offer.prOff ? { prOff: offer.prOff } : { pr: page('pr') }), base: page('base'), idleMinutes: offer.idleMinutes };
+    return { ...(offer.prOff ? { prOff: offer.prOff } : { pr: page('pr') }), base: page('base'), idleMinutes: offer.idleMinutes, ...(offer.whilePullRequestOpen ? { whilePullRequestOpen: true } : {}) };
 }
 
 /** The links with the preview pages added when the product offers a preview. */
@@ -94,7 +97,7 @@ function previewLine(p: PreviewLinks): string {
         ...(p.pr ? [link('Open the PR version', p.pr)] : []),
         link('Open the base version', p.base),
         ...(p.prOff ? [p.prOff] : []),
-        `Signed-in members of the organization with access to this repository only. Starts in about a minute, stops after ${p.idleMinutes} idle minutes.`,
+        `Signed-in members of the organization with access to this repository only. Starts in about a minute, stops after ${p.idleMinutes} idle minutes.${p.whilePullRequestOpen ? ' Opens again, with fresh data, until the pull request closes.' : ''}`,
     ].join(' · ');
 }
 
