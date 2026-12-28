@@ -358,6 +358,9 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         }
         return failed;
     };
+    // What this PR answered to the requests played before these ones, by route: it tells a wrong request from a promise not kept.
+    const answeredOnRoute = new Map<string, Array<{ base: number; pr: number }>>();
+    for (const { entryPoint, statusChange } of t.verdicts) if (statusChange) answeredOnRoute.set(entryPoint, [...(answeredOnRoute.get(entryPoint) ?? []), statusChange]);
     for (const [i, ip] of t.intentProbes.entries()) {
         // A request the plan already sent is read on that probe's rounds (below), not played again.
         if (t.plan.probes.some((p) => sameHttpRequest(p.probe, ip.probe))) continue;
@@ -420,9 +423,8 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             ...(probe.spec.kind === 'http' && probe.spec.body ? { requestBody: probe.spec.body } : {}),
         };
         const read = decideStatedIntent(skewed, steps, [check], reading);
-        // The plan's verdicts are in: what this PR answered to its requests of the same route tells a wrong request from a promise not kept.
         const elsewhere = read.decision.verdict === 'intent_mismatch' && !skewed.differingFields?.length && entryPoint !== 'unmapped'
-            ? refusedForAnotherReason(ip.intentAssertions, steps, t.verdicts.flatMap((v) => (v.source !== 'intent' && v.entryPoint === entryPoint && v.statusChange ? [v.statusChange] : [])))
+            ? refusedForAnotherReason(ip.intentAssertions, steps, answeredOnRoute.get(entryPoint) ?? [])
             : undefined;
         const { decision, statedIntents, leaves } = elsewhere ? { ...read, decision: { ...read.decision, verdict: 'inconclusive' as const, reason: elsewhere }, statedIntents: [] } : read;
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
