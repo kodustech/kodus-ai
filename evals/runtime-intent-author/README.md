@@ -50,3 +50,7 @@ The failure shapes of the Runs with the real model (the first real-model rounds)
 - **bug caught:** a scored probe is an `intent_mismatch` on the bug PR's answers.
 - **correct not flagged:** no scored probe is an `intent_mismatch` on the correct PR's answers (a `described_change` is counted apart).
 - **unscored:** a probe whose request was not recorded says nothing either way; a run with no scored probe is not counted.
+
+## Measured
+
+deepseek-v4.1-flash through LiteLLM, 17 cases × 3 repetitions, 2026-12-28: the four features caught the bug and did not flag the correct pull request in 12 of 12; the regression shapes held in 38 of 39. The miss is `regression-weak-assertion`, 1 of 3: the bug was not caught.

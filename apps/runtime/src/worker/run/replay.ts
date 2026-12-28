@@ -419,7 +419,8 @@ class ProbeReplay {
     /** The rounds of the current batch not started yet. */
     pending = { base: 0, pr: 0 };
     private readonly lanes: { base?: ReplayLane; pr?: ReplayLane } = {};
-    private readonly answers: { base?: ResponseSample; pr?: ResponseSample } = {};
+    /** What each side answered on its healthy rounds, in order; only the first keeps the lines of a body that is not JSON. */
+    private readonly answers: Record<'base' | 'pr', Array<{ round: number; sample: ResponseSample }>> = { base: [], pr: [] };
     /** A browser probe's baseline round (main's first healthy one): every later round diffs its screenshots against it. */
     private baseline: BrowserBaseline | undefined;
     private readonly browser: boolean;
@@ -496,9 +497,9 @@ class ProbeReplay {
             return;
         }
         const s = out.gate;
-        if (out.lane && !this.lanes[side]) {
-            this.lanes[side] = out.lane;
-            this.answers[side] = { fields: s.fields, ...(out.text ? { text: out.text } : {}) };
+        if (out.lane) {
+            this.lanes[side] ??= out.lane;
+            this.answers[side].push({ round: s.round, sample: { fields: s.fields, ...(out.text ? { text: out.text } : {}) } });
         }
         if (keepNow) await this.keepStep(s);
         else this.batchPr.push(s);
@@ -536,7 +537,7 @@ class ProbeReplay {
             };
         }
         const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}) });
-        if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields) };
+        if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields, d.coldStart) };
         this.decisions++;
         if (this.decisions < this.maxRounds * 2 + 2 && this.rounds.base + d.base <= this.maxRounds && this.rounds.pr + d.pr <= this.maxRounds) {
             this.pending = { base: d.base, pr: d.pr };
@@ -550,13 +551,19 @@ class ProbeReplay {
         };
     }
 
-    /** Shown only: the verdict is already decided, this never changes it. */
-    private diffOf(differing: string[], masked: string[]): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
-        const { answers } = this;
-        if (!answers.base || !answers.pr) return {};
-        const responseDiff = responseDiffOf({ base: answers.base, pr: answers.pr, differing, masked, clean: this.clean });
-        const statusChange = statusChangeOf(answers.base, answers.pr);
-        const sameClientError = agreedClientErrorOf(answers.base, answers.pr);
+    /**
+     * What the two sides answered, from the first round of each the gate decided on: a cold one it set aside is not what the
+     * finding is about. Shown, and read by the intent classifier; the verdict is already decided.
+     */
+    private diffOf(differing: string[], masked: string[], cold: ReadonlyArray<{ side: 'base' | 'pr'; round: number }> = []): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
+        const answerOf = (side: 'base' | 'pr') => this.answers[side].find((a) => !cold.some((c) => c.side === side && c.round === a.round))?.sample;
+        const [base, pr] = [answerOf('base'), answerOf('pr')];
+        if (!base || !pr) return {};
+        // The kept lines are the first round's: when it was set aside, no line is told.
+        const linesLost = (['base', 'pr'] as const).some((side) => this.answers[side][0].sample.text && answerOf(side) !== this.answers[side][0].sample);
+        const responseDiff = linesLost ? undefined : responseDiffOf({ base, pr, differing, masked, clean: this.clean });
+        const statusChange = statusChangeOf(base, pr);
+        const sameClientError = agreedClientErrorOf(base, pr);
         return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}), ...(sameClientError ? { sameClientError } : {}) };
     }
 
