@@ -102,6 +102,9 @@ describe('planReportOf', () => {
         expect(Buffer.byteLength(JSON.stringify(r))).toBeLessThanOrEqual(PLAN_REPORT_MAX_BYTES);
         expect(r.probes).toHaveLength(6);
         expect(r.probesOmitted).toBeUndefined();
+        const left = r.probes.map((p) => p.alsoVia?.length ?? 0);
+        expect(Math.min(...left)).toBeGreaterThan(0);
+        expect(Math.max(...left) - Math.min(...left)).toBeLessThanOrEqual(1);
         expect(planReportOf(plan({ probes: [httpProbe('a', { via: 'src/a.ts', alsoVia }) as any] })).probes[0].alsoVia).toHaveLength(20);
     });
 

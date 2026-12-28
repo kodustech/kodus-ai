@@ -83,8 +83,16 @@ function fitBudget(r: RunPlanReport): RunPlanReport {
     delete r.candidates;
     if (fits()) return r;
     r.probes = r.probes.map(({ given: _g, ...p }) => p);
-    if (fits()) return r;
-    r.probes = r.probes.map(({ alsoVia: _a, ...p }) => p);
+    // The longest list of further files loses its last one, until the block fits.
+    while (!fits()) {
+        const most = Math.max(0, ...r.probes.map((p) => p.alsoVia?.length ?? 0));
+        if (!most) break;
+        const at = r.probes.findIndex((p) => p.alsoVia?.length === most);
+        r.probes = r.probes.map(({ alsoVia, ...p }, i) => {
+            const kept = i === at ? alsoVia?.slice(0, -1) : alsoVia;
+            return { ...p, ...(kept?.length ? { alsoVia: kept } : {}) };
+        });
+    }
     let omitted = r.probesOmitted ?? 0;
     while (!fits() && r.probes.length) {
         r.probes = r.probes.slice(0, -1);
