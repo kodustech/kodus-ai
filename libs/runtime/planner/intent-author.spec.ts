@@ -794,6 +794,12 @@ describe('where a probe goes, and the status it asserts', () => {
             input({ description: other, entryPoints: [{ id: 'POST /v1/orders' }] }),
         );
         expect(named.probes[0].intentAssertions).toEqual([{ kind: 'status', status: 403 }]);
+        // The guessed number stands elsewhere in the text, about another route: the quoted sentence decides.
+        const both = checkIntentProbes(
+            answer([{ quote: other, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),
+            input({ description: `${other} \`POST /v1/carts\` answers 400.`, entryPoints: [{ id: 'POST /v1/orders' }] }),
+        );
+        expect(both.probes[0].intentAssertions).toEqual([{ kind: 'status', status: 403 }]);
         const exact = '`POST /v1/orders` with quantity 0 answers 400.';
         const out = checkIntentProbes(
             answer([{ quote: exact, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),

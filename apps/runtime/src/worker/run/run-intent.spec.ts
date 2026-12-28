@@ -175,9 +175,11 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
     });
 
     it.each([
-        ['a check of another route was left', '/orders/2/receipt', 'described_change'],
-        ['a check of its own route was left, which may have failed', '/orders/2', 'inconclusive'],
-    ])('a finding waiting to be read again is read, and counted, when the Run runs out of time: %s', async (_what, left, verdict) => {
+        ['its time ended, a check of another route was left', '/orders/2/receipt', 'described_change', 'time'],
+        ['its time ended, a check of its own route was left, which may have failed', '/orders/2', 'inconclusive', 'time'],
+        ['main stopped answering, a check of another route was left', '/orders/2/receipt', 'described_change', 'down'],
+        ['main stopped answering, a check of its own route was left, which may have failed', '/orders/2', 'inconclusive', 'down'],
+    ])('a finding waiting to be read again is read, and counted, when the Run stops: %s', async (_what, left, verdict, stop) => {
         const shop: FakeEnvironment = {
             ...SCENARIOS.shop,
             probes: { 'order-1': { base: () => json(200, order1), pr: () => json(200, order1) }, 'intent-1': { base: () => json(404, { error: 'unknown order' }), pr: () => json(404, { error: 'order not found' }) } },
@@ -187,7 +189,12 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         const [priced] = JSON.parse(authored(left).text).probes;
         const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), { ...authored('/orders/9'), text: JSON.stringify({ probes: [missing, priced] }) }, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: `${DESCRIPTION}\n\n${quote}` } });
         const probe = h.deps.env.probe.bind(h.deps.env);
-        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => (p.id === 'intent-2' ? Promise.reject(new RunDeadlineError()) : probe(claimId, p, ...rest)));
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, stepId, ...rest) => {
+            if (p.id !== 'intent-2') return probe(claimId, p, stepId, ...rest);
+            if (stop === 'time') throw new RunDeadlineError();
+            return { code: 'vm_unhealthy', stepId: stepId ?? 'x', vmHealth: 'unreachable' };
+        });
+        h.deps.sleep = async () => undefined;
         await seed(h);
         const counted = jest.spyOn(h.deps.metrics, 'recordVerdict');
         // The Run ends with what it decided: a message the text says is reworded is no regression there either.

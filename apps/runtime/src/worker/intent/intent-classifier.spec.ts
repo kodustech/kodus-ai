@@ -95,7 +95,8 @@ describe('IntentClassifier', () => {
     it("a sentence of the PR's own text that asks for the change is intended, and is carried", async () => {
         const { gateway, sent } = llm(QUOTED);
         const d = await new IntentClassifier(gateway).classify(refused, ctx({ requests: new Map([[refused.probeId, { method: 'POST', path: '/orders', body: '{"items":[]}' }]]) }));
-        expect(d).toMatchObject({ intent: 'intended', quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' } });
+        expect(d.intent).toBe('intended');
+        expect(d.quote).toEqual({ source: 'description', quote: 'An order with an empty cart is now refused instead of created.' });
         // It judges the request's values and both answers against the text.
         const user = JSON.parse(sent[0].messages[1].content);
         expect(user.request).toEqual({ method: 'POST', path: '/orders', body: '{"items":[]}' });
@@ -172,7 +173,9 @@ describe('classifyIntents', () => {
         const quote = { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' };
         const says = { classify: async () => ({ intent: 'intended' as const, quote, reason: 'x' }) };
         const out = await classifyIntents({ verdicts: [finding()], ctx: ctx(), classifier: says, step: direct });
-        expect(out[0]).toMatchObject({ verdict: 'finding', intent: 'intended', intendedQuote: quote });
+        expect(out[0].verdict).toBe('finding');
+        expect(out[0].intent).toBe('intended');
+        expect(out[0].intendedQuote).toEqual(quote);
     });
 
     it('never removes a finding, never changes a verdict, only moves intent toward intended', async () => {

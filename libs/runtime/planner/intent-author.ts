@@ -560,9 +560,10 @@ export interface CheckedIntentProbes {
  */
 function statedStatus(a: IntentAssertion, sourceText: string, quoted: string): IntentAssertion {
     if (a.kind !== 'status') return a;
-    if (hasToken(sourceText, String(a.status))) return { kind: 'status', status: a.status };
     const named = REFUSALS.filter((s) => hasToken(quoted, String(s)));
+    // The quoted sentence first: another sentence of the text may give the guessed number to another route.
     if (a.status >= 400 && a.status < 500 && named.length === 1) return { kind: 'status', status: named[0] };
+    if (hasToken(sourceText, String(a.status))) return { kind: 'status', status: a.status };
     return { kind: 'status', status: a.status, anyOfClass: true };
 }
 

@@ -342,7 +342,10 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     const count = (at: number) => deps.metrics.recordVerdict(t.verdicts[at].verdict, { orgId: req.organizationId });
     // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
     const failedSoFar = () => new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
-    const readAgain = (unplayed: ReadonlySet<string> = new Set()) => {
+    /** The probe the Run stopped at and the ones after it: sentences it never checked. */
+    const fromHere = (i: number): ReadonlySet<string> => new Set(t.intentProbes.slice(i).map((p) => p.probe.id));
+    let unplayed: ReadonlySet<string> = new Set();
+    const readAgain = (unplayed: ReadonlySet<string>) => {
         const failed = failedSoFar();
         for (const { at, read } of reworded) {
             read(failed, unplayed);
@@ -380,7 +383,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         ).catch((e: unknown) => {
             // The Run stops here (its time ended) and ends with what was decided: what waits is read again now. A sentence
             // never checked may have failed, so on its route a reworded message is neither explained nor a regression.
-            readAgain(new Set(t.intentProbes.slice(i).map((p) => p.probe.id)));
+            readAgain(fromHere(i));
             throw e;
         });
         const { steps, lanes, responseDiff, statusChange } = replayed;
@@ -388,6 +391,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         // A side that never answered after its resets: no verdict of this probe, none of the next ones.
         if (replayed.unreachable) {
             t.unreachable = replayed.unreachable;
+            unplayed = fromHere(i);
             break;
         }
         const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
@@ -452,7 +456,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     }
     // The planned probes: the plan's verdicts come first, in plan order. Each gets the checks of an intent probe of
     // its request, else the rules over response fields of those of its route, which only ever explain (kr-shop #12).
-    const failedIntents = readAgain();
+    const failedIntents = readAgain(unplayed);
     for (const [index, planned] of t.plan.probes.entries()) {
         const v = t.verdicts[index];
         if (!v || v.probeId !== planned.probe.id) continue;

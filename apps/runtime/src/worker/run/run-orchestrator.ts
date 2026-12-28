@@ -1406,6 +1406,8 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     const verdict = decided.verdictState === 'no_regressions' ? { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, 'a side stopped answering'] } : decided;
     await deps.step('uncovered:unreachable', async () => {
         await deps.projection.upsert(req.runId, {
+            // What was tested before the cutoff is said, as on any other Run.
+            probes,
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
             uncovered: uncoveredOf(probes, verdict.uncoveredEntryPoints, true),
         });

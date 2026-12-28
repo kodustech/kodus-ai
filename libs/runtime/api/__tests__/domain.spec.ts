@@ -159,6 +159,8 @@ describe('Budget', () => {
         expect(decideBudget({ run: 0, pullRequest: 0, orgToday: 1_000 }, limits)).toMatchObject({ allowed: false, exhausted: 'org_day' });
         expect(decideBudget({ run: 40, pullRequest: 0, orgToday: 0 }, limits, 50)).toEqual({ allowed: true, remaining: 10 });
         expect(decideBudget({ run: 50, pullRequest: 0, orgToday: 0 }, limits, 500)).toEqual({ allowed: true, remaining: 50 });
+        // A Run limit of 0 is no limit, as the setting's 0 is.
+        expect(decideBudget({ run: 40, pullRequest: 0, orgToday: 0 }, { ...limits, perRun: 0 })).toEqual({ allowed: true, remaining: 250 });
         expect(startOfUtcDay(new Date('2026-10-29T23:59:00-03:00')).toISOString()).toBe('2026-10-30T00:00:00.000Z');
     });
 

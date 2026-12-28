@@ -18,7 +18,7 @@ const step = (side: 'base' | 'pr', round: number, fields: Record<string, string>
     fields,
     expectedHolds: true,
 });
-const decide = (steps: GateStep[]) => decideProbe(steps, { pinnedImageId: IMAGE });
+const decide = (steps: GateStep[], opts: { knownUnstableFields?: string[] } = {}) => decideProbe(steps, { pinnedImageId: IMAGE, ...opts });
 const OK = 'ok,ok,ok';
 
 describe('decideProbe with browser pixel diffs', () => {
@@ -190,6 +190,11 @@ describe('what a page does beside its steps (console, network)', () => {
         const pr = (...lines: string[]) => lines.map((network, i) => step('pr', i + 1, { ...OKS, network }));
         expect(decide([...base, ...pr('["GET /a 500","GET /poll 200"]', '["GET /a 502"]')])).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });
         expect(decide([...base, ...pr('["GET /a 500"]', '["GET /a 200"]')])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        // Earlier Runs saw main's requests vary and this one did not: the request the PR breaks is still compared, another difference is not.
+        const same = [1, 2].map((round) => step('base', round, { ...OKS, network: '["GET /a 200"]' }));
+        const known = { knownUnstableFields: ['network'] };
+        expect(decide([...same, ...pr('["GET /a 500"]', '["GET /a 500"]')], known)).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });
+        expect(decide([...same, ...pr('["GET /a 200","GET /b 200"]', '["GET /a 200","GET /b 200"]')], known)).not.toMatchObject({ verdict: 'finding' });
         // Main made it on one round only: nothing steady to compare with.
         expect(decide([...base, ...pr('["GET /a 200","GET /poll 500"]', '["GET /a 200","GET /poll 500"]')])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
     });

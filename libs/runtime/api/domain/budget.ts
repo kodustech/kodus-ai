@@ -42,7 +42,7 @@ export type BudgetDecision =
 
 /** The scopes that are set, as [scope, spent, limit]; the Run limit is the lower of the gateway's and the token's ceiling. */
 function budgetScopes(spend: RuntimeLlmSpend, limits: RuntimeLlmBudgetLimits, runCeiling?: number): Array<[BudgetScope, number, number]> {
-    const runLimit = Math.min(runCeiling && runCeiling > 0 ? runCeiling : Infinity, limits.perRun ?? Infinity);
+    const runLimit = Math.min(runCeiling && runCeiling > 0 ? runCeiling : Infinity, limits.perRun || Infinity);
     const forkDay = spend.forkToday === undefined ? undefined : forkDayLimit(limits);
     const scopes: Array<[BudgetScope, number, number | undefined]> = [
         ['run', spend.run, runLimit === Infinity ? undefined : runLimit],

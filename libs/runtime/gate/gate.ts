@@ -266,21 +266,14 @@ const isBackgroundOf = (rounds: readonly GateStep[]) => {
     return (field: string) => browser && BACKGROUND_FIELDS.has(field);
 };
 
-/** A round's requests, each with whether the server failed it; undefined when the round recorded none in a list. */
-function requestsOf(s: GateStep): Map<string, boolean> | undefined {
-    let list: unknown;
-    try {
-        list = JSON.parse(s.fields.network ?? '');
-    } catch {
-        // Not the browser round's list (probe-fields.ts `network`): nothing to read a request from.
-        return undefined;
-    }
-    if (!Array.isArray(list)) return undefined;
+/** One request of a round's list, as `probe-fields.ts` writes `network`: `"GET /a 200"`. */
+const REQUEST_LINE = /"((?:[^"\\]|\\.)*) ([^" ]+)"/g;
+
+/** A round's requests, each with whether the server failed it. */
+function requestsOf(s: GateStep): Map<string, boolean> {
     const out = new Map<string, boolean>();
-    for (const line of list) {
-        const cut = String(line).lastIndexOf(' ');
-        const request = String(line).slice(0, cut);
-        const failed = Number(String(line).slice(cut + 1)) >= 500;
+    for (const [, request, status] of (s.fields.network ?? '').matchAll(REQUEST_LINE)) {
+        const failed = Number(status) >= 500;
         // The same request answered both ways in one round is not steady: it says nothing.
         out.set(request, out.has(request) && out.get(request) !== failed ? false : failed);
     }
@@ -288,18 +281,19 @@ function requestsOf(s: GateStep): Map<string, boolean> | undefined {
 }
 
 /**
- * Main's requests vary between two rounds, so `network` as a whole is set aside. One request that main answers on every
- * round and the PR fails with a 5xx on every round is no noise: the field then holds that request alone, on both sides.
+ * Main's requests vary, between two rounds or in earlier Runs (`knownUnstable`), so `network` as a whole is set aside. One
+ * request that main answers on every round and the PR fails with a 5xx on every round is no noise: the field then holds
+ * that request alone, on both sides, and `steady` says that the history does not mask it.
  */
-function withSteadyFailures(base: GateStep[], pr: GateStep[]): [GateStep[], GateStep[]] {
-    if (base.length < 2 || pr.length === 0 || new Set(base.map((s) => s.fields.network)).size < 2) return [base, pr];
+function withSteadyFailures(base: GateStep[], pr: GateStep[], knownUnstable: boolean): { base: GateStep[]; pr: GateStep[]; steady: boolean } {
+    const varies = knownUnstable || new Set(base.map((s) => s.fields.network)).size > 1;
+    if (base.length < 2 || pr.length === 0 || !varies) return { base, pr, steady: false };
     const onBase = base.map(requestsOf);
     const onPr = pr.map(requestsOf);
-    if ([...onBase, ...onPr].some((r) => r === undefined)) return [base, pr];
-    const broken = [...onPr[0]!.keys()].filter((request) => onPr.every((r) => r!.get(request) === true) && onBase.every((r) => r!.get(request) === false)).sort();
-    if (broken.length === 0) return [base, pr];
+    const broken = [...onPr[0].keys()].filter((request) => onPr.every((r) => r.get(request) === true) && onBase.every((r) => r.get(request) === false)).sort();
+    if (broken.length === 0) return { base, pr, steady: false };
     const only = (steps: GateStep[], end: string) => steps.map((s) => ({ ...s, fields: { ...s.fields, network: JSON.stringify(broken.map((request) => `${request} ${end}`)) } }));
-    return [only(base, 'answered'), only(pr, '5xx')];
+    return { base: only(base, 'answered'), pr: only(pr, '5xx'), steady: true };
 }
 
 export function decideProbe(steps: GateStep[], opts: GateOptions): GateDecision {
@@ -330,7 +324,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     if (coldBase.more || coldPr.more) {
         return { kind: 'more_rounds', base: coldBase.more ? 1 : 0, pr: coldPr.more ? 1 : 0, reason: 'the first round after the reset differs from the only warm round; repeat before deciding' };
     }
-    const [base, pr] = withSteadyFailures(coldBase.steps, coldPr.steps);
+    const { base, pr, steady } = withSteadyFailures(coldBase.steps, coldPr.steps, opts.knownUnstableFields?.includes('network') === true);
     note.coldStart = [coldBase.set, coldPr.set].filter((s): s is GateStep => !!s).map((s) => ({ side: s.side, round: s.round }));
     if (base.length === 0 || pr.length === 0) {
         return verdict('inconclusive', 'no observer step on one side; internal evidence never decides');
@@ -394,7 +388,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // and 5 ms twice on the other is the machine, not the PR. One that is missing or stops being a number stays compared.
     const timing = [...fields].filter((f) => isTimingField(f) && rounds.every((s) => NUMBER.test(s.fields[f] ?? '')));
     masked.push(...timing.filter((f) => !masked.includes(f)));
-    const fromHistory = (opts.knownUnstableFields ?? []).filter((f) => fields.has(f) && !masked.includes(f));
+    const fromHistory = (opts.knownUnstableFields ?? []).filter((f) => fields.has(f) && !masked.includes(f) && !(steady && f === 'network'));
     masked.push(...fromHistory);
     const maskedDecisive = masked.filter((f) => isDecisive(f) && !isBackground(f));
     if (maskedDecisive.length > 0) {
