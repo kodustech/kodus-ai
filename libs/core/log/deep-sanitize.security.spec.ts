@@ -115,3 +115,28 @@ describe('deepSanitize — Bedrock AWS credential redaction (S1)', () => {
         expect(out.body).toContain('"installationId":"42"');
     });
 });
+
+describe('deepSanitize — signature headers', () => {
+    it.each([
+        'x-kodus-signature',
+        'x-kodus-env-signature',
+        'x-hub-signature',
+        'X-Hub-Signature-256',
+        'x-forgejo-signature',
+        'x-gitea-signature',
+        'x-amz-signature',
+        'x-signature',
+        'stripe-signature',
+    ])('redacts %s among the request headers', (name) => {
+        const out = deepSanitize({
+            headers: { [name]: 'a1b2c3', 'content-type': 'application/json' },
+        });
+        expect(out.headers[name]).toBe('[REDACTED]');
+        expect(out.headers['content-type']).toBe('application/json');
+    });
+
+    it('keeps the signature of a function readable', () => {
+        const symbol = { signature: 'add(a: number, b: number): number' };
+        expect(deepSanitize({ symbol })).toEqual({ symbol });
+    });
+});

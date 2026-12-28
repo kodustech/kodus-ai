@@ -297,6 +297,16 @@ const SENSITIVE_KEYS = new Set([
     // GitLab PAT header (`PRIVATE-TOKEN`) and webhook secret header.
     'privatetoken',
     'xgitlabtoken',
+    // What proves who sent a webhook or a signed link, as headers name it.
+    'xkodussignature',
+    'xkodusenvsignature',
+    'xhubsignature',
+    'xhubsignature256',
+    'xforgejosignature',
+    'xgiteasignature',
+    'xamzsignature',
+    'xsignature',
+    'stripesignature',
     // Amazon Bedrock BYOK credentials (normalized: lowercased, separators
     // stripped). These travel under aws* field names inside a credential's
     // `settings` and must be redacted at any log depth.
@@ -601,7 +611,7 @@ function stringifyUnknownError(value: unknown): string {
 // fail-open, so every name in SENSITIVE_KEYS must match one of these stems —
 // a spec walks the set and fails when a new key has no stem here.
 const EMBEDDED_SECRET_HINT =
-    /auth|cookie|token|secret|passw|key|credential|jwt|connection|ssn|cpf|cvv|card|github[_-]?(?:code|state)/i;
+    /auth|cookie|token|secret|passw|key|credential|jwt|connection|ssn|cpf|cvv|card|signature|github[_-]?(?:code|state)/i;
 
 // Linear patterns (no nested or overlapping quantifiers).
 // The optional leading `+`/`-` covers unified-diff lines, which get logged.
