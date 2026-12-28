@@ -3,13 +3,27 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
+import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, LOGIN_GRACE_MS, MAX_SCREENSHOTS, playSteps, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
 import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
 import { sessionState } from './login-job.mjs';
-import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
+import {disabledFeatures,resolverRules} from './app-host.mjs';
+import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,DRAIN_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
+/** The most requests held at once, files included: a file is let go as soon as it loads, so only a page with this many pending or failed reaches it. */
+const MAX_TRACKED = 2_000;
+/** The most distinct paths of loaded files remembered, and the most reported (the cell keeps 200 requests, maxEntries). */
+const MAX_FILES = 2_000;
+const MAX_SERVED_FILES = 200;
+/** The page's static files: one that loaded is not part of the round's network (observeNetwork), only of its coverage. */
+const STATIC_TYPES = new Set(['script', 'stylesheet', 'image', 'font', 'media']);
+const isStatic = (request) => { try { return STATIC_TYPES.has(request.resourceType?.()); } catch { return false; } };
+/**
+ * Which loaded files are reported first when there are more than fit: a path without an extension (`/api/avatar/1`) is a
+ * route of the app, an image or media file may be one it generates (`/charts/7.png`), the rest are the build's chunks.
+ */
+const fileRank = ({ type, url }) => (!/\.[^/]*$/.test(new URL(url).pathname) ? 0 : type === 'image' || type === 'media' ? 1 : 2);
 const MAX_LINES = 500;
 const MAX_TEXT = 2_048;
 /** Stopping the trace of a run that already failed must not hold the round. */
@@ -34,26 +48,44 @@ function closeOutSteps(job, played, nowMs, hardError) {
 
 const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MAX_TEXT - 16)}`;
 
-/** Both modes measure requests directly; a response is complete only after its body finishes. */
+/**
+ * Both modes measure requests directly; a response is complete only after its body finishes.
+ * A script, stylesheet, image, font or media file the app served (status under 400) is not measured: a built app of
+ * hundreds of chunks passed MAX_NETWORK on its first page and every round of it was dropped as incomplete, and the chunk
+ * names carry the build's hash, so they differ between base and PR in every round. One that fails is measured as before.
+ * The ones the app itself served are returned apart (servedFiles), for coverage alone: a route of the app may answer an image.
+ */
 function observeNetwork(context, now, origin, unmeasured = () => false) {
     const app = new URL(origin);
-    const records = [];
+    const kept = new Set();
+    const files = new Map();
     const requests = new WeakMap();
+    let measured = 0;
     let truncated = false;
     let stopped = false;
     let activityAt = now();
     let pending = 0;
+    let endingAt = Infinity;
+    /** A loaded file of the app's own origin, once per path, without its query. */
+    const served = ({ record, status, request }) => {
+        let url; try { url = new URL(record.url); } catch { return; }
+        const key = `${record.method} ${url.pathname}`;
+        if (url.origin !== app.origin || files.has(key) || files.size >= MAX_FILES) return;
+        files.set(key, { type: request.resourceType(), method: record.method, url: url.origin + url.pathname, status, at: record.at });
+    };
     const onRequest = (request) => {
         if (stopped) return;
         const method = request.method();
         const url = request.url();
         // A public third-party host is aborted by the guard (network-guard.mjs): no measurement of the app.
         try { if (publicThirdParty(new URL(url), app)) return; } catch { /* an unparsable URL is measured, and refused, as before */ }
-        if (records.length >= MAX_NETWORK || method.length > 16 || url.length > 2_048) { truncated = true; return; }
+        const file = isStatic(request);
+        if ((!file && measured >= MAX_NETWORK) || kept.size >= MAX_TRACKED || method.length > 16 || url.length > 2_048) { truncated = true; return; }
         const record = { method, url, at: now(), complete: false };
         activityAt = record.at; pending++;
-        records.push(record);
-        requests.set(request, { record, settled: false, request });
+        const tracked = { record, file, settled: false, request };
+        if (!file) measured++;
+        kept.add(tracked); requests.set(request, tracked);
     };
     const onResponse = (response) => {
         if (stopped) return;
@@ -68,6 +100,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (!tracked || tracked.settled) return;
         tracked.settled = true; pending--; activityAt = now();
         if (tracked.status === undefined) return;
+        if (tracked.file && tracked.status < 400) { kept.delete(tracked); served(tracked); return; }
         Object.assign(tracked.record, { complete: true, status: tracked.status, ms: Math.max(0, now() - tracked.record.at) });
     };
     // Explicitly retain failure as unknown, even if response headers arrived first.
@@ -75,37 +108,41 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (stopped) return;
         const tracked = requests.get(request);
         if (tracked && !tracked.settled) { tracked.settled = true; pending--; activityAt = now(); }
-        if (tracked) { tracked.record.complete = false; delete tracked.record.status; delete tracked.record.ms; }
+        if (!tracked) return;
+        tracked.record.complete = false; delete tracked.record.status; delete tracked.record.ms;
+        // The guard aborted it (and counts it), or the page gave it up while the guard still fetched it: not measured, so not held.
+        if (unmeasured(request)) kept.delete(tracked);
     };
     context.on('request', onRequest);
     context.on('response', onResponse);
     context.on('requestfinished', onFinished);
     context.on('requestfailed', onFailed);
-    const order = [];
-    const track = context.listeners('request').at(-1);
-    context.off('request', track);
-    const onTracked = (request) => { const before = records.length; track(request); if (records.length > before) order.push(request); };
-    context.on('request', onTracked);
     const finish = () => {
         stopped = true;
-        context.off('request', onTracked); context.off('response', onResponse);
+        context.off('request', onRequest); context.off('response', onResponse);
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
         // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
-        // not measured here: the page never got it, and it must not make the round's network incomplete.
-        const kept = records.filter((_, i) => { try { return !unmeasured(order[i]); } catch { return true; } });
-        return { network: kept, networkComplete: !truncated && kept.every((r) => r.complete), networkTruncated: truncated };
+        // not measured here: the page never got it, and it must not make the round's network incomplete. Nor must one the
+        // page sent after its last step (a dashboard keeps calling its API) that had no time to be answered. One sent
+        // before that and never settled is the app's own silence: the round stays incomplete.
+        const late = ({ request, record, settled }) => !settled && record.at >= endingAt && !request.isNavigationRequest?.();
+        const over = (tracked) => { try { return late(tracked) || unmeasured(tracked.request); } catch { return false; } };
+        const network = [...kept].filter((tracked) => !over(tracked)).map(({ record }) => record);
+        if (network.length > MAX_NETWORK) { network.length = MAX_NETWORK; truncated = true; }
+        const servedFiles = [...files.values()].sort((a, b) => fileRank(a) - fileRank(b)).slice(0, MAX_SERVED_FILES).map(({ type: _, ...file }) => file);
+        return { network, networkComplete: !truncated && network.every((r) => r.complete), networkTruncated: truncated, ...(servedFiles.length ? { servedFiles } : {}) };
     };
     return { finish, async drain(deadline, sleep) {
         // A short quiet window lets already queued body-completion events arrive.
         // A request still in flight (the page's fetch after the last click) is
-        // waited for up to the guard's bound on one request: past it the guard
-        // has answered or denied every request, so the wait never outlives a
-        // polling page or an unfinished request by more than that. One request
-        // left incomplete makes the round's network incomplete, and the cell
-        // drops that round whole (internal/browser capture.go).
+        // waited for up to DRAIN_TIMEOUT_MS, so the wait never outlives a
+        // polling page or an unfinished request by more than that. A failed
+        // request makes the round's network incomplete, and the cell drops
+        // that round whole (internal/browser capture.go).
         const startedAt = now();
+        endingAt = startedAt;
         const quietUntil = Math.min(deadline, startedAt + 250);
-        const pendingUntil = Math.min(deadline, startedAt + UPSTREAM_TIMEOUT_MS + 250);
+        const pendingUntil = Math.min(deadline, startedAt + DRAIN_TIMEOUT_MS + 250);
         for (;;) {
             const until = pending ? pendingUntil : quietUntil;
             if (now() >= until) break;
@@ -132,6 +169,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const t0 = clock();
     // Result times are integer milliseconds on the Go side; keep a monotonic clock.
     const now = () => Math.max(0, Math.floor(clock() - t0));
+    // When the round must be over, in ms since t0; moved once, when a sign-in ends.
+    let deadline = job.timeoutMs + (job.login ? LOGIN_GRACE_MS : 0);
     const work = await mkdtemp(join(workRoot, 'run-'));
     let browser; let context; let networkGuard; let traceStarted = false; let ended = false;
     let steps; let videoStartMs; let network; let finishNetwork; let browserVersion; let pageOpen = false;
@@ -139,23 +178,22 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const shots = [];
     const consoleLines = [];
     const listeners = [];
-    const active = () => { networkGuard?.check(); if (ended || now() >= job.timeoutMs) throw new Error('runner deadline'); };
+    const active = () => { networkGuard?.check(); if (ended || now() >= deadline) throw new Error('runner deadline'); };
     let rejectDenied;
     const denied = new Promise((_,reject)=>{rejectDenied=(category)=>reject(new NetworkPolicyError(category));});
     let expire;
     const expired = new Promise((_, reject) => { expire = () => { ended = true; reject(new Error('runner deadline')); }; });
-    const timer = setTimer(expire, Math.max(1, job.timeoutMs - now()));
+    let timer = setTimer(expire, Math.max(1, deadline - now()));
     const execute = async () => {
         active();
-        const host = new URL(job.origin).hostname;
         browser = await chromium.launch({
             chromiumSandbox: false,
-            timeout: Math.max(1, job.timeoutMs - now()),
+            timeout: Math.max(1, deadline - now()),
             args: [
                 '--disable-dev-shm-usage',
-                `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`,
+                resolverRules,
                 '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run',
-                '--disable-features=Translate,OptimizationHints,MediaRouter,LocalNetworkAccessChecks',
+                disabledFeatures('Translate', 'OptimizationHints', 'MediaRouter'),
             ],
         });
         try { browserVersion = String(browser.version?.() ?? '').slice(0, MAX_VERSION) || undefined; } catch { browserVersion = undefined; }
@@ -169,12 +207,16 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         let storageState = job.storageState; let loginFailure;
         if (job.login) {
             try {
-                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
+                storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, deadline - now())), signedInTimeout: () => Math.max(1, Math.min(SIGNED_IN_TIMEOUT_MS, deadline - now())), guard: { network: job.network, remaining: () => deadline - now(), onDenied: rejectDenied, onBlocked } });
             } catch (e) {
                 if (!(e instanceof LoginError)) throw e;
                 loginFailure = e;
             }
             active();
+            // The steps get the probe's own time from here, inside the round's bound; the recording starts below, so it stays as long.
+            deadline = Math.min(deadline, now() + job.timeoutMs);
+            clearTimer(timer);
+            timer = setTimer(expire, Math.max(1, deadline - now()));
         }
         context = await browser.newContext({
             ...baseOptions,
@@ -190,7 +232,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         finishNetwork = observed.finish;
         if (job.clock) { await context.clock.setFixedTime(new Date(job.clock)); active(); }
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
-        networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
+        networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>deadline-now(),onDenied:rejectDenied,onBlocked});
         active();
         // A trace holds DOM snapshots the page mask does not cover: a round with a login or a mask never records one.
         if (full && !signed && !hidden.length) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
@@ -205,12 +247,12 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             active();
             if (shots.length >= MAX_SCREENSHOTS) return undefined;
             const n = shots.length;
-            const png = await page.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css', timeout: Math.max(1, Math.min(10_000, job.timeoutMs - now())) });
+            const png = await page.screenshot({ animations: 'disabled', caret: 'hide', scale: 'css', timeout: Math.max(1, Math.min(10_000, deadline - now())) });
             active(); shots.push(png); return n;
         };
         // The login did not hold: no step runs on a page that is not signed in; the round ends with the code (never the page's message).
         if (loginFailure) throw loginFailure;
-        steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline: job.timeoutMs, checkActive:active, out: played });
+        steps = await playSteps({ steps: job.steps, origin: job.origin, page, shoot, now, deadline, checkActive:active, out: played });
         active();
         // Steps failed and the page is a login wall: nothing of the app was tested, on either side. After the test user's login
         // that is a login failure; otherwise the round is refused like a redirect to a login route (never a result to compare).
@@ -218,7 +260,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (job.login) throw new LoginError('still_on_login');
             throw new NetworkPolicyError('login_redirect');
         }
-        await observed.drain(job.timeoutMs, sleep);
+        // It ends short of the deadline: steps that were all played are a result, not a runner that ran out of time.
+        await observed.drain(deadline - 250, sleep);
         active();
         network = finishNetwork(); finishNetwork = undefined;
     };

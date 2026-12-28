@@ -45,8 +45,20 @@ function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
  * Firestore listener) get the same bound on purpose: route.fetch buffers the whole body before it can fulfill, so waiting
  * longer never streams anything to the page, it only holds the round. Aborted, the page's client sees a failed request
  * and retries or falls back, as it does on a flaky network, and the probe's own steps decide.
+ * The clock runs while the request waits its turn in the runner, not only upstream: a page that asks for hundreds of
+ * scripts at once, on the runner's few CPUs under gVisor, has some answered after several seconds, and a script cut leaves
+ * the page without its code (a sign-in that never ends). It stays under GOTO_TIMEOUT_MS (steps.mjs), so one subresource
+ * that never answers cannot spend the whole navigation.
  */
-export const UPSTREAM_TIMEOUT_MS=3000;
+export const UPSTREAM_TIMEOUT_MS=10_000;
+/**
+ * The same bound for what does not hold the navigation: a call of the page's script, and anything asked for after the
+ * page's load event. A dashboard just signed in asks its cold backends for dozens of answers at once and the last came
+ * after 10 s; cut, a feature flag reads as off on one side only, and a missing chunk leaves the sign-in without an end.
+ */
+export const LATE_UPSTREAM_TIMEOUT_MS=25_000;
+/** How long the end of a round waits for a request still in flight (run-job.mjs drain): a polling page never holds it longer. */
+export const DRAIN_TIMEOUT_MS=3000;
 /**
  * The one exception to the bound above: a GET of the page's script (fetch, xhr, EventSource) to the claim's OWN services
  * is streamed (route.continue to the claim target) instead of buffered and cut. A Firestore listener holds its channel
@@ -67,6 +79,8 @@ const typeOf=req=>{let t;try{t=req.resourceType?.();}catch{}return SUBRESOURCE_T
 const topDocument=(req)=>{try{return !!req.isNavigationRequest?.()&&!req.frame().parentFrame?.();}catch{return true;}};
 /** A request the guard streams to the claim (STREAMED_TYPES): the page's own GET, never a navigation or a body. */
 const streamed=req=>{try{return !req.isNavigationRequest?.()&&STREAMED_TYPES.has(typeOf(req))&&req.method?.()==='GET'&&!(req.postDataBuffer?.()?.length);}catch{return false;}};
+/** A request of the page's script, which its load event does not wait for. */
+const scripted=req=>['fetch','xhr'].includes(typeOf(req));
 const timedOut=e=>e?.name==='TimeoutError'||/timeout/i.test(String(e?.message??''));
 const SOCKET_SCHEME={'http:':'ws:','https:':'wss:'};
 export function sameOriginSocket(raw,app){
@@ -115,11 +129,11 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.origin!==origin)throw new NetworkPolicyError();
     let network;try{network=checkNetwork(given);}catch{throw new NetworkPolicyError();}
-    let owned,denied=false,why,fenced=false;const pending=new Set();
+    let owned,loaded=false,denied=false,why,fenced=false,retired=false;const pending=new Set();
     // Subresources aborted without a denial: counts by outcome and type only, never a URL, header or body.
     const counts={},unmeasured=new WeakSet(),inFlight=new Map();
     const tolerate=(req,outcome)=>{const by=counts[outcome]??={};const t=typeOf(req);by[t]=(by[t]??0)+1;unmeasured.add(req);};
-    const deny=category=>{if(!denied){denied=true;why=category;onDenied(category);}};
+    const deny=category=>{if(!denied&&!retired){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
     const followed=(req,headers)=>{if(!followRedirects||!headers.location)return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
@@ -143,6 +157,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     });
     const handle=async route=>{
         let response,req,admitted=false;
+        if(retired){await abort(route);return;}
         try{
             req=route.request();const url=new URL(req.url());
             const target=serviceURL(url,app,network);
@@ -152,8 +167,9 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
             if((req.postDataBuffer?.()?.length??0)>1024*1024){deny('oversized');await abort(route);return;}
             // A long-lived request to the claim's own service streams (STREAMED_TYPES); every other request is fetched and checked.
             if(!topDocument(req)&&streamed(req)){admitted=true;streaming.add(req);unmeasured.add(req);await route.continue(target===req.url()?{}:{url:target});return;}
-            admitted=!topDocument(req);if(admitted)inFlight.set(req,route);
-            response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(UPSTREAM_TIMEOUT_MS,remaining()))});
+            admitted=!topDocument(req);if(admitted)inFlight.set(req,route);else loaded=false;
+            const bound=admitted&&(loaded||scripted(req))?LATE_UPSTREAM_TIMEOUT_MS:UPSTREAM_TIMEOUT_MS;
+            response=await route.fetch({...(target===req.url()?{}:{url:target}),maxRedirects:0,timeout:Math.max(1,Math.min(bound,remaining()))});
             const headers=response.headers(),headerBytes=Object.entries(headers).reduce((n,[k,v])=>n+k.length+String(v).length,0);
             if(headerBytes>32768||Number(headers['content-length']??0)>8*1024*1024){deny('oversized');await abort(route);return;}
             if(response.status()>=300&&response.status()<400){
@@ -182,7 +198,14 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
         finally{if(req)inFlight.delete(req);if(response)await response.dispose().catch(()=>{});}
     };
     await context.route('**/*',route=>{const task=handle(route);pending.add(task);task.then(()=>pending.delete(task),()=>{pending.delete(task);deny('upstream_failed');});return task;});
-    return {check,async finish(){
+    return {check,
+    /**
+     * The end of a sign-in context, instead of finish(): what was refused until now still throws, and from here on every
+     * request is aborted without a denial. A signed-in app keeps calling its API (polling, a listener) until the context
+     * closes, and nothing of this context is measured or kept but the state already read.
+     */
+    retire(){check();retired=true;},
+    async finish(){
         // Fence before waiting: queued callbacks can never start new upstreams.
         // A result is returned only after all admitted callbacks settled.
         fenced=true;check();if(!pending.size)return;
@@ -204,7 +227,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     unmeasured(req){return unmeasured.has(req)||inFlight.has(req);},
     bindPage(page){
         if(owned||!page){deny('foreign_page');check();}
-        check();owned=page;
+        check();owned=page;page.on?.('load',()=>{loaded=true;});
         context.on('page',other=>{if(other!==owned){deny('foreign_page');Promise.resolve().then(()=>other.close()).catch(()=>{});}});
     }};
 }
