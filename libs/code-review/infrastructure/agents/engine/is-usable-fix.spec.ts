@@ -165,11 +165,25 @@ describe('checkFix', () => {
         });
 
         it.each([
-            'c', 'c++', 'javascript', 'typescript', 'java', 'go', 'rust',
-            'css', 'php', 'kotlin', 'swift', 'c#', 'sql', ' TypeScript ',
+            'c',
+            'c++',
+            'javascript',
+            'typescript',
+            'java',
+            'go',
+            'rust',
+            'css',
+            'php',
+            'kotlin',
+            'swift',
+            'c#',
+            'sql',
+            ' TypeScript ',
         ])('detects an adjacent block comment for %s', (language) => {
             expect(checkFix('x=a;', 'x=a/* retry', language)).toBe('truncated');
-            expect(checkFix('run(', 'run(/* retry', language)).toBe('truncated');
+            expect(checkFix('run(', 'run(/* retry', language)).toBe(
+                'truncated',
+            );
         });
 
         it.each([
@@ -226,7 +240,8 @@ describe('checkFix', () => {
         });
 
         it('flags unbalanced brackets', () => {
-            const existingCode = 'function parseConfig(raw) {\n  return JSON.parse(raw);\n}';
+            const existingCode =
+                'function parseConfig(raw) {\n  return JSON.parse(raw);\n}';
             const improvedCode =
                 'function parseConfig(raw) {\n  try {\n    return JSON.parse(raw);\n  } catch {\n    return safe default pa';
             expect(checkFix(existingCode, improvedCode)).toBe('truncated');
@@ -270,23 +285,28 @@ describe('checkFix', () => {
             ['return a if b else c', 'return x if y else z'],
             ['return a and b', 'return x and y'],
             ['return a is None', 'return x is None'],
-        ])('does NOT flag valid multi-word Python return/yield (%j -> %j)', (existingCode, improvedCode) => {
-            expect(checkFix(existingCode, improvedCode, 'python')).toBeNull();
-        });
+        ])(
+            'does NOT flag valid multi-word Python return/yield (%j -> %j)',
+            (existingCode, improvedCode) => {
+                expect(
+                    checkFix(existingCode, improvedCode, 'python'),
+                ).toBeNull();
+            },
+        );
 
         // Kody's own review caught this: the connector exemption above was
         // too broad — it also exempted a run that DANGLES on a connector
         // word ("return a if", with nothing after "if"), which is just as
         // truncated as the plain word-run case, only with a keyword instead
         // of an identifier as the last word.
-        it.each([
-            'return a if',
-            'return x and',
-            'return a is',
-            'return x in',
-        ])('flags a truncated tail dangling on a connector word (%j)', (improvedCode) => {
-            expect(checkFix('return b;', improvedCode, 'python')).toBe('truncated');
-        });
+        it.each(['return a if', 'return x and', 'return a is', 'return x in'])(
+            'flags a truncated tail dangling on a connector word (%j)',
+            (improvedCode) => {
+                expect(checkFix('return b;', improvedCode, 'python')).toBe(
+                    'truncated',
+                );
+            },
+        );
 
         it('does NOT flag "var x int" (Go) — a valid multi-word declaration, not return/yield', () => {
             const existingCode = 'var x string';
@@ -327,7 +347,7 @@ describe('checkFix', () => {
         // characters are a character class, not an unterminated string.
         it('does NOT flag a regex literal containing quote characters', () => {
             const existingCode = 'const hasQuote = /[a-z]/.test(x);';
-            const improvedCode = "const hasQuote = /[\"']/.test(x);";
+            const improvedCode = 'const hasQuote = /["\']/.test(x);';
             expect(checkFix(existingCode, improvedCode)).toBeNull();
         });
 
@@ -413,8 +433,7 @@ describe('checkFix', () => {
         // line get paired as if they were one string, swallowing the real
         // code between them — this is the literal signature under test.
         it('does NOT mistake Rust lifetime markers for an unterminated string (SUPPORTED_LANGUAGES: rust)', () => {
-            const existingCode =
-                "fn parse(input: &str) -> Result<&str, Error>";
+            const existingCode = 'fn parse(input: &str) -> Result<&str, Error>';
             const improvedCode =
                 "fn parse<'a>(input: &'a str) -> Result<&'a str, Error>";
             expect(checkFix(existingCode, improvedCode, 'rust')).toBeNull();
@@ -479,7 +498,8 @@ describe('checkFix', () => {
     describe('usable fixes', () => {
         it('accepts a real single-line fix', () => {
             const existingCode = 'const result = data.map(x => x.value);';
-            const improvedCode = 'const result = data?.map(x => x.value) ?? [];';
+            const improvedCode =
+                'const result = data?.map(x => x.value) ?? [];';
             expect(checkFix(existingCode, improvedCode)).toBeNull();
             expect(isUsableFix(existingCode, improvedCode)).toBe(true);
         });
@@ -533,10 +553,12 @@ describe('checkFix', () => {
             ['redo', 'do_something'], // Ruby
             ['retry', 'do_something'], // Ruby
             ['fallthrough', 'do_something()'], // Go
-        ])('accepts a bare "%s" statement as the whole fix', (bareFix, existing) => {
-            expect(checkFix(existing, bareFix)).toBeNull();
-        });
-
+        ])(
+            'accepts a bare "%s" statement as the whole fix',
+            (bareFix, existing) => {
+                expect(checkFix(existing, bareFix)).toBeNull();
+            },
+        );
     });
 });
 
@@ -576,9 +598,21 @@ describe('withoutCommentsOrStrings', () => {
     });
 
     it('reads a line comment right after code, but not a URL or Python division', () => {
-        expect(names('return value;// dashboard total')).toEqual(['return', 'value']);
-        expect(names('fetch(base + http://host)')).toEqual(['fetch', 'base', 'http', 'host']);
-        expect(names('pages = total//size', 'python')).toEqual(['pages', 'total', 'size']);
+        expect(names('return value;// dashboard total')).toEqual([
+            'return',
+            'value',
+        ]);
+        expect(names('fetch(base + http://host)')).toEqual([
+            'fetch',
+            'base',
+            'http',
+            'host',
+        ]);
+        expect(names('pages = total//size', 'python')).toEqual([
+            'pages',
+            'total',
+            'size',
+        ]);
     });
 
     it('ends an unclosed quote at its line', () => {

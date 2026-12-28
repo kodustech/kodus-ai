@@ -145,7 +145,10 @@ function outsideStringLiterals(
 }
 
 /** Drop string-literal CONTENT entirely (kept only for structural scans). */
-function stripStringLiterals(code: string, language: string | undefined): string {
+function stripStringLiterals(
+    code: string,
+    language: string | undefined,
+): string {
     return code
         .split(stringLiteralRegexFor(language))
         .map((chunk, i) => (i % 2 === 1 ? '' : chunk))
@@ -158,7 +161,10 @@ function stripStringLiterals(code: string, language: string | undefined): string
  * (fixing a double space in a user-facing message), not a formatting no-op,
  * so it must not compare equal to the original.
  */
-function normalizeForComparison(code: string, language: string | undefined): string {
+function normalizeForComparison(
+    code: string,
+    language: string | undefined,
+): string {
     return outsideStringLiterals(code.trim(), language, (chunk) =>
         chunk.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n'),
     );
@@ -259,7 +265,10 @@ const REGEX_LITERAL_RE =
     /(^|[=(,:]|=>|\breturn)(\s*)(\/(?!\*)(?:[^/\\\n]|\\.)+\/[a-z]*)/g;
 
 function stripRegexLiterals(code: string): string {
-    return code.replace(REGEX_LITERAL_RE, (_m, pre: string, ws: string) => pre + ws);
+    return code.replace(
+        REGEX_LITERAL_RE,
+        (_m, pre: string, ws: string) => pre + ws,
+    );
 }
 
 /**
@@ -294,7 +303,8 @@ function bracketImbalance(nonLiteral: string): {
         }
     }
     return {
-        signature: orphans || stack.length > 0 ? `${orphans}|${stack.join('')}` : null,
+        signature:
+            orphans || stack.length > 0 ? `${orphans}|${stack.join('')}` : null,
         mismatched,
     };
 }
@@ -336,7 +346,11 @@ function isStructurallyBroken(
                 language,
             ),
         );
-    const withoutComments = outsideStringLiterals(code, language, stripComments);
+    const withoutComments = outsideStringLiterals(
+        code,
+        language,
+        stripComments,
+    );
     // Everything left over after every COMPLETE literal is removed.
     const nonLiteral = nonLiteralOf(code);
 
@@ -375,7 +389,9 @@ function isStructurallyBroken(
     // "return x and" dangle the same way "return safe default pa" does,
     // just with a keyword instead of an identifier, and every one of these
     // connectors requires an operand after it in every supported language.
-    const returnTailMatch = RETURN_TAIL_WORD_RUN_RE.exec(withoutComments.trimEnd());
+    const returnTailMatch = RETURN_TAIL_WORD_RUN_RE.exec(
+        withoutComments.trimEnd(),
+    );
     if (
         returnTailMatch &&
         (!LOGICAL_CONNECTOR_WORD_RE.test(returnTailMatch[1]) ||
@@ -503,7 +519,10 @@ export function checkFix(
         return 'empty';
     }
 
-    if (normalizeForComparison(fix, lang) === normalizeForComparison(existing, lang)) {
+    if (
+        normalizeForComparison(fix, lang) ===
+        normalizeForComparison(existing, lang)
+    ) {
         return 'noop-fix';
     }
 
