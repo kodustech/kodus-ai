@@ -35,6 +35,17 @@ function castingCell(env: FakeEnvironmentRuntime, store: InMemoryEvidenceStore, 
     return asked;
 }
 
+describe("runPlannedTests at the end of the Run's time", () => {
+    it('a test still running then is not_run, and no other one reaches the machines', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const exec = jest.spyOn(env, 'exec').mockImplementation(() => new Promise(() => undefined));
+        const [run] = await runPlannedTests({ run: RUN, tests, claims, env, step, deadlineAt: Date.now() + 30 });
+        expect(run).toMatchObject({ base: 'not_run', pr: 'not_run' });
+        expect(exec).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('runPlannedTests evidence', () => {
     it('signs one cast grant per side, bound to that exec step, and keeps the cast refs it read back', async () => {
         const env = new FakeEnvironmentRuntime(SCENARIOS);

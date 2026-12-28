@@ -261,6 +261,7 @@
             "apps/runtime/src/worker/run/run-browser-intent.spec.ts",
             "apps/runtime/src/worker/run/run-build-cache-signal.spec.ts",
             "apps/runtime/src/worker/run/run-capacity-wait.spec.ts",
+            "apps/runtime/src/worker/run/run-deadline.spec.ts",
             "apps/runtime/src/worker/run/run-diagnosis.spec.ts",
             "apps/runtime/src/worker/run/run-evidence.spec.ts",
             "apps/runtime/src/worker/run/run-heavy-app.spec.ts",

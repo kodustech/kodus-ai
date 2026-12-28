@@ -231,20 +231,26 @@ function invalidInput(steps: GateStep[], opts: GateOptions, maxRounds: number, m
     return null;
 }
 
-/** What a round answered, as the gate compares it: its health, its fields and whether the expectation held. */
-const signatureOf = (s: GateStep) => JSON.stringify([healthy(s), s.fields, s.expectedHolds]);
+/**
+ * What a round answered, as the gate compares it: its health, its fields (`without` left out) and whether the expectation held.
+ */
+const signatureOf = (s: GateStep, without: ReadonlySet<string> = new Set()) =>
+    JSON.stringify([healthy(s), Object.fromEntries(Object.entries(s.fields).filter(([f]) => !without.has(f))), s.expectedHolds]);
 
 /**
  * Sets aside a side's cold first round (GateStep.warmup) when the side's other rounds
  * agree with each other and it alone differs. With one other round the side cannot yet
  * tell a stable app from a lucky answer: one more round is asked, within the cap.
  * Warm rounds that disagree are kept as they are: that is variance, not a cold start.
+ * A screenshot measure a warm round has none of tells nothing about the cold one: main's first round is the baseline and is
+ * always `same`, and rule 1 leaves out a measure any round lacks. Read as a difference, it cost each browser probe a round.
  */
 function setAsideColdRound(side: GateStep[], maxRounds: number): { steps: GateStep[]; set?: GateStep; more?: boolean } {
     const cold = side.find((s) => s.warmup === true && s.round === 1);
     const warm = side.filter((s) => s !== cold);
     if (!cold || warm.length === 0) return { steps: side };
-    if (new Set(warm.map(signatureOf)).size > 1 || signatureOf(cold) === signatureOf(warm[0])) return { steps: side };
+    const unmeasured = new Set(Object.keys(cold.fields).filter((f) => isMeasureField(f) && warm.some((s) => !(f in s.fields))));
+    if (new Set(warm.map((s) => signatureOf(s))).size > 1 || signatureOf(cold, unmeasured) === signatureOf(warm[0], unmeasured)) return { steps: side };
     if (warm.length === 1) return side.length < maxRounds ? { steps: side, more: true } : { steps: side };
     return { steps: warm, set: cold };
 }

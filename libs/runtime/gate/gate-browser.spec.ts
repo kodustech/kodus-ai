@@ -53,6 +53,21 @@ describe('decideProbe with browser pixel diffs', () => {
         expect(d).toHaveProperty('reason', 'stable base, stable PR, and they differ');
     });
 
+    // Seen live: main's baseline round is always `same`; the later rounds had no diff, and each browser probe played a third base round.
+    it("asks for no third base round when only the baseline's screenshot measure is missing from the warm round", () => {
+        const cold = (s: GateStep): GateStep => ({ ...s, warmup: true });
+        const d = decide([cold(step('base', 1, { steps: OK, 'step.1.value': 'Orders', 'pixels.2': 'same' })), step('base', 2, { steps: OK, 'step.1.value': 'Orders' }), cold(step('pr', 1, { steps: OK, 'step.1.value': 'Orders' }))]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        expect(d).not.toHaveProperty('coldStart');
+    });
+
+    it('still asks for one when the text read, or a measure both rounds have, differs in the cold round', () => {
+        const cold = (s: GateStep): GateStep => ({ ...s, warmup: true });
+        const pr = cold(step('pr', 1, { steps: OK, 'step.1.value': 'Orders' }));
+        expect(decide([cold(step('base', 1, { steps: OK, 'step.1.value': 'Loading', 'pixels.2': 'same' })), step('base', 2, { steps: OK, 'step.1.value': 'Orders' }), pr])).toMatchObject({ kind: 'more_rounds', base: 1, pr: 0 });
+        expect(decide([cold(step('base', 1, { steps: OK, 'step.1.value': 'Orders', 'pixels.2': 'same' })), step('base', 2, { steps: OK, 'step.1.value': 'Orders', 'pixels.2': 'changed' }), pr])).toMatchObject({ kind: 'more_rounds', base: 1, pr: 0 });
+    });
+
     it('a changed build identity cannot turn pixels alone into a regression', () => {
         const d = decide([
             step('base', 1, { steps: OK, 'json.sha': 'base-sha', 'pixels.2': 'same' }),
