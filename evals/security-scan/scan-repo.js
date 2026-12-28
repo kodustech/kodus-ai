@@ -149,8 +149,8 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
             meter,
             signal,
             maxUnits: SCAN_MAX_UNITS,
-            // As the job passes it: API_SECURITY_SCAN_INVESTIGATOR=true.
-            investigator: lib('security-scan/domain/env-limits.ts').investigatesByArea(),
+            // As the job passes it.
+            investigator: true,
             ruleAbuse: lib('security-scan/domain/env-limits.ts').huntsRuleAbuse(),
             reproduce: sandboxKind === 'e2b',
             // The engine audits the array it hands over, once this returns.

@@ -33,12 +33,6 @@ const KODUS_PREFIX_RE =
 // the right next step.
 const ALLOWLIST: Array<{ pattern: RegExp; reason: string }> = [
     {
-        // Runs a Deep Scan with one investigator per area, for the eval that
-        // compares it with one agent per class. Goes away once that is decided.
-        pattern: /^API_SECURITY_SCAN_INVESTIGATOR$/,
-        reason: 'security-scan measurement switch (not a service setting)',
-    },
-    {
         // Lets a Deep Scan look for rule abuse, for the eval that measures
         // it. Goes away once that is decided.
         pattern: /^API_SECURITY_SCAN_RULE_ABUSE$/,

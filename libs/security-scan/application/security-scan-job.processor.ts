@@ -109,7 +109,6 @@ import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import {
     boundedEnvInt,
     huntsRuleAbuse,
-    investigatesByArea,
     LENS_PASSES,
     SCAN_MAX_UNITS,
 } from '../domain/env-limits';
@@ -529,7 +528,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         forecast: r.coverage?.forecast,
                     })),
                 model.modelName,
-                investigatesByArea(),
+                true,
             );
         } catch {
             return {};
@@ -1101,7 +1100,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             signal,
             startUntil: sliceStartedAt + SCAN_SLICE_MS,
             deadlineAt: sliceStartedAt + SCAN_SLICE_CUT_MS,
-            investigator: investigatesByArea(),
+            investigator: true,
             ruleAbuse: huntsRuleAbuse(),
             maxUnitsPerRun: SCAN_UNITS_PER_JOB,
             maxUnits: SCAN_MAX_UNITS,

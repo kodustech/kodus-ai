@@ -12,11 +12,9 @@ A finding matches an advisory when it is of the advisory's class and lands in a 
 
 What a green number does not prove: the cases are TypeScript, Python and Go. The scan's heuristics cover every language kodus-graph parses; a language with no case here is not measured.
 
-`API_SECURITY_SCAN_INVESTIGATOR=true` runs the same scan with one investigator
-per area (`libs/security-scan/domain/investigation.ts`) instead of one agent per
-class, as the job does with that variable set. It is off until both ways are
-measured on the decoys and on RealVuln repositories with many bugs in a file,
-where one agent holding every class is likeliest to miss some.
+As the job does, the runner reads each area with one investigator for all its
+classes (`libs/security-scan/domain/investigation.ts`); a class it does not
+conclude gets an agent of its own.
 
 ## Runner boundaries and saved judgments
 

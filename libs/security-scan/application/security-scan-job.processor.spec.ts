@@ -2906,16 +2906,22 @@ describe('SecurityScanJobProcessor forecast and lens trace', () => {
 
     it('gives the engine the median cost per lens run of the repository last scans, on the same model', async () => {
         const { processor, scans } = setup({ result: finishedResult() });
-        const earlier = (lensRuns: number, usd: number) => ({
+        const earlier = (
+            lensRuns: number,
+            usd: number,
+            investigated?: true,
+        ) => ({
             uuid: `old-${lensRuns}`,
             modelName: 'openai_compatible:deepseek-v4-flash',
-            coverage: { forecast: { actual: { lensRuns, usd } } },
+            coverage: { forecast: { actual: { lensRuns, usd, investigated } } },
         });
         (scans as any).findRecent = jest.fn(async () => [
             { uuid: 'scan-1', modelName: 'x', coverage: undefined },
-            earlier(50, 2.5),
-            earlier(40, 2),
-            earlier(20, 2),
+            // One agent per class: its checks cost apart from these.
+            earlier(30, 30),
+            earlier(50, 2.5, true),
+            earlier(40, 2, true),
+            earlier(20, 2, true),
         ]);
         const run = jest.fn(async () => finishedResult());
         (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
@@ -2926,6 +2932,7 @@ describe('SecurityScanJobProcessor forecast and lens trace', () => {
 
         const params = (run.mock.calls[0] as any[])[0];
         expect(params.lensCostBasis.usdPerLensRun).toBeCloseTo(0.05, 6);
+        expect(params.investigator).toBe(true);
         expect((scans as any).findRecent).toHaveBeenCalledWith(
             'org-1',
             [{ platform: 'GITHUB', host: 'github.com', id: 'repo-1' }],
