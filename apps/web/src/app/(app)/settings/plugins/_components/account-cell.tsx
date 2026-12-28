@@ -17,6 +17,7 @@ import {
 } from "@components/ui/popover";
 import { toast } from "@components/ui/toaster/use-toast";
 import { useDebounce } from "@hooks/use-debounce";
+import { useChatConnection } from "@services/chat-connections/hooks";
 import {
     useAccounts,
     useChooseAccount,
@@ -35,13 +36,6 @@ export const SOURCE_NAMES: Record<AccountSource, string> = {
     git: "Git",
     slack: CHAT_PLATFORMS.slack.name,
     discord: CHAT_PLATFORMS.discord.name,
-};
-
-/** Says where it looked: the same person may be only in another one. */
-const NOBODY: Record<AccountSource, string> = {
-    git: "Nobody in your Git has this name.",
-    slack: "Nobody in your Slack has this name.",
-    discord: "Nobody in your Discord server has a name that begins like this.",
 };
 
 /** How Kodus knows, for whoever wonders. */
@@ -186,6 +180,14 @@ function Picker({
     const [text, setText] = useState("");
     const name = useDebounce(text.trim(), 300);
     const accounts = useAccounts(teamId, source, name, open);
+    // By its name: the person may be only in another server.
+    const chat = useChatConnection(
+        source === "git" ? "slack" : source,
+        source === "git" ? "" : teamId,
+    );
+    const place =
+        (source !== "git" && chat.data?.workspace?.name) ||
+        SOURCE_NAMES[source];
     // Discord lists nobody: it only answers to a name.
     const waitsForName = source === "discord" && !name;
 
@@ -218,7 +220,7 @@ function Picker({
                                       accounts.isPlaceholderData ||
                                       name !== text.trim()
                                     ? "Looking..."
-                                    : NOBODY[source]}
+                                    : `Nobody in ${place} has a name ${source === "discord" ? "that begins like this" : "like this"}.`}
                         </CommandEmpty>
                         <CommandGroup>
                             {!waitsForName &&

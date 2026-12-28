@@ -19,6 +19,9 @@ import {
 import { People } from "./people";
 
 jest.mock("@services/chat-connections/people");
+jest.mock("@services/chat-connections/hooks", () => ({
+    useChatConnection: () => ({ data: { workspace: { name: "Acme HQ" } } }),
+}));
 let mayChange = true;
 jest.mock("@services/permissions/hooks", () => ({
     usePermission: () => mayChange,
@@ -144,7 +147,7 @@ it("says nobody has the name only once it looked, and where", () => {
             key: "Escape",
         });
         find({});
-        expect(screen.getByText(/Nobody in your Discord server/)).toBeVisible();
+        expect(screen.getByText(/Nobody in Acme HQ has/)).toBeVisible();
     } finally {
         jest.useRealTimers();
     }
