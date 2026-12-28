@@ -181,6 +181,8 @@ const READER_PASSWORD = `it-${randomUUID()}`;
         expect((await projection.listSummaries({ organizationId: o, environmentId: 'env-other', limit: 10 }, [])).map((r) => r.prNumber)).toEqual([2]);
         expect((await projection.listSummaries({ organizationId: o, repositoryIds: [], limit: 10 }, []))).toEqual([]);
         expect((await projection.listSummaries({ organizationId: o, requestedSince: at(2), limit: 10 }, [])).map((r) => r.prNumber)).toEqual([2]);
+        for (const read of [projection.listSummaries({ organizationId: o, exceptStates: [whole[0].state], limit: 1 }, []), projection.list({ organizationId: o, exceptStates: [whole[0].state], limit: 1 })]) expect(await read).toEqual([]);
+        expect((await projection.listSummaries({ organizationId: o, exceptStates: ['superseded'], limit: 10 }, [])).map((r) => r.runId)).toEqual(whole.map((r) => r.runId));
     });
 
     it('can never write the Runtime database: the role has no write grant, and every read runs read-only', async () => {
