@@ -72,6 +72,10 @@ type dataResetPlan struct {
 // database (its image keeps its data in an anonymous volume). The copied
 // services must depend on each other only: starting them never starts the
 // app. built are the services the cell built (they are the app).
+//
+// A project with no data service has a plan only when the recipe sets
+// data.after_reset: the app holds all its state, and that command clears it.
+// Its only mode is in-place; there is no volume to fall back to.
 func planDataReset(canonical []byte, rec *recipe.Recipe, built map[string]string) (*dataResetPlan, string) {
 	if rec == nil || rec.ResetStrategy() != recipe.ResetDataOnly {
 		return nil, "data.reset is not data-only"
@@ -103,7 +107,7 @@ func planDataReset(canonical []byte, rec *recipe.Recipe, built map[string]string
 			}
 		}
 	}
-	if len(chosen) == 0 {
+	if len(chosen) == 0 && rec.Data.AfterReset == "" {
 		return nil, "no data service"
 	}
 	for name := range chosen {
@@ -129,6 +133,9 @@ func planDataReset(canonical []byte, rec *recipe.Recipe, built map[string]string
 		}
 	}
 	p.inPlace, p.inPlaceWhy = planInPlace(rec, doc.Services, p)
+	if len(p.services) == 0 && p.inPlace == nil {
+		return nil, "no data service, and in place is off: " + p.inPlaceWhy
+	}
 	return p, ""
 }
 
@@ -365,6 +372,10 @@ func (d *Driver) takeDataCopy(ctx context.Context, ref driver.MachineRef) error 
 	// The golden databases first: the volume copy below then holds them too,
 	// so a volume restore (the fallback) brings them back after a recreate.
 	golden := d.takeInPlaceGolden(ctx, ref, ops)
+	if len(m.dataPlan.services) == 0 {
+		d.keepWithoutVolumes(ctx, ref, golden)
+		return nil
+	}
 	var cp *dataCopy
 	err = ops.stopData(ctx)
 	if err == nil {
@@ -391,6 +402,21 @@ func (d *Driver) takeDataCopy(ctx context.Context, ref driver.MachineRef) error 
 	d.mu.Unlock()
 	d.log().Info("data.copy.taken", "machine", ref.MachineID, "services", strings.Join(m.dataPlan.services, ","), "volumes", len(cp.vols), "ms", d.clock.Now().Sub(at).Milliseconds())
 	return nil
+}
+
+// keepWithoutVolumes ends takeDataCopy for a plan with no data service:
+// nothing stops and nothing is copied, so its resets run in place or, when
+// the in-place copies were not made, not at all.
+func (d *Driver) keepWithoutVolumes(ctx context.Context, ref driver.MachineRef, golden bool) {
+	if !golden {
+		d.dataCopyOff(ctx, ref, nil, "no data service and no in-place copy")
+		return
+	}
+	d.mu.Lock()
+	m := d.machineLocked(ref.MachineID)
+	m.dataCopy, m.inPlaceReady = &dataCopy{}, true
+	d.mu.Unlock()
+	d.log().Info("data.copy.none", "machine", ref.MachineID, "reason", "no data service; data.after_reset clears the app's state")
 }
 
 // copyDataOut copies each mounted volume of the stopped data services to a
@@ -481,7 +507,12 @@ func (o *dockerDataOps) mountsOf(ctx context.Context, svc string) ([]dockercli.M
 	return out, nil
 }
 
+// stopData fails with no data service: compose would read an empty list as
+// every service, and a volume restore gives such a project nothing back.
 func (o *dockerDataOps) stopData(ctx context.Context) error {
+	if len(o.plan.services) == 0 {
+		return errors.New("no data service to restore")
+	}
 	return o.d.d.ComposeStopServices(ctx, o.project, o.plan.services...)
 }
 

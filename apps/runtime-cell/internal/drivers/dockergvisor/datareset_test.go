@@ -203,6 +203,8 @@ func TestPlanDataResetChoosesTheDataServices(t *testing.T) {
 		{name: "a named service that is built", recipe: head + "  services: [db]\n", compose: dataPlanCompose, built: map[string]string{"db": "img"}, why: "built or public"},
 		{name: "a data service that depends on a non-data service", recipe: head + "  services: [db, worker]\n", compose: strings.Replace(dataPlanCompose, `"worker":{"image":"app:1","depends_on":{"db":{}}`, `"worker":{"image":"app:1","depends_on":{"web":{}}`, 1), why: "depends on web"},
 		{name: "no data service", recipe: head, compose: `{"services":{"web":{"image":"x"}}}`, why: "no data service"},
+		{name: "no data service, but a command clears what the app holds", recipe: head + "  after_reset: sh reset.sh\n", compose: `{"services":{"web":{"image":"x"}}}`, want: []string{}},
+		{name: "no data service and in place off", recipe: head + "  after_reset: sh reset.sh\n  in_place: { off: true }\n", compose: `{"services":{"web":{"image":"x"}}}`, why: "in place is off"},
 		{name: "a recipe that is not data-only", recipe: strings.Replace(head, "data-only", "snapshot", 1), compose: dataPlanCompose, why: "not data-only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,6 +223,12 @@ func TestPlanDataResetChoosesTheDataServices(t *testing.T) {
 			}
 			if p == nil || !slices.Equal(p.services, tc.want) {
 				t.Fatalf("plan %+v (%s), want %v", p, why, tc.want)
+			}
+			if len(tc.want) == 0 {
+				if p.inPlace == nil || p.afterReset != "sh reset.sh" || len(p.pgUser) != 0 {
+					t.Fatalf("a plan with no data service %+v", p)
+				}
+				return
 			}
 			if p.pgUser["db"] != "shop" || len(p.pgUser) != 1 {
 				t.Fatalf("postgres users %v", p.pgUser)
@@ -520,5 +528,66 @@ func TestAFailedAfterResetCommandRecreates(t *testing.T) {
 	got, err := d.ResetData(context.Background(), ref)
 	if err != nil || got.Mode != driver.ResetModeRecreate || !strings.Contains(got.Why, "data.after_reset") {
 		t.Fatalf("reset %+v, %v", got, err)
+	}
+}
+
+// noDatabaseMachine is a data-only machine whose app holds all its state
+// itself: no data service, and a command that clears it.
+func noDatabaseMachine(t *testing.T) (*Driver, *memDocker, driver.MachineRef) {
+	t.Helper()
+	d, docker, ref := dataMachineWith(t, "data: { reset: data-only, after_reset: sh reset.sh }")
+	rec, err := recipe.Parse([]byte("version: 1\nservices: { compose: { public: app } }\ndata: { reset: data-only, after_reset: sh reset.sh }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, why := planDataReset([]byte(`{"services":{"app":{"image":"x","build":{}}}}`), rec, nil)
+	if plan == nil {
+		t.Fatal(why)
+	}
+	d.mu.Lock()
+	m := d.machineLocked(ref.MachineID)
+	m.dataPlan, m.exec = plan, &execTarget{container: "capp"}
+	m.targets = map[string]execTarget{"app": {container: "capp"}}
+	m.services = map[string]string{"app": "10.0.0.10"}
+	d.mu.Unlock()
+	if err := d.takeDataCopy(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
+	return d, docker, ref
+}
+
+// An app with no database is kept by a reset too: nothing stops at the first
+// boot or at the reset, and the recipe's command clears what the app holds.
+// It used to be recreated every round, the emulator it runs included.
+func TestAnAppWithNoDatabaseIsKeptAndRunsAfterReset(t *testing.T) {
+	d, docker, ref := noDatabaseMachine(t)
+	docker.execs = nil
+	got, err := d.ResetData(context.Background(), ref)
+	if err != nil || got.Mode != driver.ResetModeInPlace {
+		t.Fatalf("reset %+v, %v", got, err)
+	}
+	if len(docker.svcOps) != 0 {
+		t.Fatalf("compose verbs %v, want none", docker.svcOps)
+	}
+	if len(docker.execs) != 1 || docker.execs[0].req.Command != "sh reset.sh" {
+		t.Fatalf("execs %+v", docker.execs)
+	}
+}
+
+// With no volume to restore, a command that fails recreates, and so does a
+// machine whose environment starts below in-place: neither stops a service.
+func TestAnAppWithNoDatabaseFallsToRecreate(t *testing.T) {
+	d, docker, ref := noDatabaseMachine(t)
+	docker.execAnswer = kodyexec.Result{ExitCode: 3}
+	if got, err := d.ResetData(context.Background(), ref); err != nil || got.Mode != driver.ResetModeRecreate {
+		t.Fatalf("a failed command: reset %+v, %v", got, err)
+	}
+	docker.execAnswer = kodyexec.Result{}
+	d.learnDataMode(ref, driver.ResetModeInPlace, driver.ResetModeData)
+	if got, err := d.ResetData(context.Background(), ref); err != nil || got.Mode != driver.ResetModeRecreate {
+		t.Fatalf("below in-place: reset %+v, %v", got, err)
+	}
+	if len(docker.svcOps) != 0 {
+		t.Fatalf("compose verbs %v, want none", docker.svcOps)
 	}
 }

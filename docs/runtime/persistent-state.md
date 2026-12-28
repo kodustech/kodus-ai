@@ -705,6 +705,11 @@ inside it kept the last round's orders, and the next round's order tripped a 60 
 saw the base vary and went inconclusive. The copy is per machine, dies with it, and is never read
 by anything that trusts what the Run wrote (the cell restores it into the same machine only).
 
+**An app with no data service** (its state is all in the app, an emulator or a fake API in its process) has a plan
+only when the recipe sets `data.after_reset`: the first boot stops and copies nothing, a reset checks the app and runs
+the command (in-place), and any failure recreates, since there is no volume to fall back to. The command must clear
+everything a round can write; without one, or with `data.in_place.off: true`, the project recreates as before.
+
 **Code.** `dockergvisor/datareset.go` (plan, copy, ladder, per-environment memory), `agent/data_reset.go` (the
 reset asks first, then the spare, then recreate; a data-only claim boots no spare), `driver.DataResetter` in
 `driver/driver.go`. Tests: `datareset_test.go` (order and every fallback with a fake, the copy and the restore on
