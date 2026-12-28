@@ -242,6 +242,14 @@ describe('maskCredentials on a private key', () => {
     const head = '-----BEGIN PRIVATE KEY-----';
     const tail = '-----END PRIVATE KEY-----';
 
+    it('hides an encrypted key cut before its end', () => {
+        const key = 'MIIEpAIBAAKCAQEA0Zq7'.repeat(3);
+        const out = maskCredentials(
+            `a\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0A1B2C3D\n\n${key}\n${key}`,
+        );
+        expect(out).toBe('a\n[private key removed]');
+    });
+
     it.each([
         ['as a file', [head, line, line, last, tail].join('\n')],
         ['escaped in a string', [head, line, line, last, tail].join('\\n')],

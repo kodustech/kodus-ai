@@ -135,6 +135,9 @@ export function firstCredential(
 
 /** What may sit between the lines of a key quoted in code: breaks, quotes, joins. */
 const KEY_LINE_JOIN = /(?:\\[nrt]|[\s"'`,;()\\]|\+(?=\s))*/y;
+/** What an encrypted key opens with, before its first line. */
+const KEY_ENCRYPTION =
+    /(?:(?:\\[nrt]|[\s"'`+])*(?:Proc-Type|DEK-Info): [A-Za-z0-9,-]+)+/y;
 const KEY_LINE = /[A-Za-z0-9+/=]{24,}/y;
 /** The longest private key looked for, in characters. */
 const MAX_KEY_BLOCK = 20_000;
@@ -160,14 +163,19 @@ function maskKeyBlocks(text: string): string {
             /[A-Za-z0-9+/=]{24}/.test(block.slice(0, close.index))
         )
             end = start + close.index + close[0].length;
-        else
+        else {
+            KEY_ENCRYPTION.lastIndex = start;
+            let at = KEY_ENCRYPTION.exec(text)
+                ? KEY_ENCRYPTION.lastIndex
+                : start;
             for (;;) {
-                KEY_LINE_JOIN.lastIndex = end;
+                KEY_LINE_JOIN.lastIndex = at;
                 KEY_LINE_JOIN.exec(text);
                 KEY_LINE.lastIndex = KEY_LINE_JOIN.lastIndex;
                 if (!KEY_LINE.exec(text)) break;
-                end = KEY_LINE.lastIndex;
+                at = end = KEY_LINE.lastIndex;
             }
+        }
         // A header alone, or a documented one: left to the shapes below.
         if (end === start) continue;
         out += text.slice(from, m.index) + '[private key removed]';

@@ -151,6 +151,7 @@ export function DependencyAdvisories({
                           )
                         : !!state.tracked &&
                           !state.packages?.length &&
+                          !state.runtimes?.length &&
                           !state.failed && (
                               <p>
                                   No known vulnerabilities published for the

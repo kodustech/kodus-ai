@@ -266,11 +266,23 @@ export class CloudConnections {
             .catch(() => (this.reportIndex = undefined));
         await this.reportIndex;
         try {
-            await this.reports.updateOne(
-                connection,
-                { $set: { status: 'running', startedAt: new Date(), attempt } },
-                { upsert: true },
-            );
+            const begin = (upsert: boolean) =>
+                this.reports.updateOne(
+                    connection,
+                    {
+                        $set: {
+                            status: 'running',
+                            startedAt: new Date(),
+                            attempt,
+                        },
+                    },
+                    { upsert },
+                );
+            await begin(true).catch((error) => {
+                // Another scan began the connection's first read just now.
+                if (error?.code !== 11000) throw error;
+                return begin(false);
+            });
             const report = await readAccount(profile, {
                 signal,
                 scanId: org.uuid,

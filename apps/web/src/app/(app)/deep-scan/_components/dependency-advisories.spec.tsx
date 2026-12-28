@@ -98,6 +98,32 @@ it("shows what to fix first with its fixed version, and folds the low-priority o
     fireEvent.click(screen.getByText("Show 1 low-priority"));
     expect(screen.getByText(/test-tool/)).toBeTruthy();
 });
+it("does not say there is nothing known above a runtime that needs an upgrade", () => {
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{
+                enabled: true,
+                tracked: 2,
+                checkedAt: "2026-12-18T10:00:00Z",
+                runtimes: [
+                    {
+                        name: "node",
+                        version: "24.1.0",
+                        path: ".nvmrc",
+                        line: 1,
+                        urgency: "now",
+                        securityReleases: 2,
+                        upgradeTo: "24.3.0",
+                    },
+                ],
+                packages: [],
+            }}
+        />,
+    );
+    expect(screen.queryByText(/No known vulnerabilities/)).toBeNull();
+});
+
 it("shows a pinned Node version that missed a security release, and other ecosystems by name", () => {
     render(
         <DependencyAdvisories
