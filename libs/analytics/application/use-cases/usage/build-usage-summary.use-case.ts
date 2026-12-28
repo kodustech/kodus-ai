@@ -1,3 +1,4 @@
+import { endpointFor } from '@libs/analytics/domain/token-usage/model-endpoint';
 import {
     LegacyRoutes,
     legacyKodusModels,
@@ -189,7 +190,7 @@ export class BuildUsageSummaryUseCase {
                 const price = unquotedGatewayPrice(row, evidence);
                 return price
                     ? { ...row, ...price, cost: price.kodusCost }
-                    : this.enrich(row, overrides);
+                    : this.enrich(row, overrides, evidence.endpoints);
             }),
         );
         return mergePricedRows(enriched, evidence).sort((a, b) =>
@@ -200,6 +201,7 @@ export class BuildUsageSummaryUseCase {
     private async enrich(
         row: BaseUsageContract,
         overrides?: ManualPricingOverrides,
+        endpoints?: LegacyRoutes['endpoints'],
     ): Promise<EnrichedModelUsage> {
         if (row.kodusCost)
             return {
@@ -210,7 +212,9 @@ export class BuildUsageSummaryUseCase {
         const resolved = await this.pricingResolver.resolve(
             row.model,
             overrides,
+            endpointFor(row.model, endpoints),
         );
+        const estimated = resolved.estimated && { priceEstimated: true };
         const pricingSource = TO_API_SOURCE[resolved.source];
         const catalogCacheSavings =
             (row.cacheRead ?? 0) *
@@ -230,6 +234,7 @@ export class BuildUsageSummaryUseCase {
                 costByTier,
                 catalogCacheSavings,
                 pricingSource,
+                ...estimated,
             };
         }
 
@@ -247,6 +252,7 @@ export class BuildUsageSummaryUseCase {
             catalogCacheSavings,
             cost: ModelCostCalculator.bucketCost(flatBucket, resolved.rates, 0),
             pricingSource,
+            ...estimated,
         };
     }
 }
@@ -361,6 +367,9 @@ function mergePricedRows(
                           (previous.catalogCacheSavings ?? 0) +
                           (row.catalogCacheSavings ?? 0),
                   }),
+            ...((previous.priceEstimated || row.priceEstimated) && {
+                priceEstimated: true,
+            }),
             pricingSource:
                 previous.pricingSource === 'missing' ||
                 row.pricingSource === 'missing'

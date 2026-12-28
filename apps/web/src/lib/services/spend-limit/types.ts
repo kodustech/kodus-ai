@@ -17,10 +17,14 @@ export interface ResolvedModelPricing {
     model: string;
     source: PricingSource;
     priced: boolean;
+    /** The rates are a guess: we don't know what the provider charges. */
+    estimated?: boolean;
     rates: ModelTokenRates;
     /** Catalog rates, present only when the catalog can price the model.
      *  Used to revert a manual override back to catalog pricing. */
     catalogRates?: ModelTokenRates;
+    /** Those catalog rates are a guess (see `estimated`). */
+    catalogEstimated?: boolean;
 }
 
 /** Per-token US$ rates entered manually for a model. */

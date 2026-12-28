@@ -6,10 +6,11 @@ import axios from 'axios';
 import { CacheService } from '@libs/core/cache/cache.service';
 
 const MODELS_DEV_URL = 'https://models.dev/api.json';
-const MODELS_DEV_CACHE_KEY = 'token-pricing:modelsdev';
+// v2: bare names carry how sure their price is.
+const MODELS_DEV_CACHE_KEY = 'token-pricing:modelsdev:v2';
 const LITELLM_PRICING_URL =
     'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
-const LITELLM_CACHE_KEY = 'token-pricing:litellm-normalized';
+const LITELLM_CACHE_KEY = 'token-pricing:litellm-normalized:v2';
 // cache-manager v7 expects TTL in milliseconds.
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -44,7 +45,8 @@ const NATIVE_PROVIDERS = new Set([
     'google-ai-studio',
     'moonshotai',
     'zhipuai',
-    'z-ai',
+    'zai',
+    'minimax',
     'deepseek',
     'xai',
     'alibaba',
@@ -54,6 +56,43 @@ const NATIVE_PROVIDERS = new Set([
     'cohere',
     'amazon-bedrock',
 ]);
+
+/**
+ * Who makes a model, by the family its id starts with. A native provider also
+ * resells other makers' models, so "native" alone does not make its price the
+ * maker's. The first one listed bills in US$ worldwide.
+ */
+const MAKERS: Array<[RegExp, string[]]> = [
+    [/^claude/, ['anthropic']],
+    [/^(gpt|o\d|codex|chatgpt)/, ['openai']],
+    [/^gemini/, ['google', 'google-vertex', 'google-ai-studio', 'vertex_ai']],
+    [/^kimi/, ['moonshotai', 'moonshot']],
+    [/^glm/, ['zai', 'zhipuai']],
+    [/^deepseek/, ['deepseek']],
+    [/^grok/, ['xai']],
+    [/^(mistral|codestral|devstral|magistral|ministral|pixtral)/, ['mistral']],
+    [/^(qwen|qwq)/, ['alibaba']],
+    [/^minimax/, ['minimax']],
+    [/^command/, ['cohere']],
+    [/^muse/, ['meta']],
+    [/^mimo/, ['xiaomi']],
+];
+
+const makersOf = (modelId: string): string[] => {
+    const id = modelId.toLowerCase().split('/').pop()!;
+    // gpt-oss is open weights: OpenAI does not sell it, resellers do.
+    if (id.startsWith('gpt-oss')) return [];
+    return MAKERS.find(([family]) => family.test(id))?.[1] ?? [];
+};
+
+/**
+ * How sure a catalog price is for the model asked:
+ * - `provider`: the id names the provider, and this is that provider's price;
+ * - `maker`: no provider named; the maker's price, or the one every seller asks;
+ * - `estimated`: sellers disagree and none is known to be the customer's, or
+ *   only a close variant of the model is listed.
+ */
+export type PriceBasis = 'provider' | 'maker' | 'estimated';
 
 type ModelsDevCostTier = {
     input?: number;
@@ -125,6 +164,7 @@ export type TokenPrice = {
 export type ModelPricingInfo = {
     id: string;
     provider?: string;
+    basis: PriceBasis;
     pricing: {
         input: TokenPrice;
         output: TokenPrice;
@@ -150,6 +190,8 @@ export type CatalogEntry = {
     cacheWrite: TokenPrice;
     /** Per-token reasoning rate when the source prices it separately. */
     reasoning?: number;
+    /** Set on an entry filed under a bare model name; absent = 'provider'. */
+    basis?: Exclude<PriceBasis, 'provider'>;
 };
 
 export type PricingCatalog = Record<string, CatalogEntry>;
@@ -187,8 +229,15 @@ export class TokenPricingUseCase {
 
     constructor(private readonly cacheService: CacheService) {}
 
-    async execute(model: string, provider?: string): Promise<ModelPricingInfo> {
+    async execute(
+        model: string,
+        provider?: string,
+        /** Who sells it to the customer (models.dev id): its price comes first. */
+        seller?: string,
+    ): Promise<ModelPricingInfo> {
         try {
+            const own = seller && (await this.sellerPrice(model, seller));
+            if (own) return own;
             return await this.getModelInfo(model, provider);
         } catch (error) {
             this.logger.error({
@@ -355,7 +404,15 @@ export class TokenPricingUseCase {
             const catalog: PricingCatalog = {};
             for (const [key, entry] of Object.entries(raw)) {
                 if (!entry || typeof entry !== 'object') continue;
-                catalog[key] = this.fromLiteLLM(entry);
+                const priced = this.fromLiteLLM(entry);
+                catalog[key] = key.includes('/')
+                    ? priced
+                    : {
+                          ...priced,
+                          basis: makersOf(key).includes(priced.provider ?? '')
+                              ? 'maker'
+                              : 'estimated',
+                      };
             }
             await this.cacheService.addToCache(
                 LITELLM_CACHE_KEY,
@@ -413,13 +470,28 @@ export class TokenPricingUseCase {
                 const entry = this.fromModelsDev(model?.cost, providerId);
                 catalog[`${providerId}/${modelId}`] = entry;
 
+                // Fireworks' ids carry its account: `accounts/fireworks/…`
+                // names the provider, whatever else lists it.
+                if (
+                    providerId === 'fireworks-ai' &&
+                    modelId.startsWith('accounts/fireworks/')
+                ) {
+                    catalog[modelId] = entry;
+                }
+
                 const listed = offers.get(modelId);
                 if (listed) listed.push(entry);
                 else offers.set(modelId, [entry]);
             }
         }
         for (const [modelId, entries] of offers) {
-            catalog[modelId] = this.bareOffer(entries);
+            // An id may itself read as `provider/model` (`moonshotai/kimi-k3`,
+            // listed by resellers): that provider's own entry stands, unless
+            // it has no price (Google lists Gemma as free, sold elsewhere).
+            const own = catalog[modelId];
+            if (!own?.input.default && !own?.output.default) {
+                catalog[modelId] = this.bareOffer(modelId, entries);
+            }
         }
         return catalog;
     }
@@ -449,8 +521,9 @@ export class TokenPricingUseCase {
      * (an open model dozens of resellers sell, at prices up to 10x apart) it
      * is the middle offer by price: models.dev reorders its providers between
      * fetches, so taking the first one changed a model's price on its own.
+     * The maker's offer, when it is among those equals, comes before that.
      */
-    private bareOffer(entries: CatalogEntry[]): CatalogEntry {
+    private bareOffer(modelId: string, entries: CatalogEntry[]): CatalogEntry {
         const top = Math.max(...entries.map((e) => this.aliasRank(e)));
         const rates = (e: CatalogEntry) => [
             e.input.default + e.output.default,
@@ -469,7 +542,17 @@ export class TokenPricingUseCase {
                     diff ?? ((a.provider ?? '') < (b.provider ?? '') ? -1 : 1)
                 );
             });
-        return equals[Math.floor(equals.length / 2)];
+        const makers = makersOf(modelId);
+        const maker = makers
+            .map((id) => equals.find((e) => e.provider === id))
+            .find(Boolean);
+        const offer = maker ?? equals[Math.floor(equals.length / 2)];
+        const price = (e: CatalogEntry) =>
+            JSON.stringify([e.input, e.output, e.cacheRead, e.cacheWrite]);
+        const agreed = entries
+            .filter((e) => e.input.default > 0 || e.output.default > 0)
+            .every((e) => price(e) === price(offer));
+        return { ...offer, basis: maker || agreed ? 'maker' : 'estimated' };
     }
 
     private fromModelsDev(
@@ -562,19 +645,28 @@ export class TokenPricingUseCase {
         // models.dev is the source of truth; LiteLLM stays as a fallback so
         // nothing it priced regresses during the cutover. Each source failing
         // to fetch is non-fatal as long as the other resolves the model.
-        const match =
-            (await this.lookupIn(
-                () => this.getModelsDevCatalog(),
-                'models.dev',
-                model,
-                provider,
-            )) ??
-            (await this.lookupIn(
+        const primary = await this.lookupIn(
+            () => this.getModelsDevCatalog(),
+            'models.dev',
+            model,
+            provider,
+        );
+        let match = primary;
+        // models.dev drops a maker's older ids that resellers keep: the
+        // maker's own price in LiteLLM beats the middle reseller.
+        if (!primary || primary.data.basis === 'estimated') {
+            const fallback = await this.lookupIn(
                 () => this.getLiteLLMCatalog(),
                 'litellm',
                 model,
                 provider,
-            ));
+            );
+            const priced =
+                !!fallback?.data.input.default ||
+                !!fallback?.data.output.default;
+            if (!primary || (priced && fallback?.data.basis === 'maker'))
+                match = fallback;
+        }
 
         if (!match) {
             this.logger.warn({
@@ -586,6 +678,26 @@ export class TokenPricingUseCase {
         }
 
         return this.toPricingInfo(match.id, match.data, provider);
+    }
+
+    private async sellerPrice(
+        model: string,
+        seller: string,
+    ): Promise<ModelPricingInfo | null> {
+        // An outage is reported by the lookup that follows.
+        const catalog = await this.getModelsDevCatalog().catch(() => null);
+        const id = `${seller}/${model.trim().toLowerCase()}`;
+        const entry = catalog?.[id];
+        if (!entry?.input.default && !entry?.output.default) return null;
+        // A seller that lists no price for the cache bills it as input: at 0,
+        // most of a review's tokens would look free.
+        const orInput = (rate: TokenPrice) =>
+            rate.default > 0 ? rate : entry.input;
+        return this.toPricingInfo(id, {
+            ...entry,
+            cacheRead: orInput(entry.cacheRead),
+            cacheWrite: orInput(entry.cacheWrite),
+        });
     }
 
     private async lookupIn(
@@ -730,7 +842,12 @@ export class TokenPricingUseCase {
                 best = { id: key, segLen: seg.length };
             }
         }
-        if (best) return { id: best.id, data: catalog[best.id] };
+        // A variant of the model asked, so its price is a guess.
+        if (best)
+            return {
+                id: best.id,
+                data: { ...catalog[best.id], basis: 'estimated' },
+            };
 
         return null;
     }
@@ -743,6 +860,7 @@ export class TokenPricingUseCase {
         return {
             id,
             provider: provider ?? entry.provider,
+            basis: entry.basis ?? 'provider',
             pricing: {
                 input: entry.input,
                 output: entry.output,
@@ -773,6 +891,7 @@ export class TokenPricingUseCase {
         return {
             id,
             provider,
+            basis: 'estimated',
             pricing: {
                 input: zero,
                 output: zero,

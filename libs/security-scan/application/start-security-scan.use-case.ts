@@ -152,6 +152,26 @@ export class StartSecurityScanUseCase {
     ) {}
 
     /**
+     * What Kodus knows of the price of the model a scan would run on, asked
+     * before it starts: a USD limit is only as exact as that price.
+     */
+    async priceKnown(
+        orgTeam: OrganizationAndTeamData,
+        modelId?: string,
+    ): Promise<{ price: 'known' | 'estimated' | 'unknown' }> {
+        const { model, rates, priceEstimated } = await resolveScanModel({
+            organizationAndTeamData: orgTeam,
+            permissionValidationService: this.permissionValidationService,
+            pricingResolver: this.pricingResolver,
+            pricingOverrides: (await this.spendLimitConfig.getConfig(orgTeam))
+                ?.modelPricing,
+            modelId,
+        });
+        if (!model.slot || !rates) return { price: 'unknown' };
+        return { price: priceEstimated ? 'estimated' : 'known' };
+    }
+
+    /**
      * The model a scan runs on and its rates, refused as a start would refuse
      * it: no BYOK model, a picked model that is gone, or a limit the model
      * cannot be held to (USD for a model without a known price). A schedule

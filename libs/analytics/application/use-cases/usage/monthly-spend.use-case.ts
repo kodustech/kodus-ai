@@ -90,6 +90,7 @@ export class MonthlySpendUseCase {
                 group,
                 overrides,
                 legacy,
+                routes.endpoints,
             );
             for (const price of priced) {
                 const { model, spentUsd, kodusSpentUsd } = price;

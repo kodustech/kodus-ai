@@ -383,6 +383,43 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         expect(merged.kodusCacheSavings).toBeUndefined();
     });
 
+    it('marks the cost of a model whose price is a guess, and asks with who bills it', async () => {
+        const rate = { default: 1 };
+        const rates = {
+            input: rate,
+            output: rate,
+            cacheRead: rate,
+            cacheWrite: rate,
+        };
+        const useCase = makeUseCase(
+            [
+                { ...tier({ input: 1 }), model: 'guess' },
+                { ...tier({ input: 1 }), model: 'known' },
+            ] as any,
+            { guess: rates, known: rates },
+        );
+        const resolver = (useCase as any).pricingResolver;
+        resolver.resolve.mockImplementation(
+            async (model: string, _: unknown, endpoint?: string) => ({
+                model,
+                source: 'catalog',
+                priced: true,
+                rates,
+                ...(endpoint === 'gateway' && { estimated: true }),
+            }),
+        );
+        const report = await useCase.execute({} as any, undefined, {
+            gatewayIds: [],
+            slots: [],
+            // The config keeps the provider prefix; usage does not.
+            endpoints: { 'openai_compatible:guess': 'gateway' },
+        });
+        expect(report.byModel.map((r) => [r.model, r.priceEstimated])).toEqual([
+            ['guess', true],
+            ['known', undefined],
+        ]);
+    });
+
     it('prices a flat (non-tiered) model at the default rate', async () => {
         const useCase = makeUseCase(
             [

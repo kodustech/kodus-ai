@@ -32,6 +32,7 @@ const pricingFromMillions = (opts: {
     return {
         id: 'test-model',
         provider: 'test',
+        basis: 'maker',
         pricing: {
             input: withTier(perToken(opts.inputPerM) ?? 0, opts.inputPerMTier),
             output: withTier(

@@ -28,6 +28,7 @@ import {
     type ManualPricingOverrides,
     type ModelTokenRates,
     type ResolvedModelPricing,
+    type SpendLimitConfigView,
     type SpendLimitScope,
 } from "@services/spend-limit/types";
 import { formatUsd } from "@services/usage/format";
@@ -112,6 +113,21 @@ const priceMapsEqual = (
     return true;
 };
 
+/** Models whose saved price is the estimate itself: confirmed, not guessed. */
+const confirmedIn = (data: SpendLimitConfigView): string[] =>
+    data.models
+        .filter((m) => {
+            const catalog = catalogFieldsOf(m);
+            return (
+                !m.kodus &&
+                m.catalogEstimated &&
+                m.source === "manual" &&
+                !!catalog &&
+                fieldsEqual(seedPrices(m), catalog)
+            );
+        })
+        .map((m) => m.model);
+
 /** A model is priceable once it charges for input or output (cache is optional). */
 const isModelPriceable = (prices: ModelPrices): boolean => {
     const input = fromPerMillion(prices.input);
@@ -154,6 +170,9 @@ export const SpendLimitSection = ({
     const [monthlyLimit, setMonthlyLimit] = useState("");
     const [scope, setScope] = useState<SpendLimitScope>("total");
     const [prices, setPrices] = useState<Record<string, ModelPrices>>({});
+    // Estimated prices the person said are right: kept as their own price,
+    // though it reads the same as the estimate.
+    const [confirmed, setConfirmed] = useState<string[]>([]);
     const [isSaving, setIsSaving] = useState(false);
 
     // Seed editable state from the fetched config. External-data sync, so an
@@ -172,6 +191,7 @@ export const SpendLimitSection = ({
                     .map((m) => [m.model, seedPrices(m)]),
             ),
         );
+        setConfirmed(confirmedIn(data));
     }, [data]);
     useEffect(reset, [reset]);
 
@@ -179,8 +199,7 @@ export const SpendLimitSection = ({
 
     // Month-to-date spend keyed by model — annotates the per-model breakdown.
     const spendByModel = useMemo(
-        () =>
-            new Map((status?.byModel ?? []).map((s) => [s.model, s])),
+        () => new Map((status?.byModel ?? []).map((s) => [s.model, s])),
         [status],
     );
 
@@ -207,6 +226,20 @@ export const SpendLimitSection = ({
     );
     const allPriceable = unpriceableModels.length === 0;
 
+    // Still the guess: not confirmed, not replaced by a price of their own.
+    const estimatedModels = models
+        .filter(
+            (m) =>
+                !m.kodus &&
+                m.catalogEstimated &&
+                !confirmed.includes(m.model) &&
+                fieldsEqual(
+                    prices[m.model] ?? seedPrices(m),
+                    catalogFieldsOf(m) ?? seedPrices(m),
+                ),
+        )
+        .map((m) => m.model);
+
     // Dirty check: only enable "Save" when the form actually differs from the
     // loaded config — so the button isn't lit when nothing changed. Mirrors the
     // exact seeding done in the effect above.
@@ -228,9 +261,11 @@ export const SpendLimitSection = ({
             enabled !== seededEnabled ||
             monthlyLimit !== seededLimit ||
             scope !== seededScope ||
-            !priceMapsEqual(prices, seededPrices)
+            !priceMapsEqual(prices, seededPrices) ||
+            [...confirmed].sort().join("\n") !==
+                (data ? confirmedIn(data) : []).sort().join("\n")
         );
-    }, [data, enabled, monthlyLimit, scope, prices]);
+    }, [data, enabled, monthlyLimit, scope, prices, confirmed]);
 
     useUnsavedChangesGuard({
         id: `byok-budget-${teamId}`,
@@ -258,12 +293,13 @@ export const SpendLimitSection = ({
         const catalog = catalogFieldsOf(model);
         if (!catalog) return;
         setPrices((prev) => ({ ...prev, [model.model]: catalog }));
+        setConfirmed((prev) => prev.filter((m) => m !== model.model));
     };
 
     /**
      * The authoritative set of manual overrides. A model gets one only when
-     * its current values are a valid price that differs from the catalog —
-     * catalog-matching (or invalid) models are omitted so they resolve at live
+     * its current values are a valid price that differs from the catalog, or
+     * an estimate the person confirmed. Other catalog-matching (or invalid) models are omitted so they resolve at live
      * catalog rates. Always returns an object (never undefined) so the backend
      * replaces the stored set rather than keeping the old one.
      */
@@ -275,7 +311,12 @@ export const SpendLimitSection = ({
             if (!current) continue;
 
             const catalog = catalogFieldsOf(model);
-            if (catalog && fieldsEqual(current, catalog)) continue; // live catalog
+            if (
+                catalog &&
+                fieldsEqual(current, catalog) &&
+                !confirmed.includes(model.model)
+            )
+                continue; // live catalog
             if (!isModelPriceable(current)) continue; // fall back to catalog/none
 
             overrides[model.model] = {
@@ -501,6 +542,24 @@ export const SpendLimitSection = ({
                         </Alert>
                     )}
 
+                    {estimatedModels.length > 0 && (
+                        <Alert variant="warning">
+                            <AlertTriangleIcon />
+                            <AlertTitle className="text-balance">
+                                Some prices are estimated
+                            </AlertTitle>
+                            <AlertDescription className="text-pretty">
+                                We don’t know exactly what your provider charges
+                                for{" "}
+                                <strong className="text-text-primary">
+                                    {estimatedModels.join(", ")}
+                                </strong>
+                                , so the spend and the alerts here can be off.
+                                Check the price in “Adjust model prices” below.
+                            </AlertDescription>
+                        </Alert>
+                    )}
+
                     {/* ── Advanced: per-model price calibration (collapsed) ── */}
                     <details
                         className="group border-card-lv2 rounded-lg border"
@@ -512,9 +571,11 @@ export const SpendLimitSection = ({
                             <span className="text-text-tertiary text-xs">
                                 {models.length}{" "}
                                 {models.length === 1 ? "model" : "models"} ·{" "}
-                                {allPriceable
-                                    ? "from catalog"
-                                    : "action needed"}
+                                {!allPriceable
+                                    ? "action needed"
+                                    : estimatedModels.length > 0
+                                      ? `${estimatedModels.length} estimated`
+                                      : "from catalog"}
                             </span>
                         </summary>
                         <div className="flex flex-col gap-2 px-4 pb-4">
@@ -538,6 +599,13 @@ export const SpendLimitSection = ({
                                         updatePrice(model.model, field, value)
                                     }
                                     onRevert={() => revertToCatalog(model)}
+                                    confirmed={confirmed.includes(model.model)}
+                                    onConfirm={() =>
+                                        setConfirmed((prev) => [
+                                            ...prev,
+                                            model.model,
+                                        ])
+                                    }
                                 />
                             ))}
                         </div>
@@ -694,18 +762,28 @@ const SOURCE_BADGE: Record<
     none: { variant: "error", label: "No price" },
 };
 
+const ESTIMATED_BADGE = {
+    variant: "helper",
+    label: "Estimated",
+} as const;
+
 function ModelPricingCard({
     model,
     prices,
     monthlySpend,
     onChange,
     onRevert,
+    confirmed,
+    onConfirm,
 }: {
     model: ResolvedModelPricing;
     prices: ModelPrices;
     monthlySpend?: number;
     onChange: (field: PriceField, value: string) => void;
     onRevert: () => void;
+    /** The person said the estimate is their price. */
+    confirmed: boolean;
+    onConfirm: () => void;
 }) {
     if (model.kodus) {
         const fields = seedPrices(model);
@@ -745,10 +823,11 @@ function ModelPricingCard({
     // there's no usable price.
     const source: ResolvedModelPricing["source"] = !isModelPriceable(prices)
         ? "none"
-        : matchesCatalog
+        : matchesCatalog && !confirmed
           ? "catalog"
           : "manual";
-    const badge = SOURCE_BADGE[source];
+    const estimated = source === "catalog" && !!model.catalogEstimated;
+    const badge = estimated ? ESTIMATED_BADGE : SOURCE_BADGE[source];
 
     return (
         <Card>
@@ -798,7 +877,23 @@ function ModelPricingCard({
                         cache writes are often free. To restore the catalog
                         price for every field, use “Revert to catalog price”.
                     </p>
-                    {catalog && !matchesCatalog && (
+                    {estimated && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-warning text-xs text-pretty">
+                                We don’t know exactly what your provider charges
+                                for this model. Change the values, or confirm
+                                them.
+                            </p>
+                            <Button
+                                type="button"
+                                size="xs"
+                                variant="helper"
+                                onClick={onConfirm}>
+                                This is my price
+                            </Button>
+                        </div>
+                    )}
+                    {catalog && (!matchesCatalog || confirmed) && (
                         <Button
                             type="button"
                             size="xs"

@@ -70,6 +70,7 @@ import {
     ScanForecast,
     ScanPlanLine,
 } from "../../../deep-scan/_components/scan-forecast";
+import { ScanPriceNote } from "../../../deep-scan/_components/scan-price-note";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import { isNoKnownPriceMessage, parseScanLimit } from "./format";
 
@@ -333,6 +334,14 @@ const RunSecurityScanDialog = ({
             ? scanModels.routingName
             : (scanModels.nameOf(modelId) ?? "Your AI model");
 
+    // Only a USD limit counts with the price.
+    const priceNote = !noLimit && limitBy === "usd" && (
+        <ScanPriceNote
+            teamId={teamId}
+            modelId={modelId === ROUTING_MODEL ? undefined : modelId}
+        />
+    );
+
     // What is behind "More options", with what was already changed there.
     const optionsSummary = [
         "Model",
@@ -485,6 +494,9 @@ const RunSecurityScanDialog = ({
                                         <FormControl.Error>
                                             {limitError}
                                         </FormControl.Error>
+                                    )}
+                                    {priceNote && (
+                                        <div className="mt-2">{priceNote}</div>
                                     )}
                                     <label
                                         htmlFor="security-scan-no-limit"
@@ -708,6 +720,7 @@ const RunSecurityScanDialog = ({
                                     More options
                                 </Button>
                             </div>
+                            {priceNote}
                         </>
                     )}
                     {apiError && (
