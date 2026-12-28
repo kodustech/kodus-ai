@@ -1,4 +1,4 @@
-import { checkClaims, clearsServerError, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { ANSWER_DIFFERS_PAST_THE_CUT, checkClaims, clearsServerError, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -40,6 +40,28 @@ describe('a field main varies on every round (an id, a date)', () => {
         ['text that is no JSON', 'gone', false, 'inconclusive'],
     ])('is no difference with %s', (_, data, expectedHolds, verdict) => {
         expect(decide([...base(), pr(1, data, { expectedHolds }), pr(2, data, { expectedHolds })])).toMatchObject({ kind: 'verdict', verdict });
+    });
+});
+
+describe('an answer the cell cut', () => {
+    const cut = (side: 'base' | 'pr', round: number, whole: string, over: Record<string, string> = {}) =>
+        step(side, round, { status: '200', json: 'not_json', 'body.sha256': 'kept', 'body.cut.sha256': whole, ...over });
+    const base = () => [cut('base', 1, 'a'), cut('base', 2, 'a')];
+
+    it('that differs only past the cut is neither the same result nor a finding', () => {
+        expect(decide([...base(), cut('pr', 1, 'b')])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        for (const last of ['b', 'c']) {
+            expect(decide([...base(), cut('pr', 1, 'b'), cut('pr', 2, last)])).toMatchObject({ verdict: 'inconclusive', reason: ANSWER_DIFFERS_PAST_THE_CUT, differingFields: ['body.cut.sha256'] });
+        }
+    });
+
+    it('that is equal to its last byte is the same result', () => {
+        expect(decide([...base(), cut('pr', 1, 'a')])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('that also differs before the cut is a finding on what can be read', () => {
+        const pr = (round: number) => cut('pr', round, 'b', { status: '500' });
+        expect(decide([...base(), pr(1), pr(2)])).toMatchObject({ verdict: 'finding', differingFields: ['status'] });
     });
 });
 

@@ -291,7 +291,12 @@ compared by these fields instead of `body.sha256`:
   within a run of adjacent asset tags, how many adjacent inline scripts the flight data is cut into, `nonce` and
   `integrity` values, and a CSRF token in a hidden input or a `meta` tag.
 
-Both fields have a dot, so neither is decisive: one that varies between base rounds is masked, as `body.sha256` was.
+A body the cell cut (over 64 KiB, `observer.go` `MaxBody`) that is not an HTML page keeps `body.sha256` for the part
+kept and adds `body.cut.sha256`, the cell's digest of the whole body. When only that one differs the probe is
+`inconclusive` (`ANSWER_DIFFERS_PAST_THE_CUT`): not the same result, and nobody can say what changed. An HTML page is
+compared by the part kept alone.
+
+The two HTML fields have a dot, so neither is decisive: one that varies between base rounds is masked, as `body.sha256` was.
 The reconnaissance compares two GETs by these fields too.
 
 **Tests that fail on the code before it:** `gate/intended-change.spec.ts`, `gate/html-fields.spec.ts`,

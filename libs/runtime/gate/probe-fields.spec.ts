@@ -30,3 +30,22 @@ describe('normalizeFields on a JSON body', () => {
         expect(fieldsOf({ id: 7, user: { name: 'ana' } })).toEqual({ status: '200', 'json.id': '7', 'json.user.name': '"ana"' });
     });
 });
+
+describe('normalizeFields on a body the cell cut', () => {
+    const cut = (body: string, whole: string, headers: Record<string, string> = {}) =>
+        normalizeFields(probe, {
+            stepId: '00000000-0000-4000-8000-000000000001', executor: 'observer', imageId: 'i', transport: 'ok',
+            http: { status: 200, headers: { ...headers, 'x-kodus-observer-body-truncated': '90000', 'x-kodus-observer-body-sha256': whole }, body },
+        } as ProbeResult);
+
+    it('keeps the digest of the whole answer, so a change past the cut is seen', () => {
+        const [a, b] = [cut('{"tools":[1,', 'aaa'), cut('{"tools":[1,', 'bbb')];
+        expect(a).toMatchObject({ json: 'not_json', 'body.cut.sha256': 'aaa' });
+        expect(a['body.sha256']).toBe(b['body.sha256']);
+        expect(a).not.toEqual(b);
+    });
+
+    it('an HTML page is still compared by its text and tags alone', () => {
+        expect(cut('<!doctype html><p>hi</p>', 'aaa', { 'content-type': 'text/html' })).not.toHaveProperty(['body.cut.sha256']);
+    });
+});

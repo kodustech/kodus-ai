@@ -255,6 +255,15 @@ export function clearsServerError(steps: readonly GateStep[]): boolean {
 
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
 
+/** The digest of the whole body the cell cut. It says that the answers differ past the cut, never what differs. */
+export const CUT_BODY_FIELD = 'body.cut.sha256';
+/** Reason of a probe whose kept answers are equal and whose whole answers are not: never "same result", and no one can say what changed. */
+export const ANSWER_DIFFERS_PAST_THE_CUT = 'the answer is larger than what Kody keeps to compare, and it differs after that point; ask for a smaller part of it';
+
+const isCutBody = (field: string) => field === CUT_BODY_FIELD;
+/** The differing fields that show a change: the digest of a cut body only counts when nothing else differs. */
+const shown = (fields: string[]) => (fields.every(isCutBody) ? fields : fields.filter((f) => !isCutBody(f)));
+
 const verdict = (
     v: Verdict,
     reason: string,
@@ -508,7 +517,8 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
             const noise = compared.filter((f) => !broken.includes(f) && varies(f));
             const maskedFields = [...masked, ...noise];
             if (broken.every(isMeasureField)) return verdict('inconclusive', VISUAL_CHANGE_ONLY_REASON, { differingFields: broken, maskedFields });
-            return verdict('finding', 'stable base, and the PR differs from it on every round', { findingKind: 'behavior_change', differingFields: broken, maskedFields });
+            if (broken.every(isCutBody)) return verdict('inconclusive', ANSWER_DIFFERS_PAST_THE_CUT, { differingFields: broken, maskedFields });
+            return verdict('finding', 'stable base, and the PR differs from it on every round', { findingKind: 'behavior_change', differingFields: shown(broken), maskedFields });
         }
         if (pr.length < maxRounds && base.length < maxRounds) {
             return { kind: 'more_rounds', base: 1, pr: 1, reason: 'PR rounds disagree with each other' };
@@ -595,9 +605,12 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
             maskedFields: masked,
         });
     }
+    if (diff.every(isCutBody)) {
+        return verdict('inconclusive', ANSWER_DIFFERS_PAST_THE_CUT, { differingFields: diff, maskedFields: masked });
+    }
     return verdict('finding', 'stable base, stable PR, and they differ', {
         findingKind: 'behavior_change',
-        differingFields: diff,
+        differingFields: shown(diff),
         maskedFields: masked,
     });
 }

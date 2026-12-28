@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { httpExpectedHolds, type ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
+import { CUT_BODY_FIELD } from './gate';
 import { htmlFields, isHtmlResponse } from './html-fields';
 import { type StatedIntentCheck, statedIntentHolds } from './stated-intent';
 
@@ -94,16 +95,26 @@ function browserFields(probe: Probe, result: ProbeResult, fields: Record<string,
     }
 }
 
+/** The cell keeps the start of a long answer and sets these: the whole length, and the digest of the whole body. */
+const BODY_TRUNCATED_HEADER = 'x-kodus-observer-body-truncated';
+const BODY_SHA256_HEADER = 'x-kodus-observer-body-sha256';
+
+function cutBodyField(headers: Record<string, string> | undefined): Record<string, string> {
+    const whole = headers?.[BODY_TRUNCATED_HEADER] ? headers[BODY_SHA256_HEADER] : undefined;
+    return whole ? { [CUT_BODY_FIELD]: whole } : {};
+}
+
 /**
  * How a body that is not JSON is compared. An HTML page by its visible text
  * and the digest of its tag skeleton (html-fields.ts), so a text change the
  * diff spells out can be explained and markup that differs only per build
- * or per request is set aside; any other body by its digest. What still
- * varies per request is masked by the base rounds.
+ * or per request is set aside; any other body by its digest, plus the
+ * digest of the whole body when the cell cut it (a long JSON answer no
+ * longer parses). What still varies per request is masked by the base rounds.
  */
 export function notJsonBodyFields(headers: Record<string, string> | undefined, body: string): Record<string, string> {
     if (isHtmlResponse(headers, body)) return htmlFields(body);
-    return { 'body.sha256': createHash('sha256').update(body).digest('hex') };
+    return { 'body.sha256': createHash('sha256').update(body).digest('hex'), ...cutBodyField(headers) };
 }
 
 export function normalizeFields(probe: Probe, result: ProbeResult, opts: { baselineRound?: boolean } = {}): Record<string, string> {
