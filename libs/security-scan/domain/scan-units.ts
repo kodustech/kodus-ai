@@ -6,7 +6,7 @@ import type {
     VulnClass,
 } from './surface/surface.types';
 import type { ScanUnit } from './security-scan.types';
-import { VULN_CLASSES } from './scan-prompts';
+import { plannedClasses, VULN_CLASSES } from './scan-prompts';
 
 import { EXTENSION_LANGUAGE, isSkippedPath } from './surface/collect-surface';
 
@@ -68,9 +68,10 @@ export function isNonProductionPath(file: string): boolean {
 /**
  * The lenses a file gets when the pattern scan saw no class in it. The AI
  * lens is not one of them: it runs only where the patterns saw a model or
- * MCP call, or where the planner asks for it.
+ * MCP call, or where the planner asks for it. Nor is rule abuse, which only
+ * the planner asks for: few files hold such a rule.
  */
-const UNMAPPED_LENSES = VULN_CLASSES.filter((c) => c !== 'llm');
+const UNMAPPED_LENSES = plannedClasses().filter((c) => c !== 'llm');
 
 /** Below every production candidate, whatever its pattern hits. */
 const NON_PRODUCTION_PENALTY = 200;
@@ -206,7 +207,10 @@ export function mergeMapPlan(params: {
     candidates: MapCandidate[];
     existingFiles: Set<string>;
     maxUnits: number;
+    /** Whether the planner was offered the rule-abuse class. */
+    ruleAbuse?: boolean;
 }): ScanUnit[] {
+    const offered: string[] = plannedClasses(params.ruleAbuse);
     const units: ScanUnit[] = [];
     const seen = new Set<string>();
     const candidateByFile = new Map(params.candidates.map((c) => [c.file, c]));
@@ -234,9 +238,7 @@ export function mergeMapPlan(params: {
         // are the only reading there is: every class there ran seven lenses
         // on a models file or a settings module. VULN_CLASSES keeps the order.
         const candidate = candidateByFile.get(file);
-        const planned = (item.classes ?? []).filter((c) =>
-            (VULN_CLASSES as string[]).includes(c),
-        );
+        const planned = (item.classes ?? []).filter((c) => offered.includes(c));
         const wanted = new Set<string>([
             ...planned,
             ...(candidate?.unknownClasses && planned.length

@@ -71,9 +71,12 @@ export function classOfCwe(cwe?: string): VulnClass | undefined {
  * else the lens's. The AI-features lens keeps its own: its class is where the
  * bug lives (a model's prompt or tool), and its findings name every kind of
  * CWE (an unchecked tool call is CWE-862, yet it is the model's word that
- * reaches it).
+ * reaches it). The rule-abuse lens keeps what reads as unbounded use: a limit
+ * the application sets and does not hold is its rule, not a lack of memory.
  */
 export function findingClass(lens: VulnClass, cwe?: string): VulnClass {
     if (lens === 'llm') return lens;
-    return classOfCwe(cwe) ?? lens;
+    const named = classOfCwe(cwe);
+    if (lens === 'rule_abuse' && named === 'resource_exhaustion') return lens;
+    return named ?? lens;
 }

@@ -7,7 +7,8 @@ export type VulnClass =
     | 'secret_identity'
     | 'misconfiguration'
     | 'resource_exhaustion'
-    | 'llm';
+    | 'llm'
+    | 'rule_abuse';
 
 export type SurfaceRole = 'entry_point' | 'auth_check' | 'sink';
 

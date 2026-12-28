@@ -1,6 +1,6 @@
 import type { VulnClass } from './surface/surface.types';
 import {
-    ATTACKER_FIRST,
+    attackerFirst,
     CLASS_BRIEF,
     DATA_NOT_INSTRUCTIONS,
     EXPLOITABLE_BAR,
@@ -56,7 +56,7 @@ ${kinds}
 
 File each weakness once, under the kind of its cause: a denial of service that is only the effect of an injection is that injection.
 
-${ATTACKER_FIRST}
+${attackerFirst(classes)}
 
 ${LIBRARY_BOUNDARY}
 

@@ -108,6 +108,7 @@ import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.pro
 import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import {
     boundedEnvInt,
+    huntsRuleAbuse,
     investigatesByArea,
     LENS_PASSES,
     SCAN_MAX_UNITS,
@@ -1101,6 +1102,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             startUntil: sliceStartedAt + SCAN_SLICE_MS,
             deadlineAt: sliceStartedAt + SCAN_SLICE_CUT_MS,
             investigator: investigatesByArea(),
+            ruleAbuse: huntsRuleAbuse(),
             maxUnitsPerRun: SCAN_UNITS_PER_JOB,
             maxUnits: SCAN_MAX_UNITS,
             units: scan.units,

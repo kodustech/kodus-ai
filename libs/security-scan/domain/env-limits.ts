@@ -33,3 +33,11 @@ export const MAP_CANDIDATE_SAMPLE = 150;
  */
 export const investigatesByArea = (): boolean =>
     process.env.API_SECURITY_SCAN_INVESTIGATOR === 'true';
+
+/**
+ * The planner may ask for the rule-abuse lens (a coupon used twice, a refund
+ * above what was paid). Off until a measured run shows what it finds and how
+ * often it is wrong. Read when a scan starts, so an eval can run both ways.
+ */
+export const huntsRuleAbuse = (): boolean =>
+    process.env.API_SECURITY_SCAN_RULE_ABUSE === 'true';

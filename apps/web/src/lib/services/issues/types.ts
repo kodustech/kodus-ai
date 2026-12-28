@@ -35,7 +35,8 @@ export type SecurityVulnerabilityClass =
     | "secret_identity"
     | "misconfiguration"
     | "resource_exhaustion"
-    | "llm";
+    | "llm"
+    | "rule_abuse";
 
 export type IssueReaderCheck = {
     /**

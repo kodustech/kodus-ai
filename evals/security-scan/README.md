@@ -62,6 +62,16 @@ prompt, an MCP server that serves any caller) and a twin of each that fixes
 it. Run `--set=llm-vulnerable` for recall and `--set=llm-twins --gate` for the
 twins, which must come back clean on every lens.
 
+`--set=rules` scans the repositories written for the rule-abuse lens
+(`rule-cases.json`): a one-time coupon credited twice by two requests at once,
+partial refunds above what was paid, an unpaid order that hands out its
+license and a negative quantity, each with a twin that fixes it, plus two
+controls (the rule held only by a primary key in the migration, and code that
+states no rule). Run `--set=rules-vulnerable` for recall and
+`--set=rules-twins --gate` for false alarms. The set turns on
+`API_SECURITY_SCAN_RULE_ABUSE`, which is off in the product until this is
+measured.
+
 `--set=all --cases=<ids>` puts vulnerable cases and clean controls in one
 bounded queue (default two repositories at a time); avoid parallel runner
 processes sharing a provider key. Each completed case is saved immediately to

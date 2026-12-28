@@ -86,7 +86,7 @@ import {
     buildMapUserPrompt,
     buildReproUserPrompt,
     buildVerifyUserPrompt,
-    VERIFY_SYSTEM_PROMPT,
+    verifySystemPrompt,
 } from '../domain/scan-prompts';
 import {
     verifyScanFinding,
@@ -323,6 +323,8 @@ export interface SecurityScanEngineParams {
     startUntil?: number;
     /** One investigator per area for all its classes (investigation.ts). */
     investigator?: boolean;
+    /** Let the planner ask for the rule-abuse lens (env-limits.ts). */
+    ruleAbuse?: boolean;
     /**
      * Start no more units than this in one run: the rest wait for the next
      * job, so one scan holds a worker for a bounded piece of work and other
@@ -1662,7 +1664,7 @@ export class SecurityScanEngine {
                         signal,
                     ),
                     secrets: this.secretsOf(params),
-                    systemPrompt: VERIFY_SYSTEM_PROMPT,
+                    systemPrompt: verifySystemPrompt(vulnClass),
                     userPrompt: buildVerifyUserPrompt({
                         vulnClass,
                         title: finding.title,
@@ -1956,6 +1958,7 @@ export class SecurityScanEngine {
                     candidates: candidates.slice(0, MAP_CANDIDATE_SAMPLE),
                     listing: sampleListing(listing, MAP_LISTING_SAMPLE),
                     maxUnits: params.maxUnits,
+                    ruleAbuse: params.ruleAbuse,
                 }),
                 runName: `${SCAN_RUN_NAME}-map`,
                 organizationId: params.organizationId,
@@ -1966,6 +1969,7 @@ export class SecurityScanEngine {
                     candidates,
                     existingFiles,
                     maxUnits: params.maxUnits,
+                    ruleAbuse: params.ruleAbuse,
                 }),
                 areas: plan?.areas ?? [],
             };

@@ -17,6 +17,8 @@ export const CLASS_IMPACT: Record<VulnClass, string> = {
     misconfiguration: 'a setting may leave a way in open',
     resource_exhaustion: 'requests may use up memory, time or money',
     llm: 'the AI feature may be steered into doing something it should not',
+    rule_abuse:
+        'someone may get around a rule of the app, like using a one-time offer twice',
 };
 
 /** The same, as an open question ("Open question: at src/a.ts:12, ...?"). */
@@ -29,6 +31,8 @@ export const CLASS_QUESTION: Record<VulnClass, string> = {
     misconfiguration: 'does a setting leave a way in open',
     resource_exhaustion: 'can requests use up memory, time or money',
     llm: 'can the AI feature be steered into doing something it should not',
+    rule_abuse:
+        'can someone get around a rule of the app, like using a one-time offer twice',
 };
 
 /** The technical name, lower case, shown only as a detail. */
@@ -41,6 +45,7 @@ export const CLASS_TECHNICAL: Record<VulnClass, string> = {
     misconfiguration: 'misconfiguration',
     resource_exhaustion: 'resource exhaustion',
     llm: 'AI feature',
+    rule_abuse: 'rule abuse',
 };
 
 const has = <T>(map: Record<string, T>, key: string | undefined) =>

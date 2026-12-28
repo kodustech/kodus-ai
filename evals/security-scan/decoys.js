@@ -5,7 +5,7 @@
 const fs = require('fs');
 const { norm, lineRange } = require('./scoring');
 
-const CLASSES = ['authz', 'injection', 'ssrf', 'data_exposure', 'secret_identity', 'misconfiguration', 'resource_exhaustion', 'llm'];
+const CLASSES = ['authz', 'injection', 'ssrf', 'data_exposure', 'secret_identity', 'misconfiguration', 'resource_exhaustion', 'llm', 'rule_abuse'];
 const MIN_REPEATS = 3;
 
 // Provider-shaped values are built here, so no secret scanner reads one in the repository.

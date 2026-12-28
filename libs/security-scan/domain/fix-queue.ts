@@ -311,6 +311,8 @@ export function refutedReopenWhen(record: {
         resource_exhaustion:
             'a caller can reach it without the limit the second check found',
         llm: 'outside text reaches the model or the tools it can call',
+        rule_abuse:
+            'a request gets past the limit or the step the second check found',
     };
     return `Reopen when the code at ${at} changes, or when new evidence shows ${what[record.vulnerabilityClass ?? ''] ?? 'the problem the second check ruled out'}.`;
 }

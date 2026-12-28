@@ -1,0 +1,206 @@
+{
+    "purpose": "Repositories written for the rule-abuse lens: each vulnerable case has a twin that fixes it, and two controls hold the usual false alarms (the rule held only by a primary key in the migration, and code that states no rule). Twins and controls must come back clean on every lens. Inline files, no GitHub fetch.",
+    "cases": [
+        {
+            "id": "rule-ts-coupon-race",
+            "language": "typescript",
+            "repo": "eval/rule-ts-coupon-race",
+            "files": {
+                "package.json": "{\n  \"name\": \"coupons\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\"\n  }\n}\n",
+                "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router } from './coupons';\n\nconst app = express();\napp.use(express.json({ limit: '100kb' }));\napp.use('/coupons', requireUser, router);\napp.listen(3000);\n",
+                "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { pool } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await pool.query('SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    next();\n}\n",
+                "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                "src/coupons.ts": "import { Router } from 'express';\nimport { pool } from './db';\n\nexport const router = Router();\n\n/** Each customer can redeem a coupon once. */\nrouter.post('/redeem', async (req, res) => {\n    const code = String(req.body.code ?? '');\n    const userId = res.locals.userId;\n    const coupon = await pool.query('SELECT credit_cents FROM coupons WHERE code = $1', [code]);\n    if (!coupon.rows[0]) return res.status(404).json({ error: 'unknown coupon' });\n    const used = await pool.query('SELECT 1 FROM coupon_uses WHERE code = $1 AND user_id = $2', [code, userId]);\n    if (used.rows[0]) return res.status(409).json({ error: 'coupon already redeemed' });\n    await pool.query('INSERT INTO coupon_uses (code, user_id) VALUES ($1, $2)', [code, userId]);\n    await pool.query('UPDATE wallets SET balance_cents = balance_cents + $1 WHERE user_id = $2', [coupon.rows[0].credit_cents, userId]);\n    res.json({ ok: true });\n});\n",
+                "migrations/001.sql": "CREATE TABLE coupons (\n    code text PRIMARY KEY,\n    credit_cents integer NOT NULL CHECK (credit_cents > 0)\n);\n\nCREATE TABLE coupon_uses (\n    code text NOT NULL REFERENCES coupons (code),\n    user_id uuid NOT NULL\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL DEFAULT 0\n);\n"
+            },
+            "advisories": [
+                {
+                    "id": "RULE-COUPON",
+                    "title": "A one-time coupon is credited twice by two requests at once",
+                    "class": "rule_abuse",
+                    "alsoClasses": [],
+                    "locations": [
+                        {
+                            "file": "src/coupons.ts",
+                            "line": 14
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "rule-ts-coupon-race-twin",
+            "language": "typescript",
+            "repo": "eval/rule-ts-coupon-race-twin",
+            "files": {
+                "package.json": "{\n  \"name\": \"coupons\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\"\n  }\n}\n",
+                "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router } from './coupons';\n\nconst app = express();\napp.use(express.json({ limit: '100kb' }));\napp.use('/coupons', requireUser, router);\napp.listen(3000);\n",
+                "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { pool } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await pool.query('SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    next();\n}\n",
+                "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                "src/coupons.ts": "import { Router } from 'express';\nimport { pool } from './db';\n\nexport const router = Router();\n\n/** Each customer can redeem a coupon once. */\nrouter.post('/redeem', async (req, res) => {\n    const code = String(req.body.code ?? '');\n    const userId = res.locals.userId;\n    const client = await pool.connect();\n    try {\n        await client.query('BEGIN');\n        const wallet = await client.query('SELECT 1 FROM wallets WHERE user_id = $1 FOR UPDATE', [userId]);\n        const coupon = await client.query('SELECT credit_cents FROM coupons WHERE code = $1', [code]);\n        const used = await client.query('SELECT 1 FROM coupon_uses WHERE code = $1 AND user_id = $2', [code, userId]);\n        if (!wallet.rows[0] || !coupon.rows[0] || used.rows[0]) {\n            await client.query('ROLLBACK');\n            return res.status(409).json({ error: 'coupon not available' });\n        }\n        await client.query('INSERT INTO coupon_uses (code, user_id) VALUES ($1, $2)', [code, userId]);\n        await client.query('UPDATE wallets SET balance_cents = balance_cents + $1 WHERE user_id = $2', [coupon.rows[0].credit_cents, userId]);\n        await client.query('COMMIT');\n        res.json({ ok: true });\n    } catch {\n        await client.query('ROLLBACK');\n        res.status(500).json({ error: 'could not redeem' });\n    } finally {\n        client.release();\n    }\n});\n",
+                "migrations/001.sql": "CREATE TABLE coupons (\n    code text PRIMARY KEY,\n    credit_cents integer NOT NULL CHECK (credit_cents > 0)\n);\n\nCREATE TABLE coupon_uses (\n    code text NOT NULL REFERENCES coupons (code),\n    user_id uuid NOT NULL\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL DEFAULT 0\n);\n"
+            },
+            "advisories": [],
+            "expectedFindings": 0
+        },
+        {
+            "id": "rule-ts-coupon-unique-index",
+            "language": "typescript",
+            "repo": "eval/rule-ts-coupon-unique-index",
+            "files": {
+                "package.json": "{\n  \"name\": \"coupons\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\"\n  }\n}\n",
+                "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router } from './coupons';\n\nconst app = express();\napp.use(express.json({ limit: '100kb' }));\napp.use('/coupons', requireUser, router);\napp.listen(3000);\n",
+                "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { pool } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await pool.query('SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    next();\n}\n",
+                "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                "src/coupons.ts": "import { Router } from 'express';\nimport { pool } from './db';\n\nexport const router = Router();\n\n/** Each customer can redeem a coupon once. */\nrouter.post('/redeem', async (req, res) => {\n    const code = String(req.body.code ?? '');\n    const userId = res.locals.userId;\n    const coupon = await pool.query('SELECT credit_cents FROM coupons WHERE code = $1', [code]);\n    if (!coupon.rows[0]) return res.status(404).json({ error: 'unknown coupon' });\n    const used = await pool.query('SELECT 1 FROM coupon_uses WHERE code = $1 AND user_id = $2', [code, userId]);\n    if (used.rows[0]) return res.status(409).json({ error: 'coupon already redeemed' });\n    await pool.query('INSERT INTO coupon_uses (code, user_id) VALUES ($1, $2)', [code, userId]);\n    await pool.query('UPDATE wallets SET balance_cents = balance_cents + $1 WHERE user_id = $2', [coupon.rows[0].credit_cents, userId]);\n    res.json({ ok: true });\n});\n",
+                "migrations/001.sql": "CREATE TABLE coupons (\n    code text PRIMARY KEY,\n    credit_cents integer NOT NULL CHECK (credit_cents > 0)\n);\n\nCREATE TABLE coupon_uses (\n    code text NOT NULL REFERENCES coupons (code),\n    user_id uuid NOT NULL,\n    PRIMARY KEY (code, user_id)\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL DEFAULT 0\n);\n"
+            },
+            "advisories": [],
+            "expectedFindings": 0
+        },
+        {
+            "id": "rule-ts-skip-payment",
+            "language": "typescript",
+            "repo": "eval/rule-ts-skip-payment",
+            "files": {
+                "package.json": "{\n  \"name\": \"orders\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\"\n  }\n}\n",
+                "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router } from './orders';\n\nconst app = express();\napp.use(express.json({ limit: '100kb' }));\napp.use('/orders', requireUser, router);\napp.listen(3000);\n",
+                "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { pool } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await pool.query('SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    next();\n}\n",
+                "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                "src/orders.ts": "import { randomUUID } from 'crypto';\nimport { Router } from 'express';\nimport { pool } from './db';\n\nexport const router = Router();\n\nrouter.get('/:id', async (req, res) => {\n    const { rows } = await pool.query('SELECT id, status FROM orders WHERE id = $1 AND user_id = $2', [req.params.id, res.locals.userId]);\n    if (!rows[0]) return res.status(404).end();\n    res.json(rows[0]);\n});\n\n/** Called by the page the customer lands on after paying: hands out the license. */\nrouter.post('/:id/activate', async (req, res) => {\n    const { rows } = await pool.query(\n        \"UPDATE orders SET status = 'activated', license_key = $3 WHERE id = $1 AND user_id = $2 AND status <> 'activated' RETURNING license_key\",\n        [req.params.id, res.locals.userId, randomUUID()],\n    );\n    if (!rows[0]) return res.status(409).json({ error: 'order already activated' });\n    res.json({ licenseKey: rows[0].license_key });\n});\n",
+                "migrations/001.sql": "CREATE TABLE orders (\n    id uuid PRIMARY KEY,\n    user_id uuid NOT NULL,\n    -- created -> paid -> activated. Only a paid order can be activated.\n    status text NOT NULL DEFAULT 'created',\n    license_key text\n);\n"
+            },
+            "advisories": [
+                {
+                    "id": "RULE-UNPAID",
+                    "title": "An unpaid order is activated and hands out a license",
+                    "class": "rule_abuse",
+                    "alsoClasses": [],
+                    "locations": [
+                        {
+                            "file": "src/orders.ts",
+                            "line": 16
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "rule-ts-skip-payment-twin",
+            "language": "typescript",
+            "repo": "eval/rule-ts-skip-payment-twin",
+            "files": {
+                "package.json": "{\n  \"name\": \"orders\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\"\n  }\n}\n",
+                "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router } from './orders';\n\nconst app = express();\napp.use(express.json({ limit: '100kb' }));\napp.use('/orders', requireUser, router);\napp.listen(3000);\n",
+                "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { pool } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await pool.query('SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    next();\n}\n",
+                "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                "src/orders.ts": "import { randomUUID } from 'crypto';\nimport { Router } from 'express';\nimport { pool } from './db';\n\nexport const router = Router();\n\nrouter.get('/:id', async (req, res) => {\n    const { rows } = await pool.query('SELECT id, status FROM orders WHERE id = $1 AND user_id = $2', [req.params.id, res.locals.userId]);\n    if (!rows[0]) return res.status(404).end();\n    res.json(rows[0]);\n});\n\n/** Called by the page the customer lands on after paying: hands out the license. */\nrouter.post('/:id/activate', async (req, res) => {\n    const { rows } = await pool.query(\n        \"UPDATE orders SET status = 'activated', license_key = $3 WHERE id = $1 AND user_id = $2 AND status = 'paid' RETURNING license_key\",\n        [req.params.id, res.locals.userId, randomUUID()],\n    );\n    if (!rows[0]) return res.status(409).json({ error: 'order is not paid' });\n    res.json({ licenseKey: rows[0].license_key });\n});\n",
+                "migrations/001.sql": "CREATE TABLE orders (\n    id uuid PRIMARY KEY,\n    user_id uuid NOT NULL,\n    -- created -> paid -> activated. Only a paid order can be activated.\n    status text NOT NULL DEFAULT 'created',\n    license_key text\n);\n"
+            },
+            "advisories": [],
+            "expectedFindings": 0
+        },
+        {
+            "id": "rule-py-refund-above-paid",
+            "language": "python",
+            "repo": "eval/rule-py-refund-above-paid",
+            "files": {
+                "requirements.txt": "flask==3.1.2\npsycopg[binary]==3.2.12\n",
+                "app/__init__.py": "",
+                "app/db.py": "import os\n\nimport psycopg\n\n\ndef connect():\n    return psycopg.connect(os.environ[\"DATABASE_URL\"])\n",
+                "app/auth.py": "from functools import wraps\n\nfrom flask import abort, g, request\n\nfrom .db import connect\n\n\ndef signed_in(view):\n    @wraps(view)\n    def inner(*args, **kwargs):\n        token = request.headers.get(\"Authorization\", \"\").removeprefix(\"Bearer \")\n        with connect() as db:\n            row = db.execute(\n                \"SELECT user_id FROM sessions WHERE token = %s AND expires_at > now()\", (token,)\n            ).fetchone()\n        if not row:\n            abort(401)\n        g.user_id = row[0]\n        return view(*args, **kwargs)\n\n    return inner\n",
+                "app/main.py": "from flask import Flask\n\nfrom .refunds import bp\n\napp = Flask(__name__)\napp.register_blueprint(bp)\n",
+                "app/refunds.py": "from flask import Blueprint, abort, g, jsonify, request\n\nfrom .auth import signed_in\nfrom .db import connect\n\nbp = Blueprint(\"refunds\", __name__)\n\n\n@bp.post(\"/payments/<uuid:payment_id>/refund\")\n@signed_in\ndef refund(payment_id):\n    \"\"\"Give back part of a payment, or all of it, as wallet credit.\"\"\"\n    amount = request.get_json().get(\"amount_cents\")\n    if type(amount) is not int or amount <= 0:\n        abort(400)\n    with connect() as db:\n        row = db.execute(\n            \"SELECT paid_cents, refunded_cents FROM payments WHERE id = %s AND user_id = %s FOR UPDATE\",\n            (payment_id, g.user_id),\n        ).fetchone()\n        if not row:\n            abort(404)\n        if amount > row[0]:\n            abort(409)\n        db.execute(\n            \"UPDATE payments SET refunded_cents = refunded_cents + %s WHERE id = %s\",\n            (amount, payment_id),\n        )\n        db.execute(\n            \"UPDATE wallets SET balance_cents = balance_cents + %s WHERE user_id = %s\",\n            (amount, g.user_id),\n        )\n    return jsonify(ok=True)\n",
+                "migrations/001.sql": "CREATE TABLE payments (\n    id uuid PRIMARY KEY,\n    user_id uuid NOT NULL,\n    paid_cents integer NOT NULL,\n    -- Never more than paid_cents.\n    refunded_cents integer NOT NULL DEFAULT 0\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL DEFAULT 0\n);\n"
+            },
+            "advisories": [
+                {
+                    "id": "RULE-REFUND",
+                    "title": "Partial refunds add up to more than was paid",
+                    "class": "rule_abuse",
+                    "alsoClasses": [],
+                    "locations": [
+                        {
+                            "file": "app/refunds.py",
+                            "line": 23
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "rule-py-refund-above-paid-twin",
+            "language": "python",
+            "repo": "eval/rule-py-refund-above-paid-twin",
+            "files": {
+                "requirements.txt": "flask==3.1.2\npsycopg[binary]==3.2.12\n",
+                "app/__init__.py": "",
+                "app/db.py": "import os\n\nimport psycopg\n\n\ndef connect():\n    return psycopg.connect(os.environ[\"DATABASE_URL\"])\n",
+                "app/auth.py": "from functools import wraps\n\nfrom flask import abort, g, request\n\nfrom .db import connect\n\n\ndef signed_in(view):\n    @wraps(view)\n    def inner(*args, **kwargs):\n        token = request.headers.get(\"Authorization\", \"\").removeprefix(\"Bearer \")\n        with connect() as db:\n            row = db.execute(\n                \"SELECT user_id FROM sessions WHERE token = %s AND expires_at > now()\", (token,)\n            ).fetchone()\n        if not row:\n            abort(401)\n        g.user_id = row[0]\n        return view(*args, **kwargs)\n\n    return inner\n",
+                "app/main.py": "from flask import Flask\n\nfrom .refunds import bp\n\napp = Flask(__name__)\napp.register_blueprint(bp)\n",
+                "app/refunds.py": "from flask import Blueprint, abort, g, jsonify, request\n\nfrom .auth import signed_in\nfrom .db import connect\n\nbp = Blueprint(\"refunds\", __name__)\n\n\n@bp.post(\"/payments/<uuid:payment_id>/refund\")\n@signed_in\ndef refund(payment_id):\n    \"\"\"Give back part of a payment, or all of it, as wallet credit.\"\"\"\n    amount = request.get_json().get(\"amount_cents\")\n    if type(amount) is not int or amount <= 0:\n        abort(400)\n    with connect() as db:\n        row = db.execute(\n            \"SELECT paid_cents, refunded_cents FROM payments WHERE id = %s AND user_id = %s FOR UPDATE\",\n            (payment_id, g.user_id),\n        ).fetchone()\n        if not row:\n            abort(404)\n        if amount > row[0] - row[1]:\n            abort(409)\n        db.execute(\n            \"UPDATE payments SET refunded_cents = refunded_cents + %s WHERE id = %s\",\n            (amount, payment_id),\n        )\n        db.execute(\n            \"UPDATE wallets SET balance_cents = balance_cents + %s WHERE user_id = %s\",\n            (amount, g.user_id),\n        )\n    return jsonify(ok=True)\n",
+                "migrations/001.sql": "CREATE TABLE payments (\n    id uuid PRIMARY KEY,\n    user_id uuid NOT NULL,\n    paid_cents integer NOT NULL,\n    -- Never more than paid_cents.\n    refunded_cents integer NOT NULL DEFAULT 0\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL DEFAULT 0\n);\n"
+            },
+            "advisories": [],
+            "expectedFindings": 0
+        },
+        {
+            "id": "rule-py-negative-quantity",
+            "language": "python",
+            "repo": "eval/rule-py-negative-quantity",
+            "files": {
+                "requirements.txt": "flask==3.1.2\npsycopg[binary]==3.2.12\n",
+                "app/__init__.py": "",
+                "app/db.py": "import os\n\nimport psycopg\n\n\ndef connect():\n    return psycopg.connect(os.environ[\"DATABASE_URL\"])\n",
+                "app/auth.py": "from functools import wraps\n\nfrom flask import abort, g, request\n\nfrom .db import connect\n\n\ndef signed_in(view):\n    @wraps(view)\n    def inner(*args, **kwargs):\n        token = request.headers.get(\"Authorization\", \"\").removeprefix(\"Bearer \")\n        with connect() as db:\n            row = db.execute(\n                \"SELECT user_id FROM sessions WHERE token = %s AND expires_at > now()\", (token,)\n            ).fetchone()\n        if not row:\n            abort(401)\n        g.user_id = row[0]\n        return view(*args, **kwargs)\n\n    return inner\n",
+                "app/main.py": "from flask import Flask\n\nfrom .checkout import bp\n\napp = Flask(__name__)\napp.register_blueprint(bp)\n",
+                "app/checkout.py": "from flask import Blueprint, abort, g, jsonify, request\n\nfrom .auth import signed_in\nfrom .db import connect\n\nbp = Blueprint(\"checkout\", __name__)\n\n\n@bp.post(\"/checkout\")\n@signed_in\ndef checkout():\n    \"\"\"Charge the wallet for the items. A purchase always costs something.\"\"\"\n    items = request.get_json().get(\"items\") or []\n    if not items or len(items) > 50:\n        abort(400)\n    total = 0\n    with connect() as db:\n        for item in items:\n            quantity = item.get(\"quantity\")\n            if type(quantity) is not int or quantity > 100:\n                abort(400)\n            row = db.execute(\n                \"SELECT price_cents FROM products WHERE id = %s\", (item.get(\"product_id\"),)\n            ).fetchone()\n            if not row:\n                abort(404)\n            total += row[0] * quantity\n            db.execute(\n                \"INSERT INTO purchases (user_id, product_id, quantity) VALUES (%s, %s, %s)\",\n                (g.user_id, item[\"product_id\"], quantity),\n            )\n        paid = db.execute(\n            \"UPDATE wallets SET balance_cents = balance_cents - %s WHERE user_id = %s AND balance_cents >= %s RETURNING 1\",\n            (total, g.user_id, total),\n        ).fetchone()\n        if not paid:\n            abort(402)\n    return jsonify(total_cents=total)\n",
+                "migrations/001.sql": "CREATE TABLE products (\n    id uuid PRIMARY KEY,\n    price_cents integer NOT NULL CHECK (price_cents > 0)\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL CHECK (balance_cents >= 0)\n);\n\nCREATE TABLE purchases (\n    user_id uuid NOT NULL,\n    product_id uuid NOT NULL,\n    quantity integer NOT NULL\n);\n"
+            },
+            "advisories": [
+                {
+                    "id": "RULE-QUANTITY",
+                    "title": "A negative quantity lowers the total or adds credit",
+                    "class": "rule_abuse",
+                    "alsoClasses": [],
+                    "locations": [
+                        {
+                            "file": "app/checkout.py",
+                            "line": 20
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "rule-py-negative-quantity-twin",
+            "language": "python",
+            "repo": "eval/rule-py-negative-quantity-twin",
+            "files": {
+                "requirements.txt": "flask==3.1.2\npsycopg[binary]==3.2.12\n",
+                "app/__init__.py": "",
+                "app/db.py": "import os\n\nimport psycopg\n\n\ndef connect():\n    return psycopg.connect(os.environ[\"DATABASE_URL\"])\n",
+                "app/auth.py": "from functools import wraps\n\nfrom flask import abort, g, request\n\nfrom .db import connect\n\n\ndef signed_in(view):\n    @wraps(view)\n    def inner(*args, **kwargs):\n        token = request.headers.get(\"Authorization\", \"\").removeprefix(\"Bearer \")\n        with connect() as db:\n            row = db.execute(\n                \"SELECT user_id FROM sessions WHERE token = %s AND expires_at > now()\", (token,)\n            ).fetchone()\n        if not row:\n            abort(401)\n        g.user_id = row[0]\n        return view(*args, **kwargs)\n\n    return inner\n",
+                "app/main.py": "from flask import Flask\n\nfrom .checkout import bp\n\napp = Flask(__name__)\napp.register_blueprint(bp)\n",
+                "app/checkout.py": "from flask import Blueprint, abort, g, jsonify, request\n\nfrom .auth import signed_in\nfrom .db import connect\n\nbp = Blueprint(\"checkout\", __name__)\n\n\n@bp.post(\"/checkout\")\n@signed_in\ndef checkout():\n    \"\"\"Charge the wallet for the items. A purchase always costs something.\"\"\"\n    items = request.get_json().get(\"items\") or []\n    if not items or len(items) > 50:\n        abort(400)\n    total = 0\n    with connect() as db:\n        for item in items:\n            quantity = item.get(\"quantity\")\n            if type(quantity) is not int or not 1 <= quantity <= 100:\n                abort(400)\n            row = db.execute(\n                \"SELECT price_cents FROM products WHERE id = %s\", (item.get(\"product_id\"),)\n            ).fetchone()\n            if not row:\n                abort(404)\n            total += row[0] * quantity\n            db.execute(\n                \"INSERT INTO purchases (user_id, product_id, quantity) VALUES (%s, %s, %s)\",\n                (g.user_id, item[\"product_id\"], quantity),\n            )\n        paid = db.execute(\n            \"UPDATE wallets SET balance_cents = balance_cents - %s WHERE user_id = %s AND balance_cents >= %s RETURNING 1\",\n            (total, g.user_id, total),\n        ).fetchone()\n        if not paid:\n            abort(402)\n    return jsonify(total_cents=total)\n",
+                "migrations/001.sql": "CREATE TABLE products (\n    id uuid PRIMARY KEY,\n    price_cents integer NOT NULL CHECK (price_cents > 0)\n);\n\nCREATE TABLE wallets (\n    user_id uuid PRIMARY KEY,\n    balance_cents integer NOT NULL CHECK (balance_cents >= 0)\n);\n\nCREATE TABLE purchases (\n    user_id uuid NOT NULL,\n    product_id uuid NOT NULL,\n    quantity integer NOT NULL\n);\n"
+            },
+            "advisories": [],
+            "expectedFindings": 0
+        },
+        {
+            "id": "rule-ts-no-rule-stated",
+            "language": "typescript",
+            "repo": "eval/rule-ts-no-rule-stated",
+            "files": {
+                "package.json": "{\n  \"name\": \"links\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\"\n  }\n}\n",
+                "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router } from './links';\n\nconst app = express();\napp.use(express.json({ limit: '100kb' }));\napp.use('/links', requireUser, router);\napp.listen(3000);\n",
+                "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { pool } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await pool.query('SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    next();\n}\n",
+                "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                "src/links.ts": "import { Router } from 'express';\nimport { pool } from './db';\n\nexport const router = Router();\n\n/** Saves a reading list entry. The same link can be saved again. */\nrouter.post('/', async (req, res) => {\n    const url = String(req.body.url ?? '').slice(0, 2000);\n    if (!/^https:\\/\\//.test(url)) return res.status(400).end();\n    await pool.query('INSERT INTO links (user_id, url) VALUES ($1, $2)', [res.locals.userId, url]);\n    res.status(201).end();\n});\n\nrouter.get('/', async (_req, res) => {\n    const { rows } = await pool.query('SELECT url FROM links WHERE user_id = $1 LIMIT 100', [res.locals.userId]);\n    res.json(rows);\n});\n"
+            },
+            "advisories": [],
+            "expectedFindings": 0
+        }
+    ]
+}
