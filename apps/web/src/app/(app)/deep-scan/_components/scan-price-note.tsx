@@ -20,8 +20,7 @@ export const ScanPriceNote = ({
 
     return (
         <p role="note" className="text-warning text-xs text-pretty">
-            Estimated price. We don’t know exactly what your provider charges
-            for this model, so the scan can cost more or less than this limit.{" "}
+            Estimated price: the real cost may differ.{" "}
             <Link href="/byok?tab=budget" target="_blank">
                 Enter the price
             </Link>

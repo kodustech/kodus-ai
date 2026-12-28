@@ -545,9 +545,7 @@ export const ModelBreakdownTable = ({
                 <p
                     role="note"
                     className="text-text-secondary text-sm text-pretty">
-                    We don’t know exactly what your provider charges for the
-                    models marked “Estimated price”, so their cost is an
-                    estimate.{" "}
+                    Some costs use an estimated price.{" "}
                     <Link href="/byok?tab=budget">Enter the price</Link>
                 </p>
             )}

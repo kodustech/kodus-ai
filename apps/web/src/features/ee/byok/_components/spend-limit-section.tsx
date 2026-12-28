@@ -549,13 +549,11 @@ export const SpendLimitSection = ({
                                 Some prices are estimated
                             </AlertTitle>
                             <AlertDescription className="text-pretty">
-                                We don’t know exactly what your provider charges
-                                for{" "}
+                                Check what your provider charges for{" "}
                                 <strong className="text-text-primary">
                                     {estimatedModels.join(", ")}
                                 </strong>
-                                , so the spend and the alerts here can be off.
-                                Check the price in “Adjust model prices” below.
+                                .
                             </AlertDescription>
                         </Alert>
                     )}
@@ -880,9 +878,7 @@ function ModelPricingCard({
                     {estimated && (
                         <div className="flex flex-wrap items-center gap-2">
                             <p className="text-warning text-xs text-pretty">
-                                We don’t know exactly what your provider charges
-                                for this model. Change the values, or confirm
-                                them.
+                                Estimated. Edit it, or confirm it.
                             </p>
                             <Button
                                 type="button"
