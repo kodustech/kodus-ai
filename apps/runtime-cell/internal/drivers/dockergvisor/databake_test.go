@@ -2,6 +2,7 @@ package dockergvisor
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -136,6 +137,12 @@ func TestAnAdoptedMachineDoesNotSeedTheBakesDataAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.ref = p.Workload
+			// A first Up that fails leaves the volumes as the pool filled them: the retry does not seed them either.
+			r.docker.upErr = map[string]error{r.ref.MachineID: errors.New("app: exited (1)")}
+			if _, err := r.d.Up(t.Context(), driver.UpRequest{Ref: r.ref, Compose: r.file, ProjectDir: r.dir}); err == nil {
+				t.Fatal("the first Up did not fail")
+			}
+			r.docker.upErr = nil
 			r.up(t)
 			if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 {
 				t.Fatalf("the seed ran %d times, want the setup's only", n)

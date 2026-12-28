@@ -758,15 +758,21 @@ func (b *projectBoot) data() error {
 		return fmt.Errorf("dockergvisor: data from the bake: %w", err)
 	}
 	b.restored = restored
-	b.dataFromBake = len(b.keys) > 0 && restored+b.pooledData() == len(b.keys)
+	b.dataFromBake = len(b.keys) > 0 && (restored == len(b.keys) || restored+b.pooledData() == len(b.keys))
+	if b.dataFromBake && b.sp == nil {
+		d.mu.Lock()
+		d.machineLocked(ref.MachineID).poolData = b.keys
+		d.mu.Unlock()
+	}
 	if restored > 0 {
 		d.log().Info("data.restored", "machine", ref.MachineID, "volumes", restored)
 	}
 	return nil
 }
 
-// pooledData counts the data volumes the machine's pool gave it from the bake
-// before this, its first, Up: restoreData leaves them as they are.
+// pooledData counts the data volumes that hold the bake's copy already, from
+// the machine's pool or an Up that failed after it: restoreData leaves them as
+// they are.
 func (b *projectBoot) pooledData() int {
 	if b.sp != nil {
 		return 0
@@ -780,7 +786,6 @@ func (b *projectBoot) pooledData() int {
 			n++
 		}
 	}
-	m.poolData = nil // a reset's down takes them
 	return n
 }
 
@@ -919,7 +924,7 @@ func (b *projectBoot) record() error {
 		m.exec = &at
 	}
 	// Every data volume came from the bake: its seed is in them already.
-	m.restoredData = b.dataFromBake
+	m.restoredData, m.poolData = b.dataFromBake, nil
 	m.seedAtInit = b.seedAtInit
 	m.dataPlan, m.dataWhy = planDataReset(b.canonical, b.rec, b.opts.Built)
 	if b.seedInData != nil {

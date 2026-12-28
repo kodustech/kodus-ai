@@ -64,8 +64,9 @@ type machineState struct {
 	// baked copy (data.reset: snapshot, data-only), which holds the seed
 	// already.
 	restoredData bool
-	// poolData are the data volumes PoolCreate filled from the bake, until
-	// the first Up of the claim that adopted the machine.
+	// poolData are the data volumes filled from the bake by PoolCreate or by
+	// an Up that failed later, until an Up of the claim succeeds: a retry
+	// must not seed them again.
 	poolData []string
 	// seedAtInit: the project binds the recipe's seed file into postgres's
 	// initdb directory, so every new data volume is seeded at its start.
