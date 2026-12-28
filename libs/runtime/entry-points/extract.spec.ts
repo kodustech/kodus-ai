@@ -560,3 +560,41 @@ describe('extractEntryPoints: only what the diff reaches (planner-eval.md P5, P6
         expect(routesServedBy({ path: 'app/routes.ts', content }).sort()).toEqual(['ALL /', 'ALL /about', 'ALL /concerts', 'ALL /concerts/:city', 'ALL /login'].sort());
     });
 });
+
+describe('Nuxt (Nitro) server routes: the file is the route', () => {
+    const content = 'export default defineEventHandler(async (event) => {\n    return { page: getQuery(event).page };\n});\n';
+    const added = (path: string, text = content) =>
+        extractEntryPoints([{ path, content: text, patch: `@@ -0,0 +1,3 @@\n${text.trimEnd().split('\n').map((l) => `+${l}`).join('\n')}` }]);
+
+    it.each([
+        ['apps/admin/server/api/agents/experiments.get.ts', 'GET /api/agents/experiments'],
+        ['server/api/tokens/[jti]/revoke.post.ts', 'POST /api/tokens/:jti/revoke'],
+        ['server/api/agents/[id]/index.put.ts', 'PUT /api/agents/:id'],
+        ['server/api/schedules/[...slug].delete.ts', 'DELETE /api/schedules/*slug'],
+        ['server/api/(admin)/deliveries.csv.get.ts', 'GET /api/deliveries.csv'],
+        ['server/routes/feed.ts', 'ALL /feed'],
+        ['server/api/[...].ts', 'ALL /api/*'],
+        ['server/routes/index.get.ts', 'GET /'],
+        ['server/api/debug.get.dev.ts', 'GET /api/debug'],
+    ])('%s serves %s, new with its file', (path, id) => {
+        expect(added(path)).toEqual([expect.objectContaining({ id, kind: 'http_route', added: true })]);
+        expect(routesServedBy({ path, content })).toEqual([id]);
+    });
+
+    it('reads the project\'s own wrapper of an event handler', () => {
+        expect(added('server/api/me.get.ts', 'export default defineAdminHandler<{ body: Body }>({ role: "admin" }, async () => 1);\n')[0].id).toBe('GET /api/me');
+    });
+
+    it('is not new when the diff only changes the file', () => {
+        const patch = "@@ -1,3 +1,3 @@\n export default defineEventHandler(async (event) => {\n-    return {};\n+    return { page: getQuery(event).page };\n });";
+        expect(extractEntryPoints([{ path: 'server/api/orders.get.ts', content, patch }])).toEqual([
+            { id: 'GET /api/orders', kind: 'http_route', match: { file: 'server/api/orders.get.ts', method: 'GET', route: '/api/orders' } },
+        ]);
+    });
+
+    it('leaves a module of a server/api folder that is no event handler to the other readers', () => {
+        const express = "const router = Router();\nrouter.get('/users', list);\nexport default router;\n";
+        expect(added('server/api/users.ts', express).map((e) => e.id)).toEqual(['GET /users']);
+        expect(added('server/api/helpers.ts', 'export const page = (n: number) => n + 1;\n').map((e) => e.id)).toEqual(['unmapped:server/api/helpers.ts']);
+    });
+});
