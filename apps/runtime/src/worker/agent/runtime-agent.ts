@@ -64,8 +64,8 @@ export interface AgentPlan {
     /**
      * The reconnaissance pass (plan-recon.ts): http probes sent to base once,
      * how many had a doubt, and whether a planner round revised the plan.
+     * unplayed: probes the machine gave no answer for in the last rehearsal, so nothing is known of them.
      */
-    /** unplayed: probes the machine gave no answer for in the last rehearsal, so nothing is known of them. */
     recon?: { probes: number; doubts: number; revised: boolean; unplayed?: number };
     /** The planner version (TEST_PLANNER_VERSION) and the key a later Run of the same head reuses this plan by (run/plan-reuse.ts). */
     plannerVersion?: string;
