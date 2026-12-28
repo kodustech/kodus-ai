@@ -544,6 +544,27 @@ func TestAFailedAfterResetCommandRecreates(t *testing.T) {
 	}
 }
 
+// A reset the caller cancelled mid-command did not fail: the next round tries
+// the fast mode again.
+func TestACancelledAfterResetCommandIsNotRemembered(t *testing.T) {
+	d, docker, ref := afterResetMachine(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	docker.execFor = func(memExec) kodyexec.Result {
+		cancel()
+		return kodyexec.Result{ExitCode: 137}
+	}
+	if _, err := d.ResetData(ctx, ref); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled reset: %v", err)
+	}
+	docker.mu.Lock()
+	docker.execFor = nil
+	docker.mu.Unlock()
+	got, err := d.ResetData(context.Background(), ref)
+	if err != nil || got.Mode != driver.ResetModeData {
+		t.Fatalf("next reset %+v, %v", got, err)
+	}
+}
+
 // noDatabaseMachine is a data-only machine whose app holds all its state
 // itself: no data service, and a command that clears it.
 func noDatabaseMachine(t *testing.T) (*Driver, *memDocker, driver.MachineRef) {

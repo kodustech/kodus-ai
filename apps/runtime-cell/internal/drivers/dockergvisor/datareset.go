@@ -336,6 +336,10 @@ func (d *Driver) ResetData(ctx context.Context, ref driver.MachineRef) (driver.D
 	// A command that fails leaves that state unknown, so the round recreates.
 	if cmd := m.dataPlan.afterReset; cmd != "" {
 		if err := d.runStep(ctx, m.exec, "after_reset", "data.after_reset", cmd); err != nil {
+			// The caller gave up on the reset: the command did not fail.
+			if err := ctx.Err(); err != nil {
+				return driver.DataReset{}, err
+			}
 			d.log().Warn("data.reset.after_reset_failed", "machine", ref.MachineID, "err", err)
 			// Remembered as a fallback is: a command that waits for what never answers took 36 s of every round, then the
 			// machine was recreated all the same (seen live, 2026-12-28).
