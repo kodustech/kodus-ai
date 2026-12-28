@@ -307,10 +307,10 @@ export class IssuesRepository implements IIssuesRepository {
         );
     }
 
-    /** Back to open: the dismissal is cleared with it. */
+    /** Back to open: the dismissal is cleared with it. Null when it is no longer dismissed. */
     async reopenScanIssue(uuid: string): Promise<IssuesEntity | null> {
-        const doc = await this.issuesModel.findByIdAndUpdate(
-            uuid,
+        const doc = await this.issuesModel.findOneAndUpdate(
+            { _id: uuid, status: IssueStatus.DISMISSED },
             {
                 $set: {
                     status: IssueStatus.OPEN,

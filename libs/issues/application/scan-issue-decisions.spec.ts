@@ -232,4 +232,25 @@ describe('ScanIssueDecisions', () => {
             (await decisions.history(issue as never)).map((e) => e.action),
         ).toEqual(['revoked', 'accepted']);
     });
+
+    it('writes one revoked entry when two people reopen at once', async () => {
+        const { decisions, issues, fake } = build();
+        await decisions.dismiss(
+            issue as never,
+            {
+                category: 'false-positive',
+                reason: 'Not reachable from outside',
+            },
+            who,
+        );
+        // The other request reopened it first.
+        issues.reopenScanIssue.mockResolvedValueOnce(null as never);
+        await expect(
+            decisions.reopen(
+                { ...issue, status: IssueStatus.DISMISSED } as never,
+                who,
+            ),
+        ).resolves.toMatchObject({ uuid: 'i1', status: IssueStatus.OPEN });
+        expect(fake.decisions().map((d) => d.action)).toEqual(['accepted']);
+    });
 });

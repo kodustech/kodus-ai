@@ -474,17 +474,18 @@ describe('IssuesRepository — security-scan findings', () => {
     });
 
     it('clears the dismissal when a finding is reopened', async () => {
-        const findByIdAndUpdate = jest.fn(async () => ({ _id: 'i-1' }));
+        const findOneAndUpdate = jest.fn(async () => ({ _id: 'i-1' }));
         const repository = new IssuesRepository({
             ...modelWith(null),
-            findByIdAndUpdate,
+            findOneAndUpdate,
         } as any);
 
         await repository.reopenScanIssue('i-1');
 
-        expect(findByIdAndUpdate.mock.calls).toEqual([
+        expect(findOneAndUpdate.mock.calls).toEqual([
             [
-                'i-1',
+                // Two requests at once: only one finds it dismissed.
+                { _id: 'i-1', status: IssueStatus.DISMISSED },
                 {
                     $set: {
                         status: IssueStatus.OPEN,

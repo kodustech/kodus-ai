@@ -956,7 +956,7 @@ describe('SecurityScanRepository, one repository of many', () => {
         });
         const whole = await evidence({
             _id: 'whole',
-            analyses: ['supply', 'infrastructure'],
+            analyses: ['supply', 'infrastructure', 'cloud'],
             applicationReport: { sources: [] },
         });
         expect(whole).toMatchObject({ packagesRead: true, readGaps: [] });
@@ -1001,11 +1001,43 @@ describe('SecurityScanRepository, one repository of many', () => {
             liveKeys: 1,
             agentHigh: 1,
         });
-        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+        expect(chain.findOne.mock.calls.at(-2)[0]).toMatchObject({
             'organizationId': 'org',
             'repository.id': '1',
             'status': 'completed',
             'analyses': 'infrastructure',
+        });
+    });
+
+    it('keeps the failed accounts of the last scan that read the cloud', async () => {
+        const chain: any = {};
+        for (const step of ['findOne', 'select', 'sort', 'lean'])
+            chain[step] = jest.fn(() => chain);
+        const docs: unknown[] = [
+            {
+                _id: 'no-cloud',
+                analyses: ['code', 'supply', 'infrastructure'],
+                applicationReport: { sources: [] },
+            },
+            {
+                _id: 'earlier',
+                applicationReport: {
+                    accounts: [{ status: 'failed' }, { status: 'read' }],
+                },
+            },
+        ];
+        chain.exec = jest.fn(async () => docs.shift() ?? null);
+        await expect(
+            new SecurityScanRepository(chain).findLatestContextEvidence(
+                'org',
+                visible[0],
+            ),
+        ).resolves.toMatchObject({ uuid: 'no-cloud', failedAccounts: 1 });
+        expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+            'organizationId': 'org',
+            'repository.id': '1',
+            'status': 'completed',
+            'analyses': 'cloud',
         });
     });
 });

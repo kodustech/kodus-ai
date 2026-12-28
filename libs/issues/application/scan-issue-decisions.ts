@@ -201,6 +201,8 @@ export class ScanIssueDecisions {
         if (issue.status !== IssueStatus.DISMISSED) return issue;
         const state = deriveState(await this.historyOf(issue));
         const updated = await this.issues.reopenScanIssue(issue.uuid);
+        // Another request reopened it first, and wrote the entry.
+        if (!updated) return this.issues.findById(issue.uuid);
         if (state.last?.action !== 'revoked')
             await this.write({
                 ...this.subjectOf(issue),

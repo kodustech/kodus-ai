@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 
 import { FleetTokenLedger } from '@libs/runtime/contracts/fleet-token';
 
+import { recordPoolDemand } from '../../shared/persistence/cell-directory';
 import { ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgHubStore } from '../hub-store';
@@ -77,6 +78,10 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         await register(minted.token, 'cell-w');
         await store.upsertSession({ cellId: 'cell-w', replicaId: 'r', replicaUrl: 'http://r', owner: 'kodus', driver: 'microvm' });
         expect(await fleet.bind('host-w', warm, 'run:org-b/r-1', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_allowed' });
+        // Only for a Run that asked for a host of this environment.
+        expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });
+        await recordPoolDemand(pool, { poolId: 'agent37-eu-perrun', boundKey: 'run:org-a/r-1', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        await recordPoolDemand(pool, { poolId: 'agent37-eu-perrun', boundKey: 'run:org-a/r-2', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-2' });
         expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: true, cellId: 'cell-w' });
         expect((await pool.query(`SELECT bound_key FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-w'`)).rows[0].bound_key).toBe('run:org-a/r-1');
         expect(await fleet.bind('host-w', warm, 'run:org-a/r-2', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });

@@ -246,6 +246,7 @@ export interface IIssuesRepository {
         dismissalLapsed?: { until: string };
     }>;
 
+    /** Null when the issue is no longer dismissed: someone reopened it first. */
     reopenScanIssue(uuid: string): Promise<IssuesEntity | null>;
 
     agreeScanIssue(uuid: string, agreement: IIssueAgreement): Promise<void>;
