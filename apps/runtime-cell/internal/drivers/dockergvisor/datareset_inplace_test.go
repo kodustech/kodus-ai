@@ -100,7 +100,9 @@ func TestPlanInPlaceChoosesWhatItCovers(t *testing.T) {
 // The SQL that makes a golden copy refuses new connections, ends the open
 // ones, templates the database with its owner and opens it again; the one
 // that resets fails before dropping anything when the golden copy is missing,
-// and makes the database again from the template with the golden's owner.
+// and makes the database again from the template with the golden's owner. Both
+// carry the grants and settings of the database itself, which a template copy
+// loses.
 func TestThePostgresScriptsAreSafeAboutConnectionsAndMissingCopies(t *testing.T) {
 	order := func(sql string, parts ...string) {
 		t.Helper()
@@ -113,8 +115,8 @@ func TestThePostgresScriptsAreSafeAboutConnectionsAndMissingCopies(t *testing.T)
 			at = i
 		}
 	}
-	order(pgGoldenSQL, "ALLOW_CONNECTIONS false", "pg_terminate_backend", `CREATE DATABASE :"g" TEMPLATE :"db"`, "ALLOW_CONNECTIONS true")
-	order(pgResetSQL, "1 / count(*)", "ALLOW_CONNECTIONS false", "pg_terminate_backend", `DROP DATABASE :"db"`, `CREATE DATABASE :"db" TEMPLATE :"g" OWNER :"owner"`)
+	order(pgGoldenSQL, "ALLOW_CONNECTIONS false", "pg_terminate_backend", `CREATE DATABASE :"g" TEMPLATE :"db"`, `\set from :db`, `\set to :g`, "SET datacl", "INSERT INTO pg_db_role_setting", "ALLOW_CONNECTIONS true")
+	order(pgResetSQL, "1 / count(*)", "ALLOW_CONNECTIONS false", "pg_terminate_backend", `DROP DATABASE :"db"`, `CREATE DATABASE :"db" TEMPLATE :"g" OWNER :"owner"`, `\set from :g`, `\set to :db`, "SET datacl", "INSERT INTO pg_db_role_setting")
 }
 
 // inPlaceMachine is dataMachine with the in-place mode on and emulators.
