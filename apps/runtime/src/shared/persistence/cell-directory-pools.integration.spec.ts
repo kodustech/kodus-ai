@@ -116,6 +116,26 @@ const PERRUN = 'agent37-eu-perrun';
             expect(await freeSlots(db, otherRun)).toBe(4);
         }));
 
+    it("a preview waits for a host of its own on the perRun pool, records the demand once, and lands on it, never on a Run's host", () =>
+        isolated(async (db, s) => {
+            const org = `org-${randomUUID()}`;
+            await perRunPool(db, [org]);
+            const runHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-1` });
+            const cells = directory(db);
+            const want = { claimId: claimIdFor(org, 'preview:prv_aaaaaaaaaaaaaaaaaaaaaaaaaa:1'), consumer: 'preview', environmentId: 'env-1', previewStart: { previewId: 'prv_aaaaaaaaaaaaaaaaaaaaaaaaaa', start: 1 } } as const;
+
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
+            expect(await cells.reserveCell(org, want)).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
+            const boundKey = `run:${org}/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1`;
+            const demand = (await db.query(`SELECT pool_id, bound_key, organization_id, environment_id, expires_at > now() AS live FROM runtime.runtime_pool_demand`)).rows;
+            expect(demand).toEqual([{ pool_id: PERRUN, bound_key: boundKey, organization_id: org, environment_id: 'env-1', live: true }]);
+            const own = await connect(db, s, { poolId: PERRUN, boundKey });
+            // The Run's claim never takes the preview's host, nor the preview the Run's.
+            expect(cellOf(await cells.reserveCell(org, { claimId: claimIdFor(org, 'r-1:base:1'), consumer: 'runtime', runId: 'r-1' }))).toBe(runHost);
+            expect(cellOf(await cells.reserveCell(org, want))).toBe(own);
+            expect(await freeSlots(db, own)).toBe(3);
+        }));
+
     it("a Run waiting for its host says so when the environment's template is still being built", () =>
         isolated(async (db) => {
             const org = `org-${randomUUID()}`;

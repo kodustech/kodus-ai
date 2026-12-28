@@ -1,3 +1,4 @@
+import { PREVIEW_REASONS } from "@libs/runtime/contracts/preview";
 import type { RuntimePreview } from "../contracts";
 import {
     durationWords,
@@ -82,8 +83,17 @@ describe("the preview card", () => {
         expect(previewSideStatus(view({ state: "stopped", reason: "Stopped by a member." })).canOpen).toBe(true);
     });
 
+    it("offers an ended preview again while its pull request keeps it, never one the pull request's close ended", () => {
+        const aged = view({ state: "expired", reason: "This preview reached the end of its time. Open the newest Run, or run Proof again." });
+        expect(previewSideStatus(aged)).toMatchObject({ canOpen: false });
+        expect(previewSideStatus(aged, true)).toMatchObject({ canOpen: true, canStop: false, label: "Ended; opening it starts it again" });
+        const closed = view({ state: "expired", reason: PREVIEW_REASONS.prClosed });
+        expect(previewSideStatus(closed, true)).toMatchObject({ canOpen: false, label: PREVIEW_REASONS.prClosed });
+    });
+
     it("says when a preview stops by itself in plain words", () => {
         expect(previewStopsHint({ idleMinutes: 15, ceilingMinutes: 120 })).toBe("Stops after 15 minutes without use. Up to 2 hours per start.");
+        expect(previewStopsHint({ idleMinutes: 15, ceilingMinutes: 120, whilePullRequestOpen: true })).toContain("until the pull request closes");
         expect(durationWords(60)).toBe("1 hour");
         expect(durationWords(90)).toBe("90 minutes");
     });
@@ -101,15 +111,16 @@ describe("the preview card", () => {
         expect(previewActivityText({ action: "session_opened" })).toBe("Opened");
         expect(previewActivityText({ action: "expired", reason: "newer_run" })).toBe("Ended (a newer Run of the pull request)");
         expect(previewActivityText({ action: "expired", reason: "pr_closed" })).toBe("Ended (the pull request was closed or merged)");
-        expect(previewActivityText({ action: "expired", reason: "max_age" })).toBe("Ended (kept 1 day)");
+        expect(previewActivityText({ action: "expired", reason: "max_age" })).toBe("Ended (reached the end of its time)");
         expect(previewActivityText({ action: "expired", reason: "newer_setup" })).toBe("Ended (a newer setup of the environment)");
     });
 });
 
 describe("the preview settings form", () => {
-    const draft = { enabled: true, forks: "off" as const, idleMinutes: "15", ceilingMinutes: 120, monthlyMachineMinutes: "" };
+    const draft = { enabled: true, forks: "off" as const, idleMinutes: "15", ceilingMinutes: 120, monthlyMachineMinutes: "", whilePullRequestOpen: false };
     it("turns an empty cap into no cap and keeps the defaults as typed", () => {
-        expect(previewSettingsFromDraft(draft)).toEqual({ ok: true, settings: { enabled: true, forks: "off", idleMinutes: 15, ceilingMinutes: 120, monthlyMachineMinutes: null } });
+        expect(previewSettingsFromDraft(draft)).toEqual({ ok: true, settings: { enabled: true, forks: "off", idleMinutes: 15, ceilingMinutes: 120, monthlyMachineMinutes: null, whilePullRequestOpen: false } });
+        expect(previewSettingsFromDraft({ ...draft, whilePullRequestOpen: true })).toMatchObject({ ok: true, settings: { whilePullRequestOpen: true } });
         expect(previewSettingsFromDraft({ ...draft, monthlyMachineMinutes: " 600 " })).toMatchObject({ ok: true, settings: { monthlyMachineMinutes: 600 } });
     });
     it("names what to fix when a number is out of bounds", () => {

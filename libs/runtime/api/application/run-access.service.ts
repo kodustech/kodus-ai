@@ -6,7 +6,7 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { TEAM_CLI_KEY_CAPABILITIES } from '@libs/organization/domain/team-cli-key/interfaces/team-cli-key.interface';
 import type { RuntimeRunProjection } from '@libs/runtime/run';
 
-import { RUNTIME_RUN_PROJECTION_STORE, type RunSummaryReader } from '../domain/ports';
+import { listRunSummaries, RUNTIME_RUN_PROJECTION_STORE, type RunSummaryReader } from '../domain/ports';
 import { environmentRepositoryIds, RuntimeEnvironmentMembers } from './environment-members.service';
 
 /** Who is asking: a dashboard user, or a team key (ADR-057: capability + repo list). */
@@ -25,6 +25,9 @@ export type RuntimeAuthorization = Pick<AuthorizationService, 'ensure' | 'getRep
 
 export const principalOrganizationId = (p: RuntimePrincipal): string | undefined =>
     p.kind === 'user' ? p.user?.organization?.uuid : p.organizationId;
+
+/** A request refused, withdrawn or overtaken before a result: the Run before it is still the one tested. */
+const REPLACES_NOTHING: readonly RuntimeRunProjection['state'][] = ['skipped', 'cancelled', 'superseded'];
 
 /**
  * Object-level check of every Run route (§7): load the Run, then org, team and
@@ -50,6 +53,14 @@ export class RuntimeRunAccessService {
      */
     repositoryIdsOf(run: Pick<RuntimeRunProjection, 'organizationId' | 'environmentId' | 'repositoryId'>): Promise<string[]> {
         return environmentRepositoryIds(this.members, run);
+    }
+
+    /** Whether a later Run of the pull request and environment replaced this one (a Run the caller already loaded). */
+    async hasNewerRun(run: Pick<RuntimeRunProjection, 'organizationId' | 'repositoryId' | 'prNumber' | 'environmentId' | 'requestedAt'>): Promise<boolean> {
+        const { organizationId, repositoryId, prNumber, environmentId, requestedAt } = run;
+        // The newest one answers it (lists are newest first).
+        const [newest] = await listRunSummaries(this.runs, { organizationId, repositoryId, prNumber, environmentId, requestedSince: requestedAt, exceptStates: REPLACES_NOTHING, limit: 1 }, []);
+        return !!newest && newest.requestedAt > requestedAt;
     }
 
     /**

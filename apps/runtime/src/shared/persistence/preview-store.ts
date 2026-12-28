@@ -85,6 +85,12 @@ export interface PreviewAuditEntry {
 /** The fields of a preview the worker may change after insert. */
 export type PreviewPatch = Partial<Omit<PreviewRow, 'previewId' | 'organizationId' | 'host' | 'runId' | 'prNumber' | 'side' | 'environmentId' | 'repositoryId' | 'createdAt'>>;
 
+/** What must still hold in the stored row for a change decided on an earlier read of it. */
+export interface PreviewStill {
+    expiresBy?: string;
+    tokenSealedBefore?: string;
+}
+
 /** Where an edge replica holds a cell's tunnel, and the internal URL another replica forwards to. */
 export interface TunnelHolder {
     replica: string;
@@ -95,15 +101,19 @@ export interface PreviewStore {
     // worker
     insertPreview(row: PreviewRow): Promise<boolean>;
     getPreview(organizationId: string, previewId: string): Promise<PreviewRow | null>;
-    /** Applies the patch only when the row is in one of `from` (a transition); true when it moved. */
-    updatePreview(organizationId: string, previewId: string, patch: PreviewPatch, from?: readonly PreviewState[]): Promise<boolean>;
-    /** Previews a worker tick may act on: every one not stopped or expired, oldest touched first. */
-    listOpenPreviews(limit: number): Promise<PreviewRow[]>;
+    /** Applies the patch only when the row is in one of `from` (a transition) and `still` holds; true when it moved. */
+    updatePreview(organizationId: string, previewId: string, patch: PreviewPatch, from?: readonly PreviewState[], still?: PreviewStill): Promise<boolean>;
+    /**
+     * Previews a worker tick has something to do on, oldest touched first: starting or ready, asked to wake, past
+     * their end, or asleep with a token sealed before `tokenSealedBefore`. One only asleep is not among them, so
+     * previews kept for weeks never fill the batch.
+     */
+    listDuePreviews(limit: number, at: { now: string; tokenSealedBefore: string }): Promise<PreviewRow[]>;
     /** Whether an edge replica holds a tunnel of this cell seen since `since`. */
     tunnelHeld(cellId: string, since: string): Promise<boolean>;
     audit(entry: PreviewAuditEntry): Promise<void>;
     /** The open previews of a pull request's Runs: a newer Run or the PR closing ends them. */
-    openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number): Promise<PreviewRow[]>;
+    openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number, environmentId?: string): Promise<PreviewRow[]>;
     /** The open previews of an environment itself (no Run): a newer bake's preview ends them. */
     openEnvironmentPreviews(organizationId: string, environmentId: string): Promise<PreviewRow[]>;
     /** The security_violation the cell reported on each of these claims (its signature), if any: the preview stops on it. */
@@ -259,7 +269,7 @@ export class PgPreviewStore implements PreviewStore {
         return r.rows[0] ? rowOf(r.rows[0]) : null;
     }
 
-    async updatePreview(organizationId: string, previewId: string, patch: PreviewPatch, from?: readonly PreviewState[]) {
+    async updatePreview(organizationId: string, previewId: string, patch: PreviewPatch, from?: readonly PreviewState[], still: PreviewStill = {}) {
         const cols = assignments(patch, (k) => k in patch);
         if (!cols.length) return true;
         const params: unknown[] = [previewId, organizationId, ...cols.map(([, v]) => v)];
@@ -269,14 +279,20 @@ export class PgPreviewStore implements PreviewStore {
             params.push([...from]);
             where += ` AND state = ANY($${params.length}::text[])`;
         }
+        if (still.expiresBy) where += ` AND expires_at <= $${params.push(still.expiresBy)}`;
+        if (still.tokenSealedBefore) where += ` AND token_sealed_at < $${params.push(still.tokenSealedBefore)}`;
         const r = await this.pool.query(`UPDATE runtime.runtime_previews SET ${set} WHERE ${where}`, params);
         return (r.rowCount ?? 0) > 0;
     }
 
-    async listOpenPreviews(limit: number) {
+    async listDuePreviews(limit: number, at: { now: string; tokenSealedBefore: string }) {
         const r = await this.pool.query(
-            `SELECT * FROM runtime.runtime_previews WHERE state IN ('starting', 'ready', 'sleeping', 'blocked') ORDER BY updated_at LIMIT $1`,
-            [limit],
+            `SELECT * FROM runtime.runtime_previews
+             WHERE state IN ('starting', 'ready', 'sleeping', 'blocked')
+               AND (state IN ('starting', 'ready') OR wake_requested_at IS NOT NULL OR expires_at <= $2
+                    OR (token_sealed_at < $3 AND (sealed_repo_token IS NOT NULL OR app_bindings IS NOT NULL)))
+             ORDER BY updated_at LIMIT $1`,
+            [limit, at.now, at.tokenSealedBefore],
         );
         return r.rows.map(rowOf);
     }
@@ -286,10 +302,10 @@ export class PgPreviewStore implements PreviewStore {
         return (r.rowCount ?? 0) > 0;
     }
 
-    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number) {
+    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number, environmentId?: string) {
         const r = await this.pool.query(
-            `SELECT * FROM runtime.runtime_previews WHERE org_id = $1 AND repository_id = $2 AND pr_number = $3 AND state IN ('starting', 'ready', 'sleeping', 'blocked') LIMIT 100`,
-            [organizationId, repositoryId, prNumber],
+            `SELECT * FROM runtime.runtime_previews WHERE org_id = $1 AND repository_id = $2 AND pr_number = $3 AND ($4::text IS NULL OR environment_id = $4) AND state IN ('starting', 'ready', 'sleeping', 'blocked') LIMIT 100`,
+            [organizationId, repositoryId, prNumber, environmentId ?? null],
         );
         return r.rows.map(rowOf);
     }

@@ -1,4 +1,4 @@
-import { boundKeyOfRunSide, templateSetupKey, templateSetupHostOf, boundKeyOfRun, boundKeyOfSetup, boundKeyOfSuite, boundKeyOfTemplate, candidatePools, suiteKeyOf, type PoolView } from './candidate-pools';
+import { boundKeyOfRunSide, templateSetupKey, templateSetupHostOf, boundKeyOfPreview, boundKeyOfRun, boundKeyOfSetup, boundKeyOfSuite, boundKeyOfTemplate, candidatePools, isRunHostKey, suiteKeyOf, type PoolView } from './candidate-pools';
 
 const pool = (over: Partial<PoolView> & Pick<PoolView, 'poolId'>): PoolView => ({
     scope: 'kodus',
@@ -70,6 +70,22 @@ describe('candidatePools', () => {
         expect(candidatePools([agent37], setup)).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey });
         // A setup key never makes a sandbox's claim perRun.
         expect(candidatePools([kodusStatic, agent37], { ...setup, consumer: 'sandbox' })).toBeNull();
+    });
+
+    // On an install whose only pools make a host per claim, a preview found no cell and never opened: nothing asked for its host.
+    it('a preview goes to a perRun pool too, on a host of its own that no Run, other preview or later start shares', () => {
+        const preview = { organizationId: 'kodus', consumer: 'preview', previewStart: { previewId: 'prv_aaaaaaaaaaaaaaaaaaaaaaaaaa', start: 2 } };
+        const boundKey = 'run:kodus/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.2';
+        expect(candidatePools([agent37], preview)).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey });
+        expect(boundKeyOfPreview('kodus', { previewId: 'prv_aaaaaaaaaaaaaaaaaaaaaaaaaa', start: 3 })).not.toBe(boundKey);
+        // Without its start there is nothing to bind a host to, and the field never moves another consumer's claim.
+        expect(candidatePools([kodusStatic, agent37], { ...preview, previewStart: undefined })).toBeNull();
+        expect(candidatePools([kodusStatic, agent37], { ...preview, consumer: 'sandbox' })).toBeNull();
+        // The fleet tells it from a Run's host, which goes first.
+        expect(isRunHostKey(boundKey)).toBe(false);
+        expect(isRunHostKey('run:kodus/r-1')).toBe(true);
+        expect(isRunHostKey('run:kodus/r-1/pr')).toBe(true);
+        expect(isRunHostKey('suite:kodus/sr-1/0')).toBe(false);
     });
 
     it('a pool whose isolation label does not satisfy the claim minimum is dropped', () => {
