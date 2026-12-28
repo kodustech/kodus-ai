@@ -42,7 +42,7 @@ function movesOf(base: string, pr: string): number[] | undefined {
  */
 export function movedWithTheBoot(fields: readonly string[], base: Record<string, string>, pr: Record<string, string>): string[] {
     const moved = fields.flatMap((field) => {
-        const moves = field in base && field in pr ? movesOf(base[field], pr[field]) : undefined;
+        const moves = Object.hasOwn(base, field) && Object.hasOwn(pr, field) ? movesOf(base[field], pr[field]) : undefined;
         return moves ? [{ field, moves }] : [];
     });
     const all = moved.flatMap((m) => m.moves);
