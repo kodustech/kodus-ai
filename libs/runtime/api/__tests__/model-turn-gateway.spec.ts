@@ -556,8 +556,8 @@ describe('a key the model writes at the end of a value of a tool call', () => {
     });
 
     it.each([
-        ['a text', { type: 'text', text: `use "${key}" here` }],
-        ['a reasoning', { type: 'reasoning', text: `use "${key}" here` }],
+        ['a signed text', { type: 'text', text: `use "${key}" here`, providerMetadata: { google: { thoughtSignature: 's' } } }],
+        ['a signed reasoning', { type: 'reasoning', text: `use "${key}" here`, providerMetadata: { anthropic: { signature: 's' } } }],
         ['a field name', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: JSON.stringify({ [key]: 1 }) }],
         ['a call cut short', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: `{"commands":["K=\\"${key}\\"` }],
     ])('refuses the turn when it stands in %s', async (_where, part) => {
@@ -567,7 +567,36 @@ describe('a key the model writes at the end of a value of a tool call', () => {
             const r = await complete(i);
             return { ...r, generation: { ...r.generation, content: [part] } } as any;
         });
-        await expect(h.uc.execute(h.input)).rejects.toBeInstanceOf(HttpException);
+        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ status: 502, failure: expect.stringMatching(/^(RestrictedAnswer|ModelTurnValidation)Error$/) });
+    });
+
+    it.each([
+        ['raw', `{"commands":["K=\\"${key}`],
+        ['as the SDK hands it over', JSON.stringify(`{"commands":["K=${key}`)],
+    ])('a turn cut while it wrote a call comes back cut and without the call: %s', async (_how, input) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            const content = [{ type: 'reasoning', text: 'thinking' }, { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input }];
+            return { ...r, generation: { ...r.generation, finishReason: { unified: 'length', raw: 'length' }, content } } as any;
+        });
+        const { generation: cut } = await h.uc.execute(h.input);
+        expect(cut).toMatchObject({ finishReason: { unified: 'length' }, content: [{ type: 'reasoning', text: 'thinking' }] });
+        expect(cut.content).toHaveLength(1);
+    });
+
+    // Behavior (2026-12-28): a planner quoted a token it had read while it thought; the turn was refused, asked again and
+    // thought the same, 95 s each time, until the planning was out of time.
+    it.each(['text', 'reasoning'])('is masked in a %s nobody signed, and the turn stands', async (type) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [{ type, text: `the header is ${key} there` }] } } as any;
+        });
+        const [part] = (await h.uc.execute(h.input)).generation.content as any[];
+        expect(part.text).toMatch(/^the header is \[redacted:[^\]]+\] there$/);
     });
 
     it('leaves a clean call exactly as the model wrote it, and refuses a key in one that is not JSON', async () => {

@@ -47,9 +47,12 @@ import {
 
 /** What a planning may take: a live one works on the machine, a round only reads. */
 const ROUND_TIMEOUT_MS = 4 * 60_000;
-const LIVE_TIMEOUT_MS = 10 * 60_000;
-/** Before a live planning's timeout, only the submission is left, so what it found stands. */
-const LIVE_SUBMIT_RESERVE_MS = 2 * 60_000;
+const LIVE_TIMEOUT_MS = 13 * 60_000;
+/**
+ * Before a live planning's timeout, only the submission is left, so what it found stands. It holds a turn cut at its output
+ * limit (95 s of thinking, measured) and the second ask, which may be twice as long.
+ */
+const LIVE_SUBMIT_RESERVE_MS = 5 * 60_000;
 const TIMED_OUT = 'the planning ran out of time';
 /** Waits before asking a turn again when the model did not answer: a provider's short outage must not cost a Run that booted. */
 const MODEL_RETRY_WAITS_MS = [10_000, 30_000, 60_000];
