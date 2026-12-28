@@ -119,7 +119,7 @@ func resultJSON(t *testing.T, value string) []byte {
 		"videoStartMs": 40,
 		"steps": []map[string]any{
 			{"index": 0, "kind": "goto", "ok": true, "startMs": 50, "endMs": 300},
-			{"index": 1, "kind": "waitFor", "ok": true, "startMs": 300, "endMs": 400},
+			{"index": 1, "kind": "waitFor", "ok": true, "startMs": 300, "endMs": 400, "page": "/orders/42/X%2FY"},
 			{"index": 2, "kind": "screenshot", "ok": true, "startMs": 400, "endMs": 450, "screenshot": 0},
 			{"index": 3, "kind": "expectText", "ok": false, "startMs": 450, "endMs": 5450, "value": value, "error": "mismatch", "screenshot": 1},
 		},
@@ -212,6 +212,10 @@ func TestCaptureReturnsStepsArtifactsAndThePixelDiffOfTheSameStep(t *testing.T) 
 		t.Fatalf("spec %+v", r.spec)
 	}
 	steps := out.Browser.Steps
+	// The page's route shape: ids are :id, and an encoded slash stays inside its segment.
+	if steps[0].Page != nil || steps[1].Page == nil || *steps[1].Page != "/orders/:id/X%2FY" {
+		t.Fatalf("pages %v %v", steps[0].Page, steps[1].Page)
+	}
 	if len(steps) != 4 || !steps[0].Ok || steps[3].Ok || *steps[3].Error != protocol.BrowserStepErrorMismatch || *steps[3].Value != "No orders yet" {
 		t.Fatalf("steps %+v", steps)
 	}

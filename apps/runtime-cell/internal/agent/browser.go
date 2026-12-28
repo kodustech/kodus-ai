@@ -172,6 +172,9 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	for _, d := range out.Dropped {
 		c.Log.Info("browser.artifact.dropped", "step", b.StepID, "why", d)
 	}
+	if out.Browser != nil && !a.hubAccepts(protocol.FeatureBrowserStepPage) {
+		withoutStepPages(out.Browser.Steps)
+	}
 	p := &protocol.ProbeResult{
 		StepID: b.StepID, Executor: "observer", ImageID: m.Workload.ImageID, Transport: protocol.ProbeResultTransportOk,
 		Browser: out.Browser, Requests: out.Requests, DurationMs: max(t1.Sub(t0).Milliseconds(), 0),
@@ -195,6 +198,17 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	}
 	res.Probe = p
 	a.sendStepResult(ctx, c, "probe.run", res)
+}
+
+// withoutStepPages is what a hub before browserStepPage reads: no page, and a covered click as the "not found" it was.
+func withoutStepPages(steps []protocol.BrowserStepOutcome) {
+	for i := range steps {
+		steps[i].Page = nil
+		if e := steps[i].Error; e != nil && *e == protocol.BrowserStepErrorCovered {
+			older := protocol.BrowserStepErrorNotFound
+			steps[i].Error = &older
+		}
+	}
 }
 
 // sessionCookieName is a cookie name that says it holds a session (sessionid, PHPSESSID, connect.sid, _app_session,

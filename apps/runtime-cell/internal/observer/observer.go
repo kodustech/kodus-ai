@@ -290,7 +290,7 @@ func (r *Prober) runHTTP(ctx context.Context, p protocol.HTTPProbe, res *protoco
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// timedRequests: when it was sent, on the round's clock (the agent drops it for a hub that does not accept it).
-	entry := protocol.RequestLogEntry{Method: string(p.Method), Route: Route(u.Path), Status: int64(resp.StatusCode)}
+	entry := protocol.RequestLogEntry{Method: string(p.Method), Route: Route(u.EscapedPath()), Status: int64(resp.StatusCode)}
 	timed := entry
 	timed.At = &sentAt
 	res.Requests = append(res.Requests, timed)

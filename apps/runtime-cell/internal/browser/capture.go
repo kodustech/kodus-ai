@@ -190,6 +190,7 @@ type runnerResult struct {
 		Value      *string `json:"value"`
 		Error      *string `json:"error"`
 		Screenshot *int64  `json:"screenshot"`
+		Page       *string `json:"page"`
 	} `json:"steps"`
 	// SessionEnd is the storage state a signed-in context ended with (cookies and local storage the app may have
 	// rotated): read only to be masked, never kept.
@@ -233,7 +234,7 @@ var stepErrors = map[string]protocol.BrowserStepError{}
 
 func init() {
 	for _, e := range []protocol.BrowserStepError{
-		protocol.BrowserStepErrorTimeout, protocol.BrowserStepErrorNotFound, protocol.BrowserStepErrorMismatch,
+		protocol.BrowserStepErrorTimeout, protocol.BrowserStepErrorNotFound, protocol.BrowserStepErrorCovered, protocol.BrowserStepErrorMismatch,
 		protocol.BrowserStepErrorNavigation, protocol.BrowserStepErrorRefused, protocol.BrowserStepErrorSkipped, protocol.BrowserStepErrorError,
 	} {
 		stepErrors[string(e)] = e
@@ -395,6 +396,10 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 		if s.Value != nil {
 			v := c.red(*s.Value, maxValue, &textRedactions)
 			o.Value = &v
+		}
+		if s.Page != nil {
+			p := c.red(observer.Route(*s.Page), maxRoute, &textRedactions)
+			o.Page = &p
 		}
 		if s.Error != nil {
 			e, ok := stepErrors[*s.Error]
@@ -665,7 +670,7 @@ func (c Capture) network(req Request, entry protocol.BrowserNetworkEntry, out *O
 func (c Capture) request(req Request, entry protocol.BrowserNetworkEntry, out *Outcome) {
 	var n int64
 	if pu, err := url.Parse(entry.URL); err == nil && pu.Host == AppHost+":"+strconv.Itoa(req.Spec.Port) && len(out.Requests) < maxEntries {
-		route := c.red(observer.Route(pu.Path), maxRoute, &n)
+		route := c.red(observer.Route(pu.EscapedPath()), maxRoute, &n)
 		out.Requests = append(out.Requests, protocol.RequestLogEntry{Method: entry.Method, Route: route, Status: entry.Status, At: entry.At})
 	}
 }

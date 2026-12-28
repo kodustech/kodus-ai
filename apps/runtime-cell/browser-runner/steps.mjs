@@ -118,6 +118,19 @@ export function checkJob(job) {
     return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}), ...(storageState ? { storageState } : {}), ...(privacyMask.length ? { privacyMask } : {}) };
 }
 
+// What Playwright says when another element is over the one to click.
+const COVERED = /intercepts pointer events/;
+
+/** The path of the page the browser is on, when it is the app's: a single-page app changes it without a request. */
+function pathOf(page, origin) {
+    try {
+        const url = new URL(page.url());
+        return url.origin === origin ? url.pathname.slice(0, 2_048) : undefined;
+    } catch {
+        return undefined; // no page yet, or one that closed
+    }
+}
+
 const clip = (s) => (s.length > VALUE_MAX ? s.slice(0, VALUE_MAX) : s);
 
 function errorCode(e) {
@@ -227,11 +240,13 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
             res.ok = false;
             res.error ??= errorCode(e);
             if (kind === 'click' || kind === 'fill' || kind === 'select' || kind === 'waitFor') {
-                if (res.error === 'timeout') res.error = 'not_found';
+                if (res.error === 'timeout') res.error = kind === 'click' && COVERED.test(String(e?.message)) ? 'covered' : 'not_found';
             }
         }
         // Observer policy/cancellation stays outside the app-error catch.
         checkActive();
+        const path = pathOf(page, origin);
+        if (path) res.page = path;
         if (!res.ok) {
             failed = true;
             // One look at the screen where it went wrong.
