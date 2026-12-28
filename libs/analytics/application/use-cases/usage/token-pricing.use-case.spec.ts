@@ -327,6 +327,28 @@ describe('TokenPricingUseCase', () => {
             return new TokenPricingUseCase(makeCache() as any);
         };
 
+        it('reads a model named like a built-in property', async () => {
+            const named = {
+                id: 'shop',
+                models: {
+                    constructor: {
+                        id: 'constructor',
+                        cost: { input: 2, output: 4 },
+                    },
+                },
+            };
+            const useCase = pricingOf([...offers, named as any]);
+
+            const info = await useCase.execute('constructor');
+            expect(info.pricing.input.default).toBeCloseTo(2 / 1e6, 12);
+            // The rest of the catalog still loads.
+            const other = await useCase.execute('opencode_go/open-model-4.1');
+            expect(other.id).toBe('opencode-go/open-model-4.1');
+            // Not listed: no price, never the built-in property.
+            const missing = await pricingOf(offers).execute('constructor');
+            expect(missing.pricing.input.default).toBe(0);
+        });
+
         it.each([
             'opencode_go/open-model-4.1',
             'openai_compatible:opencode_go/open-model-4.1',

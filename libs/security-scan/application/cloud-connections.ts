@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
     BadRequestException,
+    ConflictException,
     ForbiddenException,
     Inject,
     Injectable,
@@ -759,6 +760,17 @@ export class CloudConnections {
      * returned template is the same stack with the requested grants.
      */
     async update(org: Scope, id: string, input: unknown) {
+        // A test or another change may land meanwhile: work it out again.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const updated = await this.applyUpdate(org, id, input);
+            if (updated) return updated;
+        }
+        throw new ConflictException(
+            'This connection changed while it was being saved. Try again.',
+        );
+    }
+    /** Null when the connection changed since it was read. */
+    private async applyUpdate(org: Scope, id: string, input: unknown) {
         const entry = await this.lookup(org, id);
         if (!entry.identity) throw unavailable();
         const changes = z
@@ -807,7 +819,14 @@ export class CloudConnections {
         if (!config.modules) delete config.modules;
         const issuer = issuerFor(id);
         const result = await this.entries.updateOne(
-            { ...bind(org), id },
+            // Only over the state this change was worked out from.
+            {
+                ...bind(org),
+                id,
+                config: entry.config,
+                verified: entry.verified ?? null,
+                pending: entry.pending ?? null,
+            } as Record<string, unknown>,
             waits
                 ? {
                       $set: {
@@ -821,7 +840,7 @@ export class CloudConnections {
                       $unset: { pending: '' },
                   },
         );
-        if (!result.matchedCount) throw unavailable();
+        if (!result.matchedCount) return null;
         return {
             ...(await onboarding(id, issuer, requested)),
             change: {

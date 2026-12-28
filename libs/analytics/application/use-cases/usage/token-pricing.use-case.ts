@@ -488,7 +488,9 @@ export class TokenPricingUseCase {
             // An id may itself read as `provider/model` (`moonshotai/kimi-k3`,
             // listed by resellers): that provider's own entry stands, unless
             // it has no price (Google lists Gemma as free, sold elsewhere).
-            const own = catalog[modelId];
+            const own = Object.hasOwn(catalog, modelId)
+                ? catalog[modelId]
+                : undefined;
             if (!own?.input.default && !own?.output.default) {
                 catalog[modelId] = this.bareOffer(modelId, entries);
             }
@@ -781,7 +783,8 @@ export class TokenPricingUseCase {
             bareLastSegment,
         ];
         for (const key of direct) {
-            if (catalog[key]) return { id: key, data: catalog[key] };
+            if (Object.hasOwn(catalog, key))
+                return { id: key, data: catalog[key] };
         }
 
         if (provider) {
@@ -797,7 +800,7 @@ export class TokenPricingUseCase {
             for (const prov of providerVariants) {
                 for (const key of direct) {
                     const candidate = `${prov}/${key}`;
-                    if (catalog[candidate]) {
+                    if (Object.hasOwn(catalog, candidate)) {
                         return { id: candidate, data: catalog[candidate] };
                     }
                 }

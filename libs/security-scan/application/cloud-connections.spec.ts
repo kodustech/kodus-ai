@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
     CloudConnections,
     resolveCloud,
@@ -812,4 +813,72 @@ it('verifies only the settings the test used, not ones saved meanwhile', async (
         config,
         config,
     ]);
+});
+
+describe('settings saved while a test of the connection finishes', () => {
+    const frontend = process.env.API_FRONTEND_URL;
+    beforeEach(() => {
+        process.env.API_FRONTEND_URL = 'https://app.example.test';
+    });
+    afterEach(() => {
+        process.env.API_FRONTEND_URL = frontend;
+    });
+    const config = {
+        provider: 'aws',
+        name: 'demo',
+        region: 'us-east-1',
+        roleArn: 'arn:aws:iam::123456789012:role/demo',
+        buckets: [],
+        modules: { posture: true },
+    };
+    const setup = (meanwhile: (doc: any, write: number) => void) => {
+        const doc: any = {
+            ...org,
+            id: shared.id,
+            identity: { signer: 'openbao-transit' },
+            verified: false,
+            createdAt: new Date(),
+            config: structuredClone(config),
+        };
+        const updateOne = jest.fn(async (filter: any, update: any) => {
+            meanwhile(doc, updateOne.mock.calls.length);
+            const matches = Object.entries(filter).every(([key, value]) =>
+                isDeepStrictEqual(doc[key] ?? null, value ?? null),
+            );
+            if (matches) Object.assign(doc, update.$set);
+            return { matchedCount: matches ? 1 : 0 };
+        });
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    findOne: async () => structuredClone(doc),
+                    updateOne,
+                }),
+            } as never,
+            fakeCloudSigner(),
+        );
+        return { store, doc, updateOne };
+    };
+    const change = { modules: { posture: true, network: true } };
+
+    it('never counts an added part as proven by a test that did not ask for it', async () => {
+        const { store, doc } = setup((entry, write) => {
+            if (write !== 1) return;
+            entry.verified = true;
+        });
+        await store.update(org, shared.id, change);
+        // Verified meanwhile, so the added part waits for its own test.
+        expect(doc.config.modules).toEqual({ posture: true });
+        expect(doc.pending).toMatchObject(change.modules);
+    });
+
+    it('asks to try again when the connection never stops changing', async () => {
+        const { store, updateOne } = setup((entry, write) => {
+            entry.config.name = 'demo-' + write;
+        });
+        await expect(store.update(org, shared.id, change)).rejects.toThrow(
+            'Try again',
+        );
+        expect(updateOne).toHaveBeenCalledTimes(3);
+    });
 });
