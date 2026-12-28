@@ -69,6 +69,7 @@ describe('CodeReviewHandlerService.captureFirstReviewIfNeeded', () => {
             telemetry as any,
             orgService as any,
             usersService as any,
+            undefined, // permissionValidationService: not reached here
         );
         return {
             service,

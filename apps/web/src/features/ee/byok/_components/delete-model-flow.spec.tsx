@@ -151,7 +151,7 @@ describe("deleteConfirmCopy", () => {
 
     it("uses the distinct disconnect copy for the last model", () => {
         const copy = deleteConfirmCopy(true, "test-model-alpha");
-        expect(copy.title).toBe("Disconnect BYOK entirely?");
+        expect(copy.title).toBe("Disconnect your last model?");
         expect(copy.description).toContain("only connected model");
         expect(copy.description).toContain("environment-configured LLM");
         expect(copy.confirmText).toBe("Disconnect");
@@ -191,15 +191,18 @@ describe("DeleteRejectionAlert", () => {
 function Harness({
     config,
     model,
+    name = model.model,
     onDeleted,
 }: {
     config: BYOKConfig;
     model: BYOKConfig["models"][number];
+    name?: string;
     onDeleted: () => void;
 }) {
     const { confirmAndDelete, rejectionReasons } = useDeleteModel({
         config,
         model,
+        name,
         onDeleted,
     });
     return (
@@ -275,6 +278,21 @@ describe("useDeleteModel", () => {
         expect(screen.queryByText("…and 2 more")).not.toBeInTheDocument();
     });
 
+    it("names the model as the caller shows it, not by its raw id", async () => {
+        render(
+            <Harness
+                config={twoModelConfig}
+                model={modelAlpha}
+                name="Alpha (pinned)"
+                onDeleted={jest.fn()}
+            />,
+        );
+        await act(async () => {
+            fireEvent.click(screen.getByText("trigger"));
+        });
+        expect(modalState.props?.title).toBe("Remove Alpha (pinned)?");
+    });
+
     it("last model: the confirm modal uses the disconnect copy", async () => {
         deleteBYOK.mockResolvedValue(undefined);
         render(
@@ -287,7 +305,7 @@ describe("useDeleteModel", () => {
         await act(async () => {
             fireEvent.click(screen.getByText("trigger"));
         });
-        expect(modalState.props?.title).toBe("Disconnect BYOK entirely?");
+        expect(modalState.props?.title).toBe("Disconnect your last model?");
         expect(modalState.props?.confirmText).toBe("Disconnect");
     });
 });

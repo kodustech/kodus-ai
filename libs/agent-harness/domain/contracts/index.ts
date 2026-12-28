@@ -32,7 +32,6 @@ export type {
     AgentSpec,
     AgentRunner,
     AgentRunInput,
-    SubAgentFactory,
 } from './agent.contract';
 export type {
     ProgressLedger,
@@ -43,6 +42,7 @@ export type {
     CompressionResult,
 } from './compression.contract';
 export type {
+    ConversationOwner,
     ConversationStore,
     ConversationMessage,
     ConversationAppendMeta,

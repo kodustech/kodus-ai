@@ -14,6 +14,7 @@ import type { ProviderBuildConfig } from '@libs/llm/providers/kernel/types';
 import {
     NON_REASONING_TRAITS,
     resolveCompatibleReasoningTraits,
+    sendsDefaultReasoningLevel,
 } from '@libs/llm/providers/kernel/reasoning-traits';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 
@@ -47,6 +48,13 @@ export function defaultReasoningEffortFor(
         const module = REGISTRY.get(provider);
         const traits =
             module.reasoningTraits?.(slot as any) ?? NON_REASONING_TRAITS;
+        // MiniMax M3.1 on the Anthropic protocol: a slot with no level keeps
+        // the model's own default (`max`), what every call ran at before its
+        // levels were offered (#2036). The caller's default ('low' in the
+        // agent loops) would lower it unasked; 'none' is what omits here.
+        if (traits.adaptiveEffort && provider === 'anthropic_compatible') {
+            return 'none';
+        }
         if (!traits.thinksByDefault) return undefined;
 
         // `thinksByDefault` is a FACT; imposing a family default is a POLICY.
@@ -59,7 +67,7 @@ export function defaultReasoningEffortFor(
         // neutral, but OpenAI defaults gpt-5.1's effort to `none`, so omitting
         // there disables. So the module DECLARES it, and an undeclared model
         // stays on the safe side (impose; costs tokens, never disables).
-        return traits.omittingDisablesReasoning === false ? undefined : 'medium';
+        return sendsDefaultReasoningLevel(traits) ? 'medium' : undefined;
     } catch {
         // A lookup failure must never break the call — fall back to the caller's
         // own default (matches resolveStructuredPlan's best-effort posture).
@@ -88,8 +96,12 @@ export function buildProviderOptions(
     if (input?.reasoningConfigOverride) {
         try {
             const parsed = JSON.parse(input.reasoningConfigOverride);
-            const override = autoWrapProviderOverride(
-                parsed,
+            const override = normalizeOverrideSpelling(
+                autoWrapProviderOverride(
+                    parsed,
+                    input?.byokProvider,
+                    input?.modelName,
+                ),
                 input?.byokProvider,
                 input?.modelName,
             );
@@ -302,6 +314,32 @@ function autoWrapProviderOverride(
     if (!ns) return obj; // Unknown provider — pass through and let the SDK decide.
 
     return { [ns]: obj };
+}
+
+/**
+ * The override with the provider's wire spellings renamed to its adapter's
+ * option names, under the namespace this slot's adapter reads (see
+ * `normalizeReasoningOverride`). Other namespaces are left as pasted.
+ */
+function normalizeOverrideSpelling(
+    override: Record<string, any>,
+    provider?: BYOKProvider | string,
+    model?: string,
+): Record<string, any> {
+    if (!provider) return override;
+    const id = String(provider);
+    const mod = REGISTRY.has(id) ? REGISTRY.get(id) : undefined;
+    const ns = providerOptionsNamespace(provider, model);
+    const options = ns ? override[ns] : undefined;
+    if (
+        !mod?.normalizeReasoningOverride ||
+        !options ||
+        typeof options !== 'object' ||
+        Array.isArray(options)
+    ) {
+        return override;
+    }
+    return { ...override, [ns]: mod.normalizeReasoningOverride(ns, options) };
 }
 
 /** Deep-merge the openrouter namespace so reasoning + routing co-exist. */

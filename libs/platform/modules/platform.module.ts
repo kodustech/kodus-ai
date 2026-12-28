@@ -1,3 +1,4 @@
+import { HumanReviewReconciliationService } from '@libs/platform/application/services/human-review-reconciliation.service';
 import { Module, forwardRef } from '@nestjs/common';
 
 import { AuthIntegrationModule } from '@libs/integrations/modules/authIntegration.module';
@@ -23,16 +24,26 @@ import { AzureReposPullRequestHandler } from '../infrastructure/webhooks/azure/a
 import { BitbucketPullRequestHandler } from '../infrastructure/webhooks/bitbucket/bitbucketPullRequest.handler';
 import { ForgejoPullRequestHandler } from '../infrastructure/webhooks/forgejo/forgejoPullRequest.handler';
 import { GitHubPullRequestHandler } from '../infrastructure/webhooks/github/githubPullRequest.handler';
+import { GithubChecksService } from '../infrastructure/adapters/services/github/github-checks.service';
 import { GitLabMergeRequestHandler } from '../infrastructure/webhooks/gitlab/gitlabPullRequest.handler';
 
+import { BusinessLogicPublisher } from '../application/services/business-logic-publisher.service';
+import { BusinessLogicReplies } from '../application/services/business-logic-replies.service';
+import { BusinessLogicRecheckService } from '../application/services/business-logic-recheck.service';
 import { OrganizationMemberListService } from '../application/services/organization-member-list.service';
 import { WebhookContextService } from '../application/services/webhook-context.service';
+import { RepositoryConnectionService } from '../application/services/repository-sync/repository-connection.service';
+import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
+import { WebhookSecretUpgradeService } from '../application/services/webhook-secret-upgrade.service';
 import { GetConnectionsUseCase } from '../application/use-cases/integrations/get-connections.use-case';
+import { UpdateConnectionUseCase } from '../application/use-cases/integrations/update-connection.use-case';
 import { GetOrganizationLanguageUseCase } from '../application/use-cases/organization/get-organization-language.use-case';
 import { PlatformCoreModule } from './platform-core.module';
 
 import { AutomationModule } from '@libs/automation/modules/automation.module';
 import { LicenseModule } from '@libs/ee/license/license.module';
+import { ConnectionAccessModule } from '@libs/identity/modules/connection-access.module';
+import { ConnectionBillingService } from '../application/services/billing/connection-billing.service';
 import { PermissionValidationModule } from '@libs/ee/shared/permission-validation.module';
 import { CodeReviewConfigurationModule } from '@libs/code-review/modules/code-review-configuration.module';
 import { WorkflowModule } from '@libs/core/workflow/modules/workflow.module';
@@ -69,14 +80,25 @@ import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
         forwardRef(() => CodeReviewConfigurationModule),
         forwardRef(() => SandboxModule),
         forwardRef(() => LicenseModule),
+        ConnectionAccessModule,
         forwardRef(() => PermissionValidationModule),
     ],
     providers: [
+        HumanReviewReconciliationService,
         ...CodeManagementUseCases,
         GetConnectionsUseCase,
+        UpdateConnectionUseCase,
         GetOrganizationLanguageUseCase,
         OrganizationMemberListService,
         WebhookContextService,
+        RepositoryConnectionService,
+        ConnectionBillingService,
+        DistributedLockService,
+        GithubChecksService,
+        WebhookSecretUpgradeService,
+        BusinessLogicPublisher,
+        BusinessLogicReplies,
+        BusinessLogicRecheckService,
         AzureReposPullRequestHandler,
         GitHubPullRequestHandler,
         GitLabMergeRequestHandler,
@@ -104,13 +126,20 @@ import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
         },
     ],
     exports: [
+        GithubChecksService,
+        HumanReviewReconciliationService,
         PlatformCoreModule,
         GithubModule,
         ...CodeManagementUseCases,
         GetConnectionsUseCase,
+        UpdateConnectionUseCase,
         GetOrganizationLanguageUseCase,
         OrganizationMemberListService,
         WebhookContextService,
+        RepositoryConnectionService,
+        ConnectionBillingService,
+        BusinessLogicPublisher,
+        BusinessLogicRecheckService,
         'AZURE_REPOS_WEBHOOK_HANDLER',
         'GITHUB_WEBHOOK_HANDLER',
         'GITLAB_WEBHOOK_HANDLER',

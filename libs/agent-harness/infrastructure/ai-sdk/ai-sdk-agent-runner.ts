@@ -15,9 +15,10 @@
  * loop stays thin, stable, and unit-testable via composable policies.
  */
 import { jsonSchema, tool as aiTool, type ModelMessage } from 'ai';
-import { LLM, type AgentLoopResult } from '@libs/llm/llm';
+import type { AgentLoopResult } from '@libs/llm/llm';
 import { readAiSdkUsage } from '@libs/llm/ai-sdk-usage';
 import type { NormalizedModel } from '@libs/llm/byok-config';
+import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
 
 import type {
     AgentRunInput,
@@ -39,6 +40,7 @@ import type {
 } from '../../domain/contracts/run-state.contract';
 import type { ToolContext } from '../../domain/contracts/tool.contract';
 import { isAiSdkToolSource } from './ai-sdk-tool-registry';
+import type { AgentLoopInvoker } from './agent-loop-invoker';
 
 export class AiSdkAgentRunner implements AgentRunner {
     /**
@@ -57,7 +59,21 @@ export class AiSdkAgentRunner implements AgentRunner {
             }) => void;
             queueTimeoutMs?: number;
             provider?: string;
+            /**
+             * Extra attributes for the usage span of every model call of this
+             * runner (e.g. the Kody Runtime's runId and route), so a consumer
+             * whose ids do not ride `runtimeContext` can still attribute its
+             * spend. The harness's own attributes win over these.
+             */
+            spanAttrs?: Readonly<Record<string, string | number>>;
         } = {},
+        private readonly modelInvoker: AgentLoopInvoker = async (request) => {
+            // Workers inject their own credential-free loop. Loading the
+            // product model layer here would otherwise require its crypto key
+            // before an injected boundary ever runs.
+            const { LLM } = await import('@libs/llm/llm');
+            return LLM.run(request);
+        },
     ) {}
 
     async run(
@@ -117,6 +133,12 @@ export class AiSdkAgentRunner implements AgentRunner {
         });
 
         const allToolNames = spec.tools.list().map((t) => t.name);
+        // A spec that does not know its model still gets the guard from the
+        // slot's own models: LLM.run may serve the run on the fallback.
+        const appendOnly =
+            spec.appendOnlyHistory === true ||
+            requiresAppendOnlyHistory(this.slot?.model) ||
+            requiresAppendOnlyHistory(this.slot?.fallback?.model);
 
         await this.runPolicyHook(spec.policies, 'onRunStart', () =>
             buildView(0, messages, allToolNames),
@@ -154,10 +176,19 @@ export class AiSdkAgentRunner implements AgentRunner {
         }: any) => {
             const active = [...allToolNames];
             const view = buildView(stepNumber, msgs ?? messages, active);
-            const merged = await this.mergeDirectives(spec.policies, view, emit);
+            const merged = await this.mergeDirectives(
+                spec.policies,
+                view,
+                emit,
+            );
             const out: Record<string, unknown> = {};
 
-            if (merged.activeTools) {
+            if (merged.activeTools && appendOnly) {
+                emit('runner', {
+                    kind: 'active-tools-ignored',
+                    detail: { stepNumber, reason: 'append-only history' },
+                });
+            } else if (merged.activeTools) {
                 out.activeTools = merged.activeTools;
             }
             // injectNote -> trailing message (cache-prefix friendly)
@@ -202,10 +233,11 @@ export class AiSdkAgentRunner implements AgentRunner {
             // is intentional — not flagged.)
             const toolCalls = event?.toolCalls ?? [];
             const toolResults = event?.toolResults ?? [];
+            const fr = event?.finishReason;
+            const stepFinishReason: string | undefined =
+                typeof fr === 'string' ? fr : fr?.unified;
             if (toolCalls.length > toolResults.length) {
-                const fr = event?.finishReason;
-                const finishReason =
-                    typeof fr === 'string' ? fr : (fr?.unified ?? 'unknown');
+                const finishReason = stepFinishReason ?? 'unknown';
                 if (finishReason !== 'stop' && finishReason !== 'tool-calls') {
                     emit('runner', {
                         kind: 'tool.skipped',
@@ -224,6 +256,7 @@ export class AiSdkAgentRunner implements AgentRunner {
                 index: steps.length,
                 message: eventToMessage(event),
                 usage: event?.usage ? readAiSdkUsage(event.usage) : undefined,
+                ...(stepFinishReason && { finishReason: stepFinishReason }),
             });
             const view = buildView(steps.length, messages, allToolNames);
             for (const p of spec.policies) {
@@ -234,15 +267,14 @@ export class AiSdkAgentRunner implements AgentRunner {
         // PR/team for cost attribution: the code-review finder opts these in via
         // `runtimeContext`; other callers hand over raw `telemetryMetadata`.
         const runMeta = (input.runtimeContext ?? input.telemetryMetadata) as
-            | { pullRequestId?: number; teamId?: string }
-            | undefined;
+            { pullRequestId?: number; teamId?: string } | undefined;
 
         try {
             // ── the model call: ONE door. LLM.run resolves the slot → model +
             // tuning + reasoning + prompt-cache, runs the loop from these seams,
             // and records the run's usage in ONE span. The harness supplies only
             // the loop; it never touches the model nor records usage. ──
-            result = await LLM.run({
+            result = await this.modelInvoker({
                 byokConfig: this.slot,
                 organizationId: this.modelOpts.organizationId,
                 reporter: this.modelOpts.reporter,
@@ -253,6 +285,7 @@ export class AiSdkAgentRunner implements AgentRunner {
                 runName: spec.runName ?? spec.agentName ?? spec.id,
                 spanName: spec.spanName,
                 attrs: {
+                    ...(this.modelOpts.spanAttrs ?? {}),
                     agentName: spec.agentName ?? spec.id,
                     ...(spec.phase ? { phase: spec.phase } : {}),
                     source: 'harness',
@@ -290,7 +323,14 @@ export class AiSdkAgentRunner implements AgentRunner {
                     : {}),
                 // Cancellation / timeout composed by the caller (parent + hard timeout).
                 signal: ctx.signal,
-                telemetryMetadata: input.telemetryMetadata as any,
+                // Callers that pre-build the SDK payload (the code-review finder,
+                // its recall passes, every verify) put the Langfuse metadata in
+                // `runtimeContext`, not `telemetryMetadata`. LLM.run builds the
+                // telemetry from the latter only, so read both — or those runs
+                // reach Langfuse with no name, org or PR (lost in 9f634e93e).
+                telemetryMetadata: (input.telemetryMetadata ??
+                    input.runtimeContext ??
+                    (input.telemetry ? {} : undefined)) as any,
                 loop: {
                     tools: toolMap,
                     maxSteps: spec.maxSteps,
@@ -311,7 +351,14 @@ export class AiSdkAgentRunner implements AgentRunner {
             // actionable detail in the body, so a {message, name} trace is not
             // enough for the caller to classify the failure — it degrades to
             // "Unexpected error" in the PR comment and the UI (#1568).
-            const detail = err as Record<string, unknown> | undefined;
+            // When the SDK's own retries run out it throws a RetryError that
+            // has neither: both are on the attempt that ended the retries.
+            const outer = err as Record<string, unknown> | undefined;
+            const detail = (
+                outer?.lastError && typeof outer.lastError === 'object'
+                    ? outer.lastError
+                    : outer
+            ) as Record<string, unknown> | undefined;
             const status =
                 typeof detail?.statusCode === 'number'
                     ? detail.statusCode
@@ -498,8 +545,10 @@ function sanitizeNoSystem(messages: ModelMessage[]): ModelMessage[] {
  *  becomes an Artifact, in step order, so the LAST one is the run's final
  *  structured output. The domain reads RunState.artifacts instead of re-scanning
  *  steps by hand — this is the gap the Artifact type promised but never filled.
- *  No resultToolName (or no matching call) -> [] (honest: nothing to capture). */
-function materializeArtifacts(
+ *  No resultToolName (or no matching call) -> [] (honest: nothing to capture).
+ *  Exported, with eventToMessage, for the parse eval (evals/parse), which
+ *  rebuilds a run's state from recorded model responses. */
+export function materializeArtifacts(
     steps: readonly RunStep[],
     resultToolName: string | undefined,
     stage: string,
@@ -583,7 +632,7 @@ function toAgentMessage(m: ModelMessage): AgentMessage {
 function toModelMessage(m: AgentMessage): ModelMessage {
     return { role: m.role, content: m.content } as ModelMessage;
 }
-function eventToMessage(event: any): AgentMessage {
+export function eventToMessage(event: any): AgentMessage {
     return {
         role: 'assistant',
         content: typeof event?.text === 'string' ? event.text : '',

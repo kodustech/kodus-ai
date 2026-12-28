@@ -18,16 +18,22 @@ const buildStrategy = (): CodeReviewPipelineStrategy =>
         mockStage('ValidateConfigStage') as any,
         mockStage('FetchChangedFilesStage') as any,
         mockStage('LoadExternalContextStage') as any,
+        mockStage('LoadCiEvidenceStage') as any,
         mockStage('InitialCommentStage') as any,
         mockStage('BusinessLogicValidationStage') as any,
+        mockStage('AwaitBusinessLogicValidationStage') as any,
         mockStage('CreateSandboxStage') as any,
+        mockStage('RunAnalyzersStage') as any,
         mockStage('AgentReviewStage') as any,
         mockStage('CreatePrLevelCommentsStage') as any,
         mockStage('ValidateSuggestionsStage') as any,
         mockStage('CreateFileCommentsStage') as any,
         mockStage('AggregateResultsStage') as any,
+        mockStage('DecidePrApprovalStage') as any,
         mockStage('UpdateCommentsAndGenerateSummaryStage') as any,
         mockStage('RequestChangesOrApproveStage') as any,
+        mockStage('AssessPrRiskStage') as any,
+        mockStage('ResolveRiskRoutingStage') as any,
     );
 
 const EXPECTED_ORDER = [
@@ -36,27 +42,26 @@ const EXPECTED_ORDER = [
     'ValidateNewCommitsStage',
     'ResolveConfigStage',
     'ValidateConfigStage',
+    'AssessPrRiskStage',
+    'ResolveRiskRoutingStage',
     'FetchChangedFilesStage',
     'LoadExternalContextStage',
+    'LoadCiEvidenceStage',
     'InitialCommentStage',
     // agent engine (the only engine)
     'BusinessLogicValidationStage',
     'CreateSandboxStage',
+    'RunAnalyzersStage',
     'AgentReviewStage',
-    // shared post
+    // shared post: business logic, started beside the review, ends here (#2747)
+    'AwaitBusinessLogicValidationStage',
     'CreatePrLevelCommentsStage',
     'ValidateSuggestionsStage',
     'CreateFileCommentsStage',
     'AggregateResultsStage',
     'UpdateCommentsAndGenerateSummaryStage',
+    'DecidePrApprovalStage',
     'RequestChangesOrApproveStage',
-];
-
-const REMOVED_EE_STAGES = [
-    'CollectCrossFileContextStage',
-    'KodyFineTuningStage',
-    'PRLevelReviewStage',
-    'FileAnalysisStage',
 ];
 
 describe('CodeReviewPipelineStrategy', () => {
@@ -65,14 +70,5 @@ describe('CodeReviewPipelineStrategy', () => {
             .configureStages()
             .map((s) => s.stageName);
         expect(names).toEqual(EXPECTED_ORDER);
-    });
-
-    it('contains no EE-engine stages', () => {
-        const names = buildStrategy()
-            .configureStages()
-            .map((s) => s.stageName);
-        for (const ee of REMOVED_EE_STAGES) {
-            expect(names).not.toContain(ee);
-        }
     });
 });

@@ -249,6 +249,36 @@ describe('PullRequestIngestionService (deterministic logic)', () => {
             expect(inserts[0][1][0]).toBe('s-1');
         });
 
+        it('stores a finding delivered inside a single comment as sent', async () => {
+            const pr = {
+                _id: 'PR_SINGLE',
+                organizationId: 'org-1',
+                repository: { id: 'repo-1' },
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's-in-summary',
+                                deliveryStatus: 'sent_in_single_comment',
+                                singleCommentId: 'pr-level-1',
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [insert] = manager.query.mock.calls.filter(([sql]) =>
+                sql.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            // $8 is "suggestionDeliveryStatus".
+            expect(insert[1][7]).toBe('sent');
+        });
+
         it('maps all suggestion columns and defaults, and uses file.path over file.filename', async () => {
             const suggestion = {
                 id: 's-42',
@@ -292,8 +322,152 @@ describe('PullRequestIngestionService (deterministic logic)', () => {
                 new Date('2026-05-05T10:00:00.000Z'), // createdAt (parsed)
                 ['r1', 'r2'], // brokenKodyRulesIds (array kept)
                 JSON.stringify(suggestion), // raw
+                null, // implementation check outcome (never checked)
+                null, // implementation check version (never checked)
+                null, // customAgentId (main review)
+                null, // customAgentName
             ]);
         });
+
+        it("carries the custom agent and the implementation check's version", async () => {
+            const pr = {
+                _id: 'PR_A',
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's',
+                                customAgent: {
+                                    id: 'agent-1',
+                                    name: 'Security agent',
+                                    color: '#f00',
+                                },
+                                implementationCheck: {
+                                    checkedAt: '2026-12-10T00:00:00.000Z',
+                                    outcome: 'decided',
+                                    version: 2,
+                                },
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [sql, params] = manager.query.mock.calls.find(([q]) =>
+                q.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            expect(params.slice(13)).toEqual([2, 'agent-1', 'Security agent']);
+            for (const col of [
+                'suggestionImplementationCheckVersion',
+                'customAgentId',
+                'customAgentName',
+            ]) {
+                expect(sql).toContain(`"${col}" = EXCLUDED."${col}"`);
+            }
+        });
+
+        it('leaves the version null for a record written by the first check', async () => {
+            const pr = {
+                _id: 'PR_V1',
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's',
+                                implementationCheck: {
+                                    checkedAt: '2026-11-07T00:00:00.000Z',
+                                    outcome: 'decided',
+                                },
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [, params] = manager.query.mock.calls.find(([q]) =>
+                q.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            expect(params[12]).toBe('decided');
+            expect(params[13]).toBeNull();
+        });
+
+        it('counts as decided a suggestion an earlier check decided, even when the last one could not', async () => {
+            const pr = {
+                _id: 'PR_D',
+                files: [
+                    {
+                        path: 'a.ts',
+                        suggestions: [
+                            {
+                                id: 's',
+                                implementationStatus: 'not_implemented',
+                                implementationCheck: {
+                                    checkedAt: '2026-11-07T00:00:00.000Z',
+                                    outcome: 'unmeasured',
+                                    reason: 'llm_error',
+                                    verdict: 'not_implemented',
+                                },
+                            },
+                        ],
+                    },
+                ],
+                commits: [],
+            };
+            const manager = makeManager();
+
+            await writeOnePR(pr, manager);
+
+            const [, params] = manager.query.mock.calls.find(([q]) =>
+                q.includes('INSERT INTO "analytics"."suggestions_mv"'),
+            );
+            expect(params[12]).toBe('decided');
+        });
+
+        it.each(['decided', 'unmeasured'])(
+            "carries the last implementation check's outcome (%s)",
+            async (outcome) => {
+                const pr = {
+                    _id: 'PR_C',
+                    files: [
+                        {
+                            path: 'a.ts',
+                            suggestions: [
+                                {
+                                    id: 's',
+                                    implementationStatus: 'not_implemented',
+                                    implementationCheck: {
+                                        checkedAt: '2026-11-07T00:00:00.000Z',
+                                        outcome,
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                    commits: [],
+                };
+                const manager = makeManager();
+
+                await writeOnePR(pr, manager);
+
+                const [sql, params] = manager.query.mock.calls.find(([q]) =>
+                    q.includes('INSERT INTO "analytics"."suggestions_mv"'),
+                );
+                expect(params[12]).toBe(outcome);
+                expect(sql).toContain(
+                    '"suggestionImplementationCheckOutcome" = EXCLUDED."suggestionImplementationCheckOutcome"',
+                );
+            },
+        );
 
         it('falls back to file.filename when file.path is absent', async () => {
             const pr = {

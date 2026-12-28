@@ -87,6 +87,17 @@ describe('DeleteIntegrationUseCase', () => {
             mockEventEmitter,
             mockMcpManagerService,
             mockRequest,
+            {
+                detachSeatsBeforeRemoving: jest
+                    .fn()
+                    .mockResolvedValue(undefined),
+                reservePlanBeforeRemoving: jest
+                    .fn()
+                    .mockResolvedValue(undefined),
+                ensurePrimary: jest
+                    .fn()
+                    .mockResolvedValue({ status: 'unbound' }),
+            },
         );
     });
 
@@ -94,6 +105,8 @@ describe('DeleteIntegrationUseCase', () => {
     function setupIntegration(platform: string, authMode: string) {
         const integration = createMockIntegrationEntity(platform, authMode);
         mockIntegrationService.findOne.mockResolvedValue(integration);
+        // The workspace's only Git connection.
+        mockIntegrationService.find.mockResolvedValue([integration]);
         mockIntegrationConfigService.find.mockResolvedValue([
             createMockIntegrationConfigEntity(),
         ]);
@@ -102,6 +115,7 @@ describe('DeleteIntegrationUseCase', () => {
 
     function setupNoIntegration() {
         mockIntegrationService.findOne.mockResolvedValue(null);
+        mockIntegrationService.find.mockResolvedValue([]);
     }
 
     // ─── Shared assertions ─────────────────────────────────
@@ -138,6 +152,7 @@ describe('DeleteIntegrationUseCase', () => {
             organizationAndTeamData: {
                 organizationId: MOCK_ORG_ID,
                 teamId: MOCK_TEAM_ID,
+                integrationId: MOCK_INTEGRATION_UUID,
             },
         });
     }
@@ -149,6 +164,8 @@ describe('DeleteIntegrationUseCase', () => {
     // ═══════════════════════════════════════════════════════
     // GitHub
     // ═══════════════════════════════════════════════════════
+    // The use case never branches on platform or auth mode: one happy path and
+    // one revoked-credentials path cover every provider.
     describe('GitHub', () => {
         describe('OAuth - installation exists on GitHub', () => {
             beforeEach(() => setupIntegration('github', 'oauth'));
@@ -183,187 +200,6 @@ describe('DeleteIntegrationUseCase', () => {
                 assertIntegrationDeleted();
                 assertAuthIntegrationDeleted();
                 assertCentralizedConfigDisabled();
-            });
-        });
-
-        describe('Token - valid token', () => {
-            beforeEach(() => setupIntegration('github', 'token'));
-
-            it('should delete webhook, integration config, integration, and auth integration', async () => {
-                await useCase.execute(executeParams);
-
-                assertWebhookDeletionAttempted();
-                assertIntegrationConfigDeleted();
-                assertCentralizedConfigDisabled();
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertAuditLogEmitted();
-            });
-        });
-
-        describe('Token - revoked token', () => {
-            beforeEach(() => {
-                setupIntegration('github', 'token');
-                mockCodeManagementService.deleteWebhook.mockRejectedValue(
-                    new Error('Bad credentials'),
-                );
-            });
-
-            it('should NOT throw and should still delete integration and auth from our database', async () => {
-                await expect(
-                    useCase.execute(executeParams),
-                ).resolves.toBeUndefined();
-
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertCentralizedConfigDisabled();
-            });
-        });
-    });
-
-    // ═══════════════════════════════════════════════════════
-    // GitLab
-    // ═══════════════════════════════════════════════════════
-    describe('GitLab', () => {
-        describe('OAuth - token exists', () => {
-            beforeEach(() => setupIntegration('gitlab', 'oauth'));
-
-            it('should delete webhook, integration config, integration, and auth integration', async () => {
-                await useCase.execute(executeParams);
-
-                assertWebhookDeletionAttempted();
-                assertIntegrationConfigDeleted();
-                assertCentralizedConfigDisabled();
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertAuditLogEmitted();
-            });
-        });
-
-        describe('OAuth - token revoked', () => {
-            beforeEach(() => {
-                setupIntegration('gitlab', 'oauth');
-                mockCodeManagementService.deleteWebhook.mockRejectedValue(
-                    new Error('401 Unauthorized'),
-                );
-            });
-
-            it('should NOT throw and should still delete integration and auth from our database', async () => {
-                await expect(
-                    useCase.execute(executeParams),
-                ).resolves.toBeUndefined();
-
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertCentralizedConfigDisabled();
-            });
-        });
-
-        describe('Token - valid token', () => {
-            beforeEach(() => setupIntegration('gitlab', 'token'));
-
-            it('should delete webhook, integration config, integration, and auth integration', async () => {
-                await useCase.execute(executeParams);
-
-                assertWebhookDeletionAttempted();
-                assertIntegrationConfigDeleted();
-                assertCentralizedConfigDisabled();
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertAuditLogEmitted();
-            });
-        });
-
-        describe('Token - revoked token', () => {
-            beforeEach(() => {
-                setupIntegration('gitlab', 'token');
-                mockCodeManagementService.deleteWebhook.mockRejectedValue(
-                    new Error('401 Unauthorized'),
-                );
-            });
-
-            it('should NOT throw and should still delete integration and auth from our database', async () => {
-                await expect(
-                    useCase.execute(executeParams),
-                ).resolves.toBeUndefined();
-
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertCentralizedConfigDisabled();
-            });
-        });
-    });
-
-    // ═══════════════════════════════════════════════════════
-    // Bitbucket (Token only)
-    // ═══════════════════════════════════════════════════════
-    describe('Bitbucket', () => {
-        describe('Token - valid token', () => {
-            beforeEach(() => setupIntegration('bitbucket', 'token'));
-
-            it('should delete webhook, integration config, integration, and auth integration', async () => {
-                await useCase.execute(executeParams);
-
-                assertWebhookDeletionAttempted();
-                assertIntegrationConfigDeleted();
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertAuditLogEmitted();
-            });
-        });
-
-        describe('Token - revoked token', () => {
-            beforeEach(() => {
-                setupIntegration('bitbucket', 'token');
-                mockCodeManagementService.deleteWebhook.mockRejectedValue(
-                    new Error('401 Unauthorized'),
-                );
-            });
-
-            it('should NOT throw and should still delete integration and auth from our database', async () => {
-                await expect(
-                    useCase.execute(executeParams),
-                ).resolves.toBeUndefined();
-
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-            });
-        });
-    });
-
-    // ═══════════════════════════════════════════════════════
-    // Azure Repos (Token only)
-    // ═══════════════════════════════════════════════════════
-    describe('Azure Repos', () => {
-        describe('Token - valid token', () => {
-            beforeEach(() => setupIntegration('azure_repos', 'token'));
-
-            it('should delete webhook, integration config, integration, and auth integration', async () => {
-                await useCase.execute(executeParams);
-
-                assertWebhookDeletionAttempted();
-                assertIntegrationConfigDeleted();
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
-                assertAuditLogEmitted();
-            });
-        });
-
-        describe('Token - revoked token', () => {
-            beforeEach(() => {
-                setupIntegration('azure_repos', 'token');
-                mockCodeManagementService.deleteWebhook.mockRejectedValue(
-                    new Error('401 Unauthorized'),
-                );
-            });
-
-            it('should NOT throw and should still delete integration and auth from our database', async () => {
-                await expect(
-                    useCase.execute(executeParams),
-                ).resolves.toBeUndefined();
-
-                assertIntegrationDeleted();
-                assertAuthIntegrationDeleted();
             });
         });
     });

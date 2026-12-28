@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { Card, CardContent } from "@components/ui/card";
 import {
@@ -10,14 +11,16 @@ import {
     CollapsibleTrigger,
 } from "@components/ui/collapsible";
 import { formatUsd } from "@services/usage/format";
-import { CoinsIcon, KeyRoundIcon, PencilIcon } from "lucide-react";
+import { ArrowUpRight, CoinsIcon, KeyRoundIcon, PencilIcon } from "lucide-react";
 
 import { isPlatformFundedProvider } from "../_data/platform-funded";
 import { PROVIDER_LABELS } from "../_data/provider-labels";
-import { useKodusCreditBalance } from "../_hooks/use-kodus-credit-balance";
+import {
+    KODUS_CREDITS_PATH,
+    useKodusCreditBalance,
+} from "../_hooks/use-kodus-credit-balance";
 import type { BYOKCredential } from "../_types";
 import { maskKey } from "../_utils";
-import { CreditsWalletStrip } from "./credits-wallet";
 import { ProviderLogo } from "./provider-logo";
 
 /**
@@ -58,14 +61,6 @@ export function ProviderGroupHeader({
     // The Kodus group is the thing the balance pays for, so the balance sits
     // on it — where a key would sit for any other provider.
     const credits = useKodusCreditBalance();
-    const openWallet = () => {
-        setOpen(true);
-        requestAnimationFrame(() =>
-            document
-                .getElementById("kodus-credits")
-                ?.scrollIntoView({ block: "center", behavior: "smooth" }),
-        );
-    };
     const balanceLabel =
         typeof credits.balanceUsd === "number"
             ? formatUsd(credits.balanceUsd)
@@ -103,7 +98,9 @@ export function ProviderGroupHeader({
                                             {credits.neverFunded
                                                 ? `No credits yet · add some to start reviewing`
                                                 : credits.exhausted
-                                                  ? `Credits used up · reviews paused`
+                                                  ? credits.routedThroughKodus
+                                                    ? `Credits used up · reviews paused`
+                                                    : `Credits used up · nothing routed here`
                                                   : `${balanceLabel} credits · no key needed`}
                                         </span>
                                     ) : (
@@ -122,14 +119,24 @@ export function ProviderGroupHeader({
                         </button>
                     </CollapsibleTrigger>
 
-                    {platformFunded && (
-                        <Button
-                            size="xs"
-                            variant={credits.exhausted ? "primary" : "helper"}
-                            leftIcon={<CoinsIcon />}
-                            onClick={openWallet}>
-                            {credits.neverFunded ? "Add credits" : "Top up"}
-                        </Button>
+                    {/* Only a shortcut to the wallet below, so it earns its
+                        place only while the group is closed. Expanded, the real
+                        top-up buttons are a few pixels away and this repeated
+                        their label — two "Top up" buttons on one card, doing
+                        different things. Never primary either: the payment is
+                        down there, not here. */}
+                    {platformFunded && !open && (
+                        <Link href={KODUS_CREDITS_PATH}>
+                            <Button
+                                decorative
+                                size="xs"
+                                variant="helper"
+                                leftIcon={<CoinsIcon />}>
+                                {credits.neverFunded
+                                    ? "Add credits"
+                                    : "Manage balance"}
+                            </Button>
+                        </Link>
                     )}
 
                     {onRotate && !platformFunded && (
@@ -144,7 +151,33 @@ export function ProviderGroupHeader({
                 </div>
 
                 <CollapsibleContent className="px-4">
-                    {platformFunded && <CreditsWalletStrip />}
+                    {platformFunded && (
+                        <div className="border-card-lv3/60 mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs">
+                            <span className="text-text-secondary flex items-center gap-2">
+                                <CoinsIcon
+                                    size={13}
+                                    className="text-text-tertiary shrink-0"
+                                />
+                                <span>
+                                    Billed from your organization&apos;s prepaid
+                                    balance
+                                    {credits.known &&
+                                    typeof credits.balanceUsd === "number" ? (
+                                        <strong className="text-text-primary ml-1.5 font-medium tabular-nums">
+                                            {formatUsd(credits.balanceUsd)}
+                                        </strong>
+                                    ) : null}
+                                    .
+                                </span>
+                            </span>
+                            <Link
+                                href={KODUS_CREDITS_PATH}
+                                className="text-text-secondary hover:text-text-primary inline-flex items-center gap-1 font-medium transition-colors">
+                                Manage in Billing
+                                <ArrowUpRight className="size-3.5" />
+                            </Link>
+                        </div>
+                    )}
                     <CardContent className="p-0">{children}</CardContent>
                 </CollapsibleContent>
             </Collapsible>

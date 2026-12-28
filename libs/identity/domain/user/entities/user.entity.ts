@@ -1,3 +1,4 @@
+import type { EmailProof } from '../email-proof';
 import { Entity } from '@libs/core/domain/interfaces/entity';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { IOrganization } from '@libs/organization/domain/organization/interfaces/organization.interface';
@@ -14,6 +15,8 @@ export class UserEntity implements Entity<IUser> {
     private _role: Role;
     private _organization?: Partial<IOrganization>;
     private _status: STATUS;
+    private _emailVerifiedAt?: Date | null;
+    private _emailVerifiedBy?: EmailProof | null;
     private _teamMember?: Partial<ITeamMember>[];
     private _permissions?: Partial<IPermissions>;
 
@@ -24,6 +27,8 @@ export class UserEntity implements Entity<IUser> {
         this._role = user.role;
         this._organization = user.organization;
         this._status = user.status;
+        this._emailVerifiedAt = user.emailVerifiedAt;
+        this._emailVerifiedBy = user.emailVerifiedBy;
         this._teamMember = user.teamMember;
         this._permissions = user.permissions;
     }
@@ -56,6 +61,14 @@ export class UserEntity implements Entity<IUser> {
         return this._status;
     }
 
+    public get emailVerifiedAt() {
+        return this._emailVerifiedAt;
+    }
+
+    public get emailVerifiedBy() {
+        return this._emailVerifiedBy;
+    }
+
     public get teamMember() {
         return this._teamMember;
     }
@@ -72,6 +85,8 @@ export class UserEntity implements Entity<IUser> {
             role: this._role,
             organization: this._organization,
             status: this._status,
+            emailVerifiedAt: this._emailVerifiedAt,
+            emailVerifiedBy: this._emailVerifiedBy,
             teamMember: this._teamMember,
             permissions: this._permissions,
         };

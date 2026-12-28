@@ -1,0 +1,32 @@
+---
+title: "Como gerar regras de revisão de código automaticamente"
+description: "Deixe a Kody ler os comentários passados dos seus revisores e redigir regras a partir dos padrões que eles repetem."
+---
+
+Escrever regras de revisão de código do zero pode ser tedioso. A Kodus pode ler os comentários que seu time deixou em pull requests fechados e redigir regras a partir dos padrões que encontrar.
+
+## Como funciona
+
+1. Escolha **Global** ou um repositório no seletor de escopo no topo do grupo **Code review** na barra lateral, abra **Kody Rules** e clique em **Configuration**
+2. Ative **Generate from past reviews**
+3. A Kody lê os últimos 3 meses de PRs fechados no repositório, olhando os comentários dos seus revisores (não de bots, nem da própria Kody). Ativado para um repositório, isso começa na hora; ativado em **Global**, os repositórios entram na próxima execução semanal
+4. Ela redige regras para os padrões que aparecem repetidamente, listadas na página de Kody Rules com a origem **Kody-generated**
+
+Opcionalmente, use o seletor de revisores abaixo do toggle para deixar de fora desenvolvedores cujos comentários a Kody não deve usar para aprender.
+
+## O que acontece a seguir
+
+- Por padrão, as regras geradas ficam ativas na hora e são verificadas durante os code reviews
+- Para revisá-las antes, ative **Kody knowledge approval** na mesma tela de **Configuration**: as novas regras passam a aguardar na seção **Pending review** até você usar **Approve** ou **Discard**
+- Edite, pause ou exclua qualquer regra gerada como qualquer outra Kody Rule
+
+## Aprendizado contínuo
+
+Depois da primeira passada, a Kodus lê os comentários dos revisores da última semana **toda semana** e redige novas regras a partir deles.
+
+## Requisitos
+
+- Comentários de revisores em pull requests fechados no repositório. Não há quantidade mínima de histórico
+- Na nuvem, fora do trial, sua própria chave de modelo ([BYOK](/pt-BR/how_to_use/byok)); instâncias self-hosted usam o modelo do deployment
+
+Para detalhes, consulte [Geração automática de regras](/pt-BR/how_to_use/code_review/learning/kody_rules_generation).

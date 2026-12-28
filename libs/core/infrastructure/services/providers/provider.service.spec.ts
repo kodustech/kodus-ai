@@ -61,6 +61,38 @@ describe('ProviderService — registry-driven', () => {
             expect(b.autoListModels).toBe(true);
         });
 
+        describe('acceptsBaseUrl — the optional endpoint field', () => {
+            it('OpenAI: native id takes an optional base URL (a proxy or gateway)', () => {
+                const o = byId('openai');
+                expect(o.requiresBaseUrl).toBe(false);
+                expect(o.acceptsBaseUrl).toBe(true);
+            });
+
+            it('Bedrock: no base URL field, so none is offered', () => {
+                const b = byId('amazon_bedrock');
+                expect(b.requiresBaseUrl).toBe(false);
+                expect(b.acceptsBaseUrl).toBe(false);
+            });
+
+            it.each([
+                'anthropic',
+                'google_gemini',
+                'open_router',
+                'novita',
+                'moonshot',
+                'zai',
+            ])(
+                '%s: optional base URL not offered (its model list ignores it)',
+                (id) => {
+                    expect(byId(id).acceptsBaseUrl).toBe(false);
+                },
+            );
+
+            it('openai_compatible: required, so also accepted', () => {
+                expect(byId('openai_compatible').acceptsBaseUrl).toBe(true);
+            });
+        });
+
         describe('listsModelsLive — the live `/models` (candidate-key) flag', () => {
             it('OpenAI: native http listing with a default URL → lists live', () => {
                 const o = byId('openai');
@@ -79,8 +111,11 @@ describe('ProviderService — registry-driven', () => {
                 expect(byId('google_vertex').listsModelsLive).toBe(false);
             });
 
-            it('openai_compatible: custom endpoint → not live (URL unknown until typed)', () => {
-                expect(byId('openai_compatible').listsModelsLive).toBe(false);
+            // Live once its base URL is typed: the picker waits for the URL,
+            // and the backend only sends a key to the host it belongs to.
+            it('openai_compatible: custom endpoint → live (lists once the URL is typed)', () => {
+                expect(byId('openai_compatible').listsModelsLive).toBe(true);
+                expect(byId('openai_compatible').autoListModels).toBe(false);
             });
 
             it('anthropic_compatible: manual listing → not live', () => {

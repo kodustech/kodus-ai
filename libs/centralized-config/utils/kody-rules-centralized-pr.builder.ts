@@ -20,6 +20,8 @@ interface BuildKodyRuleCentralizedMutationRequestParams {
     ruleContent: Partial<IKodyRule>;
     ruleType: KodyRulesType;
     operation: KodyRuleMutationOperation;
+    /** Where the stored rule was synced from, when a caller's payload replaced it. */
+    ruleSource?: IKodyRule['centralizedConfig'];
 }
 
 export function buildKodyRuleCentralizedMutationRequest(
@@ -33,6 +35,7 @@ export function buildKodyRuleCentralizedMutationRequest(
     return {
         organizationAndTeamData: params.organizationAndTeamData,
         repositoryId: params.repositoryId,
+        ruleSource: params.ruleSource ?? params.ruleContent.centralizedConfig,
         files: ({ repositoryFolder }) => {
             const path = buildKodyRuleCentralizedFilePath({
                 centralizedConfigPrService: params.centralizedConfigPrService,
@@ -119,7 +122,9 @@ export function formatRuleToYaml(rule: Partial<IKodyRule>): string {
     const ruleForYaml = {
         title: rule.title,
         rule: rule.rule,
-        ...(rule.severity ? { severity: rule.severity } : {}),
+        // Generated rules carry the model's casing (`High`); rule files use the
+        // documented lowercase values.
+        ...(rule.severity ? { severity: rule.severity.toLowerCase() } : {}),
         ...(rule.scope ? { scope: rule.scope } : {}),
         ...(rule.path ? { path: rule.path } : {}),
         ...(rule.examples ? { examples: rule.examples } : {}),

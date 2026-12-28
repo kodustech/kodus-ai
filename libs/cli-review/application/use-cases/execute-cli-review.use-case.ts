@@ -1,3 +1,12 @@
+import { isHeavyReview } from '@libs/code-review/domain/review-mode';
+import {
+    HEAVY_MODE_PLAN_REQUIRED,
+    isHeavyModePlanAllowed,
+} from '@libs/ee/heavy-mode/heavy-mode-plan';
+import {
+    ILicenseService,
+    LICENSE_SERVICE_TOKEN,
+} from '@libs/ee/license/interfaces/license.interface';
 import { Injectable, Inject } from '@nestjs/common';
 import { IdGenerator } from '@libs/core/utils/id-generator';
 import { createLogger } from '@libs/core/log/logger';
@@ -8,6 +17,7 @@ import {
     CliReviewResponse,
 } from '@libs/cli-review/domain/types/cli-review.types';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { IKodyRule } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { CliInputConverter } from '@libs/cli-review/infrastructure/converters/cli-input.converter';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { CliReviewPipelineContext } from '@libs/cli-review/pipeline/context/cli-review-pipeline.context';
@@ -37,12 +47,22 @@ import {
 } from '@libs/automation/domain/teamAutomation/contracts/team-automation.service';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { deepMerge } from '@libs/common/utils/deep';
+import { resolveKodyLearningSettings } from '@libs/common/utils/kody-rules/kody-learning-settings';
 import {
     IKodyRulesService,
     KODY_RULES_SERVICE_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import { KodyRulesValidationService } from '@libs/ee/kodyRules/service/kody-rules-validation.service';
 import { CodeReviewPipelineObserver } from '@libs/code-review/infrastructure/observers/code-review-pipeline.observer';
+import {
+    CODE_BASE_CONFIG_SERVICE_TOKEN,
+    ICodeBaseConfigService,
+} from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import { CodeReviewParameter } from '@libs/core/infrastructure/config/types/general/codeReviewConfig.type';
+import {
+    FileChange,
+    ReviewMode,
+} from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
 interface GitContext {
     remote?: string;
@@ -105,6 +125,10 @@ export class ExecuteCliReviewUseCase implements IUseCase {
         private readonly kodyRulesService: IKodyRulesService,
         private readonly kodyRulesValidationService: KodyRulesValidationService,
         private readonly pipelineObserver: CodeReviewPipelineObserver,
+        @Inject(CODE_BASE_CONFIG_SERVICE_TOKEN)
+        private readonly codeBaseConfigService: ICodeBaseConfigService,
+        @Inject(LICENSE_SERVICE_TOKEN)
+        private readonly licenseService: ILicenseService,
     ) {}
 
     async execute(params: ExecuteCliReviewInput): Promise<CliReviewResponse> {
@@ -176,15 +200,18 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 config: codeReviewConfig,
                 repositoryId: resolvedRepoId,
                 repositoryName: resolvedRepoName,
+                instructionsBaseRef,
             } = isTrialMode
                 ? {
                       config: this.getDefaultConfig(),
                       repositoryId: 'global',
                       repositoryName: null,
+                      instructionsBaseRef: undefined,
                   }
                 : await this.loadUserConfigWithRules(
                       organizationAndTeamData,
                       gitContext,
+                      changedFiles,
                   );
 
             // 4. Create pipeline context
@@ -194,6 +221,46 @@ export class ExecuteCliReviewUseCase implements IUseCase {
             const effectiveConfig = isFastMode
                 ? { ...codeReviewConfig, reviewMode: 'fast' as const }
                 : codeReviewConfig;
+
+            // Heavy mode: the M3 lenses run next to the generalist. The flag
+            // asked for, else the review mode in settings; a --fast review
+            // runs fast only. A trial review never runs heavy, and heavy runs
+            // on Teams and Enterprise only: elsewhere the review runs Balanced
+            // and says why. The CLI has no Ultra: a team set to Ultra gets
+            // the heavy review each of its models runs.
+            const heavyAsked =
+                !isTrialMode &&
+                isHeavyReview(
+                    input.config?.heavy
+                        ? 'heavy'
+                        : input.config?.balanced
+                          ? 'balanced'
+                          : undefined,
+                    effectiveConfig?.reviewMode === 'ultra'
+                        ? 'heavy'
+                        : effectiveConfig?.reviewMode,
+                );
+            const heavy =
+                heavyAsked &&
+                (await isHeavyModePlanAllowed(
+                    this.licenseService,
+                    organizationAndTeamData,
+                    ExecuteCliReviewUseCase.name,
+                ));
+            const notices =
+                heavyAsked && !heavy ? [HEAVY_MODE_PLAN_REQUIRED] : undefined;
+            if (notices) {
+                this.logger.log({
+                    message:
+                        'Heavy mode asked on a plan that is not Teams/Enterprise — the CLI review runs Balanced',
+                    context: ExecuteCliReviewUseCase.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData.organizationId,
+                        teamId: organizationAndTeamData.teamId,
+                        correlationId,
+                    },
+                });
+            }
 
             const resolvedPlatform = await this.resolveCliPlatform(
                 organizationAndTeamData,
@@ -215,8 +282,7 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 // CLI equivalent of `@kody review focus on X` — same sanitize +
                 // cap as the PR-comment path. Steers the finder when set.
                 reviewDirective: normalizeReviewDirective(input.config?.focus),
-                // Heavy mode — extra critic pass in the finder for more recall.
-                heavy: input.config?.heavy === true,
+                heavy,
                 validSuggestions: [],
                 discardedSuggestions: [],
                 preparedFileContexts: [],
@@ -236,10 +302,20 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 branch: 'cli',
                 pullRequest: {
                     number: 0,
-                    title: 'CLI Review',
+                    // There is no pull request: a placeholder title reached
+                    // the agents as the PR's title, and a Kody Rule about the
+                    // title was judged against it (#2420).
+                    title: '',
                     base: {
                         repo: { fullName: 'cli/cli-review' },
-                        ref: 'main',
+                        // With instructions on, an unresolved branch stays
+                        // unknown so the review skips them and logs why,
+                        // instead of reading another branch's files.
+                        ref:
+                            instructionsBaseRef ??
+                            (effectiveConfig?.repoInstructionsEnabled
+                                ? undefined
+                                : 'main'),
                     },
                     repository: {} as any,
                     isDraft: false,
@@ -291,7 +367,6 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                           },
                       }
                     : undefined,
-
             };
 
             // 5. Execute pipeline
@@ -345,7 +420,15 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 },
             });
 
-            return result.cliResponse;
+            return notices
+                ? {
+                      ...result.cliResponse,
+                      notices: [
+                          ...(result.cliResponse.notices ?? []),
+                          ...notices,
+                      ],
+                  }
+                : result.cliResponse;
         } catch (error) {
             // Update execution as failed
             if (execution) {
@@ -371,9 +454,89 @@ export class ExecuteCliReviewUseCase implements IUseCase {
     }
 
     /**
-     * Load user's code review configuration from database,
-     * including kody rules resolved for the repository matched by git remote.
+     * The settings a CLI review takes from the repository it runs on: whether
+     * coding-agent instructions are on, the branch to read them from, and the
+     * review mode. Resolved as a PR review resolves them: the stored levels,
+     * the repository's kodus-config.yml and the directory the changed files
+     * fall in. A CLI review has no pull request, so the branch is the
+     * repository's default branch, asked of the git host. When the lookup
+     * fails the repository's stored settings stand and `baseRef` is
+     * `undefined` (instructions skipped, with the stage's log).
      */
+    private async resolveRepoScopedSettings(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { id: string; name?: string | null },
+        parameter: CodeReviewParameter,
+        changedFiles: FileChange[],
+    ): Promise<{
+        enabled: boolean;
+        baseRef?: string;
+        reviewMode?: ReviewMode;
+    }> {
+        const stored = resolveKodyLearningSettings(
+            parameter,
+            repository.id,
+        ).repoInstructionsEnabled;
+        const storedReviewMode: ReviewMode | undefined =
+            parameter?.repositories?.find((repo) => repo.id === repository.id)
+                ?.configs?.reviewMode ?? parameter?.configs?.reviewMode;
+        if (!repository.id || repository.id === 'global') {
+            return { enabled: stored, reviewMode: storedReviewMode };
+        }
+        const metadata = {
+            organizationAndTeamData,
+            repositoryId: repository.id,
+        };
+
+        let defaultBranch: string | undefined;
+        try {
+            defaultBranch =
+                (await this.codeManagementService.getDefaultBranch({
+                    organizationAndTeamData,
+                    repository: { id: repository.id, name: repository.name },
+                })) || undefined;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not resolve the default branch for coding-agent instructions in the CLI review',
+                context: ExecuteCliReviewUseCase.name,
+                error,
+                metadata,
+            });
+        }
+        if (!defaultBranch) {
+            return { enabled: stored, reviewMode: storedReviewMode };
+        }
+
+        let enabled = stored;
+        let reviewMode = storedReviewMode;
+        try {
+            const merged =
+                await this.codeBaseConfigService.getMergedCodeReviewConfigs(
+                    organizationAndTeamData,
+                    { id: repository.id, name: repository.name ?? '' },
+                    parameter,
+                    defaultBranch,
+                    changedFiles,
+                );
+            enabled = merged?.repoInstructionsEnabled === true;
+            reviewMode = merged?.reviewMode ?? storedReviewMode;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    "Could not merge kodus-config.yml and directory settings for the CLI review; using the repository's stored settings",
+                context: ExecuteCliReviewUseCase.name,
+                error,
+                metadata: { ...metadata, stored, storedReviewMode },
+            });
+        }
+        return {
+            enabled,
+            baseRef: enabled ? defaultBranch : undefined,
+            reviewMode,
+        };
+    }
+
     /**
      * Platform backing this CLI review.
      *
@@ -418,13 +581,19 @@ export class ExecuteCliReviewUseCase implements IUseCase {
         }
     }
 
+    /**
+     * Load user's code review configuration from database,
+     * including kody rules resolved for the repository matched by git remote.
+     */
     private async loadUserConfigWithRules(
         organizationAndTeamData: OrganizationAndTeamData,
         gitContext?: GitContext,
+        changedFiles: FileChange[] = [],
     ): Promise<{
         config: CodeReviewConfig;
         repositoryId: string;
         repositoryName: string | null;
+        instructionsBaseRef?: string;
     }> {
         try {
             const [params, kodyRulesEntity] = await Promise.all([
@@ -432,7 +601,10 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                     ParametersKey.CODE_REVIEW_CONFIG,
                     organizationAndTeamData,
                 ),
-                this.kodyRulesService.findByOrganizationId(
+                // Deleted rules never apply and do not count toward the plan's
+                // active cap, so the review does not load them (as in
+                // codeBaseConfig).
+                this.kodyRulesService.findLiveRulesByOrganizationId(
                     organizationAndTeamData.organizationId,
                 ),
             ]);
@@ -478,9 +650,10 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 (syncedEntity ?? kodyRulesEntity)?.toObject()?.rules || [];
 
             const { standardRules, memoryRules } =
-                this.kodyRulesValidationService.filterKodyRules(
+                await this.rulesForRepository(
+                    organizationAndTeamData,
                     effectiveRules,
-                    repositoryId,
+                    { id: repositoryId, name: repositoryName },
                 );
 
             if (standardRules.length > 0 || memoryRules.length > 0) {
@@ -498,18 +671,33 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 });
             }
 
+            const repoScoped = await this.resolveRepoScopedSettings(
+                organizationAndTeamData,
+                { id: repositoryId, name: repositoryName },
+                paramObj.configValue,
+                changedFiles,
+            );
+
             return {
                 config: {
                     ...normalizedConfig,
                     languageResultPrompt:
-                        typeof (normalizedConfig as any).languageResultPrompt === 'string'
+                        typeof (normalizedConfig as any)
+                            .languageResultPrompt === 'string'
                             ? (normalizedConfig as any).languageResultPrompt
                             : 'en-US',
                     kodyRules: standardRules,
                     kodyMemoryRules: memoryRules,
+                    // Resolved as PR reviews resolve them; the rest of this
+                    // config is global only.
+                    repoInstructionsEnabled: repoScoped.enabled,
+                    reviewMode:
+                        repoScoped.reviewMode ??
+                        (normalizedConfig as any).reviewMode,
                 } as any as CodeReviewConfig,
                 repositoryId,
                 repositoryName,
+                instructionsBaseRef: repoScoped.baseRef,
             };
         } catch (error) {
             this.logger.warn({
@@ -524,6 +712,36 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 repositoryName: null,
             };
         }
+    }
+
+    /**
+     * The rules this review applies. A connection's own global rules review
+     * only that connection's repositories, so the repository's connection is
+     * looked up when the key names none.
+     */
+    private async rulesForRepository(
+        organizationAndTeamData: OrganizationAndTeamData,
+        rules: Partial<IKodyRule>[],
+        repository: { id: string; name: string | null },
+    ) {
+        const integrationId =
+            organizationAndTeamData.integrationId ??
+            (repository.id !== 'global'
+                ? await this.codeManagementService.connectionIdFor(
+                      organizationAndTeamData,
+                      {
+                          id: repository.id,
+                          ...(repository.name ? { name: repository.name } : {}),
+                      },
+                  )
+                : undefined);
+        return this.kodyRulesValidationService.filterKodyRules(
+            rules,
+            repository.id,
+            undefined,
+            undefined,
+            integrationId,
+        );
     }
 
     /**

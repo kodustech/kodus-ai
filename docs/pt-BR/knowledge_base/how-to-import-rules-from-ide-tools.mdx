@@ -1,0 +1,33 @@
+---
+title: "Como usar suas instruções do Cursor, Copilot ou Claude na revisão de código"
+description: "Deixe a Kody verificar pull requests contra as instruções que seu time já escreveu para agentes de código e mantenha como Kody Rules as convenções que você quer aplicar."
+---
+
+Se seu time já mantém instruções para o Cursor, o GitHub Copilot, o Claude ou outros agentes de código, a Kody pode lê-las durante o code review e apontar mudanças que as quebram.
+
+## Como funciona
+
+A Kody lê os arquivos de instrução que cobrem os arquivos alterados por um pull request. Os arquivos suportados incluem:
+
+- `.cursorrules` e `.cursor/rules/**/*.mdc` (Cursor)
+- `.github/copilot-instructions.md` e `.github/instructions/**/*.instructions.md` (GitHub Copilot)
+- `CLAUDE.md` (Claude)
+- `AGENTS.md`, `.agents.md`, `.agent.md` e `.agents/rules/**` (convenção agents.md)
+- `.windsurfrules` (Windsurf)
+- `.sourcegraph/**/*.rule.md` (Sourcegraph Cody)
+
+Uma mudança que quebra uma delas é reportada com o label **Repo Instruction**, citando a instrução e o arquivo de onde ela vem. Os arquivos nunca são transformados em Kody Rules, então não podem alterar sua política de revisão sem você perceber.
+
+## Configurando
+
+1. Escolha **Global** ou um repositório no seletor de escopo no topo do grupo **Code review** na barra lateral e abra **What to review**
+2. Ative **Coding-agent instructions**
+3. O próximo pull request revisado nesse escopo é verificado contra os arquivos de instrução que cobrem suas mudanças
+
+Novos workspaces recebem essa pergunta durante o onboarding, com a lista de arquivos de agentes de código encontrados em cada repositório.
+
+## Aplicando uma convenção em toda revisão
+
+Instruções para agentes de código são contexto: a Kody só reporta uma instrução quebrada quando ela claramente se aplica às linhas alteradas. Para uma convenção que você quer aplicada como qualquer outra regra de revisão, escreva-a como uma [Regra de Repositório](/pt-BR/how_to_use/code_review/configs/repository_rules) em `.kody/rules`. Os arquivos de regra são sincronizados quando o pull request que os altera recebe merge, um arquivo por regra, exatamente como escritos.
+
+Para detalhes, consulte [Instruções para agentes de código](/pt-BR/how_to_use/code_review/configs/rules_file_detection).

@@ -124,7 +124,9 @@ describe('ConvertPendingUpdatesToNewUseCase', () => {
                 targetRuleUuid: 'target-1',
                 resolvedAt: new Date('2026-01-01T00:00:00.000Z'),
                 resolvedBy: 'user-2',
-            },
+                compileAttempt: { hash: 'stale-hash' },
+                contextNeed: { source: 'author' },
+            } as any,
             {
                 uuid: 'pending-2',
                 title: 'Pending 2',
@@ -157,6 +159,8 @@ describe('ConvertPendingUpdatesToNewUseCase', () => {
                 targetRuleUuid: undefined,
                 resolvedAt: undefined,
                 resolvedBy: undefined,
+                compileAttempt: undefined,
+                contextNeed: { source: 'author' },
             }),
             'org-1',
             { userId: 'user-1', userEmail: 'dev@kodus.io' },
@@ -221,5 +225,28 @@ describe('ConvertPendingUpdatesToNewUseCase', () => {
             prUrl: 'https://example.com/pr/91',
             message: 'Queued in centralized PR',
         });
+    });
+
+    it('checks a pending rule stored without a repository as a workspace rule', async () => {
+        findRulesUseCaseMock.execute.mockResolvedValue([
+            {
+                uuid: 'pending-1',
+                title: 'Pending 1',
+                rule: 'Rule 1',
+                status: KodyRulesStatus.PENDING,
+            },
+        ]);
+        authorizationServiceMock.ensure.mockRejectedValueOnce(
+            new Error('refused'),
+        );
+
+        await expect(
+            useCase.execute({ ruleIds: ['pending-1'] }),
+        ).rejects.toThrow();
+
+        expect(authorizationServiceMock.ensure).toHaveBeenCalledWith(
+            expect.objectContaining({ repoIds: ['global'] }),
+        );
+        expect(createOrUpdateUseCaseMock.execute).not.toHaveBeenCalled();
     });
 });

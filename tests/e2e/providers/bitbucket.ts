@@ -5,6 +5,7 @@ import type {
     ProviderName,
     ProviderRepoRef,
     ReviewSignal,
+    ReviewThread,
     WebhookInfo,
 } from "../lib/types.js";
 import type { Target } from "../lib/types.js";
@@ -17,6 +18,7 @@ import {
 import { ensureOk, http } from "../lib/http.js";
 import { prepareBranch } from "../lib/git.js";
 import { logger } from "../lib/log.js";
+import { isKodyLicenseNotice } from "../lib/kody-markers.js";
 
 const log = logger("bitbucket");
 
@@ -25,6 +27,9 @@ interface BitbucketComment {
     content: { raw: string };
     created_on: string;
     user: { uuid: string; display_name: string };
+    parent?: { id: number };
+    deleted?: boolean;
+    inline?: { path?: string } | null;
 }
 
 export class BitbucketProvider extends BaseProvider {
@@ -68,7 +73,13 @@ export class BitbucketProvider extends BaseProvider {
     }
 
     private cloneUrl(): string {
-        return `https://${this.user}:${this.appPassword}@bitbucket.org/${this.workspaceSlug}.git`;
+        // An Atlassian API token (BB_TEST_USER is then the account email)
+        // authenticates git only under this fixed username; the REST calls
+        // keep using email:token.
+        const gitUser = this.user.includes("@")
+            ? "x-bitbucket-api-token-auth"
+            : this.user;
+        return `https://${encodeURIComponent(gitUser)}:${encodeURIComponent(this.appPassword)}@bitbucket.org/${this.workspaceSlug}.git`;
     }
 
     async repoRef(): Promise<ProviderRepoRef> {
@@ -461,6 +472,10 @@ export class BitbucketProvider extends BaseProvider {
         if (raw.includes("Code Review Started!")) {
             return { keep: false, reason: "'Code Review Started!' placeholder" };
         }
+        // The seat gate's notice: proof the review was blocked, not a review.
+        if (isKodyLicenseNotice(raw)) {
+            return { keep: false, reason: "license-not-found notice" };
+        }
         // Bitbucket-only leftover: when the gate skips the pipeline mid-flow,
         // Kody overwrites its "Code Review Started!" placeholder so only the
         // docs.kodus.io feedback footer remains (~80 chars of just the 👎
@@ -645,6 +660,73 @@ export class BitbucketProvider extends BaseProvider {
         );
     }
 
+    // Comments Kody opened: roots carrying Bitbucket's visible chip. Its
+    // conversation answers carry no marker there (raw HTML would show), and
+    // it may post as the harness account, so the scenario tells its answer
+    // apart as "a new comment in the thread the harness did not post".
+    async listKodyThreads(prNumber: number): Promise<ReviewThread[]> {
+        return (await this.allComments(prNumber))
+            .filter(
+                (c) =>
+                    !c.parent?.id &&
+                    !!c.inline &&
+                    (c.content?.raw ?? "").includes("kody|code-review"),
+            )
+            .map((c) => ({ id: String(c.id), body: c.content?.raw ?? "" }));
+    }
+
+    async replyInThread(
+        prNumber: number,
+        threadId: string,
+        body: string,
+        token: string,
+    ): Promise<{ id: string }> {
+        const auth = `Basic ${Buffer.from(`${this.user}:${token}`).toString("base64")}`;
+        const resp = await http<BitbucketComment>(
+            `${this.apiBase}/repositories/${this.workspaceSlug}/pullrequests/${prNumber}/comments`,
+            {
+                method: "POST",
+                headers: { Authorization: auth, Accept: "application/json" },
+                body: {
+                    content: { raw: body },
+                    parent: { id: Number(threadId) },
+                },
+            },
+        );
+        ensureOk(resp, "bitbucket:replyInThread");
+        return { id: String(resp.body.id) };
+    }
+
+    async threadComments(
+        prNumber: number,
+        threadId: string,
+    ): Promise<ReviewThread[]> {
+        const comments = await this.allComments(prNumber);
+        const byId = new Map(comments.map((c) => [String(c.id), c]));
+        const rootOf = (c: BitbucketComment): string => {
+            let current = c;
+            for (let hops = 0; current.parent?.id && hops < 50; hops++) {
+                const parent = byId.get(String(current.parent.id));
+                if (!parent) break;
+                current = parent;
+            }
+            return String(current.id);
+        };
+        return comments
+            .filter((c) => !c.deleted && rootOf(c) === threadId)
+            .sort((a, b) => a.created_on.localeCompare(b.created_on))
+            .map((c) => ({ id: String(c.id), body: c.content?.raw ?? "" }));
+    }
+
+    private async allComments(prNumber: number): Promise<BitbucketComment[]> {
+        const resp = await http<{ values: BitbucketComment[] }>(
+            `${this.apiBase}/repositories/${this.workspaceSlug}/pullrequests/${prNumber}/comments?pagelen=100`,
+            { headers: this.headers() },
+        );
+        ensureOk(resp, "bitbucket:allComments");
+        return resp.body.values ?? [];
+    }
+
     authMode(): "token" {
         // Bitbucket's "app password" / "API token" auth flows are both
         // routed through Kodus's AuthMode.TOKEN branch — the backend
@@ -683,10 +765,10 @@ export class BitbucketProvider extends BaseProvider {
         pr: { number: number },
         opts: { sinceIso: string; timeoutSec?: number },
     ): Promise<boolean> {
-        // USER_NOT_LICENSED → on Bitbucket the stage posts a 👎 PR comment
-        // linking the emoji-meaning docs (createIssueComment with
-        // `[👎](https://docs.kodus.io/...what-each-emoji-means)`) rather than
-        // a reaction. Match the 👎 in the comment body.
+        // USER_NOT_LICENSED → Bitbucket has no PR reactions, so the stage
+        // posts a comment. Since #2594 that comment is the "Kodus license not
+        // found" notice; before it, a 👎 linking the emoji docs. Accept both so
+        // the detector holds across the version boundary (upgrade scenarios).
         const found = await pollUntil<boolean>(
             async () => {
                 const resp = await http<{
@@ -696,9 +778,10 @@ export class BitbucketProvider extends BaseProvider {
                     { headers: this.headers() },
                 );
                 if (resp.status < 200 || resp.status >= 300) return null;
-                return (resp.body.values ?? []).some((c) =>
-                    (c.content?.raw ?? "").includes("👎"),
-                )
+                return (resp.body.values ?? []).some((c) => {
+                    const raw = c.content?.raw ?? "";
+                    return raw.includes("👎") || isKodyLicenseNotice(raw);
+                })
                     ? true
                     : null;
             },

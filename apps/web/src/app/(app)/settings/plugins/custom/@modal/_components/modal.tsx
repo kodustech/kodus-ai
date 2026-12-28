@@ -248,7 +248,9 @@ const convertFormDataToApiPayload = (
         case CUSTOM_MCP_AUTH_METHODS.OAUTH2:
             payload.clientId = formData.clientId;
             payload.clientSecret = formData.clientSecret;
-            payload.oauthScopes = formData.oauthScopes;
+            payload.oauthScopes = (formData.oauthScopes ?? [])
+                .map((scope) => scope.trim())
+                .filter(Boolean);
             payload.dynamicRegistration = formData.dynamicRegistration;
             break;
         case CUSTOM_MCP_AUTH_METHODS.NONE:
@@ -331,8 +333,7 @@ const getFriendlyErrorMessage = (
     // OAuth-specific errors
     if (code === IntegrationErrorCode.OAUTH_ERROR) {
         const oauthErrorCode = details.oauthErrorCode as
-            | OAuthErrorCode
-            | undefined;
+            OAuthErrorCode | undefined;
         switch (oauthErrorCode) {
             case OAuthErrorCode.OAUTH_CONFIG_MISSING_REDIRECT_URI:
                 return {
@@ -530,6 +531,8 @@ export const AddCustomPluginModal = ({
 
     const watchedApiKeyHeader = form.watch("apiKeyHeader");
     const watchedHeaders = form.watch("headers");
+    // Header values are never sent back; an empty one keeps what is stored.
+    const storedHeaderNames = new Set(Object.keys(pluginToEdit?.headers ?? {}));
 
     const manuallyOverriddenHeader = useMemo(() => {
         const authManagedHeaders = new Set<string>();
@@ -1035,6 +1038,9 @@ export const AddCustomPluginModal = ({
                                                                 const value =
                                                                     e.target
                                                                         .value;
+                                                                // Kept as typed until saved: dropping the
+                                                                // empty item on every keystroke erased the
+                                                                // comma, so a second scope couldn't be typed.
                                                                 const scopes =
                                                                     value
                                                                         .split(
@@ -1044,10 +1050,7 @@ export const AddCustomPluginModal = ({
                                                                             (
                                                                                 s,
                                                                             ) =>
-                                                                                s.trim(),
-                                                                        )
-                                                                        .filter(
-                                                                            Boolean,
+                                                                                s.trimStart(),
                                                                         );
                                                                 field.onChange(
                                                                     scopes,
@@ -1120,7 +1123,15 @@ export const AddCustomPluginModal = ({
                                                 <div className="min-w-0 flex-1">
                                                     <Input
                                                         size="md"
-                                                        placeholder="Header Value"
+                                                        placeholder={
+                                                            storedHeaderNames.has(
+                                                                watchedHeaders?.[
+                                                                    index
+                                                                ]?.key ?? "",
+                                                            )
+                                                                ? "Stored, leave empty to keep it"
+                                                                : "Header Value"
+                                                        }
                                                         disabled={
                                                             !canPerformAction
                                                         }

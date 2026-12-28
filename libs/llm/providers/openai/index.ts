@@ -22,6 +22,9 @@ import {
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
 import { registerProvider } from '../kernel/registry';
 import { isOpenAiReasoner, openaiReasoningConfig } from './reasoning';
+import { OPENAI_API_BASE_URL, isAzureOpenAiHost } from './endpoint';
+import { notStoredByOpenAi } from './not-stored';
+import { openAiPrefixCacheHint } from './prompt-cache';
 import { openAiModelListing } from './listing';
 import type {
     ModelCapabilities,
@@ -34,15 +37,16 @@ import type {
 import type { TemperaturePolicy } from '../kernel/model-types';
 import {
     resolveCompatibleReasoningTraits,
+    reasonsWithNoLevelSent,
     compatibleTemperaturePolicy,
     isCompatibleReasoner,
     compatibleEffortValue,
     type ModelReasoningTraits,
+    type StructuredOutputMode,
 } from '../kernel/reasoning-traits';
-import {
-    normalizeSdkResult,
-    normalizeSdkUsage,
-} from '../kernel/usage';
+import { normalizeSdkResult, normalizeSdkUsage } from '../kernel/usage';
+import { reasoningEffortFromWire } from '../kernel/override-wire-spelling';
+import { EFFORT_TO_BUDGET } from '../kernel/effort-budget';
 
 /**
  * Native OpenAI model families that honor strict `response_format: json_schema`
@@ -74,11 +78,19 @@ export const openaiModule: ProviderModule = {
         // central family resolver (single source).
         const reasoner = isOpenAiReasoner(model);
         const reasoningConfig = openaiReasoningConfig(model);
+        // Native OpenAI reasoners OR a recognized compatible-family reasoner
+        // (Kimi/GLM/DeepSeek served over openai_compatible — those ids never
+        // appear on native OpenAI, so the OR is transport-safe).
+        const supportsReasoning =
+            !!reasoningConfig || isCompatibleReasoner(model);
+        // Offers no level, yet the model reasons on every call and none is
+        // sent (MiniMax M3.1 through a compatible gateway).
+        const alwaysOn =
+            !supportsReasoning &&
+            reasonsWithNoLevelSent(resolveCompatibleReasoningTraits(model));
         return {
-            // Native OpenAI reasoners OR a recognized compatible-family reasoner
-            // (Kimi/GLM/DeepSeek served over openai_compatible — those ids never
-            // appear on native OpenAI, so the OR is transport-safe).
-            supportsReasoning: !!reasoningConfig || isCompatibleReasoner(model),
+            supportsReasoning,
+            ...(alwaysOn ? { reasoningAlwaysOn: true } : {}),
             reasoningConfig,
             // Provider-level execution capabilities (01-04; per-model refinement
             // is a follow-up — note capabilities(model) can't see openai vs
@@ -97,7 +109,42 @@ export const openaiModule: ProviderModule = {
         };
     },
 
-    build(cfg: ProviderBuildConfig, opts?: ProviderBuildOptions): LanguageModel {
+    // The WIRE answer, per id + model + baseURL — the three inputs
+    // `capabilities(model)` above cannot see (one module serves both ids, and
+    // the custom endpoint's behaviour is a property of the URL, not the id).
+    //
+    //   native `openai`        → strict json_schema, always.
+    //   `openai_compatible`    → strict only for the never-downgrade Kimi/
+    //                            Moonshot family or a baseURL we have evidence
+    //                            for (vLLM :8000, Fireworks, the ops allowlist).
+    //                            EVERY other upstream — DeepSeek, GLM, Qwen, a
+    //                            generic proxy — goes out as bare `json_object`,
+    //                            carrying neither the shape nor the keyword
+    //                            (issue #1916).
+    structuredOutputPolicy(
+        cfg: ProviderBuildConfig,
+        opts?: ProviderBuildOptions,
+    ): StructuredOutputMode {
+        // NATIVE openai: `build()` below passes no structured-output setting at
+        // all, so the SDK sends the schema whatever the caller asked for. The
+        // policy has to say the same, or the executor writes a JSON contract
+        // into a prompt whose body already carries the schema.
+        if ((cfg.provider as string) !== 'openai_compatible') {
+            return 'json_schema';
+        }
+        // The compatible build ANDs the opt-out into its flag, so here it is
+        // part of the answer.
+        if (opts?.structuredOutputs === false) return 'json_object';
+        return isNeverDowngradeModel(cfg.model) ||
+            openAiCompatibleHonorsJsonSchema(cfg.baseURL)
+            ? 'json_schema'
+            : 'json_object';
+    },
+
+    build(
+        cfg: ProviderBuildConfig,
+        opts?: ProviderBuildOptions,
+    ): LanguageModel {
         // apiKey is already DECRYPTED by the caller (byok-to-vercel).
         const apiKey = cfg.apiKey;
         const baseURL = cfg.baseURL;
@@ -146,10 +193,7 @@ export const openaiModule: ProviderModule = {
                               if (!('max_tokens' in body)) {
                                   return body;
                               }
-                              const {
-                                  max_tokens: maxTokens,
-                                  ...rest
-                              } = body;
+                              const { max_tokens: maxTokens, ...rest } = body;
                               return {
                                   ...rest,
                                   max_completion_tokens: maxTokens,
@@ -161,11 +205,12 @@ export const openaiModule: ProviderModule = {
                 // direct-Moonshot upstream (api.moonshot.ai) keeps json_schema
                 // ON even though shouldEnableJsonSchema alone would reject it
                 // (D-00b). Unknown upstreams still defer to the heuristic — the
-                // capability is additive, not a blanket force-on.
+                // capability is additive, not a blanket force-on. Read from the
+                // policy above so the declaration and this body are ONE
+                // expression.
                 supportsStructuredOutputs:
-                    opts?.structuredOutputs !== false &&
-                    (isNeverDowngradeModel(cfg.model) ||
-                        openAiCompatibleHonorsJsonSchema(baseURL)),
+                    openaiModule.structuredOutputPolicy(cfg, opts) ===
+                    'json_schema',
             })(cfg.model);
         }
 
@@ -176,7 +221,7 @@ export const openaiModule: ProviderModule = {
         // proxies), so a slot pointed at opencode.ai/zen through THIS provider
         // id needs the header too, or it 400s exactly like the compatible one
         // did before #1880.
-        return createOpenAI({
+        const native = createOpenAI({
             apiKey,
             ...(baseURL ? { baseURL } : {}),
             ...(opts?.fetch ? { fetch: opts.fetch } : {}),
@@ -184,6 +229,11 @@ export const openaiModule: ProviderModule = {
                 ? { headers: { 'x-opencode-session': openCodeSessionId(cfg) } }
                 : {}),
         })(cfg.model);
+        // Nothing is stored, on OpenAI's API or behind the org's own gateway
+        // (not-stored.ts). Azure OpenAI reached through this id keeps the SDK
+        // default: its Responses API was not verified with `store: false` and
+        // an encrypted-reasoning loop, and one production credential runs on it.
+        return isAzureOpenAiHost(baseURL) ? native : notStoredByOpenAi(native);
     },
 
     reasoning(
@@ -241,9 +291,21 @@ export const openaiModule: ProviderModule = {
                         ? { openaiCompatible: { reasoningEffort: value } }
                         : {};
                 }
-                const payload: Record<string, any> = {
-                    thinking: { type: 'enabled' },
-                };
+                // A model that always thinks (GLM-5.3, Kimi k3 / k2.7-code) is
+                // not told to: the toggle changes nothing for it, and a strict
+                // gateway upstream rejects the field (OpenCode Go's glm-5.3-flash,
+                // 2026-09-30: `json: unknown field "thinking"`). OpenCode's own
+                // client sends no reasoning options to GLM-5.3 either.
+                const budget = traits.thinkingCarriesBudget
+                    ? EFFORT_TO_BUDGET[effort as keyof typeof EFFORT_TO_BUDGET]
+                    : undefined;
+                const payload: Record<string, any> = traits.canDisableThinking
+                    ? {
+                          thinking: budget
+                              ? { type: 'enabled', budget_tokens: budget }
+                              : { type: 'enabled' },
+                      }
+                    : {};
                 // Only brands documented to accept the PAIR get an effort.
                 // DeepSeek REQUIRES `thinking` + `reasoning_effort` together and
                 // Z.ai accepts both, but Moonshot 400s on the pair ("cannot
@@ -253,7 +315,9 @@ export const openaiModule: ProviderModule = {
                     const value = compatibleEffortValue(effort, traits);
                     if (value) payload.reasoningEffort = value;
                 }
-                return { openaiCompatible: payload };
+                return Object.keys(payload).length
+                    ? { openaiCompatible: payload }
+                    : {};
             }
             if (isNativeOpenAiModel(cfg.model)) {
                 // `reasoningEffort` (camelCase) is the SDK's OWN option name; it
@@ -267,6 +331,8 @@ export const openaiModule: ProviderModule = {
         }
         return { openai: { reasoningEffort: effort } };
     },
+
+    prefixCacheHint: openAiPrefixCacheHint,
 
     // Per-model reasoning facts. openai_compatible thinking models (Kimi/DeepSeek)
     // come from the shared table; native OpenAI reasons on the o-series/gpt-5 line
@@ -338,11 +404,16 @@ export const openaiModule: ProviderModule = {
             type: 'url',
             required: false,
             scope: 'top',
-            placeholder: 'https://api.openai.com/v1',
+            placeholder: OPENAI_API_BASE_URL,
+            offeredInForm: true,
         },
     ],
     providerOptionsNamespace: (id) =>
         id === 'openai_compatible' ? 'openaiCompatible' : 'openai',
+    // Both adapters render `reasoning_effort` from `reasoningEffort` and strip
+    // the snake_case spelling users copy from the vendor docs.
+    normalizeReasoningOverride: (_ns, options) =>
+        reasoningEffortFromWire(options),
     // Native OpenAI takes `reasoningEffort` (+ optional serviceTier); an
     // openai_compatible upstream takes the standard `thinking` toggle — so the
     // Custom-override example differs per served id. Mirrors reasoning() above.
@@ -351,6 +422,30 @@ export const openaiModule: ProviderModule = {
             ? '{\n  "thinking": { "type": "enabled" }\n}'
             : '{\n  "reasoningEffort": "high",\n  "serviceTier": "flex"\n}',
     modelListing: openAiModelListing,
+    selfHostedEnv: (id) => {
+        if (id === 'openai') {
+            return {
+                apiKeyVars: ['API_OPEN_AI_API_KEY'],
+                baseURL: {
+                    legacyVar: 'API_OPENAI_FORCE_BASE_URL',
+                    default: 'https://api.openai.com/v1',
+                    nativeHost: 'api.openai.com',
+                },
+            };
+        }
+        if (id === 'openai_compatible') {
+            // No default: a forgotten base URL would send a third-party key to
+            // api.openai.com.
+            return {
+                apiKeyVars: ['API_OPEN_AI_API_KEY'],
+                baseURL: {
+                    legacyVar: 'API_OPENAI_FORCE_BASE_URL',
+                    required: true,
+                },
+            };
+        }
+        return null;
+    },
 };
 
 registerProvider(openaiModule);

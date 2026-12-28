@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import {
     Command,
@@ -19,18 +20,23 @@ import {
     TooltipContent,
     TooltipTrigger,
 } from "@components/ui/tooltip";
+import { TruncateStart } from "@components/ui/truncate-start";
 import {
     AlertTriangleIcon,
+    BotIcon,
+    FlaskConicalIcon,
     ChevronsUpDownIcon,
     FileTextIcon,
     GitPullRequestIcon,
     ListChecksIcon,
     MessageSquareIcon,
+    ShieldAlertIcon,
     ShieldCheckIcon,
+    SparklesIcon,
     type LucideIcon,
 } from "lucide-react";
-
 import { cn } from "src/core/utils/components";
+import { HEAVY_MODE_PLAN_TAG } from "src/features/ee/heavy-mode/plan";
 
 import type { LlmTask } from "../../_types";
 import { modelLabelFor, TASK_DESCRIPTIONS } from "../../_utils";
@@ -45,6 +51,8 @@ export type PoolModel = {
     /** Provider id (from the model's credential) — drives the provider avatar. */
     provider?: string;
     capabilities?: SurfacedCapabilities;
+    disabled?: boolean;
+    disabledReason?: string;
 };
 
 /**
@@ -64,6 +72,7 @@ export const ModelCombobox = ({
     searchPlaceholder = "Search models…",
     emptyLabel = "No model found.",
     defaultOption,
+    disabled = false,
 }: {
     models: PoolModel[];
     value?: string;
@@ -79,6 +88,7 @@ export const ModelCombobox = ({
      *  the single control's way back to the inherited value, so the dropdown both
      *  sets and clears an override. `selected` is true when the row inherits. */
     defaultOption?: { label: string; selected: boolean; onSelect: () => void };
+    disabled?: boolean;
 }) => {
     const [open, setOpen] = useState(false);
     const [search, setSearch] = useState("");
@@ -86,8 +96,9 @@ export const ModelCombobox = ({
     return (
         <Popover
             modal
-            open={open}
+            open={open && !disabled}
             onOpenChange={(next) => {
+                if (disabled) return;
                 setOpen(next);
                 // Reset the filter on close so the list doesn't reopen pre-filtered.
                 if (!next) setSearch("");
@@ -100,7 +111,9 @@ export const ModelCombobox = ({
                         if (itemValue === "__default__") return 1;
                         const model = models.find((m) => m.id === itemValue);
                         if (!model) return 0;
-                        return model.label
+                        // A stored model can reach the pool without a label;
+                        // filter on its id then rather than throw mid-keystroke.
+                        return (model.label || model.id || "")
                             .toLowerCase()
                             .includes(term.toLowerCase())
                             ? 1
@@ -136,17 +149,50 @@ export const ModelCombobox = ({
                             </CommandItem>
                         )}
                         {models.map((model) => {
-                            const gate = gateTask
-                                ? capabilityGate(
-                                    gateTask,
-                                    model.capabilities,
-                                    model.label,
-                                )
-                                : { ok: true as const };
+                            const gate = model.disabled
+                                ? {
+                                      ok: false,
+                                      reason:
+                                          model.disabledReason ??
+                                          "This model is unavailable.",
+                                  }
+                                : gateTask
+                                  ? capabilityGate(
+                                        gateTask,
+                                        model.capabilities,
+                                        model.label,
+                                    )
+                                  : { ok: true as const };
                             const selected = model.id === value;
 
-                            const item = (
+                            const label = (
+                                <TruncateStart
+                                    title={model.label}
+                                    className={cn(
+                                        "min-w-0",
+                                        !gate.ok
+                                            ? "text-text-tertiary"
+                                            : selected
+                                              ? "text-primary font-medium"
+                                              : undefined,
+                                    )}>
+                                    {model.label || model.id}
+                                </TruncateStart>
+                            );
+
+                            // The CommandItem must be a DIRECT child of the
+                            // list: on every keystroke cmdk re-sorts by moving
+                            // each item with `appendChild(item.closest(
+                            // "[cmdk-group-items] > *"))`, which is null for an
+                            // item wrapped in an element outside a group, and
+                            // appendChild(null) threw on the first character.
+                            // So the tooltip of a disabled (incompatible)
+                            // option lives INSIDE the item, on a span that
+                            // opts back into pointer events (the disabled item
+                            // itself has none).
+                            return (
                                 <CommandItem
+                                    key={model.id}
                                     value={model.id}
                                     disabled={!gate.ok}
                                     onSelect={() => {
@@ -154,53 +200,29 @@ export const ModelCombobox = ({
                                         onSelect(model.id);
                                         setOpen(false);
                                     }}>
-                                    <span className="flex min-w-0 items-center gap-2">
-                                        {gate.ok ? (
+                                    {gate.ok ? (
+                                        <span className="flex min-w-0 items-center gap-2">
                                             <ProviderAvatar
                                                 provider={model.provider}
                                             />
-                                        ) : (
-                                            <AlertTriangleIcon className="text-warning size-3.5 shrink-0" />
-                                        )}
-                                        <span
-                                            dir="rtl"
-                                            title={model.label}
-                                            style={{ textAlign: "left" }}
-                                            className={cn(
-                                                "min-w-0 truncate",
-                                                !gate.ok
-                                                    ? "text-text-tertiary"
-                                                    : selected
-                                                        ? "text-primary font-medium"
-                                                        : undefined,
-                                            )}>
-                                            {model.label}
+                                            {label}
                                         </span>
-                                    </span>
+                                    ) : (
+                                        <Tooltip>
+                                            <TooltipTrigger asChild>
+                                                <span className="pointer-events-auto flex min-w-0 items-center gap-2">
+                                                    <AlertTriangleIcon className="text-warning size-3.5 shrink-0" />
+                                                    {label}
+                                                </span>
+                                            </TooltipTrigger>
+                                            {gate.reason && (
+                                                <TooltipContent className="max-w-64">
+                                                    {gate.reason}
+                                                </TooltipContent>
+                                            )}
+                                        </Tooltip>
+                                    )}
                                 </CommandItem>
-                            );
-
-                            // Disabled (incompatible) options carry a tooltip
-                            // with the human reason — the LIVE pre-save warning.
-                            if (!gate.ok && gate.reason) {
-                                return (
-                                    <Tooltip key={model.id}>
-                                        <TooltipTrigger asChild>
-                                            <span className="block">
-                                                {item}
-                                            </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent className="max-w-64">
-                                            {gate.reason}
-                                        </TooltipContent>
-                                    </Tooltip>
-                                );
-                            }
-
-                            return (
-                                <span key={model.id} className="block">
-                                    {item}
-                                </span>
                             );
                         })}
                     </CommandList>
@@ -217,18 +239,24 @@ export const ModelCombobox = ({
  * agent always uses the org DEFAULT (no task→task chaining), so the inherited
  * state is uniformly "Use default". Reused by every agent card.
  */
-const TaskModelControl = ({
+export const TaskModelControl = ({
     task,
     models,
     defaultModelId,
     taskOverrides,
     onChange,
+    disabled = false,
+    compact = false,
+    label,
 }: {
     task: LlmTask;
     models: PoolModel[];
     defaultModelId?: string;
     taskOverrides: Partial<Record<LlmTask, string>>;
     onChange: (task: LlmTask, modelId: string | undefined) => void;
+    disabled?: boolean;
+    compact?: boolean;
+    label?: string;
 }) => {
     // Flat inheritance: with no override of its own, the task runs the org default.
     const inheritedId = defaultModelId;
@@ -240,17 +268,33 @@ const TaskModelControl = ({
             ? rawOverrideId
             : undefined;
     const overrideModel = models.find((m) => m.id === overrideId);
-    const isCustom = !!overrideModel;
-    const gate = overrideModel
-        ? capabilityGate(task, overrideModel.capabilities, overrideModel.label)
-        : { ok: true as const };
+    const isCustom = !!overrideId;
+    const effectiveModel = models.find(
+        (m) => m.id === (overrideId ?? inheritedId),
+    );
+    const gate =
+        overrideId && !overrideModel
+            ? {
+                  ok: false,
+                  reason: "This saved model is no longer connected. Choose a model or use the default.",
+              }
+            : effectiveModel?.disabled
+              ? { ok: false, reason: effectiveModel.disabledReason }
+              : effectiveModel
+                ? capabilityGate(
+                      task,
+                      effectiveModel.capabilities,
+                      effectiveModel.label,
+                  )
+                : { ok: true as const };
 
     // What actually runs — used for the avatar so the user sees the resolved
     // provider even when the value is inherited.
-    const effectiveId = overrideId ?? inheritedId;
-    const effectiveModel = models.find((m) => m.id === effectiveId);
     const inheritedLabel = modelLabelFor(models, inheritedId);
     const inheritedOptionLabel = `Use default · ${inheritedLabel}`;
+    const triggerLabel = isCustom
+        ? (overrideModel?.label ?? "Unavailable model")
+        : inheritedOptionLabel;
 
     // The default model is already reachable via the "Use default" row — don't
     // ALSO list it as a standalone pick (picking it explicitly just collapses
@@ -258,7 +302,7 @@ const TaskModelControl = ({
     const pickableModels = models.filter((m) => m.id !== defaultModelId);
 
     return (
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex max-w-full min-w-0 items-center gap-2">
             {!gate.ok && (
                 <Tooltip>
                     <TooltipTrigger asChild>
@@ -273,6 +317,7 @@ const TaskModelControl = ({
             )}
             <ModelCombobox
                 models={pickableModels}
+                disabled={disabled}
                 value={overrideId}
                 gateTask={task}
                 onSelect={(id) => onChange(task, id)}
@@ -284,33 +329,38 @@ const TaskModelControl = ({
                 trigger={
                     <Button
                         variant="helper"
-                        size="xs"
+                        size={compact ? "sm" : "md"}
                         role="combobox"
-                        className="min-w-64 justify-between gap-2"
+                        aria-label={label}
+                        disabled={disabled}
+                        className={
+                            compact
+                                ? cn(
+                                      "min-h-9 w-full min-w-0 justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors",
+                                      isCustom
+                                          ? "bg-card-lv2 border-card-lv3/70 text-text-primary border font-medium"
+                                          : "bg-card-lv2/35 border-card-lv3/45 text-text-secondary hover:bg-card-lv2/70 hover:border-card-lv3/70 border font-normal",
+                                  )
+                                : "w-full max-w-full min-w-0 justify-between gap-2 sm:min-w-56"
+                        }
                         rightIcon={
-                            <ChevronsUpDownIcon className="-mr-1 opacity-50" />
+                            <ChevronsUpDownIcon className="-mr-1 shrink-0 opacity-50" />
                         }>
                         <span className="flex min-w-0 items-center gap-2">
                             <ProviderAvatar
                                 provider={effectiveModel?.provider}
                             />
-                            <span
-                                dir="rtl"
-                                title={
-                                    isCustom
-                                        ? modelLabelFor(models, overrideId)
-                                        : inheritedOptionLabel
-                                }
-                                style={{ textAlign: "left" }}
+                            <TruncateStart
+                                title={triggerLabel}
                                 className={
                                     isCustom
-                                        ? "text-text-primary truncate"
-                                        : "text-text-tertiary truncate font-normal"
+                                        ? "text-text-primary"
+                                        : compact
+                                          ? "text-text-secondary"
+                                          : "text-text-tertiary font-normal"
                                 }>
-                                {isCustom
-                                    ? modelLabelFor(models, overrideId)
-                                    : inheritedOptionLabel}
-                            </span>
+                                {triggerLabel}
+                            </TruncateStart>
                         </span>
                     </Button>
                 }
@@ -319,9 +369,7 @@ const TaskModelControl = ({
     );
 };
 
-/** The 5 agent cards. Maps the 6 backend tasks onto the reference's agent
- *  framing: Kody Rules is ONE card holding its Review + Generation tasks; every
- *  other task is its own card. Nothing is hidden. */
+/** Each agent uses the existing task model control and default inheritance. */
 type AgentCard = {
     task: LlmTask;
     Icon: LucideIcon;
@@ -329,23 +377,39 @@ type AgentCard = {
     /** Overrides the task's default description — used where the card title isn't
      *  the raw task name (e.g. "Kody Rules" fronting the kodyRulesReview task). */
     desc?: string;
+    /** Sub-rows, each routing its own task under the card's identity. */
+    rows?: { task: LlmTask; label: string }[];
 };
 
 const AGENT_CARDS: AgentCard[] = [
     {
+        task: "riskAssessment",
+        Icon: ShieldCheckIcon,
+        title: "Risk Assessment",
+    },
+    {
+        // One card, one model per review mode: Balanced keeps the codeReview
+        // task every existing override already points at; Heavy is its own.
         task: "codeReview",
         Icon: GitPullRequestIcon,
         title: "Code Review",
+        rows: [
+            { task: "codeReview", label: "Model for Balanced" },
+            { task: "codeReviewHeavy", label: "Model for Heavy" },
+        ],
     },
     {
-        // Kody Rules routes ONE user-configurable task (kodyRulesReview) — rule
-        // generation always inherits the default (TASK_ROUTING_FALLBACK →
-        // codeReview). So it's a plain card, not a group with a lone "Review"
-        // sub-row that read as redundant.
+        // Enforcing the rules during a review. Learning and upkeep of the
+        // rules route separately, on the Rule Generation card below.
         task: "kodyRulesReview",
         Icon: ListChecksIcon,
         title: "Kody Rules",
         desc: "Applies your curated code-style rule packs.",
+    },
+    {
+        task: "ruleGeneration",
+        Icon: SparklesIcon,
+        title: "Rule Generation",
     },
     {
         task: "prSummary",
@@ -362,6 +426,23 @@ const AGENT_CARDS: AgentCard[] = [
         Icon: ShieldCheckIcon,
         title: "Business Rules",
     },
+    {
+        // Each custom agent can still pin its own model on its page; these
+        // cards are the default every agent without one uses.
+        task: "customAgent",
+        Icon: BotIcon,
+        title: "Custom Agents",
+    },
+    {
+        task: "securityScan",
+        Icon: ShieldAlertIcon,
+        title: "Deep scan",
+    },
+    {
+        task: "runtime",
+        Icon: FlaskConicalIcon,
+        title: "Proof",
+    },
 ];
 
 const IconTile = ({ Icon }: { Icon: LucideIcon }) => (
@@ -376,15 +457,26 @@ const IconTile = ({ Icon }: { Icon: LucideIcon }) => (
  * provider avatar + value. Kody Rules groups its Review + Generation sub-rows in
  * one card. Backend is untouched — each control still writes taskOverrides[task].
  */
-export const TaskOverrideGrid = (props: {
+export const TaskOverrideGrid = ({
+    heavyPlanAllowed = true,
+    tasks,
+    disabled = false,
+    ...props
+}: {
     models: PoolModel[];
     defaultModelId?: string;
     taskOverrides: Partial<Record<LlmTask, string>>;
     onChange: (task: LlmTask, modelId: string | undefined) => void;
+    /** Heavy runs on Teams and Enterprise only; elsewhere its row is locked. */
+    heavyPlanAllowed?: boolean;
+    tasks?: LlmTask[];
+    disabled?: boolean;
 }) => {
     return (
         <div className="flex flex-col gap-3">
-            {AGENT_CARDS.map((card) => (
+            {AGENT_CARDS.filter(
+                (card) => !tasks || tasks.includes(card.task),
+            ).map((card) => (
                 <div
                     key={card.task}
                     data-routing-anchor={`task:${card.task}`}
@@ -401,8 +493,45 @@ export const TaskOverrideGrid = (props: {
                                 </span>
                             </div>
                         </div>
-                        <TaskModelControl task={card.task} {...props} />
+                        {!card.rows && (
+                            <TaskModelControl
+                                task={card.task}
+                                disabled={disabled}
+                                {...props}
+                            />
+                        )}
                     </div>
+                    {card.rows?.map((row) => (
+                        <div
+                            key={row.task}
+                            data-routing-anchor={
+                                row.task === card.task
+                                    ? undefined
+                                    : `task:${row.task}`
+                            }
+                            className="border-card-lv3/50 flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+                            <span className="text-text-primary flex items-center gap-2 text-sm">
+                                {row.label}
+                                {row.task === "codeReviewHeavy" &&
+                                    !heavyPlanAllowed && (
+                                        <Badge>{HEAVY_MODE_PLAN_TAG}</Badge>
+                                    )}
+                            </span>
+                            {row.task === "codeReviewHeavy" &&
+                            !heavyPlanAllowed ? (
+                                <span className="text-text-tertiary text-xs">
+                                    Heavy mode is on the Teams and Enterprise
+                                    plans.
+                                </span>
+                            ) : (
+                                <TaskModelControl
+                                    task={row.task}
+                                    disabled={disabled}
+                                    {...props}
+                                />
+                            )}
+                        </div>
+                    ))}
                 </div>
             ))}
         </div>

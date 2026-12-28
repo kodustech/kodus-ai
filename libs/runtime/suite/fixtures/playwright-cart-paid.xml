@@ -1,0 +1,30 @@
+<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="0.22258899999999998">
+<testsuite name="inline.spec.js" timestamp="2026-12-16T09:19:07.340Z" hostname="" tests="1" failures="1" skipped="0" time="0.002" errors="0">
+<testcase name="submit" classname="inline.spec.js" time="0.002">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|test-results/inline-submit/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  inline.spec.js:2:1 › submit ──────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: true
+    Received: false
+
+      2 | test('submit',()=>{
+      3 |  const cartPaid=!!process.env.PAID, orderSent=false;
+    > 4 |  expect(cartPaid).toBe(true); expect(orderSent).toBe(true);
+        |                   ^
+      5 | });
+      6 |
+        at /workspace/inline.spec.js:4:19
+
+    Error Context: test-results/inline-submit/error-context.md
+]]>
+</failure>
+</testcase>
+</testsuite>
+</testsuites>

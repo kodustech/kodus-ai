@@ -36,20 +36,26 @@ import {
 import {
     CUSTOM_MCP_SESSION_STORAGE_KEYS,
     KODUS_ISSUES_INTEGRATION_ID,
+    MCP_CONNECTION_STATUS,
 } from "@services/mcp-manager/types";
-import { useSelectedTeamId } from "src/core/providers/selected-team-context";
-
-import { resolveConnectionRef } from "./resolve-connection-ref";
+import { useMCPPluginsLimit } from "@services/mcp-manager/use-mcp-plugins-limit";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { EditIcon, PlugIcon, RefreshCwIcon, Trash } from "lucide-react";
+import {
+    EditIcon,
+    PlugIcon,
+    RefreshCwIcon,
+    Trash,
+    TriangleAlertIcon,
+} from "lucide-react";
+import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import type { AwaitedReturnType } from "src/core/types";
-import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
-import { useMCPPluginsLimit } from "@services/mcp-manager/use-mcp-plugins-limit";
 import { countInstalledPlugins } from "src/core/utils/mcp-plugins/compute-locked-plugins";
+import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
 
 import { AuthMethodConnect } from "./auth-method-connect";
 import { RequiredConfiguration } from "./required-configuration";
+import { resolveConnectionRef } from "./resolve-connection-ref";
 import { SelectTools } from "./select-tools";
 
 export const PluginModal = ({
@@ -70,8 +76,22 @@ export const PluginModal = ({
     const mcpPluginsLimits = useMCPPluginsLimit(
         countInstalledPlugins(installedPlugins),
     );
+    // Same filter as the count above: default (system-managed) plugins don't
+    // consume a slot, so naming them as the reason this install is blocked
+    // would be wrong.
+    const runningPluginNames = useMemo(
+        () =>
+            installedPlugins
+                .filter((item) => item.isConnected && !item.isDefault)
+                .map((item) => item.name),
+        [installedPlugins],
+    );
 
     const isConnected = plugin.isConnected;
+    // Installed, but its credential was refused and could not be refreshed.
+    const needsReconnect =
+        isConnected &&
+        plugin.connectionStatus === MCP_CONNECTION_STATUS.EXPIRED;
     const isDefault = plugin.isDefault;
     const canEdit = usePermission(Action.Update, ResourceType.PluginSettings);
     const canDelete = usePermission(Action.Delete, ResourceType.PluginSettings);
@@ -357,13 +377,21 @@ export const PluginModal = ({
                                         </Badge>
                                     )}
 
-                                    {isConnected && (
-                                        <Badge
-                                            variant="tertiary"
-                                            className="bg-success! text-card-lv2!">
-                                            Installed
-                                        </Badge>
-                                    )}
+                                    {isConnected &&
+                                        (needsReconnect ? (
+                                            <Badge
+                                                variant="tertiary"
+                                                leftIcon={<TriangleAlertIcon />}
+                                                className="bg-warning/10! text-warning!">
+                                                Reconnect needed
+                                            </Badge>
+                                        ) : (
+                                            <Badge
+                                                variant="tertiary"
+                                                className="bg-success! text-card-lv2!">
+                                                Installed
+                                            </Badge>
+                                        ))}
 
                                     {isDefault && (
                                         <Badge
@@ -373,6 +401,14 @@ export const PluginModal = ({
                                         </Badge>
                                     )}
                                 </div>
+                            )}
+
+                            {needsReconnect && (
+                                <p className="border-warning/30 bg-warning/10 text-warning rounded-lg border px-3 py-2.5 text-sm">
+                                    {plugin.name} refused the saved credential,
+                                    so reviews stopped using this plugin. Use
+                                    Reset Authentication to connect it again.
+                                </p>
                             )}
 
                             {(plugin.requiredParams?.length || 0) > 0 && (
@@ -495,7 +531,7 @@ export const PluginModal = ({
                                 {plugin.provider === "custom" && (
                                     <Button
                                         size="md"
-                                        variant="secondary"
+                                        variant="helper"
                                         leftIcon={<EditIcon />}
                                         onClick={() =>
                                             router.push(
@@ -545,7 +581,9 @@ export const PluginModal = ({
                                             </Button>
                                         ) : (
                                             <MCPPluginsLimitPopover
-                                                limit={mcpPluginsLimits.limit}>
+                                                limit={mcpPluginsLimits.limit}
+                                                pluginName={plugin.name}
+                                                running={runningPluginNames}>
                                                 <PopoverTrigger asChild>
                                                     <Button
                                                         size="md"
@@ -587,7 +625,7 @@ export const PluginModal = ({
                                         )}
                                         <Button
                                             size="md"
-                                            variant="primary"
+                                            variant="helper"
                                             leftIcon={<EditIcon />}
                                             loading={isUpdateToolsLoading}
                                             onClick={() => updateTools()}

@@ -7,6 +7,12 @@ import { IParameters } from '../interfaces/parameters.interface';
 export const PARAMETERS_REPOSITORY_TOKEN = Symbol.for('ParametersRepository');
 
 export interface IParametersRepository {
+    /** Writes `next` only while the row still holds `expected`; false otherwise. */
+    compareAndSetConfigValue(
+        uuid: string,
+        expected: unknown,
+        next: unknown,
+    ): Promise<boolean>;
     find<K extends ParametersKey>(
         filter?: Partial<IParameters<K>>,
     ): Promise<ParametersEntity<K>[]>;
@@ -33,6 +39,12 @@ export interface IParametersRepository {
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<ParametersEntity<K>>;
 
+    /** The active parameter of every team in the organization. */
+    findActiveByKeyInOrganization<K extends ParametersKey>(
+        configKey: K,
+        organizationId: string,
+    ): Promise<ParametersEntity<K>[]>;
+
     /**
      * Atomically deactivates every currently-active row for
      * (teamId, configKey) and inserts a brand-new active row with
@@ -51,6 +63,7 @@ export interface IParametersRepository {
         teamId: string,
         configValue: IParameters<K>['configValue'],
         nextVersion: number,
+        expectedConfigId?: string,
     ): Promise<ParametersEntity<K> | undefined>;
 
     /**

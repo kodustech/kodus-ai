@@ -1,0 +1,49 @@
+---
+title: "Tamaño del PR"
+description: "Mide el tamaño promedio de tus Pull Requests"
+---
+
+## Qué es el Tamaño del PR
+
+El Tamaño del PR (PR Size) es el número promedio de líneas modificadas en tus pull requests. Muestra cómo tu equipo divide el trabajo, y los PRs grandes suelen ser señal de revisiones lentas.
+
+En el Cockpit, es la tarjeta **PR Size** de la pestaña **Productivity**.
+
+## Cómo lo Calculamos
+
+```
+PR Size = (Total lines changed in the PRs) ÷ (Number of PRs)
+```
+
+- Cubre los PRs cerrados en el rango de fechas seleccionado, mergeados o cerrados sin merge.
+- Las líneas modificadas son las líneas añadidas y eliminadas en cada PR. Un PR sin tamaño registrado cuenta como 0 líneas.
+
+Por ejemplo, si tienes 3 PRs con 50, 100 y 150 líneas modificadas, tu tamaño promedio de PR es 100 líneas.
+
+## Cómo leer la tarjeta
+
+La tarjeta muestra el promedio, una insignia de nivel y el valor del período anterior de la misma duración con el cambio porcentual (cuanto más bajo, mejor). El pie dice "Last 2 weeks was …" sin importar qué rango esté seleccionado; el número corresponde al período anterior. Pasa el cursor sobre la insignia para ver los niveles:
+
+| Líneas modificadas | Nivel |
+| --- | --- |
+| Menos de 250 | Elite |
+| 250 a 400 | High |
+| 400 a 600 | Fair |
+| Más de 600 | Need focus |
+
+<Note>
+  El título de la tarjeta dice **PR Size (p75)**, pero el valor es el promedio, como se describe arriba.
+</Note>
+
+## Por qué Importa
+
+- **Calidad de la Revisión**: los PRs más pequeños son más fáciles de revisar exhaustivamente
+- **Velocidad de Despliegue**: los cambios más pequeños se pueden desplegar con mayor frecuencia
+- **Gestión de Riesgos**: los cambios grandes tienen más riesgo de bugs
+
+## Cómo Mejorar
+
+- Usar feature flags para el despliegue incremental
+- Dividir las historias de usuario en tareas más pequeñas y enfocadas
+- Establecer límites claros de tamaño de PR (se recomiendan 200-400 líneas)
+- Construir rebanadas verticales en lugar de capas técnicas

@@ -8,7 +8,7 @@
 # the input here, so a secret added to the template later is neutralized by
 # default instead of leaking by default.
 #
-# Three treatments:
+# Treatments:
 #   - secrets the app needs in order to WORK (cookie/JWT/crypto keys) are
 #     derived from PREVIEW_SECRET_SEED and the environment's name: unique per
 #     environment, so a preview never shares a signing key with anything else,
@@ -21,6 +21,8 @@
 #     (container hostnames), while host-side tooling like migrations overrides
 #     the host to localhost. A single URL cannot be right for both, and filling
 #     one in points half the system at the wrong place;
+#   - the optional declared-provider key is emptied: a nonempty placeholder
+#     would make the managed `auto` model configuration invalid;
 #   - everything else — model providers, git app credentials, email, billing,
 #     telemetry — becomes an obvious placeholder. A feature that needs one fails
 #     loudly in the preview instead of quietly spending money or writing to a
@@ -48,6 +50,7 @@ API_JWT_REFRESH_SECRET
 CODE_MANAGEMENT_SECRET
 CODE_MANAGEMENT_WEBHOOK_TOKEN
 API_MCP_MANAGER_ENCRYPTION_SECRET
+API_MCP_MANAGER_JWT_SECRET
 API_BILLING_WEBHOOK_SECRET
 API_CREDITS_SERVICE_TOKEN
 WEB_ANALYTICS_SECRET
@@ -62,8 +65,12 @@ SEED="${PREVIEW_SECRET_SEED:-}"
 derive() {
     if [ -n "$SEED" ]; then
         printf '%s' "$1" | openssl dgst -sha256 -hmac "$SEED" -r | cut -d' ' -f1
-    else
+    elif command -v openssl >/dev/null 2>&1; then
         openssl rand -hex 32
+    else
+        # Images without openssl (the Runtime cell's init container is plain
+        # bash on busybox): the same 32 random bytes as hex.
+        od -An -tx1 -N32 /dev/urandom | tr -d ' \n'
     fi
 }
 
@@ -72,11 +79,17 @@ NEXTAUTH=$(derive nextauth)
 
 OVERRIDES=$(mktemp)
 KEYS=$(grep -oE '^[A-Z0-9_]+=op://' "$TEMPLATE" | cut -d= -f1 | sort -u)
+# Self-hosted-only MCP configuration is not in the cloud template, but the
+# preview compose consumes it and it must receive the same derived secret path.
+if ! echo "$KEYS" | grep -qx "API_MCP_MANAGER_JWT_SECRET"; then
+    KEYS=$(printf '%s\n%s\n' "$KEYS" API_MCP_MANAGER_JWT_SECRET)
+fi
 count=0
 for key in $KEYS; do
     case "$key" in
-        DATABASE_URL | API_PG_DB_URL | MONGODB_URI | API_MG_DB_URI) value="" ;;
+        DATABASE_URL | API_PG_DB_URL | DATABASE_DIRECT_URL | MONGODB_URI | API_MG_DB_URI) value="" ;;
         NEXTAUTH_SECRET | WEB_NEXTAUTH_SECRET) value="$NEXTAUTH" ;;
+        API_LLM_API_KEY) value="" ;;
         *)
             if echo "$GENERATED" | grep -qx "$key"; then
                 # 32 bytes of hex: API_CRYPTO_KEY is parsed as a 32-byte key and

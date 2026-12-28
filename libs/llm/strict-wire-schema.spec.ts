@@ -6,20 +6,25 @@ import { kodyRulesIDEGeneratorSchema } from '@libs/common/utils/prompts/kodyRule
 import { kodyMemoryResolutionSchema } from '@libs/common/utils/prompts/kodyMemoryResolution';
 import { kodyRulesRecommendationSchema } from '@libs/common/utils/prompts/kodyRulesRecommendation';
 import { compilerOutputSchema } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler';
+import { kodyRuleEvidenceVerdictSchema } from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
 import { decomposeOutputSchema } from '@libs/kodyRules/infrastructure/adapters/services/kody-rule-summary.service';
-import { shardViolationsWireSchema } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
+import {
+    buildShardViolationsWireSchema,
+    shardViolationsWireSchema,
+} from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
+import { REPEAT_CHECK_SCHEMA } from '@libs/code-review/infrastructure/agents/engine/repeat-check';
+import { approvalRiskOutputSchema } from '@libs/code-review/domain/approval/assess-approval-risk';
+import { prRiskOutputSchema } from '@libs/code-review/domain/risk/assess-pr-risk';
+import { policyEligibilityOutputSchema } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 
 // Phase 3 consumer-migration call sites — schemas defined INLINE in the
 // consumer files (now exported so this governance suite can prove them
 // strict-wire-safe before they 400 a BYOK-OpenAI customer).
-import { LLMDecisionExtractionSchema as llmDecisionExtractionSchemaCapture } from '@libs/cli-review/application/use-cases/classify-cli-session-capture.use-case';
 import { LLMDecisionExtractionSchema as llmDecisionExtractionSchemaSession } from '@libs/cli-review/application/use-cases/classify-session.use-case';
-import { repeatedClusteringSchema } from '@libs/code-review/infrastructure/adapters/services/commentManager.service';
 import {
     severityAnalysisSchema,
-    validateImplementedSchema,
+    implementationCheckSchema,
 } from '@libs/code-review/infrastructure/adapters/services/llmAnalysis.service';
-import { documentationSearchExaFormatSchema } from '@libs/code-review/infrastructure/adapters/services/documentation-search-exa.service';
 import {
     safeguardFeatureExtractionSchema,
     safeguardVerificationSchema,
@@ -38,6 +43,7 @@ import { CrossFileAnalysisSchema } from '@libs/common/utils/prompts/codeReviewCr
 import { DocumentationPlannerSchema } from '@libs/common/utils/prompts/codeReviewDocumentationPlanner';
 import { validateCodeSemanticsSchema } from '@libs/common/utils/prompts/validateCodeSemantics';
 import { checkSuggestionSimplicitySchema } from '@libs/common/utils/prompts/checkSuggestionSimplicity';
+import { replyAddressedToKodySchema } from '@libs/common/utils/prompts/replyAddressedToKody';
 import { classificationBatchSchema } from '@libs/ee/analytics-warehouse/classification/classification.prompts';
 import {
     kodyRulesClassifierSchema,
@@ -91,12 +97,16 @@ describe('zodToStrictWireSchema', () => {
     // which degrades to the raw zod schema and 400s OpenAI-strict) fails here
     // BEFORE it 400s a BYOK-OpenAI customer's shards.
     const realSchemas: Array<[string, z.ZodType]> = [
+        ['approvalRiskOutputSchema', approvalRiskOutputSchema],
+        ['prRiskOutputSchema', prRiskOutputSchema],
+        ['policyEligibilityOutputSchema', policyEligibilityOutputSchema],
         [
             'kodyRulesIDEGeneratorSchema (guidance-file extraction)',
             kodyRulesIDEGeneratorSchema,
         ],
         ['kodyMemoryResolutionSchema', kodyMemoryResolutionSchema],
         ['compilerOutputSchema (detector compiler)', compilerOutputSchema],
+        ['kodyRuleEvidenceVerdictSchema', kodyRuleEvidenceVerdictSchema],
         [
             'kodyRulesRecommendationSchema (rule recommendation)',
             kodyRulesRecommendationSchema,
@@ -104,23 +114,11 @@ describe('zodToStrictWireSchema', () => {
         ['decomposeOutputSchema (atom decomposition)', decomposeOutputSchema],
         // Phase 3 consumer-migration schemas (inline → exported).
         [
-            'LLMDecisionExtractionSchema (cli capture classifier)',
-            llmDecisionExtractionSchemaCapture,
-        ],
-        [
             'LLMDecisionExtractionSchema (cli session classifier)',
             llmDecisionExtractionSchemaSession,
         ],
-        [
-            'repeatedClusteringSchema (comment clustering)',
-            repeatedClusteringSchema,
-        ],
         ['severityAnalysisSchema (llmAnalysis)', severityAnalysisSchema],
-        ['validateImplementedSchema (llmAnalysis)', validateImplementedSchema],
-        [
-            'documentationSearchExaFormatSchema (exa formatter)',
-            documentationSearchExaFormatSchema,
-        ],
+        ['implementationCheckSchema (llmAnalysis)', implementationCheckSchema],
         [
             'safeguardFeatureExtractionSchema (safeguard features)',
             safeguardFeatureExtractionSchema,
@@ -176,6 +174,10 @@ describe('zodToStrictWireSchema', () => {
         [
             'checkSuggestionSimplicitySchema (simplicity check)',
             checkSuggestionSimplicitySchema,
+        ],
+        [
+            'replyAddressedToKodySchema (unmentioned reply router)',
+            replyAddressedToKodySchema,
         ],
         [
             'classificationBatchSchema (pr classifier)',
@@ -259,6 +261,49 @@ describe('zodToStrictWireSchema', () => {
         ).validate({ mechanical: 'yes' });
         expect(result.success).toBe(false);
     });
+
+    // zod >= 4.5 compacts bare-type unions into a `type` array. The wire the
+    // review pipeline was measured with spelled them as `anyOf`; a dependency
+    // bump alone must not change what strict decoders compile.
+    const hasTypeArray = (node: unknown): boolean =>
+        !!node &&
+        typeof node === 'object' &&
+        (Array.isArray((node as any).type) ||
+            Object.values(node as object).some(hasTypeArray));
+
+    it.each(realSchemas)(
+        '%s → wire schema spells unions as anyOf, never a type array',
+        (_name, schema) => {
+            const wire = (zodToStrictWireSchema(schema) as any).jsonSchema;
+            expect(hasTypeArray(wire)).toBe(false);
+        },
+    );
+
+    it('nullable and bare-type unions come out exactly as zod 4.4 emitted them', () => {
+        const wire = (
+            zodToStrictWireSchema(
+                z.object({
+                    a: z.string().nullable().describe('d'),
+                    b: z.union([z.string(), z.number()]),
+                    c: z.union([z.string(), z.number(), z.null()]),
+                    d: z.number().int().nullable(),
+                }),
+            ) as any
+        ).jsonSchema;
+
+        // Serialized, so key order is pinned too (it is what goes on the wire).
+        expect(JSON.stringify(wire.properties.a)).toBe(
+            '{"anyOf":[{"type":"string"},{"type":"null"}],"description":"d"}',
+        );
+        expect(wire.properties.b).toEqual({
+            anyOf: [{ type: 'string' }, { type: 'number' }],
+        });
+        expect(wire.properties.c).toEqual({
+            anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'null' }],
+        });
+        expect(wire.properties.d.anyOf[1]).toEqual({ type: 'null' });
+        expect(wire.required).toEqual(['a', 'b', 'c', 'd']);
+    });
 });
 
 /**
@@ -285,6 +330,14 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
             'shardViolationsWireSchema (sharded kody-rules judge)',
             shardViolationsWireSchema,
         ],
+        [
+            'shardViolationsWireSchema (detector-only shard)',
+            buildShardViolationsWireSchema(undefined, false),
+        ],
+        [
+            'REPEAT_CHECK_SCHEMA (repeat check, via jsonSchema())',
+            { jsonSchema: REPEAT_CHECK_SCHEMA },
+        ],
     ];
 
     it.each(passThroughWireSchemas)(
@@ -298,28 +351,36 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
     // covered above. Keep this in lockstep with the schema lists — the scan
     // below fails if a call site appears in a file that isn't listed here.
     const REGISTERED_CALL_SITE_FILES = new Set<string>([
+        'libs/code-review/domain/risk/assess-change-risk.ts', // approvalRiskOutputSchema (shared evaluator)
+        'libs/code-review/domain/approval/assess-policy-eligibility.ts', // policyEligibilityOutputSchema
         'libs/ee/kodyRules/service/kody-rule-detector-compiler.service.ts', // compilerOutputSchema
         'libs/ee/kodyRules/service/kodyRules.service.ts', // kodyRulesRecommendationSchema, kodyMemoryResolutionSchema
         'libs/code-review/infrastructure/agents/providers/kody-rules-agent.provider.ts', // shardViolationsWireSchema
+        'libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence.ts', // kodyRuleEvidenceVerdictSchema
         'libs/kodyRules/infrastructure/adapters/services/kodyRulesSync.service.ts', // kodyRulesIDEGeneratorSchema
         'libs/kodyRules/infrastructure/adapters/services/kody-rule-summary.service.ts', // decomposeOutputSchema (+ compilerOutputSchema, already covered)
         // Phase 3 consumer migrations.
-        'libs/cli-review/application/use-cases/classify-cli-session-capture.use-case.ts', // LLMDecisionExtractionSchema
         'libs/cli-review/application/use-cases/classify-session.use-case.ts', // LLMDecisionExtractionSchema
-        'libs/code-review/infrastructure/adapters/services/commentManager.service.ts', // repeatedClusteringSchema
+        'libs/code-review/infrastructure/adapters/services/commentManager.service.ts', // prSummaryOutputSchema (inline)
         'libs/code-review/infrastructure/adapters/services/commentAnalysis.service.ts', // commentCategorizerSchema, commentIrrelevanceFilterSchema, kodyRulesGenerator{,DuplicateFilter,QualityFilter}Schema
         'libs/code-review/infrastructure/adapters/services/documentation-llm-planner.service.ts', // DocumentationPlannerSchema
-        'libs/code-review/infrastructure/adapters/services/documentation-search-exa.service.ts', // documentationSearchExaFormatSchema
-        'libs/code-review/infrastructure/adapters/services/llmAnalysis.service.ts', // severityAnalysisSchema, validateImplementedSchema
+        'libs/code-review/infrastructure/adapters/services/llmAnalysis.service.ts', // severityAnalysisSchema, implementationCheckSchema
         'libs/code-review/infrastructure/adapters/services/safeguardPipeline.service.ts', // safeguardFeatureExtractionSchema, safeguardVerificationSchema, agentTurnSchema
         'libs/code-review/infrastructure/adapters/services/suggestionLLMValidator.service.ts', // validateCodeSemanticsSchema, checkSuggestionSimplicitySchema
         'libs/ee/analytics-warehouse/classification/pull-request-classifier.service.ts', // classificationBatchSchema
         'libs/ee/codeBase/kodyIssuesAnalysis.service.ts', // kodyIssuesMergeSchema, kodyIssuesResolveSchema
+        'libs/platform/application/use-cases/codeManagement/implicit-reply.ts', // replyAddressedToKodySchema
         // Phase 3b: withStructuredOutputFallback → LLM.run migrations.
         'libs/code-review/infrastructure/agents/core/finder.agent.ts', // RECOVERY_SCHEMA (zod)
-        'libs/code-review/pipeline/stages/agent-review.stage.ts', // DEDUP_SCHEMA, DEDUP_TIEBREAK_SCHEMA via jsonSchema() — AI-SDK Schema, passes through untouched (exempt from strict-wire conversion)
+        'libs/code-review/infrastructure/agents/engine/finding-dedup.ts', // DEDUP_SCHEMA, DEDUP_TIEBREAK_SCHEMA via jsonSchema() — AI-SDK Schema, passes through untouched (exempt from strict-wire conversion)
+        'libs/code-review/infrastructure/agents/engine/repeat-check.ts', // REPEAT_CHECK_SCHEMA via jsonSchema(), pass-through, born strict (#2097)
         // Second-doors → LLM.run migration.
         'libs/cli-review/infrastructure/services/public-pr-grouping.service.ts', // GroupingSchema — all-required zod (no `.optional()`), so strict-wire conversion is a no-op; public-demo path on a fixed Gemini default, never OpenAI-strict.
+        // Enrichment (#1821), inline zod schema.
+        'libs/code-review/infrastructure/agents/engine/enrich-content.ts', // RESULT_ZOD — all-required
+        // Kody Runtime's BYOK model turn: LLM.run in LOOP mode with tools and no
+        // structured schema; the scan matches the word in its comments.
+        'libs/runtime/api/infrastructure/byok-model-turn.provider.ts',
     ]);
 
     it('every runStructuredReviewCall call site is registered (schema is under test)', () => {

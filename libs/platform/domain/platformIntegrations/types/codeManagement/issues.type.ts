@@ -20,6 +20,27 @@ export type CodeManagementIssue = {
     updatedAt: string;
     closedAt: string | null;
     platform: PlatformType;
+    /** The issue this one is a sub-issue of, where the host links them (GitHub). */
+    parent?: { number: number; repository: string } | null;
+    /** This issue's sub-issues, where the host links them (GitHub). */
+    subIssues?: Array<{
+        number: number;
+        title: string;
+        state: 'open' | 'closed';
+    }>;
+    /** GitHub issue artifacts (public preview): as listed, with its current body. */
+    artifacts?: Array<{
+        number: number;
+        name: string;
+        content: string;
+    }>;
+    /** Artifacts that could not be read: coverage of the issue is incomplete. */
+    unreadArtifacts?: Array<{
+        number?: number;
+        name?: string;
+        reason: string;
+        status?: number;
+    }>;
 };
 
 export type ListIssuesParams = {
@@ -39,8 +60,10 @@ export type ListIssuesParams = {
 
 export type GetIssueParams = {
     organizationAndTeamData: OrganizationAndTeamData;
-    repository: { owner: string; name: string };
+    repository: { id?: string; owner: string; name: string };
     issueNumber: number;
+    /** GitHub: also read the issue's artifacts (one extra call). Default false. */
+    includeArtifacts?: boolean;
 };
 
 export type GitHubIssue = {

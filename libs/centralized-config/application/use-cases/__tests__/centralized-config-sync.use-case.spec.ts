@@ -16,6 +16,13 @@ describe('CentralizedConfigSyncUseCase', () => {
                 id: 'central-repo-id',
                 name: 'kodus',
             }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
             discoverConfigFiles: jest.fn().mockResolvedValue([
                 {}, // global config
                 {
@@ -127,6 +134,13 @@ describe('CentralizedConfigSyncUseCase', () => {
                 id: 'central-repo-id',
                 name: 'kodus',
             }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
             discoverConfigFiles: jest.fn().mockResolvedValue([]),
             discoverKodyRulesFiles: jest.fn().mockResolvedValue([]),
             synchronizeConfigs: jest.fn().mockResolvedValue({
@@ -172,6 +186,13 @@ describe('CentralizedConfigSyncUseCase', () => {
                 id: 'central-repo-id',
                 name: 'kodus',
             }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
             discoverConfigFiles: jest.fn().mockResolvedValue([]),
             discoverKodyRulesFiles: jest.fn().mockResolvedValue([]),
             synchronizeConfigs: jest.fn().mockResolvedValue({
@@ -217,6 +238,13 @@ describe('CentralizedConfigSyncUseCase', () => {
                 id: 'central-repo-id',
                 name: 'kodus',
             }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
             discoverConfigFiles: jest.fn().mockResolvedValue([
                 {},
                 {
@@ -317,6 +345,13 @@ describe('CentralizedConfigSyncUseCase', () => {
             getCentralizedConfigRepository: jest
                 .fn()
                 .mockResolvedValue({ id: 'central-repo-id', name: 'kodus' }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
             discoverConfigFiles: jest.fn().mockResolvedValue([]),
             // A transient read failure now THROWS (scanRepositoryTree) instead
             // of returning [] — the use-case must abort before any removeStale
@@ -363,6 +398,13 @@ describe('CentralizedConfigSyncUseCase', () => {
             getCentralizedConfigRepository: jest
                 .fn()
                 .mockResolvedValue({ id: 'r', name: 'kodus' }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
             discoverConfigFiles: jest.fn().mockResolvedValue([]),
             discoverKodyRulesFiles: jest
                 .fn()
@@ -396,5 +438,318 @@ describe('CentralizedConfigSyncUseCase', () => {
         expect(
             centralizedConfigService.removeStaleConfigs,
         ).not.toHaveBeenCalled();
+    });
+});
+
+/**
+ * Production 2026-09-28: one org's 22 rule files failed the rule schema on every
+ * sync, and each sync logged "Failed to synchronize Kody rules" at error — 81
+ * error events in twelve hours for YAML only the org can fix. A file the
+ * repository gets wrong is a warning with the per-file reasons; an exception
+ * inside the sync is still an error.
+ */
+describe('CentralizedConfigSyncUseCase — log level of a failed rule sync', () => {
+    function makeUseCase(syncRulesResult: Record<string, unknown>) {
+        const service = {
+            validateCentralizedConfig: jest
+                .fn()
+                .mockResolvedValue({ success: true, message: 'ok' }),
+            getCentralizedConfigRepository: jest
+                .fn()
+                .mockResolvedValue({ id: 'central', name: 'kodus' }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'central-repo-id',
+                connectionScoped: false,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
+            discoverConfigFiles: jest.fn().mockResolvedValue([]),
+            discoverKodyRulesFiles: jest.fn().mockResolvedValue([]),
+            synchronizeConfigs: jest
+                .fn()
+                .mockResolvedValue({ success: true, message: 'ok' }),
+            synchronizeKodyRules: jest.fn().mockResolvedValue(syncRulesResult),
+            removeStaleConfigs: jest.fn(),
+            removeStaleKodyRules: jest.fn(),
+        };
+        const useCase = new CentralizedConfigSyncUseCase(service as any);
+        const logger = (useCase as any).logger;
+        return { useCase, logger };
+    }
+
+    const run = (useCase: CentralizedConfigSyncUseCase) =>
+        useCase.execute({
+            organizationAndTeamData: { organizationId: 'o', teamId: 't' },
+        } as any);
+
+    const failureDetails = [
+        {
+            file: 'app-baseline/.kody-rules/review/add-tests.yml',
+            error: 'Rule file does not comply with required schema: severity: Invalid option',
+        },
+    ];
+
+    it('warns, with the per-file reasons, when rule files were rejected', async () => {
+        const { useCase, logger } = makeUseCase({
+            success: false,
+            message: 'Kody rules sync incomplete — synced 7, failed 1',
+            failureDetails,
+        });
+
+        const result = await run(useCase);
+
+        expect(result.success).toBe(false);
+        expect(logger.error).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                metadata: expect.objectContaining({ failureDetails }),
+            }),
+        );
+    });
+
+    it('still errors when the sync itself threw', async () => {
+        const { useCase, logger } = makeUseCase({
+            success: false,
+            message: 'Error synchronizing Kody rules',
+            failureDetails: [{ file: 'general', error: 'boom' }],
+        });
+
+        await run(useCase);
+
+        expect(logger.error).toHaveBeenCalled();
+    });
+
+    it('still errors when a thrown sync sits beside rejected files', async () => {
+        const { useCase, logger } = makeUseCase({
+            success: false,
+            message: 'Error synchronizing Kody rules',
+            failureDetails: [...failureDetails, { file: 'general', error: 'boom' }],
+        });
+
+        await run(useCase);
+
+        expect(logger.error).toHaveBeenCalled();
+        expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('still errors on a failure that names no file', async () => {
+        const { useCase, logger } = makeUseCase({
+            success: false,
+            message: 'Error synchronizing Kody rules',
+        });
+
+        await run(useCase);
+
+        expect(logger.error).toHaveBeenCalled();
+    });
+
+    it("skips the root kodus-config.yml of a Git connection's own centralized config, so workspace defaults stay", async () => {
+        const rootConfig = { path: 'kodus-config.yml' };
+        const repoConfig = {
+            repositoryId: 'repo-1-id',
+            centralizedDirectoryPath: 'repo1',
+        };
+        const ok = { success: true, message: 'ok' };
+        const centralizedConfigService = {
+            validateCentralizedConfig: jest.fn().mockResolvedValue(ok),
+            getCentralizedConfigRepository: jest
+                .fn()
+                .mockResolvedValue({ id: 'cfg-b', name: 'cfg' }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'cfg-b',
+                connectionId: 'gl-b',
+                connectionScoped: true,
+            }),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
+            discoverConfigFiles: jest
+                .fn()
+                .mockResolvedValue([rootConfig, repoConfig]),
+            discoverKodyRulesFiles: jest.fn().mockResolvedValue([]),
+            synchronizeConfigs: jest.fn().mockResolvedValue(ok),
+            synchronizeKodyRules: jest.fn().mockResolvedValue(ok),
+            removeStaleConfigs: jest.fn().mockResolvedValue(ok),
+            removeStaleKodyRules: jest.fn().mockResolvedValue(ok),
+        };
+
+        await new CentralizedConfigSyncUseCase(
+            centralizedConfigService as any,
+        ).execute({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'gl-b',
+            },
+        } as any);
+
+        expect(
+            centralizedConfigService.synchronizeConfigs.mock.calls[0][0]
+                .configFiles,
+        ).toEqual([repoConfig]);
+        expect(
+            centralizedConfigService.removeStaleConfigs.mock.calls[0][0]
+                .configFiles,
+        ).toEqual([repoConfig]);
+        // The root file still proves the tree read worked.
+        expect(
+            centralizedConfigService.removeStaleKodyRules.mock.calls[0][0]
+                .configFiles,
+        ).toEqual([rootConfig, repoConfig]);
+    });
+
+    it("never syncs a global scope from a Git connection's own centralized config, even one holding only rule files", async () => {
+        const repoConfig = {
+            repositoryId: 'repo-1-id',
+            centralizedDirectoryPath: 'repo1',
+        };
+        const globalRule = {
+            centralizedDirectoryPath: '.kody-rules/review',
+            path: '.kody-rules/review/x.yml',
+        };
+        const ok = { success: true, message: 'ok' };
+        const source = {
+            repositoryId: 'cfg-b',
+            connectionId: 'gl-b',
+            connectionScoped: true,
+        };
+        const centralizedConfigService = {
+            validateCentralizedConfig: jest.fn().mockResolvedValue(ok),
+            getCentralizedConfigRepository: jest
+                .fn()
+                .mockResolvedValue({ id: 'cfg-b', name: 'cfg' }),
+            getCentralizedSource: jest.fn().mockResolvedValue(source),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
+            discoverConfigFiles: jest
+                .fn()
+                .mockResolvedValue([{ path: 'kodus-config.yml' }, repoConfig]),
+            discoverKodyRulesFiles: jest.fn().mockResolvedValue([globalRule]),
+            synchronizeConfigs: jest.fn().mockResolvedValue(ok),
+            synchronizeKodyRules: jest.fn().mockResolvedValue(ok),
+            removeStaleConfigs: jest.fn().mockResolvedValue(ok),
+            removeStaleKodyRules: jest.fn().mockResolvedValue(ok),
+        };
+
+        await new CentralizedConfigSyncUseCase(
+            centralizedConfigService as any,
+        ).execute({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'gl-b',
+            },
+        } as any);
+
+        const synced =
+            centralizedConfigService.synchronizeConfigs.mock.calls[0][0]
+                .configFiles;
+        expect(synced).toEqual([repoConfig]);
+        expect(
+            centralizedConfigService.removeStaleConfigs.mock.calls[0][0]
+                .configFiles,
+        ).toEqual([repoConfig]);
+        // The global rule itself still syncs, scoped to the connection.
+        expect(
+            centralizedConfigService.synchronizeKodyRules.mock.calls[0][0]
+                .ruleFiles,
+        ).toEqual([globalRule]);
+    });
+
+    it('reads the centralized source once and hands it to the rule sync and cleanup', async () => {
+        const ok = { success: true, message: 'ok' };
+        const source = { repositoryId: 'cfg', connectionScoped: false };
+        const centralizedConfigService = {
+            validateCentralizedConfig: jest.fn().mockResolvedValue(ok),
+            getCentralizedConfigRepository: jest
+                .fn()
+                .mockResolvedValue({ id: 'cfg', name: 'cfg' }),
+            getCentralizedSource: jest.fn().mockResolvedValue(source),
+            readRepositoryTree: jest
+                .fn()
+                .mockResolvedValue({ files: [], resolvedRepoIds: new Map() }),
+            discoverConfigFiles: jest.fn().mockResolvedValue([{}]),
+            discoverKodyRulesFiles: jest.fn().mockResolvedValue([]),
+            synchronizeConfigs: jest.fn().mockResolvedValue(ok),
+            synchronizeKodyRules: jest.fn().mockResolvedValue(ok),
+            removeStaleConfigs: jest.fn().mockResolvedValue(ok),
+            removeStaleKodyRules: jest.fn().mockResolvedValue(ok),
+        };
+
+        await new CentralizedConfigSyncUseCase(
+            centralizedConfigService as any,
+        ).execute({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+        } as any);
+
+        expect(
+            centralizedConfigService.getCentralizedSource,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+            centralizedConfigService.synchronizeKodyRules.mock.calls[0][0]
+                .source,
+        ).toBe(source);
+        expect(
+            centralizedConfigService.removeStaleKodyRules.mock.calls[0][0]
+                .source,
+        ).toBe(source);
+    });
+});
+
+describe('CentralizedConfigSyncUseCase — one read of the config repository', () => {
+    it('discovers config and rule files from one tree read and hands its file count to the stale rule cleanup', async () => {
+        const ok = { success: true, message: 'ok' };
+        const tree = {
+            files: [{ path: 'default-kodus-config.yml', type: 'file' }],
+            resolvedRepoIds: new Map(),
+        };
+        const centralizedConfigService = {
+            validateCentralizedConfig: jest.fn().mockResolvedValue(ok),
+            getCentralizedConfigRepository: jest
+                .fn()
+                .mockResolvedValue({ id: 'cfg-b', name: 'cfg-b' }),
+            getCentralizedSource: jest.fn().mockResolvedValue({
+                repositoryId: 'cfg-b',
+                connectionId: 'gl-b',
+                connectionScoped: true,
+            }),
+            readRepositoryTree: jest.fn().mockResolvedValue(tree),
+            discoverConfigFiles: jest.fn().mockResolvedValue([]),
+            discoverKodyRulesFiles: jest.fn().mockResolvedValue([]),
+            synchronizeConfigs: jest.fn().mockResolvedValue(ok),
+            synchronizeKodyRules: jest.fn().mockResolvedValue(ok),
+            removeStaleConfigs: jest.fn().mockResolvedValue(ok),
+            removeStaleKodyRules: jest.fn().mockResolvedValue(ok),
+        };
+
+        await new CentralizedConfigSyncUseCase(
+            centralizedConfigService as any,
+        ).execute({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'gl-b',
+            },
+        } as any);
+
+        expect(
+            centralizedConfigService.readRepositoryTree,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+            centralizedConfigService.discoverConfigFiles.mock.calls[0][0].tree,
+        ).toBe(tree);
+        expect(
+            centralizedConfigService.discoverKodyRulesFiles.mock.calls[0][0]
+                .tree,
+        ).toBe(tree);
+        expect(
+            centralizedConfigService.removeStaleKodyRules.mock.calls[0][0]
+                .repositoryFileCount,
+        ).toBe(1);
     });
 });

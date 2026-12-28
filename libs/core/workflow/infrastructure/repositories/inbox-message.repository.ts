@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThan, EntityManager } from 'typeorm';
+import { Repository, LessThan, EntityManager, In } from 'typeorm';
 
 import { createLogger } from '@libs/core/log/logger';
 
 import { InboxMessageModel, InboxStatus } from './schemas/inbox-message.model';
-import { IInboxMessageRepository } from '../../domain/contracts/inbox-message.repository.contract';
+import {
+    IInboxMessageRepository,
+    StaleInboxHolder,
+} from '../../domain/contracts/inbox-message.repository.contract';
 
 /**
  * Inbox Message Repository
@@ -165,6 +168,104 @@ export class InboxMessageRepository implements IInboxMessageRepository {
     }
 
     /**
+     * Like markAsProcessed, but only while `lockedBy` still holds the message
+     * in PROCESSING, so a holder whose claim expired into another one cannot
+     * finish that other holder's claim.
+     */
+    async completeIfHeldBy(
+        messageId: string,
+        consumerId: string,
+        lockedBy: string,
+    ): Promise<void> {
+        try {
+            await this.repository.update(
+                {
+                    messageId,
+                    consumerId,
+                    lockedBy,
+                    status: InboxStatus.PROCESSING,
+                },
+                {
+                    status: InboxStatus.PROCESSED,
+                    processedAt: new Date(),
+                    lockedBy: null,
+                    lockedAt: null,
+                },
+            );
+        } catch (err) {
+            this.logger.error({
+                message: 'Failed to mark inbox message as processed',
+                context: InboxMessageRepository.name,
+                error: err,
+                metadata: { messageId, consumerId },
+            });
+            throw err;
+        }
+    }
+
+    /**
+     * Like releaseLock, but only while `lockedBy` still holds the message in
+     * PROCESSING: a claim that expired into another holder, or one already
+     * processed, is left as it is.
+     */
+    async releaseIfHeldBy(
+        messageId: string,
+        consumerId: string,
+        lockedBy: string,
+    ): Promise<void> {
+        try {
+            await this.repository.update(
+                {
+                    messageId,
+                    consumerId,
+                    lockedBy,
+                    status: InboxStatus.PROCESSING,
+                },
+                { status: InboxStatus.READY, lockedBy: null, lockedAt: null },
+            );
+        } catch (err) {
+            this.logger.error({
+                message: 'Failed to release inbox lock',
+                context: InboxMessageRepository.name,
+                error: err,
+                metadata: { messageId, consumerId },
+            });
+            throw err;
+        }
+    }
+
+    /**
+     * Touches `lockedAt` only while this holder still has the message in
+     * PROCESSING. A stolen or completed claim returns false.
+     */
+    async heartbeat(
+        messageId: string,
+        consumerId: string,
+        lockedBy: string,
+    ): Promise<boolean> {
+        try {
+            const result = await this.repository.update(
+                {
+                    messageId,
+                    consumerId,
+                    lockedBy,
+                    status: InboxStatus.PROCESSING,
+                },
+                { lockedAt: new Date() },
+            );
+            return (result.affected ?? 0) > 0;
+        } catch (err) {
+            this.logger.error({
+                message: 'Failed to heartbeat inbox lock',
+                context: InboxMessageRepository.name,
+                error: err,
+                metadata: { messageId, consumerId },
+            });
+            throw err;
+        }
+    }
+
+    /**
      * Reclaims messages stuck in PROCESSING status for too long.
      * These messages will be re-processed when RabbitMQ redelivers them.
      */
@@ -191,6 +292,47 @@ export class InboxMessageRepository implements IInboxMessageRepository {
             });
             throw error;
         }
+    }
+
+    /**
+     * Who holds the messages a reclaim with the same arguments would take:
+     * one row per holder (`lockedBy`, the worker's hostname, one per ECS
+     * task) with how many and since when. Read just before the reclaim,
+     * which clears `lockedBy`, so the alert can name the workers that
+     * stopped processing them instead of the one that ran the reaper.
+     */
+    async staleHoldersByConsumer(
+        consumerId: string,
+        olderThan: Date,
+    ): Promise<StaleInboxHolder[]> {
+        const rows: Array<{
+            lockedBy: string | null;
+            count: string | number;
+            oldest: Date | string | null;
+            newest: Date | string | null;
+        }> = await this.repository
+            .createQueryBuilder('m')
+            .select('m.lockedBy', 'lockedBy')
+            .addSelect('COUNT(*)', 'count')
+            .addSelect('MIN(m.lockedAt)', 'oldest')
+            .addSelect('MAX(m.lockedAt)', 'newest')
+            .where('m.consumerId = :consumerId', { consumerId })
+            .andWhere('m.status = :status', {
+                status: InboxStatus.PROCESSING,
+            })
+            .andWhere('m.lockedAt < :olderThan', { olderThan })
+            .groupBy('m.lockedBy')
+            .getRawMany();
+        const iso = (v: Date | string | null) =>
+            v ? new Date(v).toISOString() : undefined;
+        return rows
+            .map((r) => ({
+                lockedBy: r.lockedBy ?? 'unknown',
+                count: Number(r.count) || 0,
+                oldestLockedAt: iso(r.oldest),
+                newestLockedAt: iso(r.newest),
+            }))
+            .sort((a, b) => b.count - a.count);
     }
 
     /**
@@ -331,18 +473,26 @@ export class InboxMessageRepository implements IInboxMessageRepository {
      */
     async releaseAllByInstance(lockedBy: string): Promise<number> {
         try {
-            const result = await this.repository.update(
-                {
-                    status: InboxStatus.PROCESSING,
-                    lockedBy,
-                },
-                {
+            // Also matches per-attempt holders `${instance}:<id>` (see
+            // MessageClaimService), so their claims are released too.
+            const result = await this.repository
+                .createQueryBuilder()
+                .update()
+                .set({
                     status: InboxStatus.READY,
                     lockedBy: null,
                     lockedAt: null,
                     lastError: `Released during shutdown of instance ${lockedBy}`,
-                },
-            );
+                })
+                .where('status = :status', { status: InboxStatus.PROCESSING })
+                .andWhere(
+                    '("lockedBy" = :lockedBy OR "lockedBy" LIKE :attempts ESCAPE \'\\\')',
+                    {
+                        lockedBy,
+                        attempts: `${lockedBy.replace(/[\\%_]/g, '\\$&')}:%`,
+                    },
+                )
+                .execute();
             const affected = result.affected || 0;
             if (affected > 0) {
                 this.logger.log({
@@ -373,6 +523,30 @@ export class InboxMessageRepository implements IInboxMessageRepository {
         } catch (error) {
             this.logger.error({
                 message: 'Failed to delete old inbox messages',
+                context: InboxMessageRepository.name,
+                error,
+            });
+            throw error;
+        }
+    }
+
+    async deleteUnprocessedOlderThan(date: Date): Promise<number> {
+        try {
+            // READY after a failed attempt, PROCESSING whose holder died,
+            // FAILED: RabbitMQ stopped redelivering them long before `date`.
+            const result = await this.repository.delete({
+                status: In([
+                    InboxStatus.READY,
+                    InboxStatus.PROCESSING,
+                    InboxStatus.FAILED,
+                ]),
+                updatedAt: LessThan(date),
+                nextAttemptAt: LessThan(date),
+            });
+            return result.affected || 0;
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to delete unprocessed inbox messages',
                 context: InboxMessageRepository.name,
                 error,
             });

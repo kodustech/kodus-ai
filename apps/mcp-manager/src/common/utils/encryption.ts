@@ -7,7 +7,6 @@ export class EncryptionUtils {
     private readonly algorithm = 'aes-256-cbc';
     private readonly key: Buffer;
     private static readonly IV_LENGTH = 16;
-    private static readonly KEY_LENGTH = 32;
 
     constructor(private readonly configService: ConfigService) {
         const secret = this.configService.get<string>('encryption.secret');

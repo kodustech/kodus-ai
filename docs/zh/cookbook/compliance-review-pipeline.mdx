@@ -1,0 +1,154 @@
+---
+title: "合规性 PR 审查（SOC2、HIPAA）"
+description: "配置 Kody Rules 和记忆，以执行审计追踪、数据处理和访问控制要求。"
+icon: "file-shield"
+---
+
+## 为什么合规性需要自动化审查
+
+SOC2、HIPAA 和 GDPR 等合规框架对数据处理、访问控制和审计日志有特定的编码实践要求。人工审查能发现部分违规，但并不稳定，尤其是当审查者不是安全专家时。
+
+本 cookbook 会设置规则，在每个 PR 上执行合规要求。
+
+## 步骤 1 — 定义合规记忆
+
+首先让 Kody 了解高层级的合规原则：
+
+```
+@kody remember: we are SOC2 compliant. All data access must be logged
+with who accessed what, when, and from where.
+```
+
+```
+@kody remember: PII (personally identifiable information) must never
+appear in logs, error messages, or API responses. PII includes:
+name, email, phone, address, SSN, date of birth, IP address.
+```
+
+```
+@kody remember: all data at rest must be encrypted. Database fields
+containing PII must use application-level encryption.
+```
+
+```
+@kody remember: access control follows least privilege principle.
+New endpoints default to authenticated + authorized, never public.
+```
+
+## 步骤 2 — 创建审计追踪规则
+
+在 **Code review → Kody Rules** 中创建每条规则：在 **Review Rules** 标签页点击 **New rule**，按下方所示填写各字段。
+
+### 审计日志规则
+
+```
+Rule name: Data mutations must have audit logging
+Execution mode: Per file
+Path: src/services/**/*.ts, src/repositories/**/*.ts
+Severity: Critical
+Instructions:
+  If fileDiff contains create, update, or delete operations
+  on user data or sensitive records, verify that an audit log
+  entry is created. Look for calls to auditService.log(),
+  AuditLogger, or @Audited decorator.
+  Reference @file:src/shared/audit/audit.service.ts for
+  the approved audit patterns.
+```
+
+### 数据保留规则
+
+```
+Rule name: Soft delete required for user data
+Execution mode: Per file
+Path: src/**/*.ts
+Severity: Critical
+Instructions:
+  Flag any hard delete (DELETE FROM, .delete(), .destroy())
+  on tables/collections that contain user data.
+  User data must use soft delete (deletedAt timestamp)
+  for compliance with data retention policies.
+```
+
+## 步骤 3 — 创建数据处理规则
+
+### PII 暴露防护
+
+```
+Rule name: No PII in logs or error responses
+Execution mode: Per file
+Path: src/**/*.ts
+Severity: Critical
+Instructions:
+  Check fileDiff for logging statements (logger.*, console.*)
+  and error response builders that might include PII fields:
+  email, name, phone, address, ssn, dateOfBirth, ipAddress.
+  These must be redacted or excluded before logging/responding.
+```
+
+### 加密要求
+
+```
+Rule name: PII fields must use encryption helpers
+Execution mode: Per file
+Path: src/entities/**/*.ts, src/models/**/*.ts
+Severity: Critical
+Instructions:
+  If fileDiff adds or modifies entity/model fields that contain
+  PII (see list above), verify they use the @Encrypted decorator
+  or encryptionService helper. Reference
+  @file:src/shared/encryption/encryption.service.ts.
+```
+
+## 步骤 4 — 创建访问控制规则
+
+```
+Rule name: New endpoints must have auth guards
+Execution mode: Per PR
+Severity: Critical
+Instructions:
+  Check pr_files_diff for new route definitions or controller
+  methods. Every new endpoint must include:
+  1. Authentication guard (@UseGuards(AuthGuard))
+  2. Authorization decorator (@Roles or @Permissions)
+  3. Rate limiting (@Throttle or equivalent)
+  If any endpoint is intentionally public, it must have
+  an explicit @Public() decorator with a code comment
+  explaining why.
+```
+
+## 步骤 5 — 添加 PR 级合规检查
+
+```
+Rule name: Compliance impact assessment
+Execution mode: Per PR
+Severity: High
+Instructions:
+  If pr_files_diff touches any file in src/entities/,
+  src/models/, or database migrations, check whether:
+  1. New fields handling PII are documented
+  2. Data flow changes are noted in pr_description
+  3. Privacy impact is considered
+  If the PR adds new data collection, flag it for
+  privacy review.
+```
+
+## 步骤 6 — 配置执行
+
+1. 在 **Code review → General → Review feedback** 中，开启 **Request changes on critical issues**（当所有已连接的提供商都是 GitLab 时不可用）。Kody 发布 Critical 行内评论时会将审查设为 Request Changes，这些发现被解决后会撤回该请求
+2. 将所有合规规则设置为 **Critical** 严重级别
+3. 使用规则继承，在组织内的所有仓库应用合规规则 — 创建规则时在范围选择器中选择 **Global**
+
+Request changes 跟随行内评论，因此由 **Per file** 规则设置。**Per PR** 规则只发布一条 pull request 评论，不会设置它。
+
+## 检查清单
+
+- [ ] 合规记忆传授了高层级原则
+- [ ] 审计日志规则覆盖所有数据变更路径
+- [ ] PII 暴露规则覆盖日志和错误响应
+- [ ] 加密规则覆盖实体/模型定义
+- [ ] 访问控制规则覆盖所有新端点
+- [ ] **Request changes on critical issues** 已开启
+- [ ] 规则设置在 **Global** 范围（组织范围）以保持一致
+- [ ] 已用测试 PR 验证规则正确触发
+
+有关配置规则的更多信息，请参阅 [Kody Rules](/zh/how_to_use/code_review/configs/kody_rules)。

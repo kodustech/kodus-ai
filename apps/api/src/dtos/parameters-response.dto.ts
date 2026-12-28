@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ApiResponseBaseDto } from './api-response.dto';
 
 export class CodeReviewAutomationLabelDto {
@@ -50,38 +50,12 @@ export class CodeReviewOptionsDto {
     business_logic?: boolean;
 }
 
-export class SeverityLimitsDto {
-    @ApiProperty()
-    low: number;
-
-    @ApiProperty()
-    medium: number;
-
-    @ApiProperty()
-    high: number;
-
-    @ApiProperty()
-    critical: number;
-}
-
 export class SuggestionControlDto {
-    @ApiProperty()
-    groupingMode: string;
-
     @ApiProperty()
     applyFiltersToKodyRules: boolean;
 
     @ApiProperty()
-    limitationType: string;
-
-    @ApiProperty()
-    maxSuggestions: number;
-
-    @ApiProperty()
     severityLevelFilter: string;
-
-    @ApiProperty({ type: SeverityLimitsDto })
-    severityLimits: SeverityLimitsDto;
 }
 
 export class ReviewSummaryDto {
@@ -132,6 +106,9 @@ export class CodeReviewConfigDataDto {
     @ApiProperty()
     showStatusFeedback: boolean;
 
+    @ApiPropertyOptional({ enum: ['balanced', 'heavy', 'ultra'] })
+    reviewMode?: 'balanced' | 'heavy' | 'ultra';
+
     @ApiProperty()
     kodusConfigFileOverridesWebPreferences: boolean;
 
@@ -140,6 +117,27 @@ export class CodeReviewConfigDataDto {
 
     @ApiProperty()
     pullRequestApprovalActive: boolean;
+
+    @ApiPropertyOptional({ type: String, isArray: true })
+    approvalLabels?: string[];
+
+    @ApiPropertyOptional({ type: String, isArray: true })
+    approvalAuthors?: string[];
+
+    @ApiPropertyOptional()
+    approvalRiskActive?: boolean;
+
+    @ApiPropertyOptional()
+    approvalRiskInstructions?: string;
+
+    @ApiPropertyOptional({ type: String, isArray: true })
+    approvalSensitivePaths?: string[];
+
+    @ApiPropertyOptional()
+    humanReviewLabelEnabled?: boolean;
+
+    @ApiPropertyOptional()
+    humanReviewLabelName?: string;
 
     @ApiProperty()
     isRequestChangesActive: boolean;
@@ -172,10 +170,13 @@ export class CodeReviewConfigDataDto {
     summary: ReviewSummaryDto;
 
     @ApiProperty()
-    ideRulesSyncEnabled: boolean;
+    repoInstructionsEnabled: boolean;
 
     @ApiProperty()
     kodyRulesGeneratorEnabled: boolean;
+
+    @ApiProperty({ required: false })
+    kodyRulesAutoPauseEnabled?: boolean;
 
     @ApiProperty({ type: [String], required: false })
     kodyLearningExcludedReviewers?: string[];

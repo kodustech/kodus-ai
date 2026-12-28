@@ -63,6 +63,10 @@ concurrency:
     group: selfhosted-release
     cancel-in-progress: false
 
+# Least privilege by default; each job declares what it needs.
+permissions:
+    contents: read
+
 jobs:
     # ----------------------------------------------------------------
     # Cloud gate (scheduled Friday train only): run the FULL cloud matrix
@@ -86,6 +90,7 @@ jobs:
         # `cloud-matrix` job remains explicitly pinned to `contents: read`.
         permissions:
             contents: write
+            id-token: write # called workflow reports a quality signal (WIF)
         uses: ./.github/workflows/e2e-cloud.yml
         with:
             matrix_file: matrix/fast.yml
@@ -403,6 +408,7 @@ jobs:
                   output: "trivy-api.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhook
@@ -413,6 +419,7 @@ jobs:
                   output: "trivy-webhook.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
@@ -423,6 +430,7 @@ jobs:
                   output: "trivy-worker.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-web
@@ -433,6 +441,7 @@ jobs:
                   output: "trivy-web.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-mcp-manager
@@ -443,6 +452,7 @@ jobs:
                   output: "trivy-mcp-manager.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Upload Trivy SARIF — api
@@ -473,12 +483,10 @@ jobs:
         # e2e-history branch and requests `contents: write`. GitHub validates
         # that permission against this caller before creating any jobs. The
         # matrix job inside the reusable workflow remains pinned to read-only.
-        # `issues: write` is for the investigate job's one-issue-per-failure
-        # upsert; without it that step degrades to a warning.
         permissions:
             contents: write
+            id-token: write # called workflow reports a quality signal (WIF)
             packages: read
-            issues: write
         uses: ./.github/workflows/e2e-self-hosted-matrix.yml
         with:
             # rc_version (the DOCKER tag, e.g. 2.1.16-rc.68) — NOT rc_tag
@@ -766,7 +774,7 @@ jobs:
               id: discord-webhook
               run: |
                   # Same fallback chain as the failure notifier.
-                  if [ -n "${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}" ]; then
+                  if [ -n "${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}" ]; then
                     echo "configured=true" >> "$GITHUB_OUTPUT"
                   else
                     echo "configured=false" >> "$GITHUB_OUTPUT"
@@ -776,7 +784,7 @@ jobs:
               if: steps.discord-webhook.outputs.configured == 'true'
               uses: sarisia/actions-status-discord@v1.16.0
               with:
-                  webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}
+                  webhook: ${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}
                   # "matrix green" alone hid real signal: advisory failures and
                   # setup skips don't gate, so a green run can still carry
                   # failed scenarios and coverage gaps. Say the numbers, wear
@@ -798,6 +806,11 @@ jobs:
     notify-discord-failure:
         name: Notify Discord (failure only)
         needs:
+            # cloud-gate included because a red gate leaves every job below
+            # `skipped`, so without it a stopped Friday train never reached
+            # this channel — the matrix's own alert (when it fires at all)
+            # goes to the tests channel.
+            - cloud-gate
             # freeze-main included so a pre-release freeze failure (the
             # 2026-06-05 403) triggers the alert DIRECTLY and names its
             # phase — without it the alert only fired by accident and
@@ -826,7 +839,7 @@ jobs:
         # human promote gate) — binding the FAILURE ALERT to it left the
         # 2026-06-05 release failure sitting in "waiting for approval" and
         # Discord silent. Webhooks resolve from repo-level secrets
-        # (DISCORD_WEBHOOK_INTERNAL / DISCORD_WEBHOOK), which need no
+        # (DISCORD_WEBHOOK_TESTS / _INTERNAL / DISCORD_WEBHOOK), which need no
         # approval to read.
         permissions: {}
         steps:
@@ -838,7 +851,8 @@ jobs:
                   # something downstream broke" — those are urgent in a
                   # different way (customer pulled :latest but the CLI /
                   # changelog / installer never updated).
-                  if   [ "${{ needs.freeze-main.result }}"         = "failure" ]; then echo "phase=Freeze main (pre-release)" >> $GITHUB_OUTPUT; echo "color=0xff0000" >> $GITHUB_OUTPUT
+                  if   [ "${{ needs.cloud-gate.result }}"          = "failure" ]; then echo "phase=Cloud gate (pre-release — train stopped; see the cloud-gate job in this run)" >> $GITHUB_OUTPUT; echo "color=0xff8800" >> $GITHUB_OUTPUT
+                  elif [ "${{ needs.freeze-main.result }}"         = "failure" ]; then echo "phase=Freeze main (pre-release)" >> $GITHUB_OUTPUT; echo "color=0xff0000" >> $GITHUB_OUTPUT
                   elif [ "${{ needs.plan-release.result }}"        = "failure" ]; then echo "phase=Plan release"        >> $GITHUB_OUTPUT; echo "color=0xff0000" >> $GITHUB_OUTPUT
                   elif [ "${{ needs.create-rc-tag.result }}"       = "failure" ]; then echo "phase=Create RC tag"       >> $GITHUB_OUTPUT; echo "color=0xff0000" >> $GITHUB_OUTPUT
                   elif [ "${{ needs.build-and-push.result }}"      = "failure" ]; then echo "phase=Build"               >> $GITHUB_OUTPUT; echo "color=0xff0000" >> $GITHUB_OUTPUT
@@ -860,7 +874,7 @@ jobs:
                   # gating only on DISCORD_WEBHOOK_SELFHOSTED (an
                   # environment-scoped secret) silently skips the alert when
                   # the job runs without that environment.
-                  if [ -n "${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}" ]; then
+                  if [ -n "${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}" ]; then
                     echo "configured=true" >> "$GITHUB_OUTPUT"
                   else
                     echo "configured=false" >> "$GITHUB_OUTPUT"
@@ -870,7 +884,7 @@ jobs:
               if: steps.discord-webhook.outputs.configured == 'true'
               uses: sarisia/actions-status-discord@v1.16.0
               with:
-                  webhook: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}
+                  webhook: ${{ secrets.DISCORD_WEBHOOK_TESTS || secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK_SELFHOSTED || secrets.DISCORD_WEBHOOK }}
                   content: ":x: Self-hosted release failed at: **${{ steps.ctx.outputs.phase }}**"
                   title: "Self-Hosted Release Failed (${{ steps.ctx.outputs.phase }})"
                   description: |

@@ -40,11 +40,13 @@ export type GitFileOrFolder = {
 
 export const CODE_MANAGEMENT_API_PATHS = {
     GET_ONBOARDING_PULL_REQUESTS: pathToApiUrl("/code-management/get-prs"),
+    GET_AREA_RISK_MAP: pathToApiUrl("/code-management/area-risk-map"),
 
     GET_REPOSITORIES_ORG: pathToApiUrl("/code-management/repositories/org"),
     GET_SELECTED_REPOSITORIES: pathToApiUrl(
         "/code-management/repositories/selected",
     ),
+    REMOVE_REPOSITORY: pathToApiUrl("/code-management/repositories/remove"),
     CREATE_OR_UPDATE_REPOSITORIES_CONFIG: pathToApiUrl(
         "/code-management/repositories",
     ),
@@ -57,12 +59,28 @@ export const CODE_MANAGEMENT_API_PATHS = {
     ),
 
     GET_PULL_REQUESTS: pathToApiUrl("/code-management/get-prs-repo"),
+
+    GET_WEBHOOK_CREATION_FAILURES: pathToApiUrl(
+        "/code-management/hook-failures",
+    ),
+
+    CONNECTION: (connectionId: string) =>
+        pathToApiUrl(`/integration/connections/${connectionId}`),
+    CONNECTION_ACCESS: (connectionId: string) =>
+        pathToApiUrl(`/integration/connections/${connectionId}/access`),
+
+    REPOSITORY_SELECTION: pathToApiUrl("/code-management/repository-selection"),
+    REPOSITORY_SELECTION_PREVIEW: pathToApiUrl(
+        "/code-management/repository-selection/preview",
+    ),
 } as const;
 
 export type RepositoryUploadResult = {
     success: number;
     failed: number;
     errors: string[];
+    /** The API's reasons for refusing a chunk; retrying cannot change them. */
+    refusals: string[];
 };
 
 export const AZURE_REPOS_API_PATHS = {} as const;

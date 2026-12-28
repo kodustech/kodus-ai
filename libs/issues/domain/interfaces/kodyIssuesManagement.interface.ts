@@ -4,6 +4,12 @@ import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/
 import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 
+import type {
+    IIssueEvidence,
+    IIssueOccurrence,
+    IIssueOwner,
+} from './issues.interface';
+
 export interface IIssueDetails {
     id: string;
     title: string;
@@ -35,6 +41,22 @@ export interface IIssueDetails {
         id: string;
         name: string;
     };
+    /** Only on issues a security scan opened. */
+    source?: string;
+    security?: {
+        cwe?: string;
+        vulnerabilityClass?: string;
+        symbol?: string;
+        startLine?: number;
+        endLine?: number;
+        evidence?: IIssueEvidence;
+        lastSeenAt?: string;
+        /** Other places of the same root cause, folded into this issue. */
+        occurrences?: IIssueOccurrence[];
+        /** Set when this issue was folded into another as a duplicate. */
+        duplicateOf?: string;
+    };
+    owner?: IIssueOwner;
 }
 
 export interface IContributingSuggestion {
@@ -61,6 +83,8 @@ export interface IRepositoryToIssues {
     full_name: string;
     platform: PlatformType;
     url?: string;
+    /** The Git instance (repositoryHost); set on security-scan findings. */
+    host?: string;
 }
 
 export type contextToGenerateIssues = {

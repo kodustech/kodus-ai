@@ -1,7 +1,14 @@
 import { Injectable, Inject, BadRequestException } from '@nestjs/common';
+import { type OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
+import { ModuleRef } from '@nestjs/core';
 import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integration-service.decorator';
+import { dataCenterConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
 import { IntegrationConfigKey, PlatformType } from '@libs/core/domain/enums';
 import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     IIntegrationService,
@@ -18,11 +25,34 @@ import {
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationConfigs/entities/integration-config.entity';
 import { ReactionsInComments } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
+import { RepositoryAccessDiagnosis } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryAccessDiagnosis.type';
 import {
     CodeManagementIssue,
     GetIssueParams,
     ListIssuesParams,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/issues.type';
+import { formatBitbucketSuggestionBody } from '@libs/common/utils/codeManagement/bitbucket-suggestion-comment';
+import { isKodyAuthoredBody } from '@libs/common/utils/kody-identifiers';
+import {
+    getTranslationsForLanguageByCategory,
+    TranslationsCategory,
+} from '@libs/common/utils/translations/translations';
+import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
+import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
+import { WebhookSetupResult } from '@libs/platform/domain/platformIntegrations/types/codeManagement/webhook-setup.type';
+import { PullRequestAuthor } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
+import {
+    IPullRequestsService,
+    PULL_REQUESTS_SERVICE_TOKEN,
+} from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
+
+import { RepositoryDownloadTokenError } from './github/repository-download-token';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+
+const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
 
 @Injectable()
 @IntegrationServiceDecorator(PlatformType.BITBUCKET, 'codeManagement')
@@ -48,11 +78,25 @@ export class BitbucketService implements Omit<
 
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly integrationConfigService: IIntegrationConfigService,
+
+        private readonly moduleRef: ModuleRef,
     ) {}
 
     private async getImplementation(
         organizationAndTeamData?: OrganizationAndTeamData,
+        requestedHost?: string,
     ): Promise<any> {
+        if (requestedHost !== undefined && typeof requestedHost !== 'string') {
+            throw new BadRequestException('Bitbucket host must be a string.');
+        }
+
+        // A request that carries a Data Center host is a first-time setup: no
+        // auth is stored yet, so the lookup below cannot answer, and Cloud
+        // would take the call and report a connection it never made (#2570).
+        if (requestedHost?.trim()) {
+            return this.bitbucketDataCenterService;
+        }
+
         if (!organizationAndTeamData) {
             return this.bitbucketCloudService;
         }
@@ -76,9 +120,7 @@ export class BitbucketService implements Omit<
         }
     }
 
-    async listIssues(
-        params: ListIssuesParams,
-    ): Promise<CodeManagementIssue[]> {
+    async listIssues(params: ListIssuesParams): Promise<CodeManagementIssue[]> {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );
@@ -110,10 +152,34 @@ export class BitbucketService implements Omit<
         params: any,
     ): Promise<IntegrationConfigEntity | null> {
         try {
+            // Bitbucket Data Center numbers repositories per server: a
+            // config takes the event only with the same project key and slug.
+            if (params?.dataCenterRepository) {
+                const repositoryId = String(params?.repository?.id ?? '');
+                const configs =
+                    await this.integrationConfigService.findIntegrationConfigWithTeams(
+                        IntegrationConfigKey.REPOSITORIES,
+                        repositoryId,
+                        PlatformType.BITBUCKET,
+                    );
+                return (
+                    dataCenterConfigsForWebhook(configs, {
+                        ...params.dataCenterRepository,
+                        repositoryId,
+                    })[0] ?? null
+                );
+            }
+
+            // Scoped to this platform's active integrations, as GitHub's
+            // is: the id alone also matches repositories of other platforms.
             const integrationConfig =
                 await this.integrationConfigService.findOne({
                     configKey: IntegrationConfigKey.REPOSITORIES,
                     configValue: [{ id: params?.repository?.id?.toString() }],
+                    integration: {
+                        status: true,
+                        platform: PlatformType.BITBUCKET,
+                    },
                 });
 
             return integrationConfig &&
@@ -133,16 +199,22 @@ export class BitbucketService implements Omit<
         }
     }
 
-    async countReactions(params: { comments: any[]; pr: any }): Promise<any[]> {
+    async countReactions(params: {
+        comments: any[];
+        pr: any;
+        summaryIds?: (number | string)[];
+    }): Promise<any[]> {
         try {
             const { comments, pr } = params;
+            const summaryIds = new Set(params.summaryIds);
             const thumbsUpText = '👍';
             const thumbsDownText = '👎';
 
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        comment.replies && comment.replies.length > 0,
+                        Array.isArray(comment.replies) &&
+                        (comment.replies.length > 0 || summaryIds.has(comment.id)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -152,8 +224,11 @@ export class BitbucketService implements Omit<
                     const userReactions = new Map();
 
                     comment.replies.forEach((reply: any) => {
+                        const replyBody = reply?.content?.raw;
+                        // Kody's own replies (the prompt reply, conversation
+                        // answers) carry its chip and are not feedback.
+                        if (isKodyAuthoredBody(replyBody)) return;
                         const userId = reply.user.uuid;
-                        const replyBody = reply.content.raw;
 
                         if (!userReactions.has(userId)) {
                             userReactions.set(userId, {
@@ -188,7 +263,10 @@ export class BitbucketService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0)
+                    .filter(
+                        (comment) =>
+                            comment.totalReactions > 0 || summaryIds.has(comment.id),
+                    )
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,
@@ -232,38 +310,29 @@ export class BitbucketService implements Omit<
     }): Promise<string> {
         const {
             suggestion,
-            repository,
             includeHeader = true,
             includeFooter = true,
+            language,
         } = params;
-        let commentBody = '';
+        const translations = getTranslationsForLanguageByCategory(
+            language as LanguageValue,
+            TranslationsCategory.ReviewComment,
+        );
 
-        if (includeHeader) {
-            const severityText = suggestion?.severity || '';
-            const labelText = suggestion?.label || '';
-            commentBody += `\`kody|code-review\` \`${labelText}\` \`severity-level|${severityText}\`\n\n\n`;
-        }
-
-        if (suggestion?.suggestionContent) {
-            commentBody += `${suggestion.suggestionContent}\n\n`;
-        }
-
-        if (suggestion?.clusteringInformation?.actionStatement) {
-            commentBody += `${suggestion.clusteringInformation.actionStatement}\n\n`;
-        }
-
-        if (suggestion?.improvedCode) {
-            const lang = repository?.language?.toLowerCase() || 'javascript';
-            commentBody += `\`\`\`${lang}\n${suggestion.improvedCode}\n\`\`\`\n\n`;
-        }
-
-        if (includeFooter) {
-            commentBody +=
-                'Was this suggestion helpful? reply with 👍 or 👎 to help Kody learn from this interaction.\n\n';
-            commentBody += `\`\`\`\n👍\n\`\`\`\n\n\`\`\`\n👎\n\`\`\``;
-        }
-
-        return Promise.resolve(commentBody.trim());
+        // No code here: on Bitbucket the fix goes in a threaded reply.
+        return Promise.resolve(
+            formatBitbucketSuggestionBody({
+                label: suggestion?.label,
+                severity: suggestion?.severity,
+                title: suggestion?.oneSentenceSummary,
+                body: suggestion?.suggestionContent,
+                actionStatement:
+                    suggestion?.clusteringInformation?.actionStatement,
+                feedback: translations.feedbackReply || translations.feedback,
+                includeHeader,
+                includeFooter,
+            }),
+        );
     }
 
     // --- Not Implemented Stubs ---
@@ -315,7 +384,82 @@ export class BitbucketService implements Omit<
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );
+        if (impl === this.bitbucketCloudService) {
+            return this.getCloudPullRequestAuthors(
+                params.organizationAndTeamData,
+                params.requireLoaded === true,
+            );
+        }
         return impl.getPullRequestAuthors(params);
+    }
+
+    /**
+     * Bitbucket Cloud meters 1,000 repository-data requests per hour per
+     * user, and listing recent authors from the API cost at least one request
+     * per configured repository. The PRs are already stored from webhooks and
+     * the backfill, so the authors are read from there at no API cost.
+     */
+    private async getCloudPullRequestAuthors(
+        organizationAndTeamData: OrganizationAndTeamData,
+        requireLoaded: boolean,
+    ): Promise<PullRequestAuthor[]> {
+        const repositories =
+            ((await this.bitbucketCloudService.findOneByOrganizationAndTeamDataAndConfigKey(
+                organizationAndTeamData,
+                IntegrationConfigKey.REPOSITORIES,
+            )) as Repositories[] | null) ?? [];
+
+        const since = new Date();
+        since.setDate(since.getDate() - PULL_REQUEST_AUTHORS_WINDOW_DAYS);
+
+        const pullRequestsService = this.moduleRef.get<IPullRequestsService>(
+            PULL_REQUESTS_SERVICE_TOKEN,
+            { strict: false },
+        );
+        const repositoryIds = repositories
+            .map((repo) => repo.id)
+            .filter(Boolean);
+        const rows =
+            await pullRequestsService.findPullRequestAuthorsOpenedSince(
+                since.toISOString(),
+                organizationAndTeamData.organizationId,
+                repositoryIds,
+            );
+
+        // No recent author is a real answer only once PRs have been stored
+        // for these repositories. Before the first backfill or webhook it
+        // means "not loaded yet": fine for everyone else, but the seat prune
+        // (requireLoaded) must not read it as "nobody opened a PR".
+        if (
+            requireLoaded &&
+            rows.length === 0 &&
+            repositoryIds.length > 0 &&
+            !(await pullRequestsService.hasStoredPullRequests(
+                organizationAndTeamData.organizationId,
+                repositoryIds,
+            ))
+        ) {
+            throw new Error(
+                'No pull requests stored yet for the configured Bitbucket repositories',
+            );
+        }
+
+        // Stored ids come with or without braces depending on the path that
+        // saved the PR; seats and workspace members carry them without.
+        const authors = new Map<string, PullRequestAuthor>();
+        for (const row of rows) {
+            const id = row.id.replace(/[{}]/g, '');
+            if (!id || authors.has(id)) continue;
+            authors.set(id, {
+                id,
+                name: row.name || row.username || id,
+                type: 'user',
+            });
+        }
+
+        return [...authors.values()].sort((a, b) =>
+            a.name.localeCompare(b.name),
+        );
     }
 
     async getPullRequestsWithChangesRequested(params: any) {
@@ -367,6 +511,101 @@ export class BitbucketService implements Omit<
         return impl.getListMembers(params);
     }
 
+    /** Data Center reads the permission; Cloud asks the workspace permissions (undefined when it cannot). */
+    async userCanWrite(params: any): Promise<boolean | undefined> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.userCanWrite?.(params);
+    }
+
+    /**
+     * Read on the connection's own implementation: Cloud and Data Center
+     * store comments apart, so a failed lookup of the stored auth throws
+     * rather than reading a Data Center comment on Cloud.
+     */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.readComment?.(params);
+    }
+
+    // Kody Runtime source and reads: each forwards to the connection's
+    // implementation (codeManagement.service.ts checks the method here).
+
+    /**
+     * The connection's implementation for a Kody Runtime call. Unlike
+     * getImplementation, a failed lookup of the stored auth is thrown, never
+     * read as Cloud: a Data Center connection's credential must not go to
+     * Bitbucket Cloud because the lookup was unavailable.
+     */
+    private async getRuntimeImplementation(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<any> {
+        const authDetails =
+            await this.integrationService.getPlatformAuthDetails<BitbucketAuthDetail>(
+                organizationAndTeamData,
+                PlatformType.BITBUCKET,
+            );
+        return authDetails?.host?.trim()
+            ? this.bitbucketDataCenterService
+            : this.bitbucketCloudService;
+    }
+
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        if (!impl.streamRepositoryArchive) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'This Bitbucket connection cannot download a source archive',
+            );
+        }
+        return impl.streamRepositoryArchive(params);
+    }
+
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const impl = await this.getRuntimeImplementation(organizationAndTeamData);
+        if (!impl.repositorySourceApiHost) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'This Bitbucket connection cannot download a source archive',
+            );
+        }
+        return impl.repositorySourceApiHost(organizationAndTeamData);
+    }
+
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getDefaultBranchHead?.(params);
+    }
+
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getFileContentAtRef?.(params);
+    }
+
     async verifyConnection(params: any) {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
@@ -409,6 +648,17 @@ export class BitbucketService implements Omit<
         return impl.getChangedFilesSinceLastCommit(params);
     }
 
+    async getPullRequestFilesAtCommit(
+        params: Parameters<
+            ICodeManagementService['getPullRequestFilesAtCommit']
+        >[0],
+    ) {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getPullRequestFilesAtCommit(params);
+    }
+
     async createReviewComment(params: any) {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
@@ -435,6 +685,18 @@ export class BitbucketService implements Omit<
             params.organizationAndTeamData,
         );
         return impl.getPullRequestByNumber(params);
+    }
+
+    async getCheckEvidence(params: any) {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        // Data Center has no implementation yet; the facade treats a missing
+        // method as "no evidence", so answer that here instead of throwing.
+        if (typeof impl.getCheckEvidence !== 'function') {
+            return [];
+        }
+        return impl.getCheckEvidence(params);
     }
 
     async getCommitsForPullRequestForCodeReview(params: any) {
@@ -508,9 +770,16 @@ export class BitbucketService implements Omit<
     }
 
     async createAuthIntegration(params: any) {
-        const impl = await this.getImplementation(
-            params.organizationAndTeamData,
-        );
+        // The submitted host decides, not the stored one: on the first Data
+        // Center connection there is nothing stored to read, and a new
+        // connection beside a Data Center one is Cloud when it names no host.
+        const impl =
+            params?.newConnection && !params?.host?.trim()
+                ? this.bitbucketCloudService
+                : await this.getImplementation(
+                      params?.organizationAndTeamData,
+                      params?.host,
+                  );
         return impl.createAuthIntegration(params);
     }
 
@@ -557,16 +826,11 @@ export class BitbucketService implements Omit<
     }
 
     async handleIntegration(
-        integration: any,
         authDetails: any,
         organizationAndTeamData: OrganizationAndTeamData,
     ) {
         const impl = await this.getImplementation(organizationAndTeamData);
-        return impl.handleIntegration(
-            integration,
-            authDetails,
-            organizationAndTeamData,
-        );
+        return impl.handleIntegration(authDetails, organizationAndTeamData);
     }
 
     async addAccessToken(
@@ -599,6 +863,17 @@ export class BitbucketService implements Omit<
         return impl.getReviewStatusByPullRequest(params);
     }
 
+    async getOwnApprovalState(params: any): Promise<OwnApprovalState | null> {
+        // A connection that cannot be read is not guessed to be Cloud: the
+        // state stays unknown.
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        ).catch(() => undefined);
+        // Data Center's Auto Unapprove leaves no trace that tells it from a
+        // person withdrawing the approval: it has no reader.
+        return (await impl?.getOwnApprovalState?.(params)) ?? null;
+    }
+
     async checkIfPullRequestShouldBeApproved(params: any) {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
@@ -611,6 +886,20 @@ export class BitbucketService implements Omit<
             params.organizationAndTeamData,
         );
         return impl.approvePullRequest(params);
+    }
+
+    async dismissOwnPullRequestApprovals(params: any): Promise<number> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.dismissOwnPullRequestApprovals(params);
+    }
+
+    async dismissOwnPullRequestChangeRequests(params: any): Promise<number> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.dismissOwnPullRequestChangeRequests(params);
     }
 
     async requestChangesPullRequest(params: any) {
@@ -655,11 +944,41 @@ export class BitbucketService implements Omit<
         return impl.getPullRequestReviewComments(params);
     }
 
+    async getAnsweredReviewThreadRootIds(params: any) {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        if (typeof impl.getAnsweredReviewThreadRootIds !== 'function') {
+            return null;
+        }
+        return impl.getAnsweredReviewThreadRootIds(params);
+    }
+
     async isWebhookActive(params: any) {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );
         return impl.isWebhookActive(params);
+    }
+
+    async ensureRepositoryWebhooks(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositories: Repositories[];
+    }): Promise<WebhookSetupResult> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.ensureRepositoryWebhooks(params);
+    }
+
+    async diagnoseRepositoryAccess(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+    }): Promise<RepositoryAccessDiagnosis> {
+        const impl = await this.getImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.diagnoseRepositoryAccess(params);
     }
 
     async deleteWebhook(params: any) {

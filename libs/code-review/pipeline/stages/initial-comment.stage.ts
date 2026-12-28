@@ -9,12 +9,17 @@ import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
 import { PullRequestMessageStatus } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import { INITIAL_COMMENT_STAGE_NAME } from '../constants/error-reasons';
 
 @Injectable()
 export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineContext> {
-    stageName = 'InitialCommentStage';
+    stageName = INITIAL_COMMENT_STAGE_NAME;
     readonly label = 'Preparing Initial Feedback';
     readonly visibility = StageVisibility.PRIMARY;
+    // The review runs without it. The end of the review posts its result in a
+    // comment of its own and then drops this error; when that fails too, the
+    // review does not count as a success.
+    readonly errorSeverity = 'partial' as const;
 
     private readonly logger = createLogger(InitialCommentStage.name);
 
@@ -41,7 +46,15 @@ export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineCon
                     organizationAndTeamData: context.organizationAndTeamData,
                     prNumber: context.pullRequest.number,
                     repository: context.repository.name,
-                    lastExecution: context.lastExecution,
+                    // Where the comment is, not what the run decided: the run
+                    // also carries risk and the model's eligibility text.
+                    lastExecution: {
+                        commentId: context.lastExecution.commentId,
+                        noteId: context.lastExecution.noteId,
+                        threadId: context.lastExecution.threadId,
+                        lastAnalyzedCommit:
+                            context.lastExecution.lastAnalyzedCommit,
+                    },
                 },
             });
 
@@ -110,6 +123,26 @@ export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineCon
             });
         }
 
+        // A partial run's note too, not only the last SUCCESS (#1721).
+        const previous = context.previousStatusNote ?? context.lastExecution;
+        const previousCommentId = Number(previous?.commentId);
+        const previousNoteId = Number(previous?.noteId);
+        // A later run with an opening-only end message never writes its
+        // summary back. Reusing that note would erase the first run's summary.
+        const previousGitlabNote =
+            context.platformType === PlatformType.GITLAB &&
+            pullRequestMessagesConfig?.endReviewMessage?.status !==
+                PullRequestMessageStatus.ONLY_WHEN_OPENED &&
+            !previous?.threadId &&
+            Number.isSafeInteger(previousCommentId) &&
+            previousCommentId > 0 &&
+            previousCommentId === previousNoteId
+                ? {
+                      commentId: previousCommentId,
+                      noteId: previousNoteId,
+                  }
+                : undefined;
+
         const result = await this.commentManagerService.createInitialComment(
             context.organizationAndTeamData,
             context.pullRequest.number,
@@ -119,6 +152,7 @@ export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineCon
             context.platformType,
             context.codeReviewConfig,
             pullRequestMessagesConfig,
+            previousGitlabNote,
         );
 
         return this.updateContext(context, (draft) => {

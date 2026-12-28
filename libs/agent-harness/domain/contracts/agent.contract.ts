@@ -49,6 +49,12 @@ export interface AgentSpec {
      *  by a policy (e.g. CompletionGatePolicy.doneToolName) — same tool,
      *  distinct roles. */
     readonly resultToolName?: string;
+    /** The model rejects a history that is not append-only (preserved
+     *  thinking: each thinking block is bound to the tools and messages that
+     *  preceded it). The runner then ignores `activeTools` directives, so every
+     *  step sends the same tools. Injected notes already stay in the history:
+     *  the messages a step is sent carry on to the next. */
+    readonly appendOnlyHistory?: boolean;
 }
 
 /** The single agent loop. The ENTIRE harness has exactly one of these.
@@ -71,12 +77,11 @@ export interface AgentRunInput {
      *  over the RAW metadata, not a pre-built SDK payload. Opaque here to keep the
      *  domain contract free of the vendor type. */
     readonly telemetryMetadata?: Readonly<Record<string, unknown>>;
-    /** Opaque per-run telemetry, forwarded VERBATIM as the model call's
-     *  `telemetry`. The harness does not interpret it: the domain hands it over
-     *  already in the shape the SDK takes (e.g. `toAiSdkTelemetryArgs`), so the
-     *  vendor mapping lives in ONE place, outside the harness. Per-RUN so each
-     *  call — finder, each recall pass, each per-finding verify — can carry its
-     *  own observation name.
+    /** Per-run telemetry in the SDK's shape (e.g. `toAiSdkTelemetryArgs`).
+     *  LLM.run builds the model call's telemetry itself, named after the run's
+     *  `runName`; this field only signals that the caller wants the run traced.
+     *  The metadata it opts into travels in `runtimeContext`, which the runner
+     *  forwards as `telemetryMetadata` when that is not set.
      *
      *  Type the payload with a `type` alias, never an `interface`: interfaces
      *  get no implicit index signature and so do not satisfy `Record<string,
@@ -87,22 +92,4 @@ export interface AgentRunInput {
      *  opts into — the tracer records nothing that was not opted in, and both
      *  halves are the domain's call. */
     readonly runtimeContext?: Readonly<Record<string, unknown>>;
-}
-
-/** Adapter that exposes an AgentSpec AS A TOOL (sub-agent-as-tool pattern).
- *  This is how orchestration composes agents: a parent calls a sub-agent
- *  the same way it calls grep. Gives context isolation (own window) and
- *  returns a distilled summary, not the full transcript. */
-export interface SubAgentFactory {
-    asTool(params: {
-        name: string;
-        description: string;
-        spec: AgentSpec;
-        /** Input contract the parent calls with. Defaults to {task:string}. */
-        inputSchema?: AgentTool['inputSchema'];
-        /** Maps the parent's tool input -> the sub-agent's prompt. */
-        toPrompt: (input: unknown) => string;
-        /** Distills the sub-agent RunState -> the string returned to parent. */
-        summarize: (state: RunState) => string;
-    }): AgentTool;
 }

@@ -15,12 +15,14 @@ import { FindLibraryKodyRulesWithFeedbackUseCase } from '@libs/kodyRules/applica
 import { FindLibraryKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-library-kody-rules.use-case';
 import { FindRecommendedKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-recommended-kody-rules.use-case';
 import { CountRulesByRepositoryUseCase } from '@libs/kodyRules/application/use-cases/count-rules-by-repository.use-case';
+import { GetAutoPauseHistoryUseCase } from '@libs/kodyRules/application/use-cases/get-auto-pause-history.use-case';
 import { FindRulesInOrganizationByRuleFilterKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-rules-in-organization-by-filter.use-case';
+import { GetKodyRulesIndexUseCase } from '@libs/kodyRules/application/use-cases/get-kody-rules-index.use-case';
 import { FindSuggestionsByRuleUseCase } from '@libs/kodyRules/application/use-cases/find-suggestions-by-rule.use-case';
 import { GenerateKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/generate-kody-rules.use-case';
 import { GetInheritedRulesKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/get-inherited-kody-rules.use-case';
 import { GetRulesLimitStatusUseCase } from '@libs/kodyRules/application/use-cases/get-rules-limit-status.use-case';
-import { ImportFastKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/import-fast-kody-rules.use-case';
+import { ListAgentInstructionFilesUseCase } from '@libs/kodyRules/application/use-cases/list-agent-instruction-files.use-case';
 import { ManageImportedKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/manage-imported-kody-rules.use-case';
 import { ResyncRulesFromIdeUseCase } from '@libs/kodyRules/application/use-cases/resync-rules-from-ide.use-case';
 import { SyncSelectedRepositoriesKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/sync-selected-repositories.use-case';
@@ -29,8 +31,6 @@ import { UpdateGlobalRulesSourceRepositoriesUseCase } from '@libs/kodyRules/appl
 import { ResyncGlobalRulesUseCase } from '@libs/kodyRules/application/use-cases/resync-global-rules.use-case';
 import { GetGlobalRulesImportStatusUseCase } from '@libs/kodyRules/application/use-cases/get-global-rules-import-status.use-case';
 import { GlobalRulesSourceRepository } from '@libs/kodyRules/domain/interfaces/global-rules-source.interface';
-import { ImportFastKodyRulesDto } from '@libs/kodyRules/dtos/import-fast-kody-rules.dto';
-import { ReviewFastKodyRulesDto } from '../dtos/review-fast-kody-rules.dto';
 
 import { CacheService } from '@libs/core/cache/cache.service';
 import { CreateKodyRuleDto } from '@libs/ee/kodyRules/dtos/create-kody-rule.dto';
@@ -40,12 +40,14 @@ import {
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import {
+    AppliesConnectionScope,
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import {
     checkPermissions,
     checkRepoPermissions,
+    checkWorkspacePermissions,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
     IKodyRule,
@@ -64,6 +66,8 @@ import {
     Inject,
     Post,
     Query,
+    ForbiddenException,
+    UnauthorizedException,
     UseGuards,
 } from '@nestjs/common';
 import { KodyRulesTenantGuard } from '../guards/kody-rules-tenant.guard';
@@ -86,6 +90,7 @@ import {
 import { FindLibraryKodyRulesDto } from '../dtos/find-library-kody-rules.dto';
 import { FindRecommendedKodyRulesDto } from '../dtos/find-recommended-kody-rules.dto';
 import { FindSuggestionsByRuleDto } from '../dtos/find-suggestions-by-rule.dto';
+import { GetAutoPauseHistoryDto } from '../dtos/get-auto-pause-history.dto';
 import { GenerateKodyRulesDTO } from '../dtos/generate-kody-rules.dto';
 import {
     KodyRuleResponseDto,
@@ -99,15 +104,20 @@ import {
     KodyRulesLimitResponseDto,
     KodyRulesSyncStatusResponseDto,
 } from '../dtos/kody-rules-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
+import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 
 @ApiTags('Kody Rules')
 @ApiStandardResponses()
+@UseGuards(TenantScopeGuard)
 @Controller('kody-rules')
 export class KodyRulesController {
     constructor(
         private readonly createOrUpdateKodyRulesUseCase: CreateOrUpdateKodyRulesUseCase,
         private readonly findByOrganizationIdKodyRulesUseCase: FindByOrganizationIdKodyRulesUseCase,
         private readonly findRulesInOrganizationByRuleFilterKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
+        private readonly getKodyRulesIndexUseCase: GetKodyRulesIndexUseCase,
         private readonly deleteRuleInOrganizationByIdKodyRulesUseCase: DeleteRuleInOrganizationByIdKodyRulesUseCase,
         private readonly findLibraryKodyRulesUseCase: FindLibraryKodyRulesUseCase,
         private readonly findLibraryKodyRulesWithFeedbackUseCase: FindLibraryKodyRulesWithFeedbackUseCase,
@@ -131,13 +141,49 @@ export class KodyRulesController {
         private readonly findSuggestionsByRuleUseCase: FindSuggestionsByRuleUseCase,
         private readonly resyncRulesFromIdeUseCase: ResyncRulesFromIdeUseCase,
         private readonly fastSyncIdeRulesUseCase: FastSyncIdeRulesUseCase,
-        private readonly importFastKodyRulesUseCase: ImportFastKodyRulesUseCase,
+        private readonly listAgentInstructionFilesUseCase: ListAgentInstructionFilesUseCase,
         private readonly convertPendingUpdatesToNewUseCase: ConvertPendingUpdatesToNewUseCase,
         private readonly manageImportedKodyRulesUseCase: ManageImportedKodyRulesUseCase,
         private readonly countRulesByRepositoryUseCase: CountRulesByRepositoryUseCase,
+        private readonly getAutoPauseHistoryUseCase: GetAutoPauseHistoryUseCase,
         @Inject(REQUEST)
         private readonly request: UserRequest,
+
+        private readonly authorizationService: AuthorizationService,
+        private readonly connectionAccess: ConnectionAccessService,
     ) {}
+
+    /**
+     * Type-level policies only say "may touch Kody Rules". A single
+     * `repositoryId` is checked by KodyRulesTenantGuard; a list of them is
+     * checked here. `global` is the org-level scope every member already
+     * reads.
+     */
+    private async ensureRepositoryAccess(
+        action: Action,
+        repositoryIds: Array<string | undefined>,
+    ): Promise<void> {
+        const repoIds = repositoryIds.filter(
+            (id): id is string => !!id && id !== 'global',
+        );
+        if (!repoIds.length) return;
+
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action,
+            resource: ResourceType.KodyRules,
+            repoIds,
+        });
+    }
+
+    /** The repositories a member reads, or null when every one. */
+    private readableRepositories(): Promise<string[] | null> {
+        return this.authorizationService.getRepositoryScope({
+            user: this.request.user,
+            action: Action.Read,
+            resource: ResourceType.KodyRules,
+        });
+    }
 
     @ApiBearerAuth('jwt')
     @Post('/create-or-update')
@@ -172,8 +218,42 @@ export class KodyRulesController {
     }
 
     @ApiBearerAuth('jwt')
+    @Get('/index')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.KodyRules,
+        }),
+    )
+    @ApiOperation({
+        summary: 'List rule ids, titles and scopes',
+        description:
+            'Projected listing for pickers and search: no rule body, examples or detector. Use /find-rules-in-organization-by-filter when the full rules are needed.',
+    })
+    @ApiOkResponse({ type: ApiArrayResponseDto })
+    public async getKodyRulesIndex() {
+        const organizationId = this.request?.user?.organization?.uuid;
+
+        if (!organizationId) {
+            // A request that reached a guarded route without an organization
+            // on its token is a bad request, not a server fault: a raw Error
+            // surfaced as an opaque 500 and read as an outage.
+            throw new UnauthorizedException(
+                'Organization ID is missing from request',
+            );
+        }
+
+        return this.getKodyRulesIndexUseCase.execute(
+            organizationId,
+            await this.connectionAccess.restrictionFor(this.request.user),
+        );
+    }
+
     @Get('/find-by-organization-id')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -186,12 +266,15 @@ export class KodyRulesController {
     })
     @ApiOkResponse({ type: KodyRulesFindByOrgResponseDto })
     public async findByOrganizationId() {
-        return this.findByOrganizationIdKodyRulesUseCase.execute();
+        return this.findByOrganizationIdKodyRulesUseCase.execute(
+            await this.connectionAccess.restrictionFor(this.request.user),
+        );
     }
 
     @ApiBearerAuth('jwt')
     @Get('/limits')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -210,6 +293,7 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Get('/counts-by-repository')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -230,8 +314,39 @@ export class KodyRulesController {
     }
 
     @ApiBearerAuth('jwt')
+    @Get('/auto-pause-history')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.KodyRules,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Automatic pause history',
+        description:
+            'Every rule Kody paused automatically in a scope, newest first, ' +
+            'with whether it was resumed (when, by whom) or deleted. The ' +
+            'global scope lists global rules and every repository the caller reads.',
+    })
+    @ApiOkResponse({ type: ApiObjectResponseDto })
+    public async getAutoPauseHistory(@Query() query: GetAutoPauseHistoryDto) {
+        await this.ensureRepositoryAccess(Action.Read, [query.repositoryId]);
+        return this.getAutoPauseHistoryUseCase.execute({
+            organizationId: this.request.user.organization.uuid,
+            repositoryId: query.repositoryId,
+            directoryId: query.directoryId,
+            cursor: query.cursor,
+            limit: query.limit,
+            readableRepositories: await this.readableRepositories(),
+        });
+    }
+
+    @ApiBearerAuth('jwt')
     @Get('/suggestions')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -246,12 +361,22 @@ export class KodyRulesController {
     public async findSuggestionsByRule(
         @Query() query: FindSuggestionsByRuleDto,
     ) {
-        return this.findSuggestionsByRuleUseCase.execute(query.ruleId);
+        const [suggestions, readable] = await Promise.all([
+            this.findSuggestionsByRuleUseCase.execute(query.ruleId),
+            this.readableRepositories(),
+        ]);
+        if (readable === null) return suggestions;
+        // A global rule reviews every connection's pull requests.
+        const allowed = new Set(readable.map(String));
+        return (suggestions ?? []).filter((suggestion) =>
+            allowed.has(String(suggestion?.repositoryId)),
+        );
     }
 
     @ApiBearerAuth('jwt')
     @Get('/find-rules-in-organization-by-filter')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -370,6 +495,7 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Get('/find-recommended-kody-rules')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -445,6 +571,30 @@ export class KodyRulesController {
     public async generateKodyRules(@Body() body: GenerateKodyRulesDTO) {
         if (!this.request.user.organization.uuid) {
             throw new Error('Organization ID not found');
+        }
+
+        // Without a list the use case generates for every repository, so a
+        // repo-scoped member is narrowed to their own.
+        if (body.repositoriesIds?.length) {
+            await this.ensureRepositoryAccess(
+                Action.Create,
+                body.repositoriesIds,
+            );
+        } else {
+            const scope = await this.authorizationService.getRepositoryScope({
+                user: this.request.user,
+                action: Action.Create,
+                resource: ResourceType.KodyRules,
+            });
+            if (scope !== null) {
+                // An empty list would read as "every repository" below.
+                if (scope.length === 0) {
+                    throw new ForbiddenException(
+                        'No repository in your scope to generate rules for',
+                    );
+                }
+                body = { ...body, repositoriesIds: scope };
+            }
         }
 
         return this.generateKodyRulesUseCase.execute(
@@ -532,6 +682,7 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Get('/check-sync-status')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -551,29 +702,13 @@ export class KodyRulesController {
         @Query('repositoryId')
         repositoryId?: string,
     ) {
-        const cacheKey = `check-sync-status:${this.request.user.organization.uuid}:${teamId}:${repositoryId || 'no-repo'}`;
-
-        // Tenta buscar do cache primeiro
-        const cachedResult = await this.cacheService.getFromCache(cacheKey);
-        if (cachedResult) {
-            return cachedResult;
-        }
-
-        // If not in cache, execute the use case
-        const result = await this.checkSyncStatusUseCase.execute(
-            teamId,
-            repositoryId,
-        );
-
-        // Salva no cache por 15 minutos
-        await this.cacheService.addToCache(cacheKey, result, 900000); // 15 minutos em milissegundos
-
-        return result;
+        return this.checkSyncStatusUseCase.execute(teamId, repositoryId);
     }
 
     @ApiBearerAuth('jwt')
     @Get('/past-reviewers')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -593,11 +728,29 @@ export class KodyRulesController {
         @Query('repositoryId') repositoryId?: string,
         @Query('months') months?: string,
     ) {
+        // A member scoped to some repositories names one of them (`global`
+        // is no repository); the list spans its connection's members and
+        // authors, and the use case holds that connection to the grants.
+        const readable = await this.readableRepositories();
+        if (
+            readable !== null &&
+            (!repositoryId ||
+                repositoryId === 'global' ||
+                !readable.includes(String(repositoryId)))
+        ) {
+            throw new ForbiddenException(
+                'Name a repository of the Git connections you are granted.',
+            );
+        }
+        const restriction = await this.connectionAccess.restrictionFor(
+            this.request.user,
+        );
         // Just parse the query string here; the use-case validates/bounds it.
         return this.listPastReviewersUseCase.execute({
             teamId,
             repositoryId,
             months: months !== undefined ? Number(months) : undefined,
+            readableConnectionIds: restriction?.connectionIds ?? null,
         });
     }
 
@@ -656,6 +809,7 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Get('/global-source-repositories')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -668,15 +822,22 @@ export class KodyRulesController {
             'Return the repositories currently selected as sources of global Kody Rules.',
     })
     @ApiQuery({ name: 'teamId', type: String, required: true })
-    public async getGlobalSourceRepositories(
-        @Query('teamId') teamId: string,
-    ) {
-        return this.getGlobalRulesSourceRepositoriesUseCase.execute({ teamId });
+    public async getGlobalSourceRepositories(@Query('teamId') teamId: string) {
+        const [repositories, readable] = await Promise.all([
+            this.getGlobalRulesSourceRepositoriesUseCase.execute({ teamId }),
+            this.readableRepositories(),
+        ]);
+        if (readable === null) return repositories;
+        const allowed = new Set(readable.map(String));
+        return repositories.filter((repository) =>
+            allowed.has(String(repository?.id)),
+        );
     }
 
     @ApiBearerAuth('jwt')
     @Get('/global-source-repositories/import-status')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -689,17 +850,16 @@ export class KodyRulesController {
             'Return the plan tier (free/trial/paid), the import limit, and how many global rules are already imported, so the UI can gate the control.',
     })
     @ApiQuery({ name: 'teamId', type: String, required: true })
-    public async getGlobalRulesImportStatus(
-        @Query('teamId') teamId: string,
-    ) {
+    public async getGlobalRulesImportStatus(@Query('teamId') teamId: string) {
         return this.getGlobalRulesImportStatusUseCase.execute({ teamId });
     }
 
     @ApiBearerAuth('jwt')
     @Post('/global-source-repositories')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    // Global rules reach every repository of the workspace.
     @CheckPolicies(
-        checkPermissions({
+        checkWorkspacePermissions({
             action: Action.Create,
             resource: ResourceType.KodyRules,
         }),
@@ -725,8 +885,9 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Post('/resync-global-rules')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    // Global rules reach every repository of the workspace.
     @CheckPolicies(
-        checkPermissions({
+        checkWorkspacePermissions({
             action: Action.Create,
             resource: ResourceType.KodyRules,
         }),
@@ -743,6 +904,7 @@ export class KodyRulesController {
     @ApiBearerAuth('jwt')
     @Get('/pending')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -761,8 +923,9 @@ export class KodyRulesController {
     }
 
     @ApiBearerAuth('jwt')
-    @Get('/pending-ide-rules')
+    @Get('/agent-instruction-files')
     @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -770,77 +933,14 @@ export class KodyRulesController {
         }),
     )
     @ApiOperation({
-        summary: 'List pending IDE rules (deprecated)',
+        summary: 'List coding-agent instruction files',
         description:
-            'Deprecated: use GET /kody-rules/pending. Returns pending rules for a repository.',
+            'The coding-agent instruction files (CLAUDE.md, AGENTS.md, .cursor/rules, Copilot instructions) on the default branch of each selected repository. Shown before a team turns on "use coding-agent instructions in reviews"; these files are never turned into Kody Rules.',
     })
     @ApiQuery({ name: 'teamId', type: String, required: true })
-    @ApiQuery({ name: 'repositoryId', type: String, required: false })
     @ApiOkResponse({ type: ApiArrayResponseDto })
-    public async listPendingIdeRules(
-        @Query('teamId') teamId: string,
-        @Query('repositoryId') repositoryId?: string,
-    ) {
-        const organizationId = this.request.user.organization.uuid;
-        return this.findRulesInOrganizationByRuleFilterKodyRulesUseCase.execute(
-            organizationId,
-            { status: KodyRulesStatus.PENDING },
-            repositoryId,
-        );
-    }
-
-    @ApiBearerAuth('jwt')
-    @Post('/import-fast-ide-rules')
-    @UseGuards(PolicyGuard)
-    @CheckPolicies(
-        checkPermissions({
-            action: Action.Create,
-            resource: ResourceType.KodyRules,
-        }),
-    )
-    @ApiOperation({
-        summary: 'Import fast IDE rules',
-        description: 'Import rules from fast sync results.',
-    })
-    @ApiCreatedResponse({ type: KodyRulesArrayResponseDto })
-    public async importFastIdeRules(@Body() body: ImportFastKodyRulesDto) {
-        return this.importFastKodyRulesUseCase.execute(body);
-    }
-
-    @ApiBearerAuth('jwt')
-    @Post('/review-fast-ide-rules')
-    @UseGuards(PolicyGuard)
-    @CheckPolicies(
-        checkPermissions({
-            action: Action.Update,
-            resource: ResourceType.KodyRules,
-        }),
-    )
-    @ApiOperation({
-        summary: 'Review fast IDE rules',
-        description: 'Activate or delete fast imported rules.',
-    })
-    @ApiCreatedResponse({ type: ApiObjectResponseDto })
-    public async reviewFastIdeRules(@Body() body: ReviewFastKodyRulesDto) {
-        const results: any = {};
-
-        if (body.activateRuleIds?.length) {
-            results.activated = await this.changeStatusKodyRulesUseCase.execute(
-                {
-                    ruleIds: body.activateRuleIds,
-                    status: KodyRulesStatus.ACTIVE,
-                },
-            );
-        }
-
-        if (body.deleteRuleIds?.length) {
-            results.deleted = await this.changeStatusKodyRulesUseCase.execute({
-                ruleIds: body.deleteRuleIds,
-                status: KodyRulesStatus.DELETED,
-            });
-        }
-
-        return results;
+    public async listAgentInstructionFiles(@Query('teamId') teamId: string) {
+        return this.listAgentInstructionFilesUseCase.execute({ teamId });
     }
 
     @ApiBearerAuth('jwt')
@@ -926,11 +1026,13 @@ export class KodyRulesController {
         }),
     )
     @ApiOperation({
-        summary: 'Pause / resume / delete imported (auto-synced) rules',
+        summary:
+            'Pause / resume / delete rules imported from coding-agent files',
         description:
-            'Acts on the IDE-synced Kody Rules of a repository in bulk. ' +
-            'Used by the toggle-off modal in the web UI and by the orphan-rules ' +
-            'banner. See ManageImportedRulesAction for action semantics.',
+            'Acts in bulk on the frozen Kody Rules a repository imported from ' +
+            'coding-agent files (CLAUDE.md, .cursor/rules, ...). Used by the ' +
+            'frozen-rules notice on the Kody Rules page. See ' +
+            'ManageImportedRulesAction for action semantics.',
     })
     @ApiOkResponse({ type: ApiObjectResponseDto })
     public async manageImportedRules(@Body() body: ManageImportedKodyRulesDto) {
@@ -938,6 +1040,7 @@ export class KodyRulesController {
         if (!organizationId) {
             throw new Error('Organization ID not found');
         }
+
         const teamId = (this.request.user as any).team?.uuid;
 
         return this.manageImportedKodyRulesUseCase.execute({
@@ -949,7 +1052,8 @@ export class KodyRulesController {
 
     @ApiBearerAuth('jwt')
     @Get('/imported/count')
-    @UseGuards(PolicyGuard)
+    @UseGuards(PolicyGuard, KodyRulesTenantGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -957,22 +1061,24 @@ export class KodyRulesController {
         }),
     )
     @ApiOperation({
-        summary: 'Count imported (auto-synced) rules per status',
+        summary: 'Count rules imported from coding-agent files per status',
         description:
-            'Returns { active, paused, deleted } counts of IDE-synced rules ' +
-            'for a repository. Drives copy on the toggle-off confirmation modal ' +
-            'and the orphan-rules banner.',
+            'Returns { active, paused, deleted } counts of the frozen rules a ' +
+            'repository imported from coding-agent files. repositoryId=global ' +
+            'counts the ones stored at the global scope. Drives the ' +
+            'frozen-rules notice on the Kody Rules page.',
     })
     @ApiQuery({ name: 'repositoryId', type: String, required: true })
+    @ApiQuery({ name: 'teamId', type: String, required: true })
     @ApiOkResponse({ type: ApiObjectResponseDto })
     public async countImportedRules(
         @Query('repositoryId') repositoryId: string,
+        @Query('teamId') teamId: string,
     ) {
         const organizationId = this.request.user.organization.uuid;
         if (!organizationId) {
             throw new Error('Organization ID not found');
         }
-        const teamId = (this.request.user as any).team?.uuid;
 
         return this.manageImportedKodyRulesUseCase.count({
             organizationAndTeamData: { organizationId, teamId },

@@ -33,8 +33,10 @@ import {
     verifierPromptFor,
     extractVerdict,
     LlmVerifier,
+    bundleFor,
 } from '@libs/code-review/infrastructure/agents/core/verifier.agent';
 import { openRouterHonorsJsonSchema } from '@libs/llm/structured-output-gate';
+import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 
 // --- fixtures -------------------------------------------------------------
 
@@ -94,6 +96,34 @@ const inertParams = () => ({
     tools: new InMemoryToolRegistry([]),
 });
 
+it('reads the preceding branch when the requested range starts inside a condition', async () => {
+    const lines = Array.from({ length: 52 }, (_, i) => `line ${i + 1}`);
+    lines[28] = '    previous.status === "FAILED" ||';
+    lines[29] = '    previous.status === "PAUSED";';
+    const execute = jest.fn(async ({ startLine, endLine }) => ({
+        output: lines.slice(startLine - 1, endLine).join('\n'),
+    }));
+    const spec = buildVerifierAgentSpec({
+        ...inertParams(),
+        tools: new InMemoryToolRegistry([
+            {
+                name: 'readFile',
+                description: 'read source',
+                inputSchema: {},
+                execute,
+            },
+        ]),
+    });
+    const result = await spec.tools
+        .get('readFile')!
+        .execute(
+            { path: 'resume.ts', startLine: 30, endLine: 31 },
+            { runId: 'verify' },
+        );
+    expect(result.output).toContain('previous.status === "FAILED"');
+    expect(result.output).toContain('previous.status === "PAUSED"');
+});
+
 // =========================================================================
 // LAYER 1 — HAPPY PATH: correct schema shape → exact Verdict
 // =========================================================================
@@ -109,6 +139,7 @@ describe('verifier contract — LAYER 1 happy path', () => {
             rationale: 'refuted: guarded upstream',
             confidence: 'high',
             toolCalls: [],
+            parseMode: 'tool',
         });
     });
 
@@ -216,19 +247,37 @@ describe('verifier contract — LAYER 1 happy path', () => {
         expect(input.prompt).toContain('src/pay.ts');
     });
 
-    it('LlmVerifier.verify honours the confidence depth split (light vs full spec)', async () => {
+    it('LlmVerifier.verify uses the light depth whatever the confidence, the full one only when forced', async () => {
         const { runner, run } = fakeRunner(async () =>
             makeState({ keep: true, rationale: 'r' }),
         );
-        const v = new LlmVerifier(runner, {
-            ...inertParams(),
-            lightMaxSteps: 5,
-            fullMaxSteps: 10,
-        });
-        await v.verify(candidate({ confidence: 8 }), {} as ToolContext); // high → light
-        await v.verify(candidate({ confidence: 2 }), {} as ToolContext); // low  → full
-        expect(run.mock.calls[0][0].maxSteps).toBe(5);
-        expect(run.mock.calls[1][0].maxSteps).toBe(10);
+        const params = { ...inertParams(), lightMaxSteps: 5, fullMaxSteps: 10 };
+        const v = new LlmVerifier(runner, params);
+        await v.verify(candidate({ confidence: 8 }), {} as ToolContext);
+        await v.verify(candidate({ confidence: 2 }), {} as ToolContext);
+        await new LlmVerifier(runner, { ...params, forceFull: true }).verify(
+            candidate(),
+            {} as ToolContext,
+        );
+        expect(run.mock.calls.map((c) => c[0].maxSteps)).toEqual([5, 5, 10]);
+    });
+});
+
+describe('verifier contract — lean input (#1821)', () => {
+    it('the evidence bundle carries the claim and its location, no severity or code', () => {
+        const bundle = bundleFor({
+            relevantFile: 'src/a.ts',
+            relevantLinesStart: 3,
+            relevantLinesEnd: 4,
+            suggestionContent: 'off by one',
+            severity: 'high',
+            existingCode: 'i <= n',
+        } as FinderSuggestion);
+        expect(bundle).toContain('File: src/a.ts');
+        expect(bundle).toContain('Lines: 3-4');
+        expect(bundle).toContain('Claim: off by one');
+        expect(bundle).not.toContain('Severity');
+        expect(bundle).not.toContain('i <= n');
     });
 });
 
@@ -249,6 +298,15 @@ describe('verifier contract — assembly', () => {
         expect(spec.tools.list().some((t) => t.name === VERIFY_DONE_TOOL)).toBe(
             true,
         );
+    });
+
+    it('the verifier system prompt allows refuting on a previous review decision (issue #1313)', () => {
+        const spec = buildVerifierAgentSpec({
+            modelId: 'moonshot/kimi-k2',
+            tools: new InMemoryToolRegistry([]),
+        });
+        expect(spec.systemPrompt).toContain('previous review round');
+        expect(spec.systemPrompt).toContain('PreviousReviewDecisions');
     });
 
     it('verifierPromptFor embeds the finding evidence', () => {
@@ -588,7 +646,7 @@ describe('backfill A — output-shape zoo (off-schema returns)', () => {
 // ---- B. Semantic-but-wrong -----------------------------------------------
 describe('backfill B — semantic-but-wrong value encodings', () => {
     // Row 21: boolean as string.
-    it.failing(
+    it(
         'row21: recovers keep:false from keep:"false" (boolean-as-string)',
         () => {
             expect(
@@ -599,7 +657,7 @@ describe('backfill B — semantic-but-wrong value encodings', () => {
     );
 
     // Row 22: boolean as yes/no.
-    it.failing(
+    it(
         'row22: recovers keep:false from keep:"no" (boolean-as-yes/no)',
         () => {
             expect(
@@ -609,7 +667,7 @@ describe('backfill B — semantic-but-wrong value encodings', () => {
     );
 
     // Row 23: boolean as number.
-    it.failing(
+    it(
         'row23: recovers keep:false from keep:0 (boolean-as-number)',
         () => {
             expect(
@@ -860,4 +918,374 @@ describe('backfill E — N-model structured-output gate', () => {
         expect(a.keep).toBe(b.keep);
         expect(typeof a.keep).toBe('boolean');
     });
+});
+
+// =========================================================================
+// F — previous review decisions evidence (issue #1313)
+//
+// A finding that contradicts a suggestion Kody already posted (and the
+// developer already applied) on THIS exact PR should be refutable by the
+// verifier. The plumbing under test here: LlmVerifier.verify() must filter
+// `previousDecisions` down to the candidate's OWN file before handing them to
+// verifierPromptFor — never by line range (line numbers shift across review
+// rounds), and never records from an unrelated file.
+// =========================================================================
+describe('verifier contract — previous review decisions (issue #1313)', () => {
+    const decision = (
+        over: Partial<PrDecisionRecord> = {},
+    ): PrDecisionRecord => ({
+        suggestionId: 'sug-1',
+        relevantFile: 'src/x.ts',
+        suggestionContent: 'Use const instead of let.',
+        label: 'bug',
+        outcome: 'implemented',
+        decidedAt: '2026-01-01T00:00:00.000Z',
+        ...over,
+    });
+
+    it('verifierPromptFor embeds previous-decision evidence when given', () => {
+        const p = verifierPromptFor(candidate(), [decision()]);
+        expect(p).toContain('<PreviousReviewDecisions>');
+        expect(p).toContain('Use const instead of let.');
+    });
+
+    it('verifierPromptFor omits the block entirely when no previous decisions are given', () => {
+        const p = verifierPromptFor(candidate());
+        expect(p).not.toContain('<PreviousReviewDecisions>');
+    });
+
+    // #2020: a repeat can sit on a file the code moved out of, and the finder
+    // sometimes names a file by its basename — the verifier sees the PR's
+    // whole history, never filtered by file or line range.
+    // A first-round review (no history) must verify exactly as before: the
+    // repeat rule rides with the history block, never the system prompt.
+    it('adds the repeat rule only when the PR has earlier suggestions', () => {
+        expect(verifierPromptFor(candidate())).not.toContain('raises again the problem');
+        expect(verifierPromptFor(candidate(), [decision({ relevantFile: 'src/x.ts' })])).toContain('raises again the problem');
+        expect(buildVerifierAgentSpec({ modelId: 'm', tools: new InMemoryToolRegistry([]) } as any).systemPrompt).not.toContain('raises again the problem');
+    });
+
+    it("LlmVerifier.verify gives the verifier the PR's whole history, not only the candidate's file", async () => {
+        const { runner, run } = fakeRunner(async () =>
+            makeState({ keep: false, rationale: 'refuted: already applied' }),
+        );
+        const v = new LlmVerifier(runner, {
+            ...inertParams(),
+            previousDecisions: [
+                decision({
+                    relevantFile: 'src/x.ts',
+                    suggestionContent: 'SAME FILE decision',
+                }),
+                decision({
+                    suggestionId: 'sug-2',
+                    relevantFile: 'src/other.ts',
+                    suggestionContent: 'OTHER FILE decision',
+                }),
+            ],
+        });
+
+        await v.verify(
+            candidate({ relevantFile: 'src/x.ts' }),
+            {} as ToolContext,
+        );
+
+        const [, input] = run.mock.calls[0];
+        expect(input.prompt).toContain('SAME FILE decision');
+        expect(input.prompt).toContain('OTHER FILE decision');
+    });
+
+    it('LlmVerifier.verify still shows a decision on another file (repeats survive moved code)', async () => {
+        const { runner, run } = fakeRunner(async () =>
+            makeState({ keep: true, rationale: 'r' }),
+        );
+        const v = new LlmVerifier(runner, {
+            ...inertParams(),
+            previousDecisions: [decision({ relevantFile: 'src/unrelated.ts' })],
+        });
+
+        await v.verify(
+            candidate({ relevantFile: 'src/x.ts' }),
+            {} as ToolContext,
+        );
+
+        const [, input] = run.mock.calls[0];
+        expect(input.prompt).toContain('<PreviousReviewDecisions>');
+    });
+
+    it('reproduces the #1313 symptom end to end: a same-file "implemented" decision lets the verifier refute the opposite suggestion', async () => {
+        const { runner } = fakeRunner(async () =>
+            makeState({
+                keep: false,
+                rationale: 'refuted: contradicts an already-applied decision',
+            }),
+        );
+        const v = new LlmVerifier(runner, {
+            ...inertParams(),
+            previousDecisions: [
+                decision({
+                    relevantFile: 'src/x.ts',
+                    suggestionContent: 'Use const instead of let.',
+                    outcome: 'implemented',
+                }),
+            ],
+        });
+
+        // Round 2: the finder (with no memory of its own) proposes the OPPOSITE
+        // of what it already suggested and the developer already applied.
+        const verdict = await v.verify(
+            candidate({
+                relevantFile: 'src/x.ts',
+                suggestionContent: 'Use let instead of const.',
+            }),
+            {} as ToolContext,
+        );
+
+        expect(verdict.keep).toBe(false);
+    });
+
+    // Kody PR #1895 review, confirmed real: relevantFile on both sides is
+    // LLM-produced free text (z.string() in the finder's output schema), not
+    // a validated path — normalizePath already exists for exactly this drift
+    // elsewhere (finder.agent.ts's evidence gate). A strict === here would
+    // silently drop the evidence and reopen the #1313 symptom for a
+    // leading-'./' or slash-style difference between rounds.
+    it('matches previousDecisions through normalizePath, not strict equality (leading "./", backslashes, case)', async () => {
+        const { runner, run } = fakeRunner(async () =>
+            makeState({ keep: false, rationale: 'refuted: already applied' }),
+        );
+        const v = new LlmVerifier(runner, {
+            ...inertParams(),
+            previousDecisions: [
+                decision({
+                    relevantFile: './src/X.ts',
+                    suggestionContent: 'NORMALIZED MATCH decision',
+                }),
+            ],
+        });
+
+        await v.verify(
+            candidate({ relevantFile: 'src\\x.ts' }),
+            {} as ToolContext,
+        );
+
+        const [, input] = run.mock.calls[0];
+        expect(input.prompt).toContain('NORMALIZED MATCH decision');
+    });
+
+    it('does not change the prompt for a candidate with no matching previousDecisions (backward compatible)', async () => {
+        const { runner, run } = fakeRunner(async () =>
+            makeState({ keep: true, rationale: 'r' }),
+        );
+        const v = new LlmVerifier(runner, inertParams()); // previousDecisions omitted entirely
+        await v.verify(candidate(), {} as ToolContext);
+
+        const [, input] = run.mock.calls[0];
+        expect(input.prompt).not.toContain('<PreviousReviewDecisions>');
+    });
+});
+
+// ---- Text verdicts (issue #1937) -----------------------------------------
+// The production traces named in issue #1937 show
+// the verifier ending on `finish_reason: stop` with a `{"keep": false}` JSON in
+// its final TEXT and no submitVerdict call: the prompt asks for JSON, the tool
+// list offers submitVerdict, and strict tool use is off for Anthropic and the
+// OpenAI-compatible providers. 169 text verdicts vs 8 tool calls in one org,
+// `droppedByVerifier: 0` on every text run — every refutation written as text
+// was discarded and the finding published.
+describe('verifier contract — verdict written as TEXT (#1937)', () => {
+    /** A finished run with NO verdict artifact whose last step carries `text`. */
+    function textOnlyState(text: string, earlier: string[] = []): RunState {
+        return makeState(NO_ARTIFACT, {
+            steps: [...earlier, text].map((content, index) => ({
+                index,
+                message: { role: 'assistant', content, toolCalls: [] },
+            })),
+        } as Partial<RunState>);
+    }
+
+    // The production shape: reasoning prose, a blank line, then the verdict
+    // object — carrying the `index` field the prompt template hands the model.
+    // Wording neutral: this repo is public and the real payload is customer code.
+    const TEXT_VERDICT = `The retry ceiling is read from the queue config, not hardcoded, and the loop breaks on the first success. The finding assumes a fixed ceiling that the code does not have.
+
+{
+  "index": 0,
+  "keep": false,
+  "rationale": "the ceiling is configuration-driven and the loop exits on success; the premise does not hold",
+  "confidence": "high"
+}`;
+
+    it('drops the finding on a text keep:false (the shape from issue #1937)', () => {
+        const v = extractVerdict(textOnlyState(TEXT_VERDICT));
+        expect(v.keep).toBe(false);
+        expect(v.rationale).toMatch(/the premise does not hold/);
+        expect(v.confidence).toBe('high');
+        expect(v.parseMode).toBe('text');
+    });
+
+    it('keeps the finding on a text keep:true', () => {
+        const v = extractVerdict(
+            textOnlyState('Verified.\n{"keep": true, "rationale": "real gap"}'),
+        );
+        expect(v.keep).toBe(true);
+        expect(v.rationale).toBe('real gap');
+        expect(v.parseMode).toBe('text');
+    });
+
+    // The verifier quotes the code it judged before writing its verdict. A
+    // first-match extractor grabs the quote, fails to parse it, and falls back
+    // to keep:true — the verdict must be read from the END of the text.
+    it('reads the verdict AFTER a quoted code block, not the block', () => {
+        const v = extractVerdict(
+            textOnlyState(
+                [
+                    'The cited code reads:',
+                    '```ts',
+                    'const opts = { keep: true, retries: 3 };',
+                    'if (opts.keep) { flush({ keep: true }); }',
+                    '```',
+                    'That attribute does exist, so the claim is refuted.',
+                    '```json',
+                    '{"keep": false, "rationale": "both attributes exist in the cited file"}',
+                    '```',
+                ].join('\n'),
+            ),
+        );
+        expect(v.keep).toBe(false);
+        expect(v.rationale).toMatch(/both attributes exist/);
+        expect(v.parseMode).toBe('text');
+    });
+
+    // A JSON quoted inside the reasoning (an example, a config, the candidate's
+    // own payload) must not outrank the verdict that follows it.
+    it('takes the LAST keep-bearing object in the final text', () => {
+        const v = extractVerdict(
+            textOnlyState(
+                'Example of the format: {"keep": true, "rationale": "example"}\n' +
+                    'My verdict: {"keep": false, "rationale": "refuted"}',
+            ),
+        );
+        expect(v.keep).toBe(false);
+        expect(v.rationale).toBe('refuted');
+    });
+
+    // Only the FINAL step is the answer: a verdict drafted mid-investigation is
+    // the model thinking out loud, before it read the evidence.
+    it('ignores a verdict from an earlier step', () => {
+        const v = extractVerdict(
+            textOnlyState('Investigating further…', [
+                'Preliminary: {"keep": false, "rationale": "too early"}',
+            ]),
+        );
+        expect(v.keep).toBe(true);
+        expect(v.rationale).toMatch(/no parseable verdict/i);
+        expect(v.parseMode).toBe('default-keep');
+    });
+
+    it('prefers the submitVerdict artifact over the final text', () => {
+        const state = makeState({ keep: true, rationale: 'from the tool' }, {
+            steps: [
+                {
+                    index: 0,
+                    message: {
+                        role: 'assistant',
+                        content: '{"keep": false, "rationale": "stale"}',
+                        toolCalls: [],
+                    },
+                },
+            ],
+        } as Partial<RunState>);
+        const v = extractVerdict(state);
+        expect(v.keep).toBe(true);
+        expect(v.rationale).toBe('from the tool');
+        expect(v.parseMode).toBe('tool');
+    });
+
+    it('recovers a renamed/wrapped verdict written as text (#1786 shapes)', () => {
+        expect(
+            extractVerdict(
+                textOnlyState(
+                    '{"result": {"shouldKeep": false, "rationale": "r"}}',
+                ),
+            ).keep,
+        ).toBe(false);
+    });
+
+    it('stays fail-open when the final text carries no verdict', () => {
+        const v = extractVerdict(
+            textOnlyState('I could not reach a conclusion on this candidate.'),
+        );
+        expect(v.keep).toBe(true);
+        expect(v.parseMode).toBe('default-keep');
+    });
+
+    it('keeps the investigation tool calls on a text verdict', () => {
+        const state = makeState(NO_ARTIFACT, {
+            steps: [
+                {
+                    index: 0,
+                    message: {
+                        role: 'assistant',
+                        content: '',
+                        toolCalls: [
+                            {
+                                id: 't1',
+                                name: 'readFile',
+                                input: { path: 'a.ts' },
+                                output: 'hit',
+                            },
+                        ],
+                    },
+                },
+                {
+                    index: 1,
+                    message: {
+                        role: 'assistant',
+                        content: '{"keep": false, "rationale": "r"}',
+                        toolCalls: [],
+                    },
+                },
+            ],
+        } as Partial<RunState>);
+        const v = extractVerdict(state);
+        expect(v.keep).toBe(false);
+        expect(v.toolCalls).toEqual([
+            { name: 'readFile', args: { path: 'a.ts' }, result: 'hit' },
+        ]);
+    });
+});
+
+describe('readFile range in verifier tools', () => {
+    it.each([
+        [100, 101, 80, 111],
+        [100, 200, 100, 200],
+    ])(
+        'preserves the requested tail for readFile(%i, %i)',
+        async (startLine, endLine, start, end) => {
+            const execute = jest.fn(async () => ({ output: '' }));
+            const tools = {
+                list: () => [
+                    {
+                        name: 'readFile',
+                        description: '',
+                        inputSchema: {},
+                        execute,
+                    },
+                ],
+            } as any;
+            const spec = buildVerifierAgentSpec({
+                systemPrompt: 's',
+                modelId: 'm',
+                tools,
+            });
+            await spec.tools
+                .get('readFile')!
+                .execute({ path: 'a', startLine, endLine }, {} as any);
+            expect(execute).toHaveBeenCalledWith(
+                { path: 'a', startLine: start, endLine: end },
+                {},
+            );
+        },
+    );
+
 });

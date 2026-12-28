@@ -1,5 +1,9 @@
-import { Injectable, Optional } from '@nestjs/common';
+import pLimit from 'p-limit';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { LLM } from '@libs/llm/llm';
+import { timeSync } from '@libs/core/infrastructure/activity/time-sync';
+import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
+import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { createLogger } from '@libs/core/log/logger';
@@ -14,22 +18,41 @@ import { runAgentWithTrace } from '@libs/code-review/infrastructure/agents/colla
 import {
     judgeKodyRulesSharded,
     ruleAppliesToFile,
+    ruleIsJudgedOnFile,
     SHARD_CONCURRENCY_DEFAULT,
     FILE_CONTENT_MAX_LINES,
     FILE_CONTENT_BUDGET_CHARS,
-    inlineRuleReferences,
-    inlineLoadedReferences,
     findUnresolvedReferenceRules,
-    shardViolationsWireSchema,
+    buildShardViolationsWireSchema,
+    type ShardReplyReshape,
     type RunJudge,
     type RawShardViolation,
     type ShardViolation,
 } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
 import { resolveLanguageLabel } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
+import {
+    collectLoadedReferences,
+    loadRuleSourceReferences,
+    mergeRuleReferences,
+    type RuleReferenceIndex,
+} from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-references';
 import { ExternalReferenceLoaderService } from '@libs/kodyRules/infrastructure/adapters/services/externalReferenceLoader.service';
+import {
+    IKodyRulesService,
+    KODY_RULES_SERVICE_TOKEN,
+} from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import { buildDetectorCandidates } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler';
+import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { checkClaims } from '@libs/code-review/infrastructure/agents/collaborators/claim-checker';
-import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
+import {
+    EVIDENCE_WALL_MS,
+    kodyRuleEvidenceVerifier,
+    ruleForCandidate,
+} from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
+import {
+    buildRepoLookup,
+    type RepoLookupCause,
+} from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import {
     needOf,
     retrieveForShard,
@@ -37,7 +60,11 @@ import {
 } from '@libs/code-review/infrastructure/agents/collaborators/rule-context.retriever';
 import {
     AgentDegradedError,
+    buildKodyRulesPartialWarning,
+    buildPathMismatchWarning,
     buildRuleContextUnavailableWarning,
+    buildRuleJudgedOnDiffWarning,
+    RULE_CONTEXT_CAUSE_WORDS,
     type ReviewWarning,
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
@@ -47,9 +74,23 @@ import {
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import {
     IKodyRule,
+    KodyRuleActivity,
     KodyRulesScope,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+
+/**
+ * Why a finding was held back without its evidence ever being checked. The
+ * rule still fired: what the finding was worth is unknown, not nothing.
+ */
+const UNCHECKED_WITHHOLD_REASONS: ReadonlySet<string> = new Set([
+    'sandbox_unavailable',
+    'evidence_deadline',
+    'evidence_error',
+]);
+
+/** Files whose searched names the done log lists; the count covers all. */
+const MAX_FILES_IN_SYMBOLS_LOG = 20;
 
 /**
  * Agent that validates code changes against Kody Rules (team-defined rules).
@@ -77,6 +118,14 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         // without it — absent = external refs simply aren't inlined.
         @Optional()
         private readonly externalReferenceLoaderService?: ExternalReferenceLoaderService,
+        // Stamps which rules were evaluated and fired; the unused auto-pause
+        // reads them. Absent in evals, which build the provider by hand.
+        @Optional()
+        @Inject(KODY_RULES_SERVICE_TOKEN)
+        private readonly ruleActivityRecorder?: Pick<
+            IKodyRulesService,
+            'recordRuleActivity'
+        >,
     ) {
         super(
             permissionValidationService,
@@ -84,6 +133,35 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             documentationSearchService,
             byokErrorCounter,
         );
+    }
+
+    // Fire-and-forget: a failed stamp must never fail or slow the review.
+    private recordRuleActivity(
+        input: ReviewAgentInput,
+        activity: KodyRuleActivity,
+    ): void {
+        const organizationId = input.organizationAndTeamData?.organizationId;
+        if (
+            !this.ruleActivityRecorder ||
+            !organizationId ||
+            !activity.evaluated.length
+        )
+            return;
+        this.ruleActivityRecorder
+            .recordRuleActivity(organizationId, activity, new Date())
+            .catch((error) =>
+                this.shardLogger.warn({
+                    message: `[kody-rules] could not record rule activity for PR#${input.prNumber}`,
+                    context: this.getIdentity().name,
+                    error,
+                    metadata: {
+                        organizationId,
+                        prNumber: input.prNumber,
+                        evaluated: activity.evaluated.length,
+                        fired: activity.fired.length,
+                    },
+                }),
+            );
     }
 
     protected getIdentity(): ReviewAgentIdentity {
@@ -135,7 +213,13 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             };
         }
 
-        const formatted = this.formatKodyRules(rules, input.changedFiles);
+        // Synchronous over every rule and changed file: a PR with hundreds of
+        // rules held workers 3-7 s around here without a label (Nov 2026).
+        const formatted = timeSync(
+            'kody-rules format rules',
+            () => this.formatKodyRules(rules, input.changedFiles),
+            () => kodyRulesInputSize(rules, input.changedFiles),
+        );
 
         if (!formatted) {
             return {
@@ -178,13 +262,18 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
 
         // T0 — run compiled detectors in code. Pure code, no LLM: this is still
         // the cheap part, it just yields candidates instead of comments.
-        const detectorHits = buildDetectorCandidates(
-            mechanicalRules,
-            input.changedFiles,
+        const detectorHits = timeSync(
+            'kody-rules detectors',
+            () => buildDetectorCandidates(mechanicalRules, input.changedFiles),
+            () => kodyRulesInputSize(mechanicalRules, input.changedFiles),
         );
-        const rulesWithHits = mechanicalRules.filter(
-            (r) => r.uuid && detectorHits.get(r.uuid)?.size,
-        ).length;
+        // Read through `reviewUnitKey`: the atoms of one decomposed rule share
+        // the parent uuid, so a uuid-keyed read counts (and judges) a sibling's
+        // hits as this unit's own (#2509).
+        const rulesWithHits = mechanicalRules.filter((r) => {
+            const key = reviewUnitKey(r);
+            return !!key && !!detectorHits.get(key)?.size;
+        }).length;
         const candidateCount = [...detectorHits.values()].reduce(
             (n, perFile) =>
                 n +
@@ -200,9 +289,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         // created for it — which is what keeps T0's cost argument intact.
         const judgeRules = [
             ...semanticRules,
-            ...mechanicalRules.filter(
-                (r) => r.uuid && detectorHits.get(r.uuid)?.size,
-            ),
+            ...mechanicalRules.filter((r) => {
+                const key = reviewUnitKey(r);
+                return !!key && !!detectorHits.get(key)?.size;
+            }),
         ];
 
         // ONE lookup for the whole review (issue #1826, KRC-22). The empty-read
@@ -240,6 +330,16 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
         let shardsRun = 0;
         let shardsErrored = 0;
         const contextWarnings: ReviewWarning[] = [];
+        let judgeModelName = 'unknown';
+        let evidenceSkippedTotal = 0;
+        // Files whose symbol-references rules were judged on the diff because
+        // the hunk names nothing to search for (#2947): not a failure, counted
+        // so the case stays visible in the run's log.
+        let symbolReferencesUnsearched = 0;
+        // The names each file searched, so a rule's miss can be traced to what
+        // its lookup was asked; bounded, the names are identifiers only.
+        const symbolsSearched: Record<string, string[]> = {};
+        let symbolReferencesOverCap = 0;
         if (judgeRules.length > 0) {
             const { byokConfig, main } = await resolveReviewAgentModel(
                 input,
@@ -248,6 +348,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 // to the org's codeReview model when no override is set.
                 LLM_TASK.kodyRulesReview,
             );
+            judgeModelName = main.modelName;
 
             // Resolve the org's Kody Language into a human-readable label
             // (e.g. "pt-BR" -> "Portuguese (Brazil)") via the SAME helper
@@ -257,7 +358,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // templating, so a PR-scope kody-rules finding's
             // suggestionContent ships in raw English regardless of the
             // org's configured language — the exact bug reported on
-            // Starian's GitLab MR !16111 (file-scope findings get a second
+            // a customer GitLab MR (file-scope findings get a second
             // chance via formatSuggestionContent downstream; PR-scope ones
             // do not — see kody-rules-sharded.judge.ts's ShardedJudgeInput
             // doc comment).
@@ -276,56 +377,225 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // See runStructuredReviewCall for the model policy. runAiSdkLLMInSpan
             // (inside the helper) emits the `tu`-stamped LLM-usage span so the
             // sharded path's tokens still reach the user-facing token analytics.
-            const runJudge: RunJudge = async ({ system, user, filename }) => {
-                const parsed = await LLM.run({
-                    byokConfig: byokConfig ?? undefined,
-                    // Wire schema, NOT the zod object: zodSchema() would
-                    // re-derive `required` from the zod input side and
-                    // reintroduce the OpenAI-strict 400. See the
-                    // shardViolationsWireSchema doc.
-                    schema: shardViolationsWireSchema,
-                    // The shard model (managed kimi-k2.7) answers a bare `[]` for
-                    // "no violations" or `[{…}]` when it found some, instead of the
-                    // `{violations:…}` envelope — valid JSON of the wrong shape that
-                    // fails the wire schema. Opt into deterministic re-shape so `[]`
-                    // becomes a clean `{violations:[]}` (no false "rules not
-                    // applied", no wasted re-ask) and a bare array with real
-                    // violations is recovered rather than dropped (#1786 / prod
-                    // audit 2026-09).
-                    recoverEnvelopeShape: true,
-                    system,
-                    user,
-                    runName: 'kodus-rules-review-agent.shard',
-                    organizationId:
-                        input.organizationAndTeamData?.organizationId,
-                    attrs: {
-                        prNumber: input.prNumber,
-                        agentName: this.getIdentity().name,
-                        ...(filename ? { file: filename } : {}),
-                    },
-                });
-                return ((parsed as any)?.violations ??
-                    []) as RawShardViolation[];
+            const verifyEvidence = kodyRuleEvidenceVerifier(
+                input,
+                byokConfig ?? undefined,
+                lookup.available && !!input.remoteCommands,
+            );
+            const scheduleEvidence = pLimit(4); // shared across all shards of this review
+            // The evidence time budget runs on a clock that stops while any
+            // check waits a window a per-minute 429 names: under a limit the
+            // whole review shares, those waits are the provider's queue, not
+            // evidence work, and the budget ran out on them (#2130).
+            const evidenceClock = new RateLimitPausedClock();
+            let evidenceChecks = 0;
+            let evidenceFailures = 0;
+            let evidenceSkipped = 0;
+            // Rules with a finding withheld unchecked (see the reasons above).
+            const firedUnchecked = new Set<string>();
+            const runJudge: RunJudge = async (shard) => {
+                const { system, user, filename, cachePrefixes, onAnswered } =
+                    shard;
+                // The validate step recovers or rejects an off-shape reply but
+                // has no org or PR; this call logs what it did, with them.
+                const reshapes: ShardReplyReshape[] = [];
+                try {
+                    const parsed = await LLM.run({
+                        byokConfig: byokConfig ?? undefined,
+                        // Wire schema, NOT the zod object: zodSchema() would
+                        // re-derive `required` from the zod input side and
+                        // reintroduce the OpenAI-strict 400. See the
+                        // shardViolationsWireSchema doc.
+                        schema: buildShardViolationsWireSchema(
+                            (e) => reshapes.push(e),
+                            shard.verifyRepositoryFacts,
+                        ),
+                        // The shard model (managed kimi-k2.7) answers a bare `[]` for
+                        // "no violations" or `[{…}]` when it found some, instead of the
+                        // `{violations:…}` envelope — valid JSON of the wrong shape that
+                        // fails the wire schema. Opt into deterministic re-shape so `[]`
+                        // becomes a clean `{violations:[]}` (no false "rules not
+                        // applied", no wasted re-ask) and a bare array with real
+                        // violations is recovered rather than dropped (#1786 / prod
+                        // audit 2026-09).
+                        recoverEnvelopeShape: true,
+                        system,
+                        user,
+                        runName: 'kodus-rules-review-agent.shard',
+                        // A cancelled review stops its shard, including the
+                        // rate-limit windows it waits.
+                        signal: input.parentSignal,
+                        // Shards with the same rules open with the same text;
+                        // marking it lets the provider serve it from cache.
+                        ...(cachePrefixes?.length
+                            ? { promptCache: { userPrefixes: cachePrefixes } }
+                            : {}),
+                        organizationId:
+                            input.organizationAndTeamData?.organizationId,
+                        attrs: {
+                            prNumber: input.prNumber,
+                            agentName: this.getIdentity().name,
+                            ...(filename ? { file: filename } : {}),
+                        },
+                    }).then((answer) => {
+                        // Siblings can read this shard's cache from here on,
+                        // while its findings' evidence is still being checked.
+                        // A call that failed cached nothing to read.
+                        onAnswered?.();
+                        return answer;
+                    });
+                    const candidates = parsed?.violations ?? [];
+                    const evidenceDeadline = evidenceClock.now() + 180_000;
+                    const evidenceWallDeadline = Date.now() + EVIDENCE_WALL_MS;
+                    const evaluated = await Promise.all(
+                        candidates.map(async (candidate: RawShardViolation) => {
+                            const rule = ruleForCandidate(candidate, shard);
+                            if (
+                                filename !== null &&
+                                !candidate.needsRepositoryEvidence &&
+                                (!rule ||
+                                    rule.detector ||
+                                    !lookup.available ||
+                                    !input.remoteCommands)
+                            ) {
+                                return candidate;
+                            }
+                            return scheduleEvidence(async () => {
+                                const metadata = {
+                                    ...input.organizationAndTeamData,
+                                    prNumber: input.prNumber,
+                                    filename,
+                                    line: candidate.relevantLinesStart,
+                                    ruleId: rule?.uuid,
+                                    shardRuleId: candidate.ruleId,
+                                };
+                                let reason: string;
+                                if (
+                                    evidenceClock.now() >= evidenceDeadline ||
+                                    Date.now() >= evidenceWallDeadline ||
+                                    input.parentSignal?.aborted
+                                ) {
+                                    evidenceSkipped++;
+                                    reason = 'evidence_deadline';
+                                } else {
+                                    evidenceChecks++;
+                                    try {
+                                        reason = await evidenceClock.run(() =>
+                                            verifyEvidence(
+                                                candidate,
+                                                shard,
+                                                evidenceDeadline,
+                                                evidenceClock,
+                                                evidenceWallDeadline,
+                                            ),
+                                        );
+                                        if (reason === 'verified')
+                                            return {
+                                                ...candidate,
+                                                evidenceVerified: true,
+                                            };
+                                        // Shown in the PR title or description,
+                                        // not in the line the shard cited: it
+                                        // goes PR-level on its file (#2420),
+                                        // with no code to anchor it inline.
+                                        if (reason === 'verified_pr_metadata')
+                                            return {
+                                                ...candidate,
+                                                relevantLinesStart: null,
+                                                relevantLinesEnd: null,
+                                                existingCode: null,
+                                                improvedCode: null,
+                                                evidenceVerified: true,
+                                            };
+                                        if (reason === 'sandbox_unavailable')
+                                            evidenceFailures++;
+                                    } catch (error) {
+                                        evidenceFailures++;
+                                        reason = 'evidence_error';
+                                        this.shardLogger.warn({
+                                            message:
+                                                'Kody Rule evidence check failed',
+                                            context: this.getIdentity().name,
+                                            error,
+                                            metadata,
+                                        });
+                                    }
+                                }
+                                if (
+                                    rule?.uuid &&
+                                    UNCHECKED_WITHHOLD_REASONS.has(reason)
+                                )
+                                    firedUnchecked.add(rule.uuid);
+                                this.shardLogger.log({
+                                    message:
+                                        'Kody Rule candidate withheld without verified evidence',
+                                    context: this.getIdentity().name,
+                                    metadata: { ...metadata, reason },
+                                });
+                                return null;
+                            });
+                        }),
+                    );
+                    return evaluated.filter(
+                        (entry): entry is RawShardViolation => entry !== null,
+                    );
+                } finally {
+                    if (reshapes.length > 0) {
+                        this.shardLogger.warn({
+                            message: `${LLM_ENVELOPE_TAG} off-shape kody-rules shard reply (${reshapes
+                                .map((r) =>
+                                    r.kind === 'recovered'
+                                        ? `recovered: ${r.reason}`
+                                        : 'rejected: no violations key',
+                                )
+                                .join(', ')})`,
+                            context: 'KodyRulesShardedAgent',
+                            metadata: {
+                                organizationAndTeamData:
+                                    input.organizationAndTeamData,
+                                prNumber: input.prNumber,
+                                file: filename ?? null,
+                                reshapes,
+                            },
+                        });
+                    }
+                }
             };
 
-            // T2a — inline the rule's own `sourcePath` (IDE-sync / centralized)
-            // via the sandbox read so the judge sees the full convention.
-            let rulesForJudge = await inlineRuleReferences(
-                judgeRules,
-                input.remoteCommands?.read?.bind(input.remoteCommands),
-                this.shardLogger,
-            );
-
-            // T2b — inline the `@file:` citations authored in the rule BODY.
-            // Current-arch rules store these as a `contextReferenceId` (Context
-            // OS), NOT an inline field, and the review path reads rules raw — so
-            // the sharded judge used to see the bare "@file:X" marker and judge
-            // blind. Resolve them through the same loader the PR-level path uses
-            // (contextReferenceId -> ContextPack -> file content, same or cross
-            // repo). Best-effort: any failure degrades to the rule text alone.
-            rulesForJudge = await this.inlineContextOsReferences(
-                rulesForJudge,
-                input,
+            // The files the rules point at, so the judge sees the full
+            // convention. Two sources: the rule's own `sourcePath` (IDE sync /
+            // centralized config), read through the sandbox at the PR head; and
+            // the `@file:` citations in the rule body, stored as a
+            // `contextReferenceId` and resolved through the Context OS at the
+            // base branch. Both are keyed by rule uuid and printed once per
+            // shard, never appended to the rule text: a rule decomposed into
+            // atoms reaches here as one unit per atom, all sharing the parent's
+            // uuid and references (#2508). Best-effort: any failure leaves the
+            // rule judged on its text alone.
+            const rulesForJudge = judgeRules;
+            const logMetadata = {
+                organizationAndTeamData: input.organizationAndTeamData,
+                prNumber: input.prNumber,
+            };
+            const loaded = await Promise.allSettled([
+                loadRuleSourceReferences(
+                    judgeRules,
+                    input.remoteCommands?.read?.bind(input.remoteCommands),
+                    { logger: this.shardLogger, logMetadata },
+                ),
+                this.loadContextOsReferences(judgeRules, input),
+            ]);
+            const references = mergeRuleReferences(
+                ...loaded.map((result, i) => {
+                    if (result.status === 'fulfilled') return result.value;
+                    const source = i === 0 ? 'rule source file' : 'Context OS';
+                    this.shardLogger.warn({
+                        message: `[kody-rules-shard] ${source} reference load failed for PR#${input.prNumber}; judging without those references: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+                        context: this.getIdentity().name,
+                        metadata: { ...logMetadata, err: result.reason },
+                    });
+                    return new Map();
+                }),
             );
 
             // ── issue #1826, step 1: the file shard carries its file whole ──
@@ -389,8 +659,7 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                                     );
                                     if (
                                         text?.trim() &&
-                                        text.length <=
-                                            FILE_CONTENT_BUDGET_CHARS
+                                        text.length <= FILE_CONTENT_BUDGET_CHARS
                                     ) {
                                         fileContents.set(file.filename, text);
                                     }
@@ -427,11 +696,27 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // skipped only where it was never judged at all.
             const metSomewhere = new Set<string>();
             const unmetSomewhere = new Map<string, Partial<IKodyRule>>();
+            // Why each unmet rule went unmet, by rule uuid (#2947).
+            const unmetCauses = new Map<string, Set<RepoLookupCause>>();
+            // Per rule uuid: the files it applied to, the files it was not
+            // evaluated on, and the files it was judged on the diff alone
+            // because the change named nothing to search for (#2947).
+            const appliedFiles = new Map<string, string[]>();
+            const unmetFiles = new Map<string, string[]>();
+            const diffOnlyFiles = new Map<string, string[]>();
+            const addFile = (
+                map: Map<string, string[]>,
+                uuid: string,
+                filename: string,
+            ) => map.set(uuid, [...(map.get(uuid) ?? []), filename]);
 
             const contextRules = rulesForJudge.filter(
                 (r) =>
                     r.scope !== KodyRulesScope.PULL_REQUEST &&
                     needOf(r) !== 'diff-only',
+            );
+            const contextRuleByUuid = new Map(
+                contextRules.map((r) => [r.uuid, r]),
             );
 
             // A PR-scope rule that declares a need is served by NOTHING: the
@@ -464,8 +749,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             for (const file of contextRules.length
                 ? (input.changedFiles ?? [])
                 : []) {
+                // The judge's own test, so a file the rule is never judged on
+                // (another language, no detector hit) is neither searched
+                // nor counted.
                 const applicable = contextRules.filter((r) =>
-                    ruleAppliesToFile(file.filename, r.path),
+                    ruleIsJudgedOnFile(file.filename, r, detectorHits),
                 );
                 if (applicable.length === 0) continue;
 
@@ -485,6 +773,22 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 if (retrieved.slices.length) {
                     contextSlices.set(file.filename, retrieved.slices);
                 }
+                if (retrieved.noSymbolToSearch) symbolReferencesUnsearched++;
+                if (retrieved.symbolsSearched?.length) {
+                    if (
+                        Object.keys(symbolsSearched).length <
+                        MAX_FILES_IN_SYMBOLS_LOG
+                    ) {
+                        symbolsSearched[file.filename] =
+                            retrieved.symbolsSearched;
+                    }
+                    if (
+                        (retrieved.symbolsNamed ?? 0) >
+                        retrieved.symbolsSearched.length
+                    ) {
+                        symbolReferencesOverCap++;
+                    }
+                }
                 const unmetUuids = new Set(
                     retrieved.unmet
                         .map((r) => r.uuid)
@@ -495,22 +799,90 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 }
                 for (const rule of applicable) {
                     if (!rule.uuid) continue;
+                    addFile(appliedFiles, rule.uuid, file.filename);
                     if (unmetUuids.has(rule.uuid)) {
                         unmetSomewhere.set(rule.uuid, rule);
+                        addFile(unmetFiles, rule.uuid, file.filename);
+                        const causes =
+                            unmetCauses.get(rule.uuid) ??
+                            new Set<RepoLookupCause>();
+                        causes.add(
+                            retrieved.unmetCauses?.[needOf(rule)] ??
+                                'lookup_failed',
+                        );
+                        unmetCauses.set(rule.uuid, causes);
                     } else {
                         metSomewhere.add(rule.uuid);
+                        if (
+                            retrieved.noSymbolToSearch &&
+                            needOf(rule) === 'symbol-references'
+                        ) {
+                            addFile(diffOnlyFiles, rule.uuid, file.filename);
+                        }
                     }
                 }
             }
 
+            const titleOf = (rule: Partial<IKodyRule>) =>
+                rule.title || rule.uuid || 'untitled rule';
+            // Not evaluated anywhere, and not evaluated on some files though
+            // judged on others: both are named, or a rule skipped on 8 of 10
+            // files reads as a clean pass on all 10 (#2947).
             const skippedRules = [...unmetSomewhere.entries()]
                 .filter(([uuid]) => !metSomewhere.has(uuid))
                 .map(([, rule]) => rule);
+            const partlySkippedRules = [...unmetSomewhere.entries()]
+                .filter(([uuid]) => metSomewhere.has(uuid))
+                .map(([, rule]) => rule);
 
-            if (skippedRules.length > 0) {
-                const skippedTitles = skippedRules.map(
-                    (rule) => rule.title || rule.uuid || 'untitled rule',
+            if (skippedRules.length + partlySkippedRules.length > 0) {
+                const notEvaluated = [...skippedRules, ...partlySkippedRules];
+                const skippedTitles = notEvaluated.map(titleOf);
+                // The notice keys counts by title: two skipped rules sharing
+                // one would share a count, so such a title is named without.
+                const sharedTitles = new Set(
+                    skippedTitles.filter(
+                        (title, i) => skippedTitles.indexOf(title) !== i,
+                    ),
                 );
+                // One notice per cause, so each says whose move it is (#2947).
+                const byCause = groupSkippedByCause(
+                    notEvaluated,
+                    (rule) => unmetCauses.get(rule.uuid ?? '') ?? new Set(),
+                );
+                const skipWarnings = [...byCause.entries()].map(
+                    ([cause, rules]) =>
+                        buildRuleContextUnavailableWarning({
+                            skippedRuleTitles: rules.map(titleOf),
+                            cause,
+                            partialRules: Object.fromEntries(
+                                rules
+                                    .filter(
+                                        (r) =>
+                                            metSomewhere.has(r.uuid ?? '') &&
+                                            !sharedTitles.has(titleOf(r)),
+                                    )
+                                    .map((r) => [
+                                        titleOf(r),
+                                        {
+                                            files:
+                                                unmetFiles.get(r.uuid ?? '') ??
+                                                [],
+                                            of: (
+                                                appliedFiles.get(
+                                                    r.uuid ?? '',
+                                                ) ?? []
+                                            ).length,
+                                        },
+                                    ]),
+                            ),
+                            modelName: main.modelName,
+                            agentName: this.getIdentity().name,
+                        }),
+                );
+                const causesInWords = [...byCause.keys()]
+                    .map((cause) => RULE_CONTEXT_CAUSE_WORDS[cause])
+                    .join('; ');
 
                 // Every rule this review had was skipped, so there is nothing
                 // left to judge. Reporting that as a completed review would
@@ -525,36 +897,51 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                     // this review is partial and the message alone would never
                     // reach the PR (Verifier round 2, gap 2).
                     throw new AgentDegradedError(
-                        `Kody Rules could not be evaluated: all ${skippedRules.length} rule(s) need repository context this review could not retrieve (${lookup.unavailableReason || 'context unavailable'}), so none was applied to this PR. Skipped: ${skippedTitles.join(', ')}.`,
-                        [
-                            buildRuleContextUnavailableWarning({
-                                skippedRuleTitles: skippedTitles,
-                                modelName: main.modelName,
-                                agentName: this.getIdentity().name,
-                            }),
-                        ],
+                        `Kody Rules could not be evaluated: all ${skippedRules.length} rule(s) need repository context this review could not retrieve (${causesInWords}), so none was applied to this PR. Skipped: ${skippedTitles.join(', ')}.`,
+                        skipWarnings,
                     );
                 }
 
-                contextWarnings.push(
-                    buildRuleContextUnavailableWarning({
-                        skippedRuleTitles: skippedTitles,
-                        modelName: main.modelName,
-                        agentName: this.getIdentity().name,
-                    }),
-                );
+                contextWarnings.push(...skipWarnings);
                 this.shardLogger.warn({
-                    message: `[kody-rules] ${skippedRules.length} rule(s) were NOT judged for PR#${input.prNumber}: the repository context they declared they need could not be retrieved. Skipped: ${skippedTitles.join(', ')}.`,
+                    message: `[kody-rules] ${notEvaluated.length} rule(s) were NOT judged on every file for PR#${input.prNumber} (${partlySkippedRules.length} of them judged on some files): the repository context they declared they need could not be retrieved (${causesInWords}). Skipped: ${skippedTitles.join(', ')}.`,
                     context: this.getIdentity().name,
                     metadata: {
                         organizationAndTeamData: input.organizationAndTeamData,
                         prNumber: input.prNumber,
                         skippedRuleUuids: skippedRules.map((r) => r.uuid),
+                        partlySkippedRuleUuids: partlySkippedRules.map(
+                            (r) => r.uuid,
+                        ),
                         skippedRuleTitles: skippedTitles,
+                        causes: Object.fromEntries(
+                            [...byCause.entries()].map(([cause, rules]) => [
+                                cause,
+                                rules.map((r) => r.uuid),
+                            ]),
+                        ),
                         lookupAvailable: lookup.available,
                         unavailableReason: lookup.unavailableReason,
                     },
                 });
+            }
+
+            if (diffOnlyFiles.size) {
+                contextWarnings.push(
+                    buildRuleJudgedOnDiffWarning({
+                        rules: [...diffOnlyFiles.entries()].map(
+                            ([uuid, files]) => ({
+                                title: titleOf(
+                                    contextRuleByUuid.get(uuid) ?? {},
+                                ),
+                                files,
+                                of: (appliedFiles.get(uuid) ?? []).length,
+                            }),
+                        ),
+                        modelName: main.modelName,
+                        agentName: this.getIdentity().name,
+                    }),
+                );
             }
 
             // Open the Langfuse root observation the sharded judge runs under.
@@ -585,6 +972,8 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 () =>
                     judgeKodyRulesSharded({
                         changedFiles: input.changedFiles,
+                        incrementalDiff: input.incrementalDiff,
+                        prFilePaths: input.prFilePaths,
                         rules: rulesForJudge,
                         runJudge,
                         prTitle: input.prTitle,
@@ -595,11 +984,72 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         contextSlices,
                         unmetRules,
                         fileContents,
+                        references,
                     }),
             );
             judgeViolations = result.violations;
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
+            evidenceSkippedTotal = evidenceSkipped;
+            const evaluated = result.evaluatedRuleUuids ?? [];
+            this.recordRuleActivity(input, {
+                evaluated,
+                fired: [
+                    ...new Set([
+                        ...(result.firedRuleUuids ?? []),
+                        ...evaluated.filter((uuid) => firedUnchecked.has(uuid)),
+                    ]),
+                ],
+            });
+            if (result.providerRefusal) {
+                this.shardLogger.warn({
+                    message: `[kody-rules] the model provider refused PR#${input.prNumber} (${result.providerRefusal}); the remaining shards were skipped instead of called`,
+                    context: this.getIdentity().name,
+                    metadata: {
+                        organizationAndTeamData: input.organizationAndTeamData,
+                        prNumber: input.prNumber,
+                        category: result.providerRefusal,
+                        shardsRun: result.shardsRun,
+                        shardsErrored: result.shardsErrored,
+                    },
+                });
+            }
+            if (evidenceSkipped) {
+                contextWarnings.push({
+                    kind: 'KODY_RULES_PARTIAL',
+                    reason: 'evidence_deadline',
+                    contextWindowTokens: 0,
+                    modelName: main.modelName,
+                    agentName: this.getIdentity().name,
+                    detail: `${evidenceSkipped} Kody Rules candidate(s) were not checked because the evidence time budget expired`,
+                });
+            }
+            if (evidenceFailures) {
+                contextWarnings.push(
+                    buildKodyRulesPartialWarning({
+                        failed: evidenceFailures,
+                        total: evidenceChecks,
+                        modelName: main.modelName,
+                        agentName: this.getIdentity().name,
+                    }),
+                );
+            }
+
+            const { referenceStats, promptCacheStats } = result;
+            if (promptCacheStats?.fileShards > 0) {
+                this.shardLogger.log?.({
+                    message: `[kody-rules-shard] prompt cache: ${promptCacheStats.fileShards} file shard(s) in ${promptCacheStats.groups} head group(s), ${promptCacheStats.sharedGroups} shared; ${promptCacheStats.siblingsAfterLeader} of ${promptCacheStats.siblings} sibling(s) read their leader, ${promptCacheStats.siblingsEarly} sent early; ${promptCacheStats.idleWaits} wait(s), ${promptCacheStats.idleWaitMs} ms; ${promptCacheStats.leadersReleasedAtAnswer} leader(s) released at the model's answer`,
+                    context: this.getIdentity().name,
+                    metadata: { ...logMetadata, ...promptCacheStats },
+                });
+            }
+            if (referenceStats?.shards > 0) {
+                this.shardLogger.log?.({
+                    message: `[kody-rules-shard] printed ${referenceStats.entries} reference file(s) across ${referenceStats.shards} shard(s); per-rule inlining would have printed ${referenceStats.perUnitCopies}`,
+                    context: this.getIdentity().name,
+                    metadata: { ...logMetadata, ...referenceStats },
+                });
+            }
 
             // Escalate a TOTAL shard failure. When every judge shard errored
             // (e.g. an OpenAI-strict wire-schema 400 for a BYOK org, which
@@ -624,7 +1074,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 // decided — but the message must not claim "semantic" rules the
                 // org may not have.
                 const kind =
-                    semanticRules.length > 0 ? 'Kody Rules' : 'mechanical Kody Rules';
+                    semanticRules.length > 0
+                        ? 'Kody Rules'
+                        : 'mechanical Kody Rules';
                 throw new Error(
                     `Kody Rules could not be evaluated: all ${shardsRun} rule check(s) failed to run. Your ${kind} were not applied to this PR.`,
                 );
@@ -640,6 +1092,14 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // alertable). Emit a structured WARN with the counts so the
             // partial degrade is greppable/alertable per-execution.
             if (shardsErrored > 0 && shardsErrored < shardsRun) {
+                contextWarnings.push(
+                    buildKodyRulesPartialWarning({
+                        failed: shardsErrored,
+                        total: shardsRun,
+                        modelName: main.modelName,
+                        agentName: this.getIdentity().name,
+                    }),
+                );
                 this.shardLogger.warn({
                     message: `[kody-rules] PARTIAL judge-shard failure for PR#${input.prNumber}: ${shardsErrored}/${shardsRun} shard(s) errored — the surviving ${shardsRun - shardsErrored} shard(s) posted, but the semantic kody-rules on the failed shard(s) were NOT evaluated. Review degraded (not failed). Check the shard warn logs for the cause (wire-schema 400 / provider blip / model unavailability).`,
                     context: this.getIdentity().name,
@@ -713,6 +1173,16 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             },
         );
 
+        if (mapped.droppedForPath > 0) {
+            contextWarnings.push(
+                buildPathMismatchWarning({
+                    count: mapped.droppedForPath,
+                    modelName: judgeModelName,
+                    agentName: this.getIdentity().name,
+                }),
+            );
+        }
+
         const durationMs = Date.now() - startTime;
         // How hard the repository was actually consulted. A review that
         // retrieved nothing and refuted nothing looks identical to a clean PR
@@ -749,6 +1219,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 lookupRead: ls.read,
                 lookupExists: ls.exists,
                 lookupFailures: ls.failures,
+                symbolReferencesUnsearched,
+                ...(Object.keys(symbolsSearched).length
+                    ? { symbolsSearched, symbolReferencesOverCap }
+                    : {}),
             },
         });
 
@@ -757,6 +1231,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             agentName: this.getIdentity().name,
             turnsUsed: shardsRun,
             durationMs,
+            shardsRun,
+            shardsErrored,
+            evidenceSkipped: evidenceSkippedTotal,
             ...(contextWarnings.length ? { warnings: contextWarnings } : {}),
         };
     }
@@ -932,23 +1409,30 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
 
     /**
      * Resolve each rule's `@file:` citations from the Context OS
-     * (`contextReferenceId`) and inline the fetched content into the rule text,
-     * so the sharded judge sees the authoritative convention instead of the bare
-     * marker. Uses the SAME loader the PR-level path uses (handles same- and
-     * cross-repo via `getRepositoryContentFile`). No-op when the loader isn't
-     * wired (unit tests) or no rule carries a `contextReferenceId`. Best-effort:
-     * any failure degrades to the rule text alone.
+     * (`contextReferenceId`), keyed by rule uuid, so the sharded judge sees the
+     * authoritative convention instead of the bare marker. Uses the SAME loader
+     * the PR-level path uses (handles same- and cross-repo via
+     * `getRepositoryContentFile`). Empty when the loader isn't wired (unit
+     * tests) or no rule carries a `contextReferenceId`. Best-effort: any
+     * failure leaves the rules judged on their text alone.
      */
-    private async inlineContextOsReferences(
+    private async loadContextOsReferences(
         rules: Partial<IKodyRule>[],
         input: ReviewAgentInput,
-    ): Promise<Partial<IKodyRule>[]> {
-        if (!this.externalReferenceLoaderService) return rules;
+    ): Promise<RuleReferenceIndex> {
+        if (!this.externalReferenceLoaderService) return new Map();
         // Pre-filter: only rules that actually cite an external reference reach
-        // the loader — each resolution is an (uncached) network round-trip, so
-        // don't pay it for rules that carry no contextReferenceId.
-        const refRules = rules.filter((r) => r.contextReferenceId);
-        if (refRules.length === 0) return rules;
+        // the loader, once per rule uuid — each resolution is an (uncached)
+        // network round-trip, and every atom of a decomposed rule carries the
+        // same contextReferenceId.
+        const refRules = [
+            ...new Map(
+                rules
+                    .filter((r) => r.contextReferenceId && r.uuid)
+                    .map((r) => [r.uuid!, r] as const),
+            ).values(),
+        ];
+        if (refRules.length === 0) return new Map();
 
         try {
             const analysisContext = {
@@ -975,18 +1459,19 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
                 },
             } as any;
 
-            const { referencesMap } =
+            const { referencesMap, rulesWithoutFileReferences } =
                 await this.externalReferenceLoaderService.loadReferencesForRules(
                     refRules,
                     analysisContext,
                 );
 
             // Surface rules whose reference failed to resolve — otherwise the
-            // judge-blind degradation is invisible (inlineLoadedReferences logs
+            // judge-blind degradation is invisible (collectLoadedReferences logs
             // only on success, and the loader swallows per-rule fetch errors).
             const unresolved = findUnresolvedReferenceRules(
                 refRules,
                 referencesMap,
+                rulesWithoutFileReferences,
             );
             if (unresolved.length > 0) {
                 this.shardLogger.warn({
@@ -1000,7 +1485,18 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
                 });
             }
 
-            return inlineLoadedReferences(rules, referencesMap, this.shardLogger);
+            return collectLoadedReferences(referencesMap, {
+                prRepository: {
+                    id: input.repositoryId,
+                    name: input.repositoryFullName?.split('/').pop(),
+                    fullName: input.repositoryFullName,
+                },
+                logger: this.shardLogger,
+                logMetadata: {
+                    organizationAndTeamData: input.organizationAndTeamData,
+                    prNumber: input.prNumber,
+                },
+            });
         } catch (err) {
             this.shardLogger.warn({
                 message: `[kody-rules-shard] Context OS reference load failed for PR#${input.prNumber}; judging without external refs: ${err instanceof Error ? err.message : String(err)}`,
@@ -1011,7 +1507,7 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
                     err,
                 },
             });
-            return rules;
+            return new Map();
         }
     }
 
@@ -1079,8 +1575,8 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
                 const anchor = rule.sourceAnchor
                     ? ` (section: ${rule.sourceAnchor})`
                     : '';
-                // No tool hint here. `inlineLoadedReferences` has already put
-                // this file's content into the rule, so pointing the model at a
+                // No tool hint here. The sharded judge already prints this
+                // file's content with the rule, so pointing the model at a
                 // fetch it cannot perform only invites it to pretend it did.
                 parts.push(
                     `**Reference**: \`${rule.sourcePath}\`${anchor} — its content is inlined with this rule`,
@@ -1110,4 +1606,43 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
     private matchesPathPattern(filePath: string, pattern: string): boolean {
         return fileMatchesRulePath(filePath, pattern);
     }
+}
+
+/**
+ * Most actionable first: a skipped rule whose files failed for different
+ * causes is reported under the one the team can do something about.
+ */
+const CAUSE_PRIORITY: RepoLookupCause[] = [
+    'repository_access',
+    'git_host_blocked',
+    'sandbox_unavailable',
+    'lookup_failed',
+];
+
+/** Skipped rules grouped by the one cause each is reported under. */
+function groupSkippedByCause<R>(
+    rules: R[],
+    causesOf: (rule: R) => Set<RepoLookupCause>,
+): Map<RepoLookupCause, R[]> {
+    const grouped = new Map<RepoLookupCause, R[]>();
+    for (const cause of CAUSE_PRIORITY) {
+        const matching = rules.filter((rule) => {
+            const causes = causesOf(rule);
+            const first =
+                CAUSE_PRIORITY.find((c) => causes.has(c)) ?? 'lookup_failed';
+            return first === cause;
+        });
+        if (matching.length) grouped.set(cause, matching);
+    }
+    return grouped;
+}
+
+/** Input sizes for a slow-sync log: what the synchronous rule passes walk. */
+function kodyRulesInputSize(
+    rules: readonly unknown[],
+    files: ReadonlyArray<{ patch?: string | null }> | undefined,
+): Record<string, number> {
+    let patchChars = 0;
+    for (const file of files ?? []) patchChars += file?.patch?.length ?? 0;
+    return { rules: rules.length, files: files?.length ?? 0, patchChars };
 }

@@ -1,0 +1,154 @@
+---
+title: "コンプライアンスのためのPRレビュー（SOC2、HIPAA）"
+description: "監査証跡、データ処理、アクセス制御の要件を徹底するための Kody Rules と Memories の設定方法。"
+icon: "file-shield"
+---
+
+## コンプライアンスに自動レビューが必要な理由
+
+SOC2、HIPAA、GDPR などのコンプライアンスフレームワークは、データ処理、アクセス制御、監査ログに関する特定のコーディング慣行を求めます。手動レビューでも一部の違反は見つかりますが、一貫性がありません。レビュアーがセキュリティの専門家でない場合は特にそうです。
+
+このクックブックでは、すべての PR でコンプライアンス要件を徹底するルールを設定します。
+
+## ステップ1 — コンプライアンスの Memories を定義する
+
+まず、高レベルのコンプライアンス原則を Kody に教えます。
+
+```
+@kody remember: we are SOC2 compliant. All data access must be logged
+with who accessed what, when, and from where.
+```
+
+```
+@kody remember: PII (personally identifiable information) must never
+appear in logs, error messages, or API responses. PII includes:
+name, email, phone, address, SSN, date of birth, IP address.
+```
+
+```
+@kody remember: all data at rest must be encrypted. Database fields
+containing PII must use application-level encryption.
+```
+
+```
+@kody remember: access control follows least privilege principle.
+New endpoints default to authenticated + authorized, never public.
+```
+
+## ステップ2 — 監査証跡のルールを作成する
+
+各ルールは **Code review → Kody Rules** で作成します。**Review Rules** タブで **New rule** をクリックし、以下のとおりにフィールドを入力します。
+
+### 監査ログのルール
+
+```
+Rule name: Data mutations must have audit logging
+Execution mode: Per file
+Path: src/services/**/*.ts, src/repositories/**/*.ts
+Severity: Critical
+Instructions:
+  If fileDiff contains create, update, or delete operations
+  on user data or sensitive records, verify that an audit log
+  entry is created. Look for calls to auditService.log(),
+  AuditLogger, or @Audited decorator.
+  Reference @file:src/shared/audit/audit.service.ts for
+  the approved audit patterns.
+```
+
+### データ保持のルール
+
+```
+Rule name: Soft delete required for user data
+Execution mode: Per file
+Path: src/**/*.ts
+Severity: Critical
+Instructions:
+  Flag any hard delete (DELETE FROM, .delete(), .destroy())
+  on tables/collections that contain user data.
+  User data must use soft delete (deletedAt timestamp)
+  for compliance with data retention policies.
+```
+
+## ステップ3 — データ処理のルールを作成する
+
+### PII 漏えいの防止
+
+```
+Rule name: No PII in logs or error responses
+Execution mode: Per file
+Path: src/**/*.ts
+Severity: Critical
+Instructions:
+  Check fileDiff for logging statements (logger.*, console.*)
+  and error response builders that might include PII fields:
+  email, name, phone, address, ssn, dateOfBirth, ipAddress.
+  These must be redacted or excluded before logging/responding.
+```
+
+### 暗号化の要件
+
+```
+Rule name: PII fields must use encryption helpers
+Execution mode: Per file
+Path: src/entities/**/*.ts, src/models/**/*.ts
+Severity: Critical
+Instructions:
+  If fileDiff adds or modifies entity/model fields that contain
+  PII (see list above), verify they use the @Encrypted decorator
+  or encryptionService helper. Reference
+  @file:src/shared/encryption/encryption.service.ts.
+```
+
+## ステップ4 — アクセス制御のルールを作成する
+
+```
+Rule name: New endpoints must have auth guards
+Execution mode: Per PR
+Severity: Critical
+Instructions:
+  Check pr_files_diff for new route definitions or controller
+  methods. Every new endpoint must include:
+  1. Authentication guard (@UseGuards(AuthGuard))
+  2. Authorization decorator (@Roles or @Permissions)
+  3. Rate limiting (@Throttle or equivalent)
+  If any endpoint is intentionally public, it must have
+  an explicit @Public() decorator with a code comment
+  explaining why.
+```
+
+## ステップ5 — PR レベルのコンプライアンスチェックを追加する
+
+```
+Rule name: Compliance impact assessment
+Execution mode: Per PR
+Severity: High
+Instructions:
+  If pr_files_diff touches any file in src/entities/,
+  src/models/, or database migrations, check whether:
+  1. New fields handling PII are documented
+  2. Data flow changes are noted in pr_description
+  3. Privacy impact is considered
+  If the PR adds new data collection, flag it for
+  privacy review.
+```
+
+## ステップ6 — 強制適用の設定をする
+
+1. **Code review → General → Review feedback** で **Request changes on critical issues** をオンにします（接続しているプロバイダーがすべて GitLab の場合は利用できません）。Kody は Critical のインラインコメントを投稿するとレビューを Request Changes に設定し、それらの指摘が解決されるとリクエストを取り下げます
+2. すべてのコンプライアンスルールを **Critical** 重要度に設定します
+3. ルールの継承を使って、組織内のすべてのリポジトリにコンプライアンスルールを適用します。スコープピッカーで **Global** を選択してルールを作成してください
+
+Request changes はインラインコメントに連動するため、**Per file** ルールによって設定されます。**Per PR** ルールはプルリクエストコメントを 1 件投稿するだけで、これを設定しません。
+
+## チェックリスト
+
+- [ ] コンプライアンスの Memories が高レベルの原則を教えている
+- [ ] 監査ログのルールがデータ変更のすべての経路をカバーしている
+- [ ] PII 漏えいのルールがログとエラーレスポンスをカバーしている
+- [ ] 暗号化のルールがエンティティ/モデルの定義をカバーしている
+- [ ] アクセス制御のルールがすべての新しいエンドポイントをカバーしている
+- [ ] **Request changes on critical issues** がオンになっている
+- [ ] 一貫性のため、ルールが **Global** スコープ（組織全体）で設定されている
+- [ ] テスト PR でルールが正しく動作することを確認した
+
+ルールの設定の詳細は [Kody Rules](/ja/how_to_use/code_review/configs/kody_rules) を参照してください。

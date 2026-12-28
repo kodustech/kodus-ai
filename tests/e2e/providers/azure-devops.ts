@@ -5,6 +5,7 @@ import type {
     ProviderName,
     ProviderRepoRef,
     ReviewSignal,
+    ReviewThread,
     WebhookInfo,
 } from "../lib/types.js";
 import { randomUUID } from "node:crypto";
@@ -16,6 +17,11 @@ import {
     resolveTargetRepo,
 } from "./base.js";
 import { ensureOk, http } from "../lib/http.js";
+import {
+    isKodyFinding,
+    isKodyLicenseNotice,
+    isKodyReviewOutput,
+} from "../lib/kody-markers.js";
 import { prepareBranch } from "../lib/git.js";
 
 interface AzureThread {
@@ -25,6 +31,7 @@ interface AzureThread {
     isDeleted?: boolean;
     status?: string;
     comments?: AzureComment[];
+    threadContext?: { filePath?: string } | null;
 }
 
 interface AzureComment {
@@ -418,6 +425,9 @@ export class AzureDevOpsProvider extends BaseProvider {
                             continue;
                         const text = c.content ?? "";
                         if (text.toLowerCase().startsWith("@kody")) continue;
+                        // The seat gate's notice is proof the review was
+                        // blocked, not a review.
+                        if (isKodyLicenseNotice(text)) continue;
                         // Drop "Started!" placeholder but keep "Complete!" —
                         // the latter is a valid mechanics signal even when
                         // Kody found no inline findings.
@@ -567,7 +577,7 @@ export class AzureDevOpsProvider extends BaseProvider {
                             continue;
                         const text = c.content ?? "";
                         if (text.toLowerCase().startsWith("@kody")) continue;
-                        if (text.includes("<!-- kody-codereview")) continue;
+                        if (isKodyReviewOutput(text)) continue;
                         if (!text.trim()) continue;
                         return { id: String(c.id), body: text.slice(0, 600) };
                     }
@@ -576,6 +586,67 @@ export class AzureDevOpsProvider extends BaseProvider {
             },
             { timeoutSec: opts.timeoutSec ?? 300, intervalSec: 10 },
         );
+    }
+
+    // Threads Kody opened: the first comment carries its marker and is not a
+    // conversation answer. Kody may post as the harness account.
+    async listKodyThreads(prNumber: number): Promise<ReviewThread[]> {
+        return (await this.threads(prNumber))
+            .filter(
+                (t) =>
+                    !t.isDeleted &&
+                    // A finding sits on a file; the status comment does not.
+                    !!t.threadContext?.filePath &&
+                    isKodyFinding(t.comments?.[0]?.content ?? ""),
+            )
+            .map((t) => ({
+                id: String(t.id),
+                body: t.comments?.[0]?.content ?? "",
+            }));
+    }
+
+    async replyInThread(
+        prNumber: number,
+        threadId: string,
+        body: string,
+        token: string,
+    ): Promise<{ id: string }> {
+        const repoId = await this.resolveRepoId();
+        const auth = `Basic ${Buffer.from(`:${token}`).toString("base64")}`;
+        const resp = await http<{ id: number }>(
+            `${this.apiBase}/_apis/git/repositories/${repoId}/pullRequests/${prNumber}/threads/${threadId}/comments?api-version=${this.apiVersion}`,
+            {
+                method: "POST",
+                headers: { Authorization: auth, Accept: "application/json" },
+                body: { content: body, parentCommentId: 1, commentType: 1 },
+            },
+        );
+        ensureOk(resp, "azure:replyInThread");
+        return { id: String(resp.body.id) };
+    }
+
+    async threadComments(
+        prNumber: number,
+        threadId: string,
+    ): Promise<ReviewThread[]> {
+        const thread = (await this.threads(prNumber)).find(
+            (t) => String(t.id) === threadId,
+        );
+        return (thread?.comments ?? [])
+            .filter(
+                (c) => (c.commentType ?? "").toLowerCase() !== "system",
+            )
+            .map((c) => ({ id: String(c.id), body: c.content ?? "" }));
+    }
+
+    private async threads(prNumber: number): Promise<AzureThread[]> {
+        const repoId = await this.resolveRepoId();
+        const resp = await http<{ value: AzureThread[] }>(
+            `${this.apiBase}/_apis/git/repositories/${repoId}/pullRequests/${prNumber}/threads?api-version=${this.apiVersion}`,
+            { headers: this.headers() },
+        );
+        ensureOk(resp, "azure:threads");
+        return resp.body.value ?? [];
     }
 
     authMode(): "token" {
@@ -625,10 +696,10 @@ export class AzureDevOpsProvider extends BaseProvider {
         pr: { number: number },
         opts: { sinceIso: string; timeoutSec?: number },
     ): Promise<boolean> {
-        // USER_NOT_LICENSED → on Azure the stage posts a 👎 thread comment
-        // linking the emoji-meaning docs (createIssueComment with
-        // `[👎](https://docs.kodus.io/...what-each-emoji-means)`) rather than
-        // a reaction. Scan PR threads for the 👎 in any comment body.
+        // USER_NOT_LICENSED → Azure has no PR reactions, so the stage posts a
+        // thread comment. Since #2594 that comment is the "Kodus license not
+        // found" notice; before it, a 👎 linking the emoji docs. Accept both so
+        // the detector holds across the version boundary (upgrade scenarios).
         const repoId = await this.resolveRepoId();
         const found = await pollUntil<boolean>(
             async () => {
@@ -640,7 +711,9 @@ export class AzureDevOpsProvider extends BaseProvider {
                 for (const thread of resp.body.value ?? []) {
                     if (thread.isDeleted) continue;
                     for (const c of thread.comments ?? []) {
-                        if ((c.content ?? "").includes("👎")) return true;
+                        const text = c.content ?? "";
+                        if (text.includes("👎") || isKodyLicenseNotice(text))
+                            return true;
                     }
                 }
                 return null;

@@ -4,7 +4,6 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 @Schema({
     collection: 'codeReviewFeedback',
     timestamps: true,
-    autoIndex: true,
 })
 export class CodeReviewFeedbackModel extends CoreDocument {
     @Prop({ type: String, required: true })
@@ -54,6 +53,14 @@ const CodeReviewFeedbackSchema = SchemaFactory.createForClass(
 CodeReviewFeedbackSchema.index(
     { organizationId: 1, suggestionId: 1 },
     { name: 'idx_org_suggestion', background: true },
+);
+
+// Analytics ingestion (FeedbackIngestionService) walks `(updatedAt, _id)` ASC
+// as a watermark tuple, same as `idx_updatedAt_for_analytics_ingestion` on
+// pullRequests. Without it every hourly run scanned the whole collection.
+CodeReviewFeedbackSchema.index(
+    { updatedAt: 1, _id: 1 },
+    { name: 'idx_updatedAt_for_analytics_ingestion', background: true },
 );
 
 export { CodeReviewFeedbackSchema };

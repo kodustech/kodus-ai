@@ -36,66 +36,67 @@ const makeContext = (
     }) as unknown as CodeReviewPipelineContext;
 
 describe('buildOrchestratorInput — context→agent wiring', () => {
-    it('forwards reviewDirective from context into the agent input', () => {
-        const input = buildOrchestratorInput(
-            makeContext({
-                reviewDirective: 'the auth and session logic',
-            }),
-            computed,
-        );
-        expect(input.reviewDirective).toBe('the auth and session logic');
-    });
-
-    it('leaves reviewDirective undefined for a normal review (no directive)', () => {
-        expect(
-            buildOrchestratorInput(makeContext(), computed).reviewDirective,
-        ).toBeUndefined();
-    });
-
-    it('maps the load-bearing prompt fields from context', () => {
-        const input = buildOrchestratorInput(
-            makeContext({
-                pullRequest: { title: 'My PR', body: 'desc' },
-                codeReviewConfig: { reviewMode: 'deep' },
-            }),
-            computed,
-        );
-        expect(input.prTitle).toBe('My PR');
-        expect(input.prBody).toBe('desc');
-        expect(input.reviewMode).toBe('deep');
-    });
-
-    it('forwards the exact selected Trace decisions into the agent input', () => {
+    it('forwards the optional context fields and stage locals the finder reads', () => {
+        const repoInstructions = {
+            files: [],
+            otherFiles: [],
+            dropped: [],
+            truncated: false,
+            indexedCount: 0,
+        };
+        const ciEvidence = [
+            { id: 'c1', name: 'semgrep', status: 'completed' },
+        ] as CodeReviewPipelineContext['ciEvidence'];
         const traceDecisions = [
+            { type: 'tradeoff', decision: 'Keep retries bounded.', scope: [] },
+        ];
+        const previousDecisions = [
             {
-                type: 'tradeoff',
-                decision: 'Keep retries bounded to one attempt.',
-                scope: ['src/payments'],
+                suggestionId: 'sug-1',
+                relevantFile: 'src/payments/index.ts',
+                suggestionContent: 'Use const instead of let.',
+                label: 'bug',
+                outcome: 'implemented' as const,
+                decidedAt: '2026-01-01T00:00:00.000Z',
             },
         ];
 
         const input = buildOrchestratorInput(
-            makeContext({ traceDecisions }),
-            computed,
+            makeContext({
+                reviewDirective: 'the auth and session logic',
+                ciEvidence,
+                traceDecisions,
+                previousDecisions,
+                pullRequest: { title: 'My PR', body: 'desc' },
+                codeReviewConfig: { reviewMode: 'deep' },
+            }),
+            {
+                ...computed,
+                repoInstructions,
+                callGraph: '<CallGraph>x</CallGraph>',
+                prNumber: 42,
+            },
         );
 
-        expect(input.traceDecisions).toBe(traceDecisions);
-    });
-
-    it('defaults reviewMode to normal when unset', () => {
-        expect(
-            buildOrchestratorInput(makeContext(), computed).reviewMode,
-        ).toBe('normal');
-    });
-
-    it('passes the stage-computed locals through unchanged', () => {
-        const input = buildOrchestratorInput(makeContext(), {
-            ...computed,
+        expect(input).toMatchObject({
+            reviewDirective: 'the auth and session logic',
+            ciEvidence,
+            traceDecisions,
+            previousDecisions,
+            repoInstructions,
+            prTitle: 'My PR',
+            prBody: 'desc',
+            reviewMode: 'deep',
             callGraph: '<CallGraph>x</CallGraph>',
             prNumber: 42,
         });
-        expect(input.callGraph).toBe('<CallGraph>x</CallGraph>');
-        expect(input.prNumber).toBe(42);
+    });
+
+    it('defaults reviewMode to normal and leaves the optional fields unset for a plain review', () => {
+        const input = buildOrchestratorInput(makeContext(), computed);
+        expect(input.reviewMode).toBe('balanced');
+        expect(input.reviewDirective).toBeUndefined();
+        expect(input.repoInstructions).toBeUndefined();
     });
 
     it('prefers stage-computed kodyRules (summary-swapped) over the raw config rules', () => {
@@ -162,10 +163,12 @@ describe('buildOrchestratorInput — context→agent wiring', () => {
             );
         });
 
-        it('is always populated, so an absent field never has to be interpreted', () => {
-            expect(
-                buildOrchestratorInput(makeContext(), computed).repoLookup,
-            ).toBeDefined();
+        it('carries the reason the sandbox stage recorded for having no sandbox', () => {
+            const input = buildOrchestratorInput(
+                makeContext({ sandboxUnavailableCause: 'git_host_blocked' }),
+                computed,
+            );
+            expect(input.repoLookup?.unavailableCause).toBe('git_host_blocked');
         });
 
         it('an unavailable lookup raises from grep instead of answering empty', async () => {
@@ -176,6 +179,75 @@ describe('buildOrchestratorInput — context→agent wiring', () => {
             await expect(input.repoLookup!.grep('formatDate')).rejects.toThrow(
                 /repo lookup unavailable/,
             );
+        });
+    });
+
+    describe('commits (issue #1313 follow-up)', () => {
+        it('maps sha/message/date from the nested Commit shape the type declares', () => {
+            const input = buildOrchestratorInput(
+                makeContext({
+                    prAllCommits: [
+                        {
+                            sha: 'abc123',
+                            commit: {
+                                message: 'fix: guard null user',
+                                author: { date: '2026-01-02T00:00:00.000Z' },
+                            },
+                        },
+                    ],
+                }),
+                computed,
+            );
+            expect(input.commits).toEqual([
+                {
+                    sha: 'abc123',
+                    message: 'fix: guard null user',
+                    date: '2026-01-02T00:00:00.000Z',
+                },
+            ]);
+        });
+
+        it('falls back to the flat message/created_at shape GitHub\'s own getCommitsForPullRequestForCodeReview actually returns', () => {
+            // Confirmed live (2026-09-11): that provider method returns
+            // {sha, message, created_at, author} with NO `commit` property at
+            // all — reading only `c.commit?.message` silently rendered every
+            // commit message as empty in the finder/verifier prompt.
+            const input = buildOrchestratorInput(
+                makeContext({
+                    prAllCommits: [
+                        {
+                            sha: 'def456',
+                            message: 'chore: unrelated formatting',
+                            created_at: '2026-01-03T00:00:00.000Z',
+                        } as any,
+                    ],
+                }),
+                computed,
+            );
+            expect(input.commits).toEqual([
+                {
+                    sha: 'def456',
+                    message: 'chore: unrelated formatting',
+                    date: '2026-01-03T00:00:00.000Z',
+                },
+            ]);
+        });
+
+        it('prefers prAllCommits over prCommits when both are present', () => {
+            const input = buildOrchestratorInput(
+                makeContext({
+                    prAllCommits: [{ sha: 'all-1', message: 'all' } as any],
+                    prCommits: [{ sha: 'new-1', message: 'new' } as any],
+                }),
+                computed,
+            );
+            expect(input.commits).toEqual([
+                { sha: 'all-1', message: 'all', date: undefined },
+            ]);
+        });
+
+        it('is undefined when neither prAllCommits nor prCommits exist', () => {
+            expect(buildOrchestratorInput(makeContext(), computed).commits).toBeUndefined();
         });
     });
 });

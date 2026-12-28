@@ -30,26 +30,29 @@ export class GetCodeManagementMemberListUseCase implements IUseCase {
     public async execute(
         teamId?: string,
         options: { skipCache?: boolean } = {},
+        connectionId?: string,
     ): Promise<OrganizationMemberListResult> {
         const organizationAndTeamData: OrganizationAndTeamData = {
             organizationId: this.request.user.organization.uuid,
             teamId,
+            ...(connectionId ? { integrationId: connectionId } : {}),
         };
 
         const cacheKey = this.buildCacheKey(
             organizationAndTeamData.organizationId,
             teamId,
+            connectionId,
         );
 
         if (!options.skipCache) {
             try {
-                const cached =
-                    await this.cacheService.getFromCache<
-                        OrganizationMemberSummary[]
-                    >(cacheKey);
+                const cached = await this.cacheService.getFromCache<{
+                    members: OrganizationMemberSummary[];
+                    absentSeatHolderIds?: string[];
+                }>(cacheKey);
 
-                if (cached?.length > 0) {
-                    return { status: 'ok', members: cached };
+                if (cached?.members?.length > 0) {
+                    return { status: 'ok', complete: true, ...cached };
                 }
             } catch (error) {
                 // Not fatal — the fetch below still serves the request — but a
@@ -69,11 +72,16 @@ export class GetCodeManagementMemberListUseCase implements IUseCase {
             options,
         );
 
-        if (result.status === 'ok') {
+        // Only a complete list is cached: a partial one served for the full TTL
+        // would keep showing members as missing after the provider recovers.
+        if (result.status === 'ok' && result.complete) {
             await this.cacheService
                 .addToCache(
                     cacheKey,
-                    result.members,
+                    {
+                        members: result.members,
+                        absentSeatHolderIds: result.absentSeatHolderIds,
+                    },
                     GetCodeManagementMemberListUseCase.CACHE_TTL,
                 )
                 .catch(() => {});
@@ -84,20 +92,30 @@ export class GetCodeManagementMemberListUseCase implements IUseCase {
 
     public async refreshMembers(
         teamId?: string,
+        connectionId?: string,
     ): Promise<OrganizationMemberListResult> {
         const cacheKey = this.buildCacheKey(
             this.request.user.organization.uuid,
             teamId,
+            connectionId,
         );
 
         await this.cacheService.removeFromCache(cacheKey);
 
-        return this.execute(teamId, { skipCache: true });
+        return this.execute(teamId, { skipCache: true }, connectionId);
     }
 
-    private buildCacheKey(organizationId: string, teamId?: string): string {
-        return teamId !== undefined
-            ? `org_members_${organizationId}_${teamId}`
-            : `org_members_${organizationId}`;
+    private buildCacheKey(
+        organizationId: string,
+        teamId?: string,
+        connectionId?: string,
+    ): string {
+        // v3: entries hold the confirmed-absent seat ids beside the members;
+        // v1 entries may hold a partial list.
+        const base =
+            teamId !== undefined
+                ? `org_members_v3_${organizationId}_${teamId}`
+                : `org_members_v3_${organizationId}`;
+        return connectionId ? `${base}_${connectionId}` : base;
     }
 }

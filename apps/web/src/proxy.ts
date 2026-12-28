@@ -2,11 +2,13 @@ import { NextResponse } from "next/server";
 import { UserStatus } from "@enums";
 
 import { auth } from "./core/config/auth";
+import { isDateRangeAwarePath } from "./core/utils/date-range-routes";
 import {
     CURRENT_PATH_HEADER,
     CURRENT_SEARCH_HEADER,
 } from "./core/utils/headers";
 import { handleAuthenticated } from "./core/utils/permissions";
+import { CHECKOUT_RETURN_PATH } from "./features/ee/subscription/_utils/checkout-return";
 
 // Public routes that don't need authentication
 const publicPaths = [
@@ -42,6 +44,9 @@ const authPaths = [
     "/api/auth",
 ];
 
+const AUTH_JS_ROUTE =
+    /^\/api\/auth\/(providers|csrf|signin|signout|callback|session|error)(\/|$)/;
+
 // Next 16: `middleware.ts` foi renomeado para `proxy.ts` e roda no runtime
 // nodejs (não mais edge). O Auth.js expõe o wrapper via export nomeado `proxy`.
 export const proxy = auth(async (req) => {
@@ -55,10 +60,17 @@ export const proxy = auth(async (req) => {
         return NextResponse.redirect(new URL("/sign-in", req.url));
     }
 
+    // GitHub's post-install return. Started from settings (a team picked) or
+    // by someone else, /github-integration takes it; started from this
+    // browser's onboarding, the setup page links it to the team being set up.
+    const startedFromOnboarding =
+        req.cookies.has("started-setup-from-new-setup-page") &&
+        !req.cookies.has("selectedTeam");
     if (
         pathname === "/setup/github" &&
         req.nextUrl.searchParams.get("setup_action") === "install" &&
-        req.nextUrl.searchParams.get("installation_id")
+        req.nextUrl.searchParams.get("installation_id") &&
+        !startedFromOnboarding
     ) {
         const url = new URL("/github-integration", req.url);
         url.searchParams.set(
@@ -72,16 +84,10 @@ export const proxy = auth(async (req) => {
     const headers = new Headers(req.headers);
     headers.set(CURRENT_PATH_HEADER, pathname);
     // Mirror the query string so server components can treat URL params as
-    // the source of truth (Cockpit's shareable filter state) without
-    // prop-drilling `searchParams` from every page/slot. Scope it to the
-    // cockpit routes that consume it — mirroring globally would copy
-    // sensitive auth tokens (password-reset / email-confirmation query
-    // params) into a header reachable by every server component and any
-    // logging layer.
-    if (
-        pathname.startsWith("/cockpit") ||
-        pathname.startsWith("/organization/cockpit")
-    ) {
+    // the source of truth (the shareable filter state) without prop-drilling
+    // `searchParams` from every page/slot. See date-range-routes.ts for why
+    // the mirror is scoped to a list.
+    if (isDateRangeAwarePath(pathname)) {
         headers.set(CURRENT_SEARCH_HEADER, req.nextUrl.search);
     }
 
@@ -113,6 +119,10 @@ export const proxy = auth(async (req) => {
     }
 
     const isConfirmEmailPath = pathname.startsWith("/confirm-email");
+    // Auth.js's own endpoints. The confirm page signs in again, from a
+    // signed-in session, with the password it just set: these must answer
+    // rather than redirect.
+    const isAuthJsRoute = AUTH_JS_ROUTE.test(pathname);
     const normalizedStatus = user?.status
         ? String(user.status).toLowerCase()
         : undefined;
@@ -134,7 +144,7 @@ export const proxy = auth(async (req) => {
     );
 
     if (requiresEmailConfirmation) {
-        if (!isConfirmEmailPath) {
+        if (!isConfirmEmailPath && !isAuthJsRoute) {
             return NextResponse.redirect(new URL("/confirm-email", req.url), {
                 status: 302,
             });
@@ -153,11 +163,27 @@ export const proxy = auth(async (req) => {
         );
     }
 
+    // A signed-in ACTIVE account may still have an unverified email:
+    // allow opening the confirmation link or confirm-email page.
+    if (
+        isConfirmEmailPath &&
+        (req.nextUrl.searchParams.has("token") || user?.emailVerified === false)
+    ) {
+        return next;
+    }
+
     // If you are on an authentication route and are already authenticated, redirect to /settings
-    if (authPaths.some((path) => pathname.startsWith(path))) {
+    if (!isAuthJsRoute && authPaths.some((path) => pathname.startsWith(path))) {
         return NextResponse.redirect(new URL("/settings", req.url), {
             status: 302,
         });
+    }
+
+    // Stripe returns here, but the setup layout redirects onboarded orgs to /.
+    // Route to the subscription page before that layout runs so its checkout
+    // refresh can read the new plan after billing's webhook lands.
+    if (pathname === "/setup/subscription/success") {
+        return NextResponse.redirect(new URL(CHECKOUT_RETURN_PATH, req.url));
     }
 
     return handleAuthenticated(req, pathname, session, next);

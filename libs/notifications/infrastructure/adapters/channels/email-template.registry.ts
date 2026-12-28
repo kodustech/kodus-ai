@@ -4,7 +4,9 @@ import { EmailFrom } from '@libs/common/email/from';
 import ByokErrorsThresholdEmail, {
     byokErrorsThresholdEmailMeta,
 } from '@libs/common/email/templates/byok-errors-threshold';
-import CreditsEmail, { creditsEmailMeta } from '@libs/common/email/templates/credits';
+import CreditsEmail, {
+    creditsEmailMeta,
+} from '@libs/common/email/templates/credits';
 import SpendLimitThresholdEmail, {
     spendLimitThresholdEmailMeta,
 } from '@libs/common/email/templates/spend-limit-threshold';
@@ -26,6 +28,9 @@ import IdeRulesSyncFailedEmail, {
 import InviteEmail, {
     inviteEmailMeta,
 } from '@libs/common/email/templates/invite';
+import KodyRulesAutoPauseDigestEmail, {
+    kodyRulesAutoPauseDigestEmailMeta,
+} from '@libs/common/email/templates/kody-rules-auto-pause-digest';
 import KodyRulesEmail, {
     kodyRulesEmailMeta,
 } from '@libs/common/email/templates/kody-rules';
@@ -35,6 +40,9 @@ import MemberRemovedEmail, {
 import PaymentFailedEmail, {
     paymentFailedEmailMeta,
 } from '@libs/common/email/templates/payment-failed';
+import CodeHostCredentialRejectedEmail, {
+    codeHostCredentialRejectedEmailMeta,
+} from '@libs/common/email/templates/code-host-credential-rejected';
 import ReviewFailedEmail, {
     reviewFailedEmailMeta,
 } from '@libs/common/email/templates/review-failed';
@@ -63,7 +71,20 @@ import ReviewSkippedNoLicenseEmail, {
     reviewSkippedNoLicenseEmailMeta,
 } from '@libs/common/email/templates/review-skipped-no-license';
 
+import {
+    autoPauseHistoryLink,
+    rulesPageLink,
+} from '../../../domain/catalog/app-links';
+import {
+    codeHostRefusalLink,
+    describeCodeHostRefusal,
+} from '../../../domain/catalog/code-host-credential';
 import { NotificationEvent } from '../../../domain/catalog/events';
+import {
+    autoPausedRuleLink,
+    describeAutoPauseReason,
+    normaliseAutoPauseEntries,
+} from '../../../domain/catalog/kody-rule-auto-pause';
 
 export interface ResolvedEmailTemplate {
     from: EmailFrom;
@@ -222,7 +243,8 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
 
     [NotificationEvent.REPO_REPORT]: (metadata) => {
         const props = metadata.props as Record<string, unknown>;
-        const sections = (props.sections as Array<{ repository?: string }>) ?? [];
+        const sections =
+            (props.sections as Array<{ repository?: string }>) ?? [];
         return {
             ...repoReportEmailMeta({
                 repoCount: sections.length,
@@ -248,8 +270,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
     [NotificationEvent.ORG_MEMBER_REMOVED]: (metadata) => {
         const removed =
             (metadata.removedUser as
-                | { name?: string; email?: string }
-                | undefined) ?? {};
+                { name?: string; email?: string } | undefined) ?? {};
         const removedUserName = removed.name ?? removed.email ?? 'there';
         const organizationName = metadata.organizationName as string;
         const removedBy = metadata.removedBy as string;
@@ -285,6 +306,22 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
         return {
             ...reviewAutoApprovedEmailMeta({ repoName }),
             react: ReviewAutoApprovedEmail({ prUrl, repoName }),
+        };
+    },
+
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: (
+        metadata,
+        { webUrl },
+    ) => {
+        const { title, body } = describeCodeHostRefusal(metadata);
+        return {
+            ...codeHostCredentialRejectedEmailMeta({ title }),
+            react: CodeHostCredentialRejectedEmail({
+                title,
+                body,
+                settingsUrl: `${webUrl}${codeHostRefusalLink(metadata)}`,
+                prUrl: (metadata.prUrl as string) || undefined,
+            }),
         };
     },
 
@@ -357,8 +394,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
             (metadata.failureReason as string) ?? 'Unknown error';
         const nextRetryAt = metadata.nextRetryAt as string | undefined;
         const updatePaymentUrl = metadata.updatePaymentUrl as
-            | string
-            | undefined;
+            string | undefined;
         const formattedAmount = currency
             ? `${currency} ${(amount / 100).toFixed(2)}`
             : `${(amount / 100).toFixed(2)}`;
@@ -405,8 +441,13 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
         const errorCount = (metadata.errorCount as number | undefined) ?? 0;
         const windowStart = metadata.windowStart as string | undefined;
         const windowEnd = metadata.windowEnd as string | undefined;
+        const status =
+            typeof metadata.httpStatus === 'number'
+                ? `HTTP ${metadata.httpStatus} — `
+                : '';
         const sampleError =
-            (metadata.sampleError as string) ?? 'see logs for details';
+            status +
+            ((metadata.sampleError as string) ?? 'see logs for details');
         const labelFormat = (iso?: string) =>
             iso
                 ? new Date(iso).toLocaleString('en-US', {
@@ -507,6 +548,30 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
                     filePath,
                     reason,
                 })),
+            }),
+        };
+    },
+
+    [NotificationEvent.KODY_RULES_AUTO_PAUSE_DIGEST]: (
+        metadata,
+        { webUrl },
+    ) => {
+        const rules = normaliseAutoPauseEntries(metadata.rules);
+        return {
+            ...kodyRulesAutoPauseDigestEmailMeta({ count: rules.length }),
+            react: KodyRulesAutoPauseDigestEmail({
+                rules: rules.map((rule) => ({
+                    title: rule.title,
+                    scopeLabel: rule.repositoryId
+                        ? (rule.repositoryName ?? 'Repository rule')
+                        : 'All repositories',
+                    reason: describeAutoPauseReason(rule),
+                    url: `${webUrl}${autoPausedRuleLink(rule)}`,
+                    resumed: rule.resumed === true,
+                    state: rule.state,
+                })),
+                settingsUrl: `${webUrl}${rulesPageLink()}`,
+                historyUrl: `${webUrl}${autoPauseHistoryLink()}`,
             }),
         };
     },

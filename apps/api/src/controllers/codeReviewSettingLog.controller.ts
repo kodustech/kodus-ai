@@ -1,10 +1,20 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import {
+    Body,
+    Controller,
+    Get,
+    HttpCode,
+    HttpStatus,
+    Post,
+    Query,
+    UseGuards,
+} from '@nestjs/common';
 import { EnterpriseTierGuard } from '@libs/ee/license/guards/enterprise-tier.guard';
 import {
     Action,
     ResourceType,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import {
+    AppliesConnectionScope,
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
@@ -23,6 +33,14 @@ import {
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
 import { CodeReviewSettingsLogResponseDto } from '../dtos/code-review-settings-log-response.dto';
+import { BillingSignatureGuard } from '../guards/billing-signature.guard';
+
+/**
+ * Called by kodus-service-billing when a license seat changes. main.ts keeps
+ * the raw body of this route for the signature; a spec ties this path to the
+ * route's decorators, which stay literal for the RBAC manifest.
+ */
+export const USER_STATUS_CHANGE_PATH = '/user-log/status-change';
 
 @ApiTags('Code Review Logs')
 @ApiStandardResponses()
@@ -34,8 +52,13 @@ export class CodeReviewSettingLogController {
         private readonly registerUserStatusLogUseCase: RegisterUserStatusLogUseCase,
     ) {}
 
+    // No user JWT: kodus-service-billing calls it, signed with the shared
+    // billing secret like the /billing/events callbacks. Billing now sends
+    // seat changes to /billing/events/user-status-changed and falls back here
+    // only when that route is not deployed; drop this one once both are out.
     @Post('/status-change')
     @Public()
+    @UseGuards(BillingSignatureGuard)
     @ApiOperation({
         summary: 'Register user status change',
         description: 'Registers a user status change log entry.',
@@ -50,6 +73,7 @@ export class CodeReviewSettingLogController {
     @Get('/code-review-settings')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -63,6 +87,31 @@ export class CodeReviewSettingLogController {
     @ApiOkResponse({ type: CodeReviewSettingsLogResponseDto })
     public async findCodeReviewSettingsLogs(
         @Query() filters: CodeReviewSettingsLogFiltersDto,
+    ) {
+        return await this.findCodeReviewSettingsLogsUseCase.execute(filters);
+    }
+
+    // The same read as the GET, with the filters in the body: the cloud WAF
+    // refuses a query string with text such as `docs/*` or `../src`.
+    @Post('/code-review-settings/search')
+    @HttpCode(HttpStatus.OK)
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.Logs,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Search code review settings logs',
+        description:
+            'Return audit logs for code review settings changes, with the filters in the request body.',
+    })
+    @ApiOkResponse({ type: CodeReviewSettingsLogResponseDto })
+    public async searchCodeReviewSettingsLogs(
+        @Body() filters: CodeReviewSettingsLogFiltersDto,
     ) {
         return await this.findCodeReviewSettingsLogsUseCase.execute(filters);
     }

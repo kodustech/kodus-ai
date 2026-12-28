@@ -1,5 +1,6 @@
 import {
     looksLikeReviewScaffolding,
+    impactAndActionFallback,
     stripReviewScaffolding,
 } from './strip-review-scaffolding';
 
@@ -22,9 +23,9 @@ describe('stripReviewScaffolding', () => {
 
         expect(out).not.toMatch(/WHAT:|WHY:|HOW:/);
         // Every part survives — this removes labels, it does not summarise.
-        expect(out).toContain('the new dedup marks the job FAILED');
+        expect(out).toContain('The new dedup marks the job FAILED');
         expect(out).toContain('permanently suppresses the customer-facing');
-        expect(out).toContain("gate the skip on a persisted 'notified' marker");
+        expect(out).toContain("Gate the skip on a persisted 'notified' marker");
         // One paragraph, not three orphaned fragments.
         expect(out.split('\n')).toHaveLength(1);
     });
@@ -41,7 +42,8 @@ describe('stripReviewScaffolding', () => {
     });
 
     it('does not rewrite a label that lives inside a code fence', () => {
-        const src = 'WHAT: the log is wrong\n```ts\nlog("WHY: not a label");\n```';
+        const src =
+            'WHAT: the log is wrong\n```ts\nlog("WHY: not a label");\n```';
 
         expect(stripReviewScaffolding(src)).toContain('WHY: not a label');
     });
@@ -87,7 +89,7 @@ describe('stripReviewScaffolding', () => {
             '**WHAT:** the guard is missing\n**WHY:** it throws on null',
         );
 
-        expect(out).toBe('the guard is missing. it throws on null.');
+        expect(out).toBe('The guard is missing. It throws on null.');
     });
 
     it('handles the numbered form the prompt actually asks for', () => {
@@ -96,8 +98,8 @@ describe('stripReviewScaffolding', () => {
         );
 
         expect(out).not.toMatch(/^\s*\d\./);
-        expect(out).toContain('null is passed to processItem');
-        expect(out).toContain('guard the call');
+        expect(out).toContain('Null is passed to processItem');
+        expect(out).toContain('Guard the call');
     });
 
     it('handles the numbered list flattened onto one line', () => {
@@ -111,7 +113,18 @@ describe('stripReviewScaffolding', () => {
         expect(out).not.toMatch(/WHAT:|WHY:|HOW:/);
         expect(out).not.toMatch(/\b[23]\.\s/);
         // Each part is closed off, the same as every other form.
-        expect(out).toBe('a. b. c.');
+        expect(out).toBe('A. b. c.');
+    });
+
+    it('keeps a number that ends the sentence before a label', () => {
+        // "a 500. HOW:" is a status code closing a sentence, not list item 500.
+        const out = stripReviewScaffolding(
+            'WHAT: The user can be null. WHY: The request fails with a 500. HOW: Return a 404.',
+        );
+
+        expect(out).toBe(
+            'The user can be null. The request fails with a 500. Return a 404.',
+        );
     });
 
     it('still ignores a number that is not introducing a label', () => {
@@ -128,16 +141,16 @@ describe('stripReviewScaffolding', () => {
         );
 
         expect(out).toBe(
-            'the collection can be empty. the caller dereferences it.',
+            'The collection can be empty. The caller dereferences it.',
         );
     });
 
     it('fires on WHAT alone, because HOW is optional by design', () => {
         // The prompt says to omit HOW when the fix is speculative, so a
         // two-part leak is as real as a three-part one.
-        expect(
-            looksLikeReviewScaffolding('WHAT: the ref is undefined'),
-        ).toBe(true);
+        expect(looksLikeReviewScaffolding('WHAT: the ref is undefined')).toBe(
+            true,
+        );
     });
 
     it('does not swallow a code block between labels', () => {
@@ -151,7 +164,35 @@ describe('stripReviewScaffolding', () => {
     it('keeps sentences separated when the model omitted the full stop', () => {
         const out = stripReviewScaffolding('WHAT: a is null\nWHY: b throws');
 
-        expect(out).toBe('a is null. b throws.');
+        expect(out).toBe('A is null. b throws.');
+    });
+
+    it('starts every joined part with a capital letter (#2157)', () => {
+        const out = stripReviewScaffolding(
+            'WHAT: the comparator is reversed. WHY: surfaces the least urgent tickets at the top. HOW: return `a - b` so the oldest comes first.',
+        );
+
+        expect(out).toBe(
+            'The comparator is reversed. Surfaces the least urgent tickets at the top. Return `a - b` so the oldest comes first.',
+        );
+    });
+
+    it('does not capitalise what may be an identifier', () => {
+        expect(
+            stripReviewScaffolding(
+                'WHAT: `retries` is ignored. WHY: config.retries is read as a string. HOW: x must be parsed. WHY: useEffect runs twice',
+            ),
+        ).toBe(
+            '`retries` is ignored. config.retries is read as a string. x must be parsed. useEffect runs twice.',
+        );
+    });
+
+    it('capitalises in languages other than English', () => {
+        expect(
+            stripReviewScaffolding(
+                'WHAT: é chamado duas vezes. WHY: o retry dispara sem espera',
+            ),
+        ).toBe('É chamado duas vezes. O retry dispara sem espera.');
     });
 
     it('returns the original rather than emptying a suggestion', () => {
@@ -165,5 +206,41 @@ describe('stripReviewScaffolding', () => {
     it('is safe on empty and undefined-ish input', () => {
         expect(stripReviewScaffolding('')).toBe('');
         expect(looksLikeReviewScaffolding('')).toBe(false);
+    });
+});
+
+describe('impact and action fallback', () => {
+    it.each([
+        'WHAT: Missing guard. WHY: Requests fail. HOW: Add a guard.',
+        '1. WHAT: Missing guard 2. WHY: Requests fail 3. HOW: Add a guard',
+        '**WHAT:** Missing guard.\n**WHY:** Requests fail.\n**HOW:** Add a guard.',
+        'WHAT: Missing guard. WHY: Requests fail. Users retry. HOW: Add a guard. Add tests.',
+    ])('preserves impact and action in %s', (raw) => {
+        expect(impactAndActionFallback(raw)).toBe(
+            'Requests fail. Add a guard.',
+        );
+    });
+    it.each([
+        'Requests fail. Add a guard.',
+        'WHAT: Missing guard. WHY: Requests fail.',
+        'WHAT: Missing guard. WHY: Requests fail. HOW:',
+        'WHAT: Missing guard. WHY: Requests fail. HOW: ```ts\nHOW: source\n```',
+        'WHAT: Missing guard. WHY: Requests fail. WHY: Different impact. HOW: Add a guard.',
+    ])('does not infer an action for %s', (raw) => {
+        expect(impactAndActionFallback(raw)).toBeUndefined();
+    });
+    it('starts the impact and the action with a capital letter (#2157)', () => {
+        expect(
+            impactAndActionFallback(
+                'WHAT: missing guard. WHY: requests fail. HOW: add a guard.',
+            ),
+        ).toBe('Requests fail. Add a guard.');
+    });
+    it('ignores labels in quoted code', () => {
+        expect(
+            impactAndActionFallback(
+                'WHAT: Missing guard.\n```ts\nWHY: source\n```\nWHY: Requests fail. HOW: Add a guard.',
+            ),
+        ).toBe('Requests fail. Add a guard.');
     });
 });

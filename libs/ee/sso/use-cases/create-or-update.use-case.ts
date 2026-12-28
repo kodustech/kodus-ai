@@ -2,6 +2,8 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { BadRequestException } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
+import { environment } from '@libs/ee/configs/environment';
+import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import {
     ISSOConfigService,
     SSO_CONFIG_SERVICE_TOKEN,
@@ -14,6 +16,10 @@ import {
 } from '../domain/interfaces/ssoConfig.interface';
 import { SSODomainVerificationService } from '../services/sso-domain-verification.service';
 import { SSOTestSessionService } from '../services/sso-test-session.service';
+import {
+    assertSSODomainsAllowed,
+    assertSSODomainsNotClaimed,
+} from '../utils/sso-domain-rules.util';
 import {
     buildSSOConfigFingerprint,
     normalizeDomains,
@@ -28,6 +34,7 @@ export class CreateOrUpdateSSOConfigUseCase {
         private readonly ssoConfigService: ISSOConfigService,
         private readonly ssoTestSessionService: SSOTestSessionService,
         private readonly ssoDomainVerificationService: SSODomainVerificationService,
+        private readonly telemetry: TelemetryService,
     ) {}
 
     async execute(params: {
@@ -63,12 +70,16 @@ export class CreateOrUpdateSSOConfigUseCase {
             organizationId: string;
             domains: string[];
             persistedRecords?: SSODomainVerificationRecord[];
+            /** Keep only the persisted records proven through DNS. */
+            dnsRecordsOnly?: boolean;
         }): Promise<SSODomainVerificationRecord[]> => {
             const persistedByDomain = new Map(
-                (params.persistedRecords || []).map((record) => [
-                    record.domain,
-                    record,
-                ]),
+                (params.persistedRecords || [])
+                    .filter(
+                        (record) =>
+                            !params.dnsRecordsOnly || record.method === 'dns',
+                    )
+                    .map((record) => [record.domain, record]),
             );
 
             const resolvedRecords: SSODomainVerificationRecord[] = [];
@@ -81,7 +92,14 @@ export class CreateOrUpdateSSOConfigUseCase {
                     continue;
                 }
 
-                if (currentUserDomain && domain === currentUserDomain) {
+                // Self-hosted trusts its own accounts. On cloud the admin's
+                // own domain goes through the same DNS verification as any
+                // other domain.
+                if (
+                    !environment.API_CLOUD_MODE &&
+                    currentUserDomain &&
+                    domain === currentUserDomain
+                ) {
                     resolvedRecords.push({
                         domain,
                         verifiedAt: new Date(),
@@ -90,13 +108,37 @@ export class CreateOrUpdateSSOConfigUseCase {
                     continue;
                 }
 
-                const cached =
+                let cached =
                     await this.ssoDomainVerificationService.getDomainVerificationStatus(
                         {
                             organizationId: params.organizationId,
                             domain,
                         },
                     );
+
+                // Cloud: the check may have run on another replica, or before
+                // a restart. The record in the domain's DNS is the proof, so
+                // it is read again here.
+                if (!cached && environment.API_CLOUD_MODE) {
+                    const check =
+                        await this.ssoDomainVerificationService.checkDomainVerification(
+                            {
+                                organizationId: params.organizationId,
+                                domain,
+                                requestedBy: userEmail,
+                            },
+                        );
+                    if (check.verified) {
+                        cached = {
+                            domain,
+                            verifiedAt: check.verifiedAt,
+                            verifiedByEmail: userEmail
+                                ? String(userEmail).toLowerCase()
+                                : undefined,
+                            method: 'dns',
+                        };
+                    }
+                }
 
                 if (!cached) {
                     throw new BadRequestException({
@@ -112,6 +154,19 @@ export class CreateOrUpdateSSOConfigUseCase {
             }
 
             return resolvedRecords;
+        };
+
+        const assertDomainRules = async (domainsToCheck: string[]) => {
+            if (!environment.API_CLOUD_MODE || !domainsToCheck.length) {
+                return;
+            }
+
+            assertSSODomainsAllowed(domainsToCheck);
+            await assertSSODomainsNotClaimed(
+                this.ssoConfigService,
+                organizationId,
+                domainsToCheck,
+            );
         };
 
         if (uuid) {
@@ -144,16 +199,35 @@ export class CreateOrUpdateSSOConfigUseCase {
                 domains: targetDomains,
             });
 
+            // Switching off or re-saving an inactive config with the domains
+            // it already had stays possible; anything that adds a domain or
+            // turns the config on goes through the rules.
+            const persistedDomains = new Set(
+                normalizeDomains(ssoConfig.domains || []),
+            );
+            await assertDomainRules(
+                targetActive
+                    ? targetDomains
+                    : targetDomains.filter(
+                          (domain) => !persistedDomains.has(domain),
+                      ),
+            );
+
             let nextConnectionTest = ssoConfig.connectionTest;
             const persistedDomainVerificationRecords =
                 ssoConfig.domainVerification?.verifiedDomains || [];
             let nextDomainVerification = ssoConfig.domainVerification;
 
             if (targetActive) {
+                // On cloud, turning an inactive config on proves its domains
+                // through DNS again: a domain proven another way earlier is
+                // read from its TXT record now.
                 const verifiedDomains = await resolveVerifiedDomains({
                     organizationId,
                     domains: targetDomains,
                     persistedRecords: persistedDomainVerificationRecords,
+                    dnsRecordsOnly:
+                        environment.API_CLOUD_MODE && !ssoConfig.active,
                 });
                 nextDomainVerification = {
                     verifiedDomains,
@@ -232,6 +306,14 @@ export class CreateOrUpdateSSOConfigUseCase {
                 metadata: { uuid: updated.uuid, organizationId },
             });
 
+            void this.telemetry.ssoConfigured({
+                organizationId,
+                actorUserId: userId,
+                protocol: targetProtocol,
+                active: targetActive,
+                domainCount: targetDomains.length,
+            });
+
             return updated.toJson();
         }
 
@@ -251,6 +333,8 @@ export class CreateOrUpdateSSOConfigUseCase {
             providerConfig,
             domains: normalizedDomains,
         });
+
+        await assertDomainRules(normalizedDomains);
 
         let connectionTest;
         let domainVerification;
@@ -312,6 +396,14 @@ export class CreateOrUpdateSSOConfigUseCase {
             message: 'SSO config created successfully',
             context: CreateOrUpdateSSOConfigUseCase.name,
             metadata: { uuid: created.uuid, organizationId },
+        });
+
+        void this.telemetry.ssoConfigured({
+            organizationId,
+            actorUserId: userId,
+            protocol,
+            active: targetActive,
+            domainCount: normalizedDomains.length,
         });
 
         return created.toJson();

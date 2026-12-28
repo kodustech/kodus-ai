@@ -394,7 +394,9 @@ describe('buildReasoningProviderOptions', () => {
         it('DeepSeek takes the toggle AND an effort, on its own scale', () => {
             // api-docs.deepseek.com: both are sent together, and the scale is
             // low/high/max — "medium" is not an accepted value there, so our
-            // top effort maps to `max`.
+            // top effort maps to `max`. The toggle carries the effort's budget:
+            // Together requires it, Fireworks bounds reasoning by it, and
+            // api.deepseek.com ignores it and honors the effort (#2267).
             expect(
                 buildReasoningProviderOptions(
                     BYOKProvider.OPENAI_COMPATIBLE,
@@ -403,10 +405,22 @@ describe('buildReasoningProviderOptions', () => {
                 ),
             ).toEqual({
                 openaiCompatible: {
-                    thinking: { type: 'enabled' },
+                    thinking: { type: 'enabled', budget_tokens: 40_000 },
                     reasoningEffort: 'max',
                 },
             });
+            for (const [effort, budget] of [
+                ['low', 5_000],
+                ['medium', 15_000],
+            ] as const) {
+                expect(
+                    buildReasoningProviderOptions(
+                        BYOKProvider.OPENAI_COMPATIBLE,
+                        effort,
+                        'deepseek-v4-flash',
+                    ).openaiCompatible.thinking,
+                ).toEqual({ type: 'enabled', budget_tokens: budget });
+            }
         });
 
         it('Kimi takes the toggle ALONE — Moonshot rejects the pair', () => {
@@ -1021,5 +1035,62 @@ describe('buildLangfuseTelemetry', () => {
             organizationId: 'org-1',
             teamId: 'team-1',
         });
+    });
+});
+
+describe('buildProviderOptions — a pasted override in the vendor wire spelling', () => {
+    const build = (provider: string, model: string, override: unknown) =>
+        buildProviderOptions('spec', undefined, {
+            byokProvider: provider,
+            modelName: model,
+            reasoningConfigOverride: JSON.stringify(override),
+        });
+
+    it('renames `reasoning_effort` for the openai_compatible adapter', () => {
+        expect(
+            build('openai_compatible', 'deepseek-v4-flash', {
+                reasoning_effort: 'max',
+            }),
+        ).toEqual({ openaiCompatible: { reasoningEffort: 'max' } });
+    });
+
+    it('renames `output_config.effort` for Claude on Vertex, which reads the anthropic options', () => {
+        expect(
+            build('google_vertex', 'claude-sonnet-4-6', {
+                output_config: { effort: 'high' },
+            }),
+        ).toEqual({ anthropic: { effort: 'high' } });
+    });
+
+    it('leaves Gemini on Vertex as pasted: its adapter has no `effort`', () => {
+        expect(
+            build('google_vertex', 'gemini-3.7-flash', {
+                output_config: { effort: 'high' },
+            }),
+        ).toEqual({ google: { output_config: { effort: 'high' } } });
+    });
+
+    it('renames only under the namespace this slot reads', () => {
+        // A second namespace in the same paste belongs to another adapter (or
+        // to telemetry); its spelling is not this provider's to change.
+        expect(
+            build('openai_compatible', 'deepseek-v4-flash', {
+                openaiCompatible: { reasoning_effort: 'max' },
+                anthropic: { output_config: { effort: 'low' } },
+                langsmith: { reasoning_effort: 'x' },
+            }),
+        ).toEqual({
+            openaiCompatible: { reasoningEffort: 'max' },
+            anthropic: { output_config: { effort: 'low' } },
+            langsmith: { reasoning_effort: 'x' },
+        });
+    });
+
+    it('leaves a provider without a rename as pasted', () => {
+        expect(
+            build('google_gemini', 'gemini-3.7-flash', {
+                reasoning_effort: 'max',
+            }),
+        ).toEqual({ google: { reasoning_effort: 'max' } });
     });
 });

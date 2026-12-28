@@ -33,7 +33,11 @@ if (process.env.API_PG_DB_HOST === 'db_postgres') {
 }
 
 import { environment } from '../../libs/ee/configs/environment/environment';
-import { evaluateCatalogGate } from '../../libs/feature-gate/domain/decision';
+import {
+    evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
+    isBetaFeaturesEnabled,
+} from '../../libs/feature-gate/domain/decision';
 import { loadSnapshot } from '../../libs/feature-gate/infrastructure/feature-snapshot.loader';
 
 interface OrgRow {
@@ -97,15 +101,20 @@ async function main(): Promise<void> {
     // either resolved from `process.env` (dev variant) or baked at build
     // time (prod / self-hosted bundle).
     const audience = environment.API_CLOUD_MODE ? 'cloud' : 'self-hosted';
-    const selfHostedBetaEnabled =
-        process.env.BETA_FEATURES === 'true' ||
-        process.env.BETA_FEATURES === '1';
+    // Same parser as the two runtime adapters, so this report cannot print a
+    // decision the API does not take (#2425).
+    const selfHostedBetaEnabled = isBetaFeaturesEnabled(
+        process.env.BETA_FEATURES,
+    );
+    const selfHostedAlphaEnabled = isAlphaFeaturesEnabled(
+        process.env.ALPHA_FEATURES,
+    );
 
     console.log('');
     console.log(
         `Backend mode: ${audience}` +
             (audience === 'self-hosted'
-                ? ` (BETA_FEATURES=${selfHostedBetaEnabled ? 'on' : 'off'})`
+                ? ` (BETA_FEATURES=${selfHostedBetaEnabled ? 'on' : 'off'}, ALPHA_FEATURES=${selfHostedAlphaEnabled ? 'on' : 'off'})`
                 : ''),
     );
     console.log(
@@ -129,6 +138,7 @@ async function main(): Promise<void> {
                 audience,
                 track: org.track,
                 selfHostedBetaEnabled,
+                selfHostedAlphaEnabled,
             });
             const orgLabel = org.name.padEnd(36).slice(0, 36);
             const trackLabel = org.track.padEnd(8);

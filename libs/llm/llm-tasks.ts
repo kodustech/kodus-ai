@@ -20,19 +20,40 @@
  */
 export const LLM_TASK = {
     codeReview: 'codeReview',
+    /** Shared pre-review PR assessment. Inherits the org default when unset. */
+    riskAssessment: 'riskAssessment',
+    /** A heavy review (the generalist plus the M3 lenses), set in General
+     *  settings or asked with `--heavy`. `codeReview` stays the Balanced review.
+     *  Inherits the org default when unset, like every other task. */
+    codeReviewHeavy: 'codeReviewHeavy',
     /** The Kody-Rules review agent (categoryLabel 'kody_rules') — enforcing the
      *  org's authored rules on a PR. A distinct workload from the defect-finding
      *  agents (bug/perf/security/generalist) that stay under `codeReview`, so it
-     *  can run on a different (often cheaper) model. Inherits `codeReview` when
-     *  unset (see TASK_ROUTING_FALLBACK). */
+     *  can run on a different (often cheaper) model. Inherits the org default
+     *  when unset, like every other task. */
     kodyRulesReview: 'kodyRulesReview',
-    /** Generating/learning Kody Rules (from PR history, feedback, initial scan).
-     *  Generative work, unlike per-PR detection. Inherits `codeReview` when unset. */
+    /** Kody Rules work other than enforcing rules on a PR: learning rules from
+     *  PR history and feedback, and the upkeep of a rule (reference detection,
+     *  detector compilation, atoms, memory resolution, library
+     *  recommendations), whether it runs when the rule is created, synced or
+     *  remembered, or while a review prepares its rules. Inherits the org
+     *  default when unset, like every other task. */
     ruleGeneration: 'ruleGeneration',
-    /** The business-rules validation agent. Inherits `codeReview` when unset. */
+    /** The business-rules validation agent. Inherits the org default when unset. */
     businessValidation: 'businessValidation',
     prSummary: 'prSummary',
     conversation: 'conversation',
+    /** A team-defined custom review agent finding issues (#2172). A per-agent
+     *  `models.run` override wins over this task's routing. */
+    customAgent: 'customAgent',
+    /** The deep scan of a whole repository (#2451): its map, lenses,
+     *  reproduction tests. A long agentic run, so a team may route it to a
+     *  model of its own. Inherits the org default when unset. */
+    securityScan: 'securityScan',
+    /** The Kody Runtime agent (plan / intent turns) called through the product's
+     *  LLM gateway (POST /internal/runtime/llm). The worker parses JSON out of
+     *  the answer, so it needs a model that follows a structured-output format. */
+    runtime: 'runtime',
 } as const;
 
 export type LlmTask = (typeof LLM_TASK)[keyof typeof LLM_TASK];

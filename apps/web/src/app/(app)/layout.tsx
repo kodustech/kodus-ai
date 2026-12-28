@@ -3,8 +3,10 @@ import { getTeamParametersNoCache } from "@services/parameters/fetch";
 import { ParametersConfigKey } from "@services/parameters/types";
 import { auth } from "src/core/config/auth";
 import { UserRole } from "src/core/enums";
-import { NavMenu } from "src/core/layout/navbar";
 import { CriticalNotificationBanner } from "src/core/layout/navbar/_components/critical-notification-banner";
+import { AppSidebar } from "src/core/layout/sidebar";
+import { SIDEBAR_COLLAPSED_COOKIE } from "src/core/layout/sidebar/collapsed-cookie";
+import { ScopeToolsProvider } from "src/core/layout/sidebar/scope-tools";
 import { UpdateAvailableTopbar } from "src/core/layout/update-available-topbar";
 import { TEAM_STATUS } from "src/core/types";
 import { BYOKMissingKeyTopbar } from "src/features/ee/byok/_components/missing-key-topbar";
@@ -16,10 +18,10 @@ import {
 import { FinishedTrialModal } from "src/features/ee/subscription/_components/finished-trial-modal";
 import { SubscriptionStatusTopbar } from "src/features/ee/subscription/_components/subscription-status-topbar";
 import { SubscriptionProvider } from "src/features/ee/subscription/_providers/subscription-context";
+import type { OrganizationLicense } from "src/features/ee/subscription/_services/billing/types";
 
 import { getLayoutData, getTeamsCached } from "./_helpers/get-layout-data";
 import { Providers } from "./providers";
-import { AppRightSidebar } from "./right-sidebar";
 
 // Team-scoped layout fetches (platform config + layout data), run in parallel.
 // getLayoutData is React-cache()'d on teamId, so calling this twice with the
@@ -38,6 +40,13 @@ const fetchTeamScoped = (teamId: string) =>
         getLayoutData(teamId),
     ]);
 
+/** What the plan panel and the gates read when billing did not answer. */
+const UNCONFIRMED_LICENSE: OrganizationLicense = {
+    valid: false,
+    subscriptionStatus: "inactive",
+    numberOfLicenses: 0,
+};
+
 export default async function Layout({ children }: React.PropsWithChildren) {
     // The selected teamId lives in a cookie (no fetch), so we can kick off the
     // team-scoped fetches up-front — in parallel with auth+teams — instead of
@@ -49,6 +58,8 @@ export default async function Layout({ children }: React.PropsWithChildren) {
     const selectedTeamIdFromCookie = cookieStore.get(
         "global-selected-team-id",
     )?.value;
+    const sidebarCollapsed =
+        cookieStore.get(SIDEBAR_COLLAPSED_COOKIE)?.value === "1";
 
     const [session, teams, speculative] = await Promise.all([
         auth(),
@@ -101,6 +112,7 @@ export default async function Layout({ children }: React.PropsWithChildren) {
         permissions,
         organizationName,
         organizationLicense,
+        organizationWide,
         usersWithAssignedLicense,
         llmConfigStatus,
         featureFlags,
@@ -159,28 +171,45 @@ export default async function Layout({ children }: React.PropsWithChildren) {
                               // that actually has no key and burned its credits.
                               byok: hasByokKey,
                           } as typeof organizationLicense)
-                        : {
-                              valid: false,
-                              subscriptionStatus: "inactive",
-                              numberOfLicenses: 0,
-                          }
+                        : UNCONFIRMED_LICENSE
                 }
                 usersWithAssignedLicense={usersWithAssignedLicense}
+                organization={
+                    // Self-hosted has none: the workspace's plan is the
+                    // install's. A read billing did not answer is unknown,
+                    // the same stand-in as the workspace's, not Free.
+                    organizationWide
+                        ? {
+                              license: organizationWide.license
+                                  ? ({
+                                        ...organizationWide.license,
+                                        byok: hasByokKey,
+                                    } as typeof organizationWide.license)
+                                  : UNCONFIRMED_LICENSE,
+                              usersWithAssignedLicense: organizationWide.seats,
+                          }
+                        : undefined
+                }
                 usesKodusProvider={usesKodusProvider}>
-                <NavMenu />
-                <FinishedTrialModal />
-                <CriticalNotificationBanner />
-                <SubscriptionStatusTopbar />
-
-                <UpdateAvailableTopbar
-                    isOwner={session.user.role === UserRole.OWNER}
-                />
-
-                {showBYOKMissingKeyTopbar && <BYOKMissingKeyTopbar />}
-
-                {children}
-
-                <AppRightSidebar />
+                <ScopeToolsProvider>
+                    {/* The sidebar on the left; the banners and the page
+                        stacked in the rest of the row. */}
+                    <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
+                        <AppSidebar initialCollapsed={sidebarCollapsed} />
+                        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                            <FinishedTrialModal />
+                            <CriticalNotificationBanner />
+                            <SubscriptionStatusTopbar />
+                            <UpdateAvailableTopbar
+                                isOwner={session.user.role === UserRole.OWNER}
+                            />
+                            {showBYOKMissingKeyTopbar && (
+                                <BYOKMissingKeyTopbar />
+                            )}
+                            {children}
+                        </div>
+                    </div>
+                </ScopeToolsProvider>
             </SubscriptionProvider>
         </Providers>
     );

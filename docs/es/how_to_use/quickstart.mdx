@@ -1,0 +1,86 @@
+---
+title: "Primeros Pasos"
+description: "Pon a Kody a revisar tus pull requests: crea una cuenta, conecta tu proveedor Git, elige repositorios y lanza una primera revisión."
+---
+
+Ten a mano una cuenta Git con acceso a los repositorios que quieres conectar. Para crear una cuenta en una instalación autoalojada, abre la URL de tu instancia.
+
+<Steps>
+  <Step title="Crear una cuenta">
+    En Kodus Cloud, abre la [página de registro](https://app.kodus.io/sign-up). Si alojas Kodus en tu infraestructura, abre la página de registro de tu instancia.
+
+    Haz clic en **Sign up with Github** o **Sign up with Gitlab**, o regístrate con tu correo electrónico. El registro por correo requiere una dirección corporativa: se rechazan los dominios gratuitos como Gmail u Outlook.
+
+    <Frame caption="Registro en Kodus Cloud">
+      <img src="/images/cloud-sign-up.png" alt="Opciones de registro con GitHub, GitLab y correo corporativo" width="440" />
+    </Frame>
+  </Step>
+
+  <Step title="Crear tu workspace">
+    Si un workspace tiene auto join activado para el dominio de tu correo, Kodus muestra **We found some organizations!**. Selecciónalo y haz clic en **Continue** para unirte como Contributor (en Kodus Cloud, luego confirmas tu correo), o haz clic en **Create a new organization**.
+
+    En **Let's create a Workspace**, reemplaza el **Organization Name** generado por el tuyo y haz clic en **Next**. **Phone** es opcional. **Enable Auto Join** viene activado con el dominio de tu correo, a menos que sea uno público, así que cualquiera con una dirección de ese dominio puede unirse; desactívalo si no quieres eso. Consulta [Auto join](/es/how_to_use/workspace_roles#auto-join-para-miembros-del-espacio-de-trabajo). La encuesta de dos preguntas que sigue tiene **Skip for now**.
+  </Step>
+
+  <Step title="Conectar tu herramienta Git">
+    En **Connect your Git tool**, abre la pestaña de tu proveedor y conéctate con la app o con un token:
+
+    | Proveedor | Cómo conectar | Guía del token |
+    | --- | --- | --- |
+    | GitHub | **Install Github app** (recomendado) o **Connect via token** | [Token de GitHub](/es/how_to_use/code_review/general_config/github_pat) |
+    | GitLab | Inicia sesión en GitLab mediante OAuth con **Install Gitlab app** o elige **Connect via token** | [Token de GitLab](/es/how_to_use/code_review/general_config/gitlab_pat) |
+    | Bitbucket | **Connect via token** | [Token de Bitbucket](/es/how_to_use/code_review/general_config/bitbucket_pat) |
+    | Azure Repos | **Connect via token** | [Token de Azure DevOps](/es/how_to_use/code_review/general_config/azure_devops_pat) |
+    | Forgejo | **Connect via token** | [Token de Forgejo](/es/how_to_use/code_review/general_config/forgejo_pat) |
+
+    La app de GitHub hace que Kody publique como su propio bot. En cualquier otro caso, las revisiones aparecen bajo la cuenta que conectó: el propietario del token o el usuario de GitLab que autorizó OAuth.
+
+    Un servidor en tu propia red (GitHub Enterprise Server, en beta; GitLab autogestionado; Bitbucket Data Center; Forgejo) se conecta con un token y su URL. Las guías de token muestran dónde ingresarlos.
+
+    <Note>
+      ¿Conectas Kodus Cloud a un servidor en tu propia red? Agrega primero a la lista de permitidos la IP de Kodus `52.55.217.197` en tu firewall. En Teams y Enterprise, activa también **Fixed outbound IP** en **Organization > General**, para que Kody clone tu código desde esa IP. En los demás planes Kody clona desde una red compartida, que un servidor que solo acepta IPs permitidas rechaza.
+    </Note>
+  </Step>
+
+  <Step title="Seleccionar repositorios">
+    Elige los repositorios en **Select repositories**. En **Who should Kody review?**, elige **PRs opened by me** para probarlo sin afectar al equipo, o **All PRs in selected repos** (el valor por defecto). Haz clic en **Enable on my PRs** o **Enable for team**. Puedes agregar repositorios más tarde en **Repositories**.
+
+    Si la cuenta conectada no muestra repositorios, la pantalla dice **No repositories found**: vuelve a conectar con otra cuenta, o con un token con más permisos, desde **Update connection** o **Try again**.
+  </Step>
+
+  <Step title="Elegir si Kody aprende de revisiones pasadas">
+    En **Learn from past reviews?**, activa el interruptor para que Kody redacte Kody Rules a partir de los comentarios de revisión de tu equipo y, opcionalmente, excluye desarrolladores en **Whose reviews should Kody learn from?**. Está desactivado por defecto. Haz clic en **Continue** o **Skip for now**. Consulta [Generar reglas automáticamente](/es/how_to_use/code_review/learning/kody_rules_generation).
+  </Step>
+
+  <Step title="Definir la severidad mínima">
+    En **Set up your first review**, elige la severidad más baja que Kody publica en **Minimum severity level**: **Low/All**, **Medium** (el valor por defecto), **High** o **Critical**. Haz clic en **Continue**. Consulta [Control de sugerencias](/es/how_to_use/code_review/configs/suggestion_control).
+  </Step>
+
+  <Step title="Traer las reglas de tu equipo">
+    En **Teach Kody how your team builds software**, Kody lista los archivos de Kody Rules que encontró en `.kody/rules` y los mantiene sincronizados. El interruptor **Use your coding-agent instructions in reviews?** permite que las revisiones lean archivos como `CLAUDE.md` y `AGENTS.md`. Está desactivado por defecto. Haz clic en **Continue** o **Skip for now**. Consulta [Reglas del repositorio](/es/how_to_use/code_review/configs/repository_rules).
+  </Step>
+
+  <Step title="Ejecutar tu primera revisión">
+    En **Kody is ready for your first PR review**, elige un pull request en **Select a PR to review** y haz clic en **Review now**, o en **Skip for now**. Cuando los repositorios seleccionados no tienen un pull request reciente, la configuración termina sin esta pantalla. Kody publica la revisión en tu herramienta Git. Después de eso, revisa los PRs nuevos según tu elección en **Who should Kody review?**.
+  </Step>
+</Steps>
+
+Cuando Kody termine, [consulta cómo leer el resultado en el PR](/es/how_to_use/code_review/flow#qué-recibes).
+
+## Prueba y claves de IA
+
+Un workspace nuevo en Kodus Cloud recibe una prueba de 14 días. Kodus cubre el costo del modelo de las primeras cinco revisiones de PR. Conecta tu propia clave en **AI providers** para seguir revisando después de las revisiones incluidas. Consulta [Planes y licencias](/es/how_to_use/pricing) para ver las funciones de prueba y las revisiones adicionales.
+
+## Qué sigue
+
+<CardGroup cols={3}>
+  <Card title="Conecta tu proveedor de IA" icon="key" href="/es/how_to_use/byok">
+    Trae tu propia clave y elige el modelo para cada tarea.
+  </Card>
+  <Card title="Escribe las reglas de tu equipo" icon="sliders" href="/es/how_to_use/code_review/configs/kody_rules">
+    Enseña a Kody tus estándares con Kody Rules.
+  </Card>
+  <Card title="Ajusta la revisión" icon="gear" href="/es/how_to_use/code_review/configs/general">
+    Elige cuándo revisa Kody y qué señala.
+  </Card>
+</CardGroup>

@@ -42,6 +42,10 @@ import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import type { LiteralUnion } from "src/core/types";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 import { hasPermission } from "src/core/utils/permission-map";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
@@ -110,6 +114,10 @@ export const KodyRuleLibraryItemModal = ({
                     rule,
                 ) as KodyRule["severity"],
                 path: "",
+                // Carried on the import request: the server resolves the
+                // language into the rule's fileScope, and a rule imported
+                // without it lands unscoped and applies to every file (#1832).
+                language: rule.language,
                 examples: rule.examples,
                 origin: KodyRulesOrigin.LIBRARY,
                 status: KodyRulesStatus.ACTIVE,
@@ -136,12 +144,41 @@ export const KodyRuleLibraryItemModal = ({
                 : selectedRepositoriesIds;
             const directoriesIds = importsGlobally ? [] : selectedDirectoriesIds;
 
-            const addedKodyRules = await addKodyRuleToRepositories({
-                rule: newRule,
-                repositoriesIds,
-                directoriesIds,
-                teamId,
-            });
+            let addedKodyRules: Awaited<
+                ReturnType<typeof addKodyRuleToRepositories>
+            >;
+            try {
+                addedKodyRules = await addKodyRuleToRepositories({
+                    rule: newRule,
+                    repositoriesIds,
+                    directoriesIds,
+                    teamId,
+                });
+            } catch (error) {
+                // A failure used to be swallowed by useAsyncAction's
+                // `.finally`-only handling, leaving nothing on screen.
+                const detail =
+                    (error as { response?: { data?: unknown } })?.response
+                        ?.data;
+                const message =
+                    typeof detail === "object" &&
+                    detail !== null &&
+                    "message" in detail &&
+                    typeof (detail as { message?: unknown }).message ===
+                        "string"
+                        ? (detail as { message: string }).message
+                        : undefined;
+
+                toast({
+                    variant: "danger",
+                    title: `Could not add rule "${rule.title}"`,
+                    description: isBlockedBeforeApi(error)
+                        ? BLOCKED_BEFORE_API_MESSAGE
+                        : (message ??
+                          "Something went wrong while adding this rule. Please try again."),
+                });
+                return;
+            }
 
             if (isCentralizedPrResponse(addedKodyRules)) {
                 toast(

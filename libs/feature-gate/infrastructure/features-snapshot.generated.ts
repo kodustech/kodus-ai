@@ -5,9 +5,45 @@ import type { FeaturesSnapshot } from '../domain/snapshot.types';
 
 export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
     "schema_version": 1,
-    "generated_at": "2026-09-10T15:47:46.419Z",
+    "generated_at": "2026-12-10T12:12:00.353Z",
     "source": "manual",
     "features": {
+        "conditional-pr-approval": {
+            "name": "Conditional PR approval",
+            "stage": "beta",
+            "description": "Limit automatic approval by PR label or author, require a person for sensitive paths, and let Kody assess risk using the change and available code history. Available on Teams and Enterprise plans.",
+            "audience": [
+                "cloud",
+                "self-hosted"
+            ]
+        },
+        "custom-agents": {
+            "name": "Custom review agents",
+            "stage": "beta",
+            "description": "Define your own reviewers with their instructions, the files they look at, the tools they may use and how their comments appear, and run them next to Kody on every pull request.",
+            "audience": [
+                "cloud",
+                "self-hosted"
+            ]
+        },
+        "deep-scan": {
+            "name": "Deep scan",
+            "stage": "alpha",
+            "description": "Scan a whole repository for exploitable vulnerabilities on demand, with findings, attack paths and reproduction tests in Kody Issues. Reproduction tests run only on an E2B sandbox (SANDBOX_PROVIDER=e2b); on another sandbox they are written, not run.",
+            "audience": [
+                "cloud",
+                "self-hosted"
+            ]
+        },
+        "deterministic-evidence": {
+            "name": "Deterministic evidence in review",
+            "stage": "beta",
+            "description": "Kody reads the checks your own CI already ran and runs a small set of security rules over the changed lines, then folds those findings into the same review instead of reporting them separately.",
+            "audience": [
+                "cloud",
+                "self-hosted"
+            ]
+        },
         "github-enterprise-server-pat": {
             "name": "GitHub Enterprise Server (PAT auth)",
             "stage": "beta",
@@ -41,6 +77,24 @@ export const FEATURES_SNAPSHOT: FeaturesSnapshot = {
             "description": "Use sanitized decisions distilled from local coding-agent sessions as repository-scoped context for Kody code reviews.",
             "audience": [
                 "cloud"
+            ]
+        },
+        "kody-runtime": {
+            "name": "Kody Runtime",
+            "stage": "alpha",
+            "description": "Kody boots your app for a pull request, runs the changed entry points against the base and the head, and reports what it saw break on the PR instead of guessing from the diff.",
+            "audience": [
+                "cloud",
+                "self-hosted"
+            ]
+        },
+        "ultra-review": {
+            "name": "Ultra review",
+            "stage": "alpha",
+            "description": "Run the Heavy review on three of your own models and merge their comments into one review, for the pull requests where a second and third opinion are worth the extra model calls.",
+            "audience": [
+                "cloud",
+                "self-hosted"
             ]
         }
     }

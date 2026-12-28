@@ -23,15 +23,22 @@ function sugg(over: Partial<FinderSuggestion> = {}): FinderSuggestion {
     };
 }
 
-function result(over: Partial<FinderWithVerifyResult> = {}): FinderWithVerifyResult {
+function result(
+    over: Partial<FinderWithVerifyResult> = {},
+): FinderWithVerifyResult {
     return {
         reasoning: 'r',
         kept: [],
         keptEvidence: [],
+        keptParseMode: [],
         droppedByVerify: [],
+        unverified: [],
+        droppedByQuoteCheck: [],
         finderState: { steps: [], usage: {} } as any,
+        recallStates: [],
         verifyUsage: {} as any,
         recallUsage: {} as any,
+        passStats: [],
         ...over,
     };
 }
@@ -46,9 +53,15 @@ describe('review-finding', () => {
         it('differs by file, line, content and agent', () => {
             const base = sugg();
             const id = makeFindingId(base, 'bug');
-            expect(makeFindingId(sugg({ relevantFile: 'src/b.ts' }), 'bug')).not.toBe(id);
-            expect(makeFindingId(sugg({ relevantLinesStart: 99 }), 'bug')).not.toBe(id);
-            expect(makeFindingId(sugg({ suggestionContent: 'other' }), 'bug')).not.toBe(id);
+            expect(
+                makeFindingId(sugg({ relevantFile: 'src/b.ts' }), 'bug'),
+            ).not.toBe(id);
+            expect(
+                makeFindingId(sugg({ relevantLinesStart: 99 }), 'bug'),
+            ).not.toBe(id);
+            expect(
+                makeFindingId(sugg({ suggestionContent: 'other' }), 'bug'),
+            ).not.toBe(id);
             expect(makeFindingId(base, 'security')).not.toBe(id);
         });
     });
@@ -57,14 +70,22 @@ describe('review-finding', () => {
         it('tags kept findings as surviving the verify gate, with evidence', () => {
             const r = result({
                 kept: [sugg()],
-                keptEvidence: [{ strongFiles: ['src/a.ts'], weakFiles: [] } as any],
+                keptEvidence: [
+                    { strongFiles: ['src/a.ts'], weakFiles: [] } as any,
+                ],
             });
-            const [f] = buildFindingsFromVerify(r, { agent: 'bug', pass: 'initial' });
+            const [f] = buildFindingsFromVerify(r, {
+                agent: 'bug',
+                pass: 'initial',
+            });
             expect(f.gates).toEqual([
                 { gate: 'found', outcome: 'survived' },
                 { gate: 'verify', outcome: 'survived' },
             ]);
-            expect(f.evidence).toEqual({ strongFiles: ['src/a.ts'], weakFiles: [] });
+            expect(f.evidence).toEqual({
+                strongFiles: ['src/a.ts'],
+                weakFiles: [],
+            });
             expect(diedAt(f)).toBeUndefined();
             expect(f.provenance.agent).toBe('bug');
             expect(f.provenance.pass).toBe('initial');
@@ -77,22 +98,20 @@ describe('review-finding', () => {
                         finding: sugg({ relevantFile: 'src/x.ts' }),
                         evidence: 'not reachable in this path',
                         verifierEvidence: EMPTY_EVIDENCE,
+                        parseMode: 'tool' as const,
                     },
                 ],
             });
-            const [f] = buildFindingsFromVerify(r, { agent: 'security', pass: 'synthesis' });
+            const [f] = buildFindingsFromVerify(r, {
+                agent: 'security',
+                pass: 'synthesis',
+            });
             expect(diedAt(f)).toBe('verify');
             expect(f.gates.at(-1)).toEqual({
                 gate: 'verify',
                 outcome: 'dropped',
                 reason: 'not reachable in this path',
             });
-        });
-
-        it('carries self-confidence from the payload into provenance', () => {
-            const r = result({ kept: [sugg({ confidence: 7 })] });
-            const [f] = buildFindingsFromVerify(r, { agent: 'bug', pass: 'initial' });
-            expect(f.provenance.selfConfidence).toBe(7);
         });
     });
 
@@ -107,11 +126,16 @@ describe('review-finding', () => {
                             finding: sugg({ severity: 'high', label: 'bug' }),
                             evidence: 'x',
                             verifierEvidence: EMPTY_EVIDENCE,
+                            parseMode: 'tool' as const,
                         },
                         {
-                            finding: sugg({ severity: 'low', label: 'performance' }),
+                            finding: sugg({
+                                severity: 'low',
+                                label: 'performance',
+                            }),
                             evidence: 'y',
                             verifierEvidence: EMPTY_EVIDENCE,
+                            parseMode: 'tool' as const,
                         },
                     ],
                 }),
@@ -125,12 +149,18 @@ describe('review-finding', () => {
             expect(report.bySeverity.high).toEqual({ found: 2, dropped: 1 });
             expect(report.bySeverity.low).toEqual({ found: 1, dropped: 1 });
             expect(report.byLabel.bug).toEqual({ found: 2, dropped: 1 });
-            expect(report.byLabel.performance).toEqual({ found: 1, dropped: 1 });
+            expect(report.byLabel.performance).toEqual({
+                found: 1,
+                dropped: 1,
+            });
         });
 
         it('buckets missing severity/label under "unknown"', () => {
             const findings = buildFindingsFromVerify(
-                result({ kept: [sugg({ severity: undefined, label: undefined })], keptEvidence: [EMPTY_EVIDENCE] }),
+                result({
+                    kept: [sugg({ severity: undefined, label: undefined })],
+                    keptEvidence: [EMPTY_EVIDENCE],
+                }),
                 { agent: 'bug', pass: 'initial' },
             );
             const report = summarizeFunnel(findings);

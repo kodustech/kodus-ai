@@ -8,7 +8,6 @@ import { deleteBYOK } from "@services/organizationParameters/fetch";
 import { AlertTriangleIcon } from "lucide-react";
 import { ConfirmModal } from "src/core/components/ui/confirm-modal";
 
-import { formatModelLabel } from "../_data/model-label";
 import type { BYOKConfig, BYOKModelConfig } from "../_types";
 import { groupModelsByProvider } from "../_utils";
 
@@ -96,7 +95,7 @@ export function deleteConfirmCopy(
 ): DeleteConfirmCopy {
     if (isLast) {
         return {
-            title: "Disconnect BYOK entirely?",
+            title: "Disconnect your last model?",
             description:
                 "This removes your only connected model. Kodus falls back to " +
                 "your environment-configured LLM if one exists, or stops running " +
@@ -171,15 +170,17 @@ export function DeleteRejectionAlert({
 export function useDeleteModel({
     config,
     model,
+    name,
     onDeleted,
 }: {
     config: BYOKConfig | null | undefined;
     model: BYOKModelConfig;
+    /** The name the row shows for this model. */
+    name: string;
     onDeleted?: () => void;
 }): { confirmAndDelete: () => void; rejectionReasons: string[] } {
     const [rejectionReasons, setRejectionReasons] = useState<string[]>([]);
 
-    const name = formatModelLabel(model.model);
     const copy = deleteConfirmCopy(isLastModel(config, model.id), name);
 
     const confirmAndDelete = () => {

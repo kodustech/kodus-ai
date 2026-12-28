@@ -1,0 +1,47 @@
+---
+title: GitHub OAuth App（GitHub 登录）
+description: "创建为 Kodus 用户启用 \"Sign in with GitHub\" 的 GitHub OAuth App — 与用于代码审查的 GitHub App 相互独立。"
+icon: github
+---
+
+如果您希望用户通过 GitHub 登录 Kodus，请使用此方式。这与用于代码审查自动化和 webhook 的 GitHub App 集成是分开的。
+
+## 先决条件
+
+- **WEB_DOMAIN**：您的前端 URL（例如 `https://app.yourdomain.com` 或 `http://localhost:3000`）
+
+## 步骤 1：创建 OAuth App
+
+1. 在 GitHub 上，转到 **Settings** > **Developer Settings** > **OAuth Apps**
+2. 点击 **New OAuth App**
+3. 填写基本信息（Application name、Homepage URL）
+
+## 步骤 2：配置回调 URL
+
+将 **Authorization callback URL** 设置为：
+
+```
+WEB_DOMAIN/api/auth/callback/github
+```
+
+确保 URL 与您的实际 Web 域名和协议（http/https）一致。
+
+## 步骤 3：将凭据添加到 .env
+
+创建完成后，从 GitHub 复制凭据并添加到您的 Kodus 环境中：
+
+```
+WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
+WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
+```
+
+## 环境变量摘要
+
+```bash
+WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
+WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
+```
+
+Web 应用和 API 都会读取这些变量。如果两者使用各自的环境（例如 Helm chart 中按服务设置的 `extraEnv`），请在两者上都进行设置。
+
+重启 Web 应用和 API 以生效。

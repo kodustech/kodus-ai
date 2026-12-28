@@ -1,10 +1,24 @@
+import { cutAt } from '@libs/common/utils/tool-output/scan-prefix';
+import { createLogger } from '@libs/core/log/logger';
 import {
     createMCPAdapter,
     type MCPServerConfig,
 } from '@libs/mcp-server/mcp-adapter';
+import { PROACTIVE_HINT_META_KEY } from '@libs/mcp-server/types/mcp-tool.interface';
+import { isFirstPartyMcpIntegration } from '@libs/mcp-server/utils/mcp-auth.constants';
 import { jsonSchema, tool, type Tool } from 'ai';
 
+const logger = createLogger('connectMcpTools');
+
 export type { MCPServerConfig };
+
+/**
+ * Most characters one MCP tool answer hands the model. The native tools cut
+ * theirs (64k); an MCP answer used to reach the prompt and the context
+ * compressor as it came, and a 157 MB one held a worker's event loop 85s
+ * counting its tokens (2026-12-08).
+ */
+export const MAX_MCP_TOOL_RESULT_CHARS = 128_000;
 
 /**
  * What a tool declares about itself (MCP tool annotations). Carried beside the
@@ -16,7 +30,11 @@ export interface McpToolMetadata {
     readOnlyHint?: boolean;
     /** True when the effect is irreversible. */
     destructiveHint?: boolean;
-    /** When an agent should offer this action, if it may offer it at all. */
+    /**
+     * When an agent should offer this action, if it may offer it at all. Read
+     * from the tool's `_meta`, and only from a first-party server: the line
+     * goes into the agent's prompt.
+     */
     proactiveHint?: string;
 }
 
@@ -55,9 +73,16 @@ export async function connectMcpTools(
         defaultTimeout?: number;
         maxRetries?: number;
         onError?: (error: Error, serverName: string) => void;
+        /** Who the tools run for: carried on the log of a cut answer. */
+        logContext?: { organizationId?: string; teamId?: string };
     } = {},
 ): Promise<ConnectedMcpTools> {
-    const { defaultTimeout = 60_000, maxRetries = 1, onError } = opts;
+    const {
+        defaultTimeout = 60_000,
+        maxRetries = 1,
+        onError,
+        logContext,
+    } = opts;
 
     const adapter = createMCPAdapter({
         servers,
@@ -79,11 +104,37 @@ export async function connectMcpTools(
     const tools: Record<string, Tool> = {};
     const metadata: Record<string, McpToolMetadata> = {};
 
+    // Tools are attributed to servers by name, so a name any other server
+    // also uses is not trusted.
+    const otherServers = new Set(
+        servers
+            .filter((s) => !isFirstPartyMcpIntegration(s.integrationId))
+            .map((s) => s.name),
+    );
+    const firstPartyServers = new Set(
+        servers
+            .filter((s) => isFirstPartyMcpIntegration(s.integrationId))
+            .map((s) => s.name)
+            .filter((name) => !otherServers.has(name)),
+    );
+    const ignoredHints: { tool: string; serverName?: string }[] = [];
+
     try {
         const mcpTools = await adapter.getTools();
 
         for (const mcpTool of mcpTools) {
-            metadata[mcpTool.name] = readAnnotations(mcpTool.annotations);
+            const hint = readProactiveHint(mcpTool._meta);
+            const trusted = firstPartyServers.has(mcpTool.serverName ?? '');
+            if (hint && !trusted) {
+                ignoredHints.push({
+                    tool: mcpTool.name,
+                    serverName: mcpTool.serverName,
+                });
+            }
+            metadata[mcpTool.name] = {
+                ...readAnnotations(mcpTool.annotations),
+                ...(hint && trusted ? { proactiveHint: hint } : {}),
+            };
             tools[mcpTool.name] = tool({
                 description: mcpTool.description ?? '',
                 inputSchema: jsonSchema(
@@ -93,10 +144,15 @@ export async function connectMcpTools(
                     }) as Record<string, unknown>,
                 ),
                 execute: async (args: unknown) =>
-                    normalizeToolResult(
-                        await adapter.executeTool(
-                            mcpTool.name,
-                            (args ?? {}) as Record<string, unknown>,
+                    boundToolResult(
+                        mcpTool.name,
+                        mcpTool.serverName,
+                        logContext,
+                        normalizeToolResult(
+                            await adapter.executeTool(
+                                mcpTool.name,
+                                (args ?? {}) as Record<string, unknown>,
+                            ),
                         ),
                     ),
             });
@@ -106,6 +162,15 @@ export async function connectMcpTools(
             error instanceof Error ? error : new Error(String(error)),
             'mcp-adapter',
         );
+    }
+
+    if (ignoredHints.length) {
+        logger.warn({
+            message:
+                'Ignored proactive hints from MCP servers that are not first-party',
+            context: 'connectMcpTools',
+            metadata: { ignoredHints },
+        });
     }
 
     return {
@@ -135,10 +200,16 @@ function readAnnotations(raw: unknown): McpToolMetadata {
         ...(typeof a.destructiveHint === 'boolean'
             ? { destructiveHint: a.destructiveHint }
             : {}),
-        ...(typeof a.proactiveHint === 'string' && a.proactiveHint
-            ? { proactiveHint: a.proactiveHint }
-            : {}),
     };
+}
+
+function readProactiveHint(meta: unknown): string | undefined {
+    if (!meta || typeof meta !== 'object') {
+        return undefined;
+    }
+
+    const hint = (meta as Record<string, unknown>)[PROACTIVE_HINT_META_KEY];
+    return typeof hint === 'string' && hint ? hint : undefined;
 }
 
 /**
@@ -151,4 +222,33 @@ function normalizeToolResult(result: unknown): string {
         return result;
     }
     return JSON.stringify(result ?? null);
+}
+
+/**
+ * The answer cut to MAX_MCP_TOOL_RESULT_CHARS, with a note the model can act
+ * on, and a log naming the tool: nothing else says which one answered so long.
+ */
+function boundToolResult(
+    toolName: string,
+    serverName: string | undefined,
+    logContext: { organizationId?: string; teamId?: string } | undefined,
+    text: string,
+): string {
+    if (text.length <= MAX_MCP_TOOL_RESULT_CHARS) {
+        return text;
+    }
+    const shown = cutAt(text, MAX_MCP_TOOL_RESULT_CHARS);
+    logger.warn({
+        message: `[MCP-TOOLS] ${toolName} answer cut before the agent`,
+        context: 'connectMcpTools',
+        metadata: {
+            tool: toolName,
+            serverName,
+            organizationId: logContext?.organizationId,
+            teamId: logContext?.teamId,
+            outputChars: text.length,
+            shownChars: shown.length,
+        },
+    });
+    return `${shown}\n[output cut: ${text.length - shown.length} more characters not shown. Narrow the call: a filter, a smaller page or a shorter range.]`;
 }

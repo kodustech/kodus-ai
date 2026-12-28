@@ -1,6 +1,14 @@
 "use client";
 
-import { ComponentProps, useEffect, useMemo, useState } from "react";
+import {
+    ComponentProps,
+    useCallback,
+    useEffect,
+    useMemo,
+    useState,
+} from "react";
+import Link from "next/link";
+import { SkeletonCard } from "@components/system/page-skeletons";
 import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
@@ -9,6 +17,7 @@ import { Input } from "@components/ui/input";
 import { Label } from "@components/ui/label";
 import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
+import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import {
     getSpendLimitConfig,
     getSpendLimitStatus,
@@ -24,8 +33,7 @@ import {
 import { formatUsd } from "@services/usage/format";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangleIcon, ArrowUpRightIcon, WalletIcon } from "lucide-react";
-import Link from "next/link";
-import * as ToggleGroup from "@radix-ui/react-toggle-group";
+import { useUnsavedChangesGuard } from "src/core/hooks/use-unsaved-changes-guard";
 import { cn } from "src/core/utils/components";
 
 const TOKENS_PER_MILLION = 1_000_000;
@@ -116,7 +124,15 @@ const isModelPriceable = (prices: ModelPrices): boolean => {
     return (input ?? 0) > 0 || (output ?? 0) > 0;
 };
 
-export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
+export const SpendLimitSection = ({
+    teamId,
+    onGoToProviders,
+}: {
+    teamId?: string;
+    /** Switch the parent Tabs to the Providers panel — this tab's models live
+     *  on a sibling tab, not "above". */
+    onGoToProviders?: () => void;
+}) => {
     const { data, isLoading, refetch } = useQuery({
         queryKey: ["spend-limit", teamId],
         queryFn: () => getSpendLimitConfig(teamId),
@@ -142,7 +158,7 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
 
     // Seed editable state from the fetched config. External-data sync, so an
     // effect is appropriate; keyed on the payload identity.
-    useEffect(() => {
+    const reset = useCallback(() => {
         if (!data) return;
         setEnabled(data.enabled);
         setMonthlyLimit(
@@ -151,31 +167,40 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
         setScope(data.scope ?? "total");
         setPrices(
             Object.fromEntries(
-                data.models.map((m) => [m.model, seedPrices(m)]),
+                data.models
+                    .filter((m) => !m.kodus)
+                    .map((m) => [m.model, seedPrices(m)]),
             ),
         );
     }, [data]);
+    useEffect(reset, [reset]);
 
     const models = data?.models ?? [];
 
     // Month-to-date spend keyed by model — annotates the per-model breakdown.
     const spendByModel = useMemo(
         () =>
-            new Map(
-                (status?.byModel ?? []).map((s) => [s.model, s.spentUsd]),
-            ),
+            new Map((status?.byModel ?? []).map((s) => [s.model, s])),
         [status],
     );
+
+    const monthlyCost = (model: ResolvedModelPricing) => {
+        const spend = spendByModel.get(model.model);
+        if (!spend || scope !== "per-model") return undefined;
+        const gateway = spend.kodusSpentUsd ?? 0;
+        return model.kodus ? gateway : spend.spentUsd - gateway;
+    };
 
     // A model is unpriceable only when its current values aren't a valid price
     // AND the catalog can't price it either (so it can't fall back).
     const unpriceableModels = useMemo(
         () =>
             models
-                .filter(
-                    (m) =>
-                        !isModelPriceable(prices[m.model] ?? seedPrices(m)) &&
-                        !m.catalogRates,
+                .filter((m) =>
+                    m.kodus
+                        ? !m.priced
+                        : !isModelPriceable(prices[m.model] ?? seedPrices(m)) &&
+                          !m.catalogRates,
                 )
                 .map((m) => m.model),
         [models, prices],
@@ -194,7 +219,9 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
         const seededScope = data?.scope ?? "total";
         const seededPrices = data
             ? Object.fromEntries(
-                  data.models.map((m) => [m.model, seedPrices(m)]),
+                  data.models
+                      .filter((m) => !m.kodus)
+                      .map((m) => [m.model, seedPrices(m)]),
               )
             : {};
         return (
@@ -204,6 +231,18 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
             !priceMapsEqual(prices, seededPrices)
         );
     }, [data, enabled, monthlyLimit, scope, prices]);
+
+    useUnsavedChangesGuard({
+        id: `byok-budget-${teamId}`,
+        isDirty,
+        onBlock: () =>
+            toast({
+                variant: "warning",
+                title: "Unsaved budget changes",
+                description:
+                    "Save or discard your budget changes before leaving.",
+            }),
+    });
 
     const updatePrice = (model: string, field: PriceField, value: string) => {
         setPrices((prev) => ({
@@ -231,6 +270,7 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
     const buildOverrides = (): ManualPricingOverrides => {
         const overrides: ManualPricingOverrides = {};
         for (const model of models) {
+            if (model.kodus) continue;
             const current = prices[model.model];
             if (!current) continue;
 
@@ -312,10 +352,12 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
                     <h3 className="text-text-primary text-sm font-semibold text-balance">
                         Budget & alerts
                     </h3>
-                    <p className="text-text-tertiary text-xs text-pretty">
-                        Get alerted as your BYOK spend approaches a cap. Alerts
-                        only — reviews keep running. Set a hard cap with your
-                        provider to actually stop spend.
+                    <p className="text-text-tertiary max-w-prose text-xs text-pretty">
+                        Get alerted as spend on your own provider keys
+                        approaches a cap. Alerts only — reviews keep running.
+                        Set a hard cap with your provider to actually stop
+                        spend. Models routed by Kodus are paid from your credits
+                        instead, and pause on their own at zero.
                     </p>
                 </div>
             </div>
@@ -324,11 +366,23 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
                 <SpendLimitSkeleton />
             ) : models.length === 0 ? (
                 <Card color="lv1" className="border-card-lv2 border-dashed">
-                    <CardContent className="py-4">
-                        <p className="text-text-secondary text-sm text-pretty">
-                            Configure a BYOK model above to set a monthly spend
-                            limit.
+                    <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
+                        <span className="text-text-tertiary">
+                            <WalletIcon size={24} />
+                        </span>
+                        <p className="text-text-secondary max-w-md text-sm text-pretty">
+                            Spend alerts watch models you connect with your own
+                            key. Connect one on the Providers tab to set a
+                            monthly limit.
                         </p>
+                        {onGoToProviders && (
+                            <Button
+                                variant="primary"
+                                size="md"
+                                onClick={onGoToProviders}>
+                                Go to Providers
+                            </Button>
+                        )}
                     </CardContent>
                 </Card>
             ) : (
@@ -421,7 +475,10 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
                                         </ToggleGroup.Root>
                                     </div>
                                 </div>
-                                <ScopeBreakdown scope={scope} status={status ?? null} />
+                                <ScopeBreakdown
+                                    scope={scope}
+                                    status={status ?? null}
+                                />
                             </div>
                         </CardContent>
                     </Card>
@@ -462,22 +519,21 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
                         </summary>
                         <div className="flex flex-col gap-2 px-4 pb-4">
                             <p className="text-text-tertiary text-xs text-pretty">
-                                Prices we found per model — used only to estimate
-                                spend. Check them against your provider and adjust
-                                if needed.
+                                Prices we found per model — used only to
+                                estimate spend. Check them against your provider
+                                and adjust if needed.
                             </p>
                             {models.map((model) => (
                                 <ModelPricingCard
-                                    key={model.model}
+                                    key={JSON.stringify([
+                                        model.model,
+                                        !!model.kodus,
+                                    ])}
                                     model={model}
                                     prices={
                                         prices[model.model] ?? seedPrices(model)
                                     }
-                                    monthlySpend={
-                                        scope === "per-model"
-                                            ? spendByModel.get(model.model)
-                                            : undefined
-                                    }
+                                    monthlySpend={monthlyCost(model)}
                                     onChange={(field, value) =>
                                         updatePrice(model.model, field, value)
                                     }
@@ -492,9 +548,19 @@ export const SpendLimitSection = ({ teamId }: { teamId?: string }) => {
                             href="/token-usage"
                             title="See the full cost breakdown on the Costs page"
                             className="text-primary-light inline-flex items-center gap-1 rounded-sm text-sm hover:underline focus-visible:ring-2">
-                            View full breakdown
+                            Open Costs
                             <ArrowUpRightIcon size={13} />
                         </Link>
+                        {isDirty && (
+                            <Button
+                                type="button"
+                                size="md"
+                                variant="helper"
+                                disabled={isSaving}
+                                onClick={reset}>
+                                Discard changes
+                            </Button>
+                        )}
                         <Button
                             type="button"
                             size="md"
@@ -641,6 +707,36 @@ function ModelPricingCard({
     onChange: (field: PriceField, value: string) => void;
     onRevert: () => void;
 }) {
+    if (model.kodus) {
+        const fields = seedPrices(model);
+        return (
+            <Card>
+                <CardHeader>{model.model} · Kodus · Read-only</CardHeader>
+                <CardContent className="text-text-secondary text-xs">
+                    {model.priced ? (
+                        <>
+                            <p>Primary rate per 1M tokens (USD)</p>
+                            <p>
+                                {PRICE_FIELDS.map(
+                                    ({ key, label }) =>
+                                        label + " " + (fields[key] || "0"),
+                                ).join(" · ")}
+                            </p>
+                            <p>
+                                Spend uses the rate charged for each call,
+                                including fallback.
+                            </p>
+                        </>
+                    ) : (
+                        "Kodus rate unavailable"
+                    )}
+                    {monthlySpend !== undefined && (
+                        <p>{formatUsd(monthlySpend)} this month</p>
+                    )}
+                </CardContent>
+            </Card>
+        );
+    }
     const catalog = catalogFieldsOf(model);
     const matchesCatalog = catalog ? fieldsEqual(prices, catalog) : false;
 
@@ -718,11 +814,12 @@ function ModelPricingCard({
     );
 }
 
+/** Shaped like what loads: the enable/limit card, then the breakdown card. */
 function SpendLimitSkeleton() {
     return (
-        <div className="flex flex-col gap-2" aria-hidden>
-            <div className="bg-card-lv2 h-20 animate-pulse rounded-xl" />
-            <div className="bg-card-lv2 h-28 animate-pulse rounded-xl" />
+        <div className="flex flex-col gap-2">
+            <SkeletonCard lines={1} />
+            <SkeletonCard lines={3} />
         </div>
     );
 }

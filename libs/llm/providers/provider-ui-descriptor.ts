@@ -15,12 +15,17 @@ export interface ProviderUiDescriptor {
     /** The user must supply a base URL (a custom endpoint), so it can't be
      *  defaulted for them. */
     requiresBaseUrl: boolean;
+    /** The connect form offers a base URL: required (above), or optional
+     *  because the module offers its `baseURL` field over a default endpoint
+     *  (the org's own proxy or gateway). */
+    acceptsBaseUrl: boolean;
     /** The provider's models can be enumerated (dropdown) vs. typed by hand. */
     autoListModels: boolean;
     /** The provider enumerates its models through a LIVE `/models` HTTP call
      *  (needs the org's key), as opposed to a static/curated list served without
      *  one. Drives the connect form: for these, the picker fetches the real list
-     *  from the typed key instead of showing a curated placeholder. False for
+     *  from the typed key instead of showing a curated placeholder. True for a
+     *  custom endpoint too — its picker waits for the base URL. False for
      *  `static`/`manual` listings and curated-only brands. */
     listsModelsLive: boolean;
     /** Provider documentation URL (hardcoded on the module). The UI links to this
@@ -73,38 +78,43 @@ export function describeProviderId(
 ): ProviderUiDescriptor {
     const listing = module.modelListing?.(id) ?? null;
     const custom = isCustomEndpoint(id);
+    const offersField = (key: string): boolean =>
+        (module.uiFields ?? []).some(
+            (f) => f.key === key && f.offeredInForm === true,
+        );
     const requiresField = (key: string): boolean =>
         (module.uiFields ?? []).some(
             (f) => f.key === key && f.required === true,
         );
     const requiresApiKey = requiresField('apiKey');
+    // Custom endpoints ALWAYS need the user's base URL; native providers only
+    // when their listing requires one with no default to fall back on, OR when
+    // the module declares a required `baseURL` field (e.g. Azure's per-resource
+    // endpoint — not derivable from the listing, so the module states it).
+    const requiresBaseUrl =
+        custom ||
+        listingRequiresUserBaseUrl(listing) ||
+        requiresField('baseURL');
     return {
         id,
         label: labelForId(module, id),
         requiresApiKey,
-        // Custom endpoints ALWAYS need the user's base URL; native providers only
-        // when their listing requires one with no default to fall back on, OR when
-        // the module declares a required `baseURL` field (e.g. Azure's per-resource
-        // endpoint — not derivable from the listing, so the module states it).
-        requiresBaseUrl:
-            custom ||
-            listingRequiresUserBaseUrl(listing) ||
-            requiresField('baseURL'),
+        requiresBaseUrl,
+        acceptsBaseUrl: requiresBaseUrl || offersField('baseURL'),
         // Custom endpoints can't be pre-listed (endpoint unknown until entered).
         // A brand with a `manual` listing and no live `/models` call (e.g. Z.ai/GLM
         // over the Anthropic protocol) is NOT auto-listable — the user types the
         // model id manually.
         autoListModels: !custom && listingIsAutoListable(listing),
-        // A LIVE `/models` call — an `http` listing whose base URL resolves
-        // without the user (a native brand like OpenAI). Custom endpoints also
-        // list over http but their URL is unknown until typed, so they stay on
-        // manual entry (not "live" for the connect picker). `static`/`manual`
-        // and curated-only brands are not live.
+        // A LIVE `/models` call — an `http` listing. A native brand (OpenAI)
+        // resolves its base URL itself; a custom endpoint lists once the user
+        // has typed it (the picker waits for the URL, and the backend only
+        // sends a key to the host it belongs to). `static`/`manual` and
+        // curated-only brands are not live.
         listsModelsLive:
-            !custom &&
             !!listing &&
             listing.kind === 'http' &&
-            (!listing.requiresBaseURL || !!listing.defaultBaseURL),
+            (custom || !listing.requiresBaseURL || !!listing.defaultBaseURL),
         doc: module.doc,
     };
 }

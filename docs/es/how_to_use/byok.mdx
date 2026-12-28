@@ -1,0 +1,191 @@
+---
+title: "BYOK - Trae tu propia clave"
+sidebarTitle: "Descripción general"
+description: "Conecta tus propias claves de proveedor y luego elige qué modelo ejecuta cada tarea. Disponible en todos los planes de Kodus."
+---
+
+BYOK (Bring Your Own Key) es la **forma predeterminada en que Kodus usa LLMs en todos los planes**: Free, Teams y Enterprise. Conectas tus propias cuentas de proveedor, agregas los modelos que quieres y eliges qué modelo ejecuta cada tarea. Tu proveedor te factura directamente los tokens, y tu clave se almacena cifrada y nunca se vuelve a mostrar en texto plano.
+
+BYOK también funciona en Community autoalojado. Solo los [Owners](/es/how_to_use/workspace_roles) pueden administrar credenciales en **AI providers**. En Enterprise, Kodus también puede ejecutar los modelos cubiertos por el contrato.
+
+## Cómo funciona BYOK
+
+BYOK es **primero el proveedor**: conectas un proveedor una vez, le agregas los modelos que quieres y luego eliges cuál de esos modelos ejecuta cada una de las tareas de Kody. La conexión vive en la página **AI providers** (barra lateral → **AI providers**), que tiene dos pestañas. La elección de modelos por tarea vive en **Code review → Routing**, que se abre con el botón **Configure routing** del encabezado de la página.
+
+<CardGroup cols={3}>
+  <Card title="Providers" icon="box">
+    Conecta proveedores con tu clave y agrega modelos a cada uno. La insignia de conteo muestra cuántos proveedores has conectado.
+  </Card>
+  <Card title="Budget" icon="wallet">
+    Define un presupuesto mensual opcional y recibe alertas de gasto a medida que te acercas a él (solo alertas; las revisiones siguen ejecutándose).
+  </Card>
+  <Card title="Routing" icon="code-branch" href="#enrutamiento:-qué-modelo-ejecuta-cada-tarea">
+    En **Code review → Routing**: un modelo por defecto, un respaldo opcional y modelos por tarea.
+  </Card>
+</CardGroup>
+
+## Conectar un proveedor
+
+<Steps>
+  <Step title="Abrir AI providers">
+    En la barra lateral, abre **AI providers** ([app.kodus.io/byok](https://app.kodus.io/byok)). En un workspace nuevo verás **Connect your first provider**.
+  </Step>
+
+  <Step title="Elegir un proveedor">
+    La cuadrícula de proveedores se divide en dos:
+
+    - **Providers** — proveedores de primera clase que conectas con solo una clave de API (OpenAI, Anthropic, Google, OpenRouter, Novita, Moonshot, Z.ai…).
+    - **Custom** — proveedores a los que apuntas con tu propio endpoint o en los que ejecutas un modelo arbitrario: **OpenAI-compatible**, **Anthropic-compatible**, **Google Vertex AI**, **Amazon Bedrock** y **Azure OpenAI**. Los endpoints personalizados están marcados con una indicación de *Custom endpoint*.
+
+    Un proveedor que ya conectaste muestra **Connected · N models**.
+  </Step>
+
+  <Step title="Agregar un modelo">
+    Al elegir un proveedor se abre su formulario para agregar un modelo (**Add a … model**). Pega la clave de API una sola vez (se reutiliza para cada modelo que agregues a ese proveedor después) y luego elige el modelo:
+
+    - Si Kodus muestra los modelos del proveedor, elige uno del menú desplegable. Si el tuyo no aparece, elige **Type model manually** e introduce el ID exacto del modelo.
+    - De lo contrario (endpoints personalizados, alojamiento autónomo, o cuando las claves de la plataforma no están configuradas), escribe el ID exacto del modelo.
+
+    Los endpoints personalizados (OpenAI-compatible / Anthropic-compatible) también piden primero una **Base URL**, y Azure OpenAI un **Resource endpoint**. **OpenAI** muestra una **Base URL** opcional para tu propio proxy o gateway; déjala vacía para llamar a OpenAI directamente. Pega la URL base sin la ruta del endpoint (sin `/chat/completions`). Debe usar `https://` y resolverse a una dirección pública.
+  </Step>
+
+  <Step title="Ajustar la configuración avanzada (opcional)">
+    En la tarjeta **Advanced (optional)**, expande **Advanced settings**: **Thinking / Reasoning**, **Temperature**, **Max output tokens**, **Max input tokens** y **Max concurrent requests**. Los valores por defecto son razonables para la mayoría de los proveedores; consulta [Razonamiento](/es/how_to_use/byok/model_settings#razonamiento-/-pensamiento-extendido) y [Temperatura](/es/how_to_use/byok/model_settings#temperatura) para los campos que Kodus bloquea u oculta según el modelo.
+  </Step>
+
+  <Step title="Probar y guardar">
+    Haz clic en **Test** para comprobar la configuración, o en **Test & save** para ejecutar la prueba y guardar si tiene éxito. Agrega tantos modelos al proveedor como quieras; la clave solo se pega una vez.
+  </Step>
+</Steps>
+
+<Tip>
+  **Add another provider** en cualquier momento desde la pestaña Providers. Cada proveedor mantiene su propia clave; habilitar más modelos en un proveedor conectado nunca la vuelve a pedir.
+</Tip>
+
+## Prueba antes de guardar
+
+El botón **Test** necesita que elijas un modelo primero. Envía una solicitud real mínima a ese modelo, construida igual que la construye una revisión, con tu clave, URL base, temperatura y ajuste de razonamiento. Una prueba exitosa significa que esta configuración exacta funciona, y una fallida devuelve el mensaje del proveedor en el acto: un ID de modelo incorrecto, una clave restringida o un problema del endpoint. Google Vertex AI primero verifica la cuenta de servicio y luego hace la misma solicitud. Amazon Bedrock sin un modelo solo verifica las credenciales.
+
+Test también verifica tu ajuste contra las propias reglas del modelo y devuelve un mensaje específico en lugar de guardar un ajuste que el modelo ignoraría:
+
+- Una temperatura que el modelo ignora o fija (consulta [Temperatura](/es/how_to_use/byok/model_settings#temperatura)).
+- Razonamiento en **Off** en un modelo que siempre razona y no puede desactivarse.
+
+Cuando la prueba pasa pero una anulación o un nivel de esfuerzo de razonamiento no llegó a ningún parámetro de la solicitud, el resultado incluye una advertencia que lo indica.
+
+<Info>
+  Como Test usa el modelo real, un **error de tipeo en el ID del modelo se detecta en el momento de Test** en lugar de en tu primera revisión: la respuesta vuelve como `Model not found`.
+</Info>
+
+## Editar o eliminar
+
+En la pestaña **Providers**, **Edit model** cambia la configuración de un modelo, **Edit provider** cambia la clave del proveedor y **Remove model** (el ícono de papelera) elimina un modelo. No se puede eliminar un modelo que sigue siendo el modelo por defecto o el de respaldo, que está definido para una tarea, que usa un repositorio o directorio, o que está fijado en un agente personalizado. La fila lista dónde se usa, así que cambia esos usos primero. Eliminar tu último modelo desconecta BYOK: Kodus usa el LLM definido por variables de entorno si hay uno, y en caso contrario deja de ejecutar revisiones hasta que conectes un modelo.
+
+## Enrutamiento: qué modelo ejecuta cada tarea
+
+Abre **Code review → Routing** en el alcance **Global** (o **Configure routing** en **AI providers**). La tarjeta **Models** define los valores por defecto de tu organización. Solo los Owners la editan; el enrutamiento es plano, así que cada tarea usa el modelo por defecto hasta que elijas otro para ella.
+
+- **Default model**: el único modelo que usa cada tarea a menos que se anule.
+- **Fallback model**: un modelo *distinto* en el que Kody vuelve a ejecutar una llamada, una vez, cuando falla el modelo de la tarea: una clave mala o vencida, sin crédito, acceso denegado o el proveedor caído (después de sus propios reintentos). Sin uno, la revisión falla.
+- **Risk assessment model**, **Balanced model** y **Heavy model**: los modelos para la [evaluación de riesgo](/es/how_to_use/code_review/configs/risk) y para cada modo de revisión. **Heavy model** está disponible en Teams y Enterprise. Cada uno usa el modelo por defecto hasta que eliges uno.
+- **Other task models** (expándelo): **Kody Rules**, **Rule Generation**, **PR Summary**, **Conversation**, **Business Rules** y **Custom Agents** pueden ejecutar cada uno un modelo distinto, por ejemplo uno más barato para los resúmenes. Un modelo que no puede realizar una tarea dada aparece deshabilitado en esa fila con un tooltip.
+
+Haz clic en **Save settings** para guardar, o en **Reset** para descartar tus ediciones. Un panel **Repository overrides** lista los modelos definidos para repositorios individuales, directorios y agentes personalizados. Defines el modelo de un repositorio o directorio con el selector de alcance en **Routing**; consulta [Enrutamiento](/es/how_to_use/code_review/configs/routing).
+
+<Note>
+  Con un único modelo conectado, el enrutamiento queda fijo en él. Conecta un segundo modelo para que el enrutamiento tenga sentido.
+</Note>
+
+## Elegir modelos
+
+Funciona cualquier modelo que sirva tu proveedor. Si no sabes por dónde empezar, estas son buenas opciones para la revisión de código:
+
+<CardGroup cols={2}>
+  <Card title="Claude Sonnet / Opus" icon="crown">
+    **Mejor equilibrio / calidad insignia.** El pensamiento extendido adaptativo de Anthropic y un sólido análisis entre archivos. Claves: [console.anthropic.com](https://console.anthropic.com/settings/keys).
+  </Card>
+  <Card title="Gemini Pro" icon="brain">
+    **Mayor contexto.** El modelo insignia de Google, el más fuerte en PRs grandes y monorepos. Claves: [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+  </Card>
+  <Card title="GPT (más reciente)" icon="sparkles">
+    **Rápido y consistente.** La línea insignia de OpenAI: baja latencia confiable, conocimiento amplio. Claves: [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+  </Card>
+  <Card title="Kimi / GLM" icon="moon">
+    **Facturación del proveedor.** Moonshot ofrece Kimi Code Plan. Para revisar con GLM en Kodus, conecta una clave de la Developer API de Z.AI mediante **OpenAI-compatible**. Consulta [Suscripciones y planes de código](#suscripciones-y-planes-de-código) y [Conectar Kimi y GLM](/es/how_to_use/byok/providers#conectar-kimi-moonshot-y-glm-z-ai).
+  </Card>
+</CardGroup>
+
+La [clasificación de CodeReviewBench](https://www.codereviewbench.com/leaderboard) compara la precisión, la cobertura de errores y el coste por revisión en pull requests reales en los modos Balanced y Heavy.
+
+<Info>
+  Empieza con **Claude Sonnet** para revisiones de propósito general. Usa el ID exacto del modelo indicado por tu proveedor. Para ver los requisitos y límites de una suscripción, consulta [Suscripciones y planes de código](#suscripciones-y-planes-de-código).
+</Info>
+
+## Suscripciones y planes de código
+
+Algunos proveedores venden una suscripción de tarifa plana, a menudo llamada plan de código, en lugar de o junto al acceso a la API de pago por token. Kodus se conecta a uno como se conecta a cualquier API: con la clave y el endpoint que te da el plan. Nunca inicia sesión con tu cuenta en el sitio web o la app de un proveedor.
+
+Que un plan pueda usarse así depende del proveedor, y cada uno define sus propias reglas. Antes de depender de uno:
+
+- **Revisa sus términos.** Algunos planes permiten el uso solo desde las apps del propio proveedor, o limitan el uso automatizado. Los proveedores pueden cambiar esto en cualquier momento, y Kodus no puede verificarlo por ti.
+- **Revisa sus límites.** Los planes suelen limitar las solicitudes concurrentes, las ventanas de solicitudes o el uso mensual. Define **Max concurrent requests** para que coincida, y agrega un **Fallback model** en otro proveedor para que las revisiones no fallen cuando se alcance un tope. Consulta [Concurrencia y límites de velocidad](/es/how_to_use/byok/model_settings#concurrencia-y-límites-de-velocidad).
+- **Usa el endpoint propio del plan.** La clave de un plan a menudo funciona solo en el endpoint de ese plan, no en la API de pago por token del proveedor. [Kimi y GLM](/es/how_to_use/byok/providers#conectar-kimi-moonshot-y-glm-z-ai) muestran la diferencia.
+
+Usar un plan de suscripción es bajo tu propio riesgo. Si el proveedor limita o termina el acceso, las revisiones se comportan como ante cualquier otra falla del proveedor: pasan al **Fallback model** si definiste uno, y fallan si no.
+
+## Kodus credits
+
+Si tu espacio de trabajo en Kodus Cloud tiene acceso a la versión alfa del proveedor **Kodus**, ve a **AI providers** y elige **Kodus** para añadir un modelo sin clave de API. Añade saldo prepago en **Kodus credits**. El uso se descuenta al precio por token que muestra el modelo. La pantalla de recarga muestra la comisión de la plataforma antes del pago.
+
+Usa **Configure routing** para elegir qué tareas ejecuta el modelo. Si se agota el saldo, las revisiones asignadas a modelos de Kodus se pausan hasta que añadas créditos. Los modelos que usan tus propias claves de proveedor siguen funcionando.
+
+## Configuración avanzada
+
+El formulario de cada modelo tiene una tarjeta opcional **Advanced settings**: razonamiento, temperatura, límites de salida y de entrada, y concurrencia. Los valores por defecto sirven para la mayoría de los proveedores; consulta [Configuración de modelos](/es/how_to_use/byok/model_settings). Conviene conocer dos ajustes antes de necesitarlos.
+
+### Anulación con JSON personalizado
+
+Para una opción del proveedor para la que Kodus no tiene un campo, elige **Custom** en **Thinking / Reasoning** y pega el JSON. Consulta [Anulación con JSON personalizado](/es/how_to_use/byok/model_settings#anulación-con-json-personalizado).
+
+### Fijar proveedores de OpenRouter
+
+En un modelo de OpenRouter, **OpenRouter routing** fija qué proveedores upstream lo sirven. Consulta [Fijar proveedores de OpenRouter](/es/how_to_use/byok/providers#fijar-proveedores-de-openrouter).
+
+## Mejores prácticas
+
+### Seguridad
+
+<CardGroup cols={2}>
+  <Card title="Claves dedicadas" icon="shield-check">
+    Crea claves de API separadas para Kodus. Facilita la auditoría del uso y la rotación de claves.
+  </Card>
+  <Card title="Rotación periódica" icon="arrows-rotate">
+    Rota las claves periódicamente y actualízalas con **Edit provider** en la página **AI providers**.
+  </Card>
+  <Card title="Monitorea el uso" icon="chart-bar">
+    Revisa los paneles de tus proveedores para detectar patrones inusuales.
+  </Card>
+  <Card title="Almacenamiento seguro" icon="lock">
+    Nunca subas claves a los repositorios. Kodus las almacena cifradas en reposo y en tránsito.
+  </Card>
+</CardGroup>
+
+### Estrategia de enrutamiento
+
+- Usa un **proveedor distinto** para tu modelo por defecto y tu respaldo (p. ej., Anthropic por defecto, Google de respaldo). Protege contra caídas específicas de un proveedor.
+- Las suscripciones con límites de concurrencia ajustados (GLM Coding Plan Lite/Pro, Kimi Code Plan) son malas configuraciones por sí solas: combínalas con un respaldo de pago por token para que los PRs con picos no se queden sin servicio.
+- Enruta las tareas pesadas (revisión de código) a tu modelo más fuerte y las ligeras (resúmenes, chat) a uno más barato en **Other task models** de **Code review → Routing**.
+
+## Referencia
+
+<CardGroup cols={3}>
+  <Card title="Proveedores compatibles" icon="plug" href="/es/how_to_use/byok/providers">
+    Obtén una clave y conecta cada proveedor, incluidos Kimi, GLM y OpenRouter.
+  </Card>
+  <Card title="Configuración de modelos" icon="sliders" href="/es/how_to_use/byok/model_settings">
+    Razonamiento, temperatura, opciones personalizadas y límites de concurrencia.
+  </Card>
+  <Card title="Solución de problemas y preguntas frecuentes" icon="circle-question" href="/es/how_to_use/byok/troubleshooting">
+    Soluciona errores de Test, límites de velocidad y costos inesperados.
+  </Card>
+</CardGroup>

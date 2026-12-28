@@ -1,0 +1,89 @@
+---
+title: "Planes y Licencias"
+description: "Los planes Free, Teams y Enterprise, qué incluye la prueba gratuita, qué desbloquea cada plan y cómo funcionan las licencias de desarrollador."
+---
+
+Los planes se diferencian por las funciones, no por cuántos pull requests puede revisar Kody. Para los precios y las condiciones comerciales, consulta [kodus.io/pricing](https://kodus.io/pricing).
+
+<Note>
+  **Las revisiones de PR y los miembros del workspace son ilimitados en todos los planes.** En un plan de pago, las licencias de desarrollador deciden de quién se revisan los pull requests. En Free y Teams, las revisiones se ejecutan con tu propia clave de IA (BYOK). Kody omite la revisión cuando hay más de **2.000 archivos revisables**, incluidos aquellos que solo revisa un agente personalizado.
+</Note>
+
+## Planes
+
+<CardGroup cols={3}>
+  <Card title="Free" icon="github">
+    Cloud. Las revisiones se ejecutan con tu propia clave de IA, y no hay ninguna conectada hasta que agregues una.
+  </Card>
+  <Card title="Teams" icon="users">
+    Cloud. Licencias por desarrollador, con las funciones de Team desbloqueadas. Las revisiones se ejecutan con tu propia clave de IA.
+  </Card>
+  <Card title="Enterprise" icon="building">
+    Cloud, o self-hosted con una clave de licencia. Agrega SSO y registros de actividad.
+  </Card>
+</CardGroup>
+
+Una instancia self-hosted sin clave de licencia ejecuta **Community Edition**, que tiene los mismos límites que Free. Teams es un plan de cloud. Para desbloquear Enterprise en una instancia self-hosted, pega la clave que recibiste de Kodus en **Subscription → Activate a license key**. Cuando la clave vence, las funciones de Enterprise se desactivan hasta que pegues una renovada.
+
+En **Subscription**, **Choose a plan** (**Upgrade** en el plan Free) abre el selector de planes. En un plan de pago, **Manage billing** abre Stripe, donde cambias las licencias de desarrollador y los datos de pago.
+
+## La prueba gratuita
+
+Un workspace nuevo de Kodus Cloud comienza con una **prueba de 14 días**. El acceso a las funciones y la cantidad de revisiones que paga Kodus se contabilizan por separado.
+
+<CardGroup cols={2}>
+  <Card title="14 días de acceso" icon="calendar">
+    El trial incluye las funciones de Teams y acceso al SSO y los registros de actividad de Enterprise. Durante la prueba, las fuentes de reglas globales pueden importar hasta cinco reglas en total.
+  </Card>
+  <Card title="Tus primeras 5 revisiones de PR corren por nuestra cuenta" icon="gift">
+    Kodus cubre los tokens de IA, así que puedes probar Kody sin una clave de API. Las revisiones de la prueba se ejecutan en modelos eficientes que proporciona Kodus. Conecta tu propia clave para usar modelos más grandes.
+  </Card>
+</CardGroup>
+
+**Subscription** muestra cómo conseguir más revisiones de prueba: registrarte con un email de empresa, invitar a compañeros o conectar una organización de Git con 10 o más desarrolladores. **Request review** le pide a Kodus que revise tu prueba y la extienda.
+
+Para seguir revisando después de las revisiones de prueba, conecta tu clave de IA en [**AI providers**](/es/how_to_use/byok). Las revisiones se ejecutan entonces con tu clave sin límite de revisiones, en cualquier plan, incluso después de que terminen los 14 días. Cuando las revisiones de prueba se agotan antes de que conectes una clave, Kody pausa las revisiones y, con **Show status feedback** activado, publica un comentario en el pull request con un enlace para agregar una. Cuando termina la prueba, elige un plan en **Subscription** para conservar las funciones de Team.
+
+En una instancia self-hosted sin clave, **Request a trial** en **Subscription** le pide a Kodus una clave de licencia para probar.
+
+## Qué desbloquea cada plan
+
+| Función | Free / Community | Teams | Enterprise |
+| --- | --- | --- | --- |
+| **Revisiones de PR y miembros del workspace** | Ilimitados | Ilimitados | Ilimitados |
+| **[Kody Rules](/es/how_to_use/code_review/configs/kody_rules)** | Hasta 10 activas | Sin límite | Sin límite |
+| **[Fuentes de reglas globales](/es/how_to_use/code_review/configs/global_rule_sources)** | No | Sin límite | Sin límite |
+| **[Plugins](/es/how_to_use/code_review/plugins)** | Hasta 3 se ejecutan a la vez | Sin límite | Sin límite |
+| **[Modo de revisión Heavy (beta)](/es/how_to_use/code_review/review_directive#heavy-mode)** | No | Sí | Sí |
+| **[Aprobación automática sin condiciones](/es/how_to_use/code_review/configs/auto_approve)** | Sí | Sí | Sí |
+| **[Aprobación condicional (beta)](/es/how_to_use/code_review/configs/auto_approve)** | No | Sí | Sí |
+| **[Evaluación de riesgo (beta)](/es/how_to_use/code_review/configs/risk)** | No | Sí | Sí |
+| **[Agentes personalizados](/es/how_to_use/code_review/custom_agents)** | No | Sí | Sí |
+| **[Repositorios vinculados](/es/how_to_use/code_review/configs/linked_repositories)** | No | Sí | Sí |
+| **[Cockpit](/es/how_to_use/cockpit/overview)** | No | Sí | Sí |
+| **[Code hotspots (beta)](/es/how_to_use/cockpit/code_hotspots)** | No | Sí | Sí |
+| **[Kody Issues](/es/how_to_use/issues/overview)** | Sí | Sí | Sí |
+| **[SSO (SAML)](/es/how_to_use/security/sso)** | No | No | Sí |
+| **[Registros de actividad](/es/how_to_use/organization/activity_logs)** | No | No | Sí |
+
+Las reglas por encima del límite aparecen como **Locked** y se omiten durante las revisiones. Vuelven a activarse al cambiar a un plan sin ese límite. Los plugins por encima del límite también se omiten. Las suscripciones de Cloud canceladas, vencidas o con un pago fallido tienen los límites de recursos de Free. Las guías de la tabla detallan los requisitos de las instalaciones autoalojadas. Para activar las funciones beta en una instalación autoalojada, consulta [Docker Compose](/es/how_to_deploy/deploy_kodus/generic_vm#beta) o [Helm](/es/how_to_deploy/deploy_kodus/kubernetes#beta).
+
+## Licencias de desarrollador
+
+En un plan de pago con asientos, los pull requests de un desarrollador se revisan cuando tiene una licencia. Las licencias cuentan a los desarrolladores de tu organización de Git. Los miembros del workspace, las personas que configuran Kodus, son aparte e ilimitados.
+
+- Los Owners asignan o liberan licencias en la pestaña **PR licenses** de **Subscription**.
+- Con **Auto-assign licenses** activado, el primer PR de un desarrollador se revisa sin un asiento, y se asigna un asiento cuando abre otro, si hay uno libre. Consulta [Asignación automática de licencias](/es/how_to_use/auto_license_assignment).
+- El plan Free y la prueba no tienen licencias por desarrollador.
+
+## BYOK en todos los planes
+
+Conectas tu propio proveedor, y el proveedor te factura los tokens. En Enterprise, Kodus puede en cambio ejecutar los modelos bajo tu contrato. Consulta [BYOK](/es/how_to_use/byok) para los proveedores y la configuración, y [Límite mensual de gasto](/es/how_to_use/spend-limit) para las alertas de gasto.
+
+## Pagos
+
+Los planes de pago se facturan a través de Stripe. **Manage billing** en **Subscription** abre la página de Stripe para los métodos de pago y las facturas, y está disponible para los Owners y Billing Managers. Si un pago falla, las revisiones se pausan hasta que se actualice la facturación. Una suscripción cancelada o vencida también pausa las revisiones hasta que te vuelvas a suscribir.
+
+---
+
+¿Preguntas? Únete a nuestra [comunidad de Discord](https://discord.gg/TFZBRk9fT6), o consulta los detalles del plan más recientes en [kodus.io/pricing](https://kodus.io/pricing).

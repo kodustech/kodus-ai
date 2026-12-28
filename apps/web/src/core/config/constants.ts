@@ -12,7 +12,6 @@ export const API_ROUTES = {
     completeUserInvitation: "/user/invite/complete-invitation",
     posthogTrack: "/posthog/track",
     loginOAuth: "/auth/oauth",
-    checkForEmailExistence: "/user/email",
     getOrganizationsByDomain: "/organization/domain",
     ssoCallback: "/auth/saml/callback",
     ssoLogin: "/auth/sso/login",

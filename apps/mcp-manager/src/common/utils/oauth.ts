@@ -1,5 +1,10 @@
+import { Logger } from '@nestjs/common';
 import axios, { AxiosResponse } from 'axios';
+import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
 import { createHash, randomBytes } from 'crypto';
+
+/** The provider refused to refresh the grant: the user has to connect again. */
+export class OAuthGrantRejectedError extends Error {}
 
 export function generatePKCE() {
     const verifier = randomBytes(32).toString('base64url');
@@ -29,17 +34,41 @@ export function buildWellKnownUrl(base: string, wellKnownName: string): string {
     return new URL(wellKnownPath, origin).toString();
 }
 
+/**
+ * Where an authorization server publishes its metadata, in the order the MCP
+ * spec tries them: OAuth (RFC 8414) and OpenID Connect discovery, with the
+ * issuer's path inserted after `/.well-known/`, then OpenID Connect with it
+ * appended.
+ */
+export function authorizationServerMetadataUrls(issuer: string): string[] {
+    const u = new URL(issuer);
+    const path = u.pathname.replace(/\/$/, '');
+    const urls = [
+        `${u.origin}/.well-known/oauth-authorization-server${path}`,
+        `${u.origin}/.well-known/openid-configuration${path}`,
+    ];
+    if (path) {
+        urls.push(`${u.origin}${path}/.well-known/openid-configuration`);
+    }
+    return urls;
+}
+
+const logger = new Logger('OAuthDiscovery');
+
 export async function discoverOAuth(baseUrl: string) {
     let rsMetadataUrl = buildWellKnownUrl(baseUrl, 'oauth-protected-resource');
+    // Every URL below comes from the org's server or from what it answered:
+    // each request is judged by the address it dials (integrationRequestGuard).
     let rsResp = await axios.get<OAuthProtectedResourceMetadata>(
         rsMetadataUrl,
         {
             validateStatus: () => true,
+            ...integrationRequestGuard(rsMetadataUrl),
         },
     );
     if (rsResp.status >= 400) {
-        console.error(
-            `Error accessing ${rsMetadataUrl}, code: ${rsResp.status}, attempting with root url`,
+        logger.warn(
+            `Error accessing ${rsMetadataUrl}, status: ${rsResp.status}, attempting with root url`,
         );
 
         rsMetadataUrl = buildWellKnownUrl(
@@ -49,11 +78,12 @@ export async function discoverOAuth(baseUrl: string) {
 
         rsResp = await axios.get(rsMetadataUrl, {
             validateStatus: () => true,
+            ...integrationRequestGuard(rsMetadataUrl),
         });
 
         if (rsResp.status >= 400) {
-            console.error(
-                `Error accessing ${rsMetadataUrl}, code: ${rsResp.status}, attempting to proceed without`,
+            logger.warn(
+                `Error accessing ${rsMetadataUrl}, status: ${rsResp.status}, attempting to proceed without`,
             );
         }
     }
@@ -67,45 +97,33 @@ export async function discoverOAuth(baseUrl: string) {
         throw new Error('authorization_servers not found in resource metadata');
     }
 
-    let asIssuer = authorizationServers?.[0] || baseUrl;
-    let asWellKnown = buildWellKnownUrl(asIssuer, 'oauth-authorization-server');
-    let asResp = await axios.get<OAuthAuthorizationServerMetadata>(
-        asWellKnown,
-        {
+    // The issuer the resource names, then the server itself, then its origin;
+    // each with every metadata URL the MCP spec lists, so an OpenID-only
+    // issuer (Microsoft Entra: `…/{tenant}/v2.0/.well-known/openid-configuration`)
+    // is found too.
+    const issuers = [
+        ...new Set([
+            authorizationServers?.[0],
+            baseUrl,
+            new URL(baseUrl).origin,
+        ]),
+    ].filter(Boolean);
+    let asResp: AxiosResponse<OAuthAuthorizationServerMetadata> | undefined;
+    for (const url of issuers.flatMap(authorizationServerMetadataUrls)) {
+        const resp = await axios.get<OAuthAuthorizationServerMetadata>(url, {
             validateStatus: () => true,
-        },
-    );
-    if (asResp.status >= 400) {
-        console.error(
-            `Error accessing ${asWellKnown}, status: ${asResp.status}, attempting with baseUrl`,
-        );
-
-        asIssuer = baseUrl;
-        asWellKnown = buildWellKnownUrl(asIssuer, 'oauth-authorization-server');
-        asResp = await axios.get(asWellKnown, {
-            validateStatus: () => true,
+            ...integrationRequestGuard(url),
         });
-
-        if (asResp.status >= 400) {
-            console.error(
-                `Error accessing ${asWellKnown}, status: ${asResp.status}, attempting with root url`,
-            );
-
-            asIssuer = new URL(baseUrl).origin;
-            asWellKnown = buildWellKnownUrl(
-                asIssuer,
-                'oauth-authorization-server',
-            );
-            asResp = await axios.get(asWellKnown, {
-                validateStatus: () => true,
-            });
-
-            if (asResp.status >= 400) {
-                throw new Error(
-                    'Failed to fetch authorization server metadata',
-                );
-            }
+        if (resp.status < 400) {
+            asResp = resp;
+            break;
         }
+        logger.error(
+            `Error accessing authorization server metadata at ${url}, status: ${resp.status}`,
+        );
+    }
+    if (!asResp) {
+        throw new Error('Failed to fetch authorization server metadata');
     }
     const as = asResp.data || ({} as OAuthAuthorizationServerMetadata);
 
@@ -135,6 +153,7 @@ export async function registerOauthClient(
     const regResp = await axios.post(registrationEndpoint, registrationBody, {
         headers: { 'Content-Type': 'application/json' },
         validateStatus: () => true,
+        ...integrationRequestGuard(registrationEndpoint),
     });
 
     if (regResp.status >= 400) {
@@ -152,6 +171,29 @@ export async function registerOauthClient(
     }
 
     return { clientId, clientSecret };
+}
+
+/** Microsoft Entra sign-in hosts: global, US Government and China clouds. */
+const ENTRA_HOSTS = new Set([
+    'login.microsoftonline.com',
+    'login.microsoftonline.us',
+    'login.partner.microsoftonline.cn',
+    'login.chinacloudapi.cn',
+]);
+
+/**
+ * Microsoft Entra's v2.0 endpoints take the resource from the scopes and
+ * refuse an authorization request whose `resource` is not exactly the host
+ * the scopes name (AADSTS9010010: `https://mcp.dev.azure.com/{org}` against
+ * `https://mcp.dev.azure.com/.default`), before the user signs in. The v1
+ * endpoints (`/oauth2/authorize`) still need `resource`.
+ */
+function takesResourceFromScopes(endpoint: string): boolean {
+    const url = new URL(endpoint);
+    return (
+        ENTRA_HOSTS.has(url.hostname.toLowerCase()) &&
+        url.pathname.includes('/oauth2/v2.0/')
+    );
 }
 
 export function buildAuthorizationUrl(params: {
@@ -180,7 +222,7 @@ export function buildAuthorizationUrl(params: {
         redirect_uri: redirectUri,
         code_challenge: challenge,
         code_challenge_method: 'S256',
-        resource,
+        ...(takesResourceFromScopes(authorizationEndpoint) ? {} : { resource }),
         state,
         ...(oauthScopes?.length > 0 ? { scope: oauthScopes.join(' ') } : {}),
     });
@@ -290,31 +332,66 @@ export async function exchangeCodeForTokens(
         state,
     } = params;
 
-    const body = new URLSearchParams({
-        client_id: clientId,
-        ...(clientSecret ? { client_secret: clientSecret } : {}),
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: redirectUri,
-        code_verifier: codeVerifier,
-        resource,
-        state,
-    });
+    const exchange = (withResource: boolean) =>
+        axios.post(
+            endpoint,
+            new URLSearchParams({
+                client_id: clientId,
+                ...(clientSecret ? { client_secret: clientSecret } : {}),
+                grant_type: 'authorization_code',
+                code,
+                redirect_uri: redirectUri,
+                code_verifier: codeVerifier,
+                ...(withResource ? { resource } : {}),
+                state,
+            }).toString(),
+            {
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                validateStatus: () => true,
+                ...integrationRequestGuard(endpoint),
+            },
+        );
 
-    const tokenResp = await axios.post(endpoint, body.toString(), {
-        headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        validateStatus: () => true,
-    });
+    let tokenResp = await exchange(true);
+    // RFC 8707 §2: `invalid_target` is a server refusing the `resource` it
+    // was sent. Microsoft Entra does when the resource is not exactly the
+    // host its scopes name (`https://mcp.dev.azure.com/.default` against
+    // `https://mcp.dev.azure.com/{org}`); it takes the resource from the
+    // scopes, so the code is redeemed once more without it.
+    if (
+        tokenResp.status === 400 &&
+        tokenErrorCode(tokenResp) === 'invalid_target'
+    ) {
+        tokenResp = await exchange(false);
+    }
 
     if (tokenResp.status >= 400) {
-        throw new Error('OAuth token exchange failed');
+        throw new Error(`OAuth token exchange failed${tokenError(tokenResp)}`);
     }
 
     const parsedTokens = parseTokenResponse(tokenResp);
 
     return parsedTokens;
+}
+
+/** How long a token refresh may take before it counts as failed. */
+export const OAUTH_REFRESH_TIMEOUT_MS = 15_000;
+
+/**
+ * Whether `checkAndRefreshOAuth` would call the token endpoint: there is a
+ * refresh token, and the access token expires within five minutes or the
+ * resource server already refused it (`force`).
+ */
+export function shouldRefreshOAuth(
+    tokens: TokenData,
+    force?: boolean,
+): boolean {
+    return (
+        !!tokens.refreshToken &&
+        (!!force || tokens.expiresAt < Date.now() + 5 * 60 * 1000)
+    );
 }
 
 export async function checkAndRefreshOAuth(
@@ -324,14 +401,18 @@ export async function checkAndRefreshOAuth(
         clientId: string;
         clientSecret?: string;
         redirectUri: string;
+        /**
+         * Refresh whatever the stated expiry says: the resource server has
+         * already refused the access token (revoked, or rotated elsewhere).
+         */
+        force?: boolean;
     },
 ) {
-    const { tokens, clientId, clientSecret, redirectUri } = params;
+    const { tokens, clientId, clientSecret, redirectUri, force } = params;
 
-    const now = Date.now();
-    const { expiresAt, refreshToken } = tokens;
+    const { refreshToken } = tokens;
 
-    if (expiresAt < now + 5 * 60 * 1000 && refreshToken) {
+    if (shouldRefreshOAuth(tokens, force)) {
         const body = new URLSearchParams({
             grant_type: 'refresh_token',
             client_id: clientId,
@@ -340,20 +421,39 @@ export async function checkAndRefreshOAuth(
             ...(redirectUri ? { redirect_uri: redirectUri } : {}),
         });
 
+        // Bounded: a refresh runs while the grant's refresh lock is held, and
+        // a token endpoint that never answers would hold it for good.
         const tokenResp = await axios.post(endpoint, body.toString(), {
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',
             },
+            timeout: OAUTH_REFRESH_TIMEOUT_MS,
             validateStatus: () => true,
+            ...integrationRequestGuard(endpoint),
         });
 
+        // RFC 6749 §5.2: `invalid_grant` is the answer for a refresh token that
+        // is revoked or expired; only a new authorization fixes that. Other
+        // 400/401 codes (invalid_request, invalid_client) say nothing about
+        // the grant.
+        if (tokenErrorCode(tokenResp) === 'invalid_grant') {
+            throw new OAuthGrantRejectedError(
+                `Failed to refresh tokens${tokenError(tokenResp)}`,
+            );
+        }
         if (tokenResp.status >= 400) {
-            throw new Error('Failed to refresh tokens');
+            throw new Error(`Failed to refresh tokens${tokenError(tokenResp)}`);
         }
 
         const tokens = parseTokenResponse(tokenResp);
 
-        return tokens;
+        // RFC 6749 §6: a refresh response MAY omit refresh_token, in which
+        // case the current one stays valid — dropping it made the next
+        // expiry unrecoverable.
+        return {
+            ...tokens,
+            refreshToken: tokens.refreshToken ?? refreshToken,
+        };
     }
 }
 
@@ -365,6 +465,40 @@ export interface TokenData {
     expiresAt?: number;
     refreshToken?: string;
     scope?: string;
+}
+
+/**
+ * Why the token endpoint refused, as RFC 6749 §5.2 names it (`error`,
+ * `error_description`): Entra's AADSTS code says which setting is wrong.
+ * Never the request, which carries the code and the client secret.
+ */
+function errorBody(response: AxiosResponse): Record<string, unknown> {
+    const raw: unknown = response.data;
+    if (typeof raw !== 'string') {
+        return (raw as Record<string, unknown>) || {};
+    }
+    try {
+        return JSON.parse(raw);
+    } catch {
+        return {};
+    }
+}
+
+function tokenErrorCode(response: AxiosResponse): string | undefined {
+    const error = errorBody(response).error;
+    return typeof error === 'string' ? error : undefined;
+}
+
+function tokenError(response: AxiosResponse): string {
+    const body = errorBody(response);
+    const parts = [
+        `status ${response.status}`,
+        typeof body.error === 'string' ? body.error : '',
+        typeof body.error_description === 'string'
+            ? body.error_description.split('\n')[0].slice(0, 300)
+            : '',
+    ].filter(Boolean);
+    return `: ${parts.join(' · ')}`;
 }
 
 function parseTokenResponse(response: AxiosResponse): TokenData {

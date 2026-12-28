@@ -1,48 +1,13 @@
-# Dedup eval
+# dedup (research data, #1821)
 
-Measures the review pipeline's **deduplication** step (`agent-review.stage.ts#deduplicateSuggestions`) — the LLM pass (`gpt-5.4-mini`) that groups "same bug" suggestions and keeps one representative per group. The `evals/investigation` recall eval explicitly does **not** cover this downstream step; this fills that gap.
+> - **Answers:** Nothing on its own: this folder holds the TP gold of the 50 PRs (`gold-v3/`), which research runs are scored against.
+> - **Runs:** never on a schedule. The dedup eval that runs is `evals/funnel/dedup/run.js`.
+> - **Run it:** nothing to run; the files are read by the evals and scripts below.
+> - **Gate:** none. Research numbers, not a CI floor.
+> - **Cost:** none.
 
-## What it answers
+- `gold-v3/`: the TP gold (`golden.json`), the known FPs (`known-fps.json`), the suggestion-to-TP map (`suggestions.json`) and the upstream check of every TP (`upstream-verification.json`).
+- `gold-v3/repos.json`: the repositories and commits of the 50 PRs (each clone's folder name, resolved by `evals/shared/bench-repos.js`), read by `evals/enrichment`, `evals/severity` and `evals/suggestion-enrichment`. `gold-v3/severity-review.json` is read by `evals/severity/report.py`.
+- `gold-v2/severity-rubric.md`: the severity rubric the earlier gold was labelled with (`evals/severity/prompts.js`).
 
-The dangerous failure of dedup is **over-merge**: collapsing two findings that describe *different* bugs into one group → the dropped one is lost → **recall harm the finder never sees**. The other failure is **under-merge**: leaving true duplicates un-merged → comment spam. This eval quantifies both, plus the good merges.
-
-## Ground truth — golden-anchored (no new labeling, not circular)
-
-Each finding is judge-matched (Sonnet, via `../investigation/recall-judge`) to the PR's golden bugs → every finding gets a `goldenId` (or `-1` = noise). Findings sharing a `goldenId` are true duplicates; findings on different goldens are distinct. Then we run the **real** dedup and check whether its merges respect that grouping. It's non-circular because the labeler (Sonnet) is a different model than the dedup (`gpt-5.4-mini`).
-
-Headline metric: **goldens lost** = goldens covered by some finding *before* dedup but by no kept finding *after*. Should be **0**.
-
-## Files
-
-- `build-dataset.js` — extract `{prId, findings, goldenComments}` per PR from a finder-recall result JSON (default `/tmp/recall-new-g3.json`) → `datasets/`. Reuses real finder output, no finder re-run.
-- `dedup-runner.js` — invokes the **real** dedup decision. Loads the live prompt+schema+model from `libs/code-review/infrastructure/agents/engine/dedup-prompt.ts` (extracted from the stage so production and this eval share one prompt — no drift). Derives `kept`/`dropped` from the model's `groups`/`unique`.
-- `dedup-eval.js` — `matchFindingsToGoldens` (the Sonnet labeling) + `computeMetrics` (over/under-merge, goldens lost).
-- `run.js` — driver: label (cached) → dedup → score → aggregate.
-
-## Run
-
-```bash
-# real dedup (needs OpenAI key + Anthropic judge key, from ~/.kodus-dev/config)
-node evals/dedup/build-dataset.js /tmp/recall-new-g3.json   # once, to build datasets
-node evals/dedup/run.js --model=gpt-5.4-mini --guard=content --contentthresh=0.3 --limit=39
-
-# no-dedup-model sanity baselines (judge-only):
-node evals/dedup/run.js --mock=identity   # keep-all → goldens lost must be 0
-node evals/dedup/run.js --mock=overmerge  # merge-all → shows the harm ceiling
-node evals/dedup/run.js --pr=<caseId>     # single PR
-```
-
-Golden labels are cached in `.cache-goldenlabels/` (judging is dedup-independent), so iterating on the dedup costs only gemini calls.
-
-## Status
-
-- Metric logic unit-verified (over-merge, under-merge, good-merge scenarios).
-- Golden-match + driver validated live on real PRs with the identity mock.
-- Seed dataset: 50 PRs / 159 findings (39 with ≥2 findings = dedup-relevant), from the gemini-3-flash NEW-engine recall run.
-- **CI**: `--mock=identity --gate` falls back to `evals/secondary/datasets/` smoke set (committed) when `evals/dedup/datasets/` is empty. Full live matrix: `node evals/dedup/run-matrix.js`.
-- BYOK migration readiness: see `evals/secondary/BYOK-READINESS.md`.
-
-## Caveats
-
-- The replay/seed is a single finder pass; production dedups a richer aggregated pool. Enrich the dataset by unioning findings across model runs if you want heavier dedup load.
-- First-match wins when a finding could map to multiple goldens (findings normally address one bug).
+The run outputs the gold was built from (`gold-v2/`, `gold-v3/trabalho/<run>/`), the script that assembled the gold (`montar.py`) and the scripts that replayed and scored those runs were removed from the tree on 2026-10-29; they are in the history at `5d2150e08`. `evals/dedup-groups/build-cases.js` reads `gold-v2` from a commit, not from the tree.

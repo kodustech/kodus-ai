@@ -1,0 +1,2714 @@
+/**
+ * The security scan itself, with no database: map the repository, audit each
+ * unit with one lens per vulnerability class on the code-review harness (the
+ * same finder, tools and verify a review runs), and turn what survives verify
+ * into findings. The job processor persists what this returns; the eval runs
+ * this same engine and scores its findings, so both see one code path.
+ */
+import { z } from 'zod';
+import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
+
+import { LLM, type LlmRequest } from '@libs/llm/llm';
+import { redactSecrets } from '@libs/llm/review-error-diagnostics';
+import {
+    classifyLLMError,
+    isTerminalCategory,
+} from '@libs/llm/error-classifier';
+import type { NormalizedModel } from '@libs/llm/byok-config';
+import { runWithUsageMeter, type UsageMeter } from '@libs/llm/usage-meter';
+import { cweFamily, cweId } from '@libs/issues/domain/scan-fingerprint';
+import { isPlaceholderTest } from '@libs/issues/domain/reproduction';
+import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
+import { providerErrorFromResult } from '@libs/code-review/infrastructure/agents/collaborators/provider-error';
+import type {
+    AgentLoopInput,
+    AgentLoopOutput,
+    AgentLoopSecrets,
+} from '@libs/code-review/infrastructure/agents/review-agent.contract';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import { createLogger } from '@libs/core/log/logger';
+
+import type { ScanBudgetMeter } from '../domain/budget-meter';
+import { enclosingSymbol } from '../domain/enclosing-symbol';
+import {
+    DEFAULT_CWE,
+    FINALIZE_SYSTEM_PROMPT,
+    MAP_SYSTEM_PROMPT,
+    REPRO_SYSTEM_PROMPT,
+    buildFinalizeUserPrompt,
+    buildLensFocus,
+    buildLensSystemPrompt,
+    buildLensUserPrompt,
+    buildMapUserPrompt,
+    buildReproUserPrompt,
+    buildVerifyUserPrompt,
+    VERIFY_SYSTEM_PROMPT,
+} from '../domain/scan-prompts';
+import { verifyScanFinding, type ScanVerifier } from './scan-verifier';
+import { sameRootCause, type RootCauseCall } from './scan-consolidation';
+import {
+    heuristicUnits,
+    isSourceFile,
+    mergeMapPlan,
+    rankCandidates,
+    withRevisits,
+} from '../domain/scan-units';
+import { admitFindingPath } from '../domain/finding-path';
+import { boundedEnvInt } from '../domain/env-limits';
+import {
+    coverageEntryOf,
+    parseStagedListing,
+    heldClasses,
+    unchangedFiles,
+    type CoverageEntry,
+    type SecurityScanMode,
+} from '../domain/coverage-ledger';
+import {
+    SCAN_CHECKOUT_TAMPERED_MESSAGE,
+    SCAN_CHECKOUT_UNVERIFIED_MESSAGE,
+    SCAN_MAP_FAILED_MESSAGE,
+    ScanFailure,
+} from '../domain/scan-failure';
+import type {
+    ScanExaminedClass,
+    ScanFinding,
+    ScanReportedFinding,
+    ScanUnit,
+    ScanUnitProgress,
+} from '../domain/security-scan.types';
+import type {
+    GrepFn,
+    SurfaceHit,
+    SurfaceMap,
+    VulnClass,
+} from '../domain/surface/surface.types';
+import {
+    collectSurface,
+    detectLanguages,
+} from '../domain/surface/collect-surface';
+
+const logger = createLogger('SecurityScanEngine');
+
+export const SCAN_RUN_NAME = 'security-scan';
+const LENS_MAX_STEPS = 30;
+/**
+ * How many times each lens reads a unit. A second reading, told what the
+ * first reported, finds more in a file with many bugs (RealVuln dev slice:
+ * F3 50.0 -> 55.3) at twice the lens cost; one until that cost is decided.
+ */
+const LENS_PASSES = 1;
+/**
+ * Units audited at once. Each holds one lens loop, so this is also how many
+ * model requests can be in flight; the budget reserve scales with it.
+ */
+export const UNIT_CONCURRENCY = boundedEnvInt(
+    'API_SECURITY_SCAN_UNIT_CONCURRENCY',
+    4,
+    1,
+    16,
+);
+
+const MAP_LISTING_SAMPLE = 600;
+
+/**
+ * Units in a row, in plan order, whose every lens failed before the scan
+ * stops as the provider's failure. A spent quota (Z.AI's "usage limit reached
+ * for 5 hour") or a provider that times out on every call fails each unit in
+ * seconds: without the stop, the scan walks the whole plan, charges what the
+ * calls cost, and ends "completed" with almost nothing read.
+ */
+export const PROVIDER_FAILURE_STREAK = boundedEnvInt(
+    'API_SECURITY_SCAN_PROVIDER_FAILURE_STREAK',
+    8,
+    2,
+    100,
+);
+
+/**
+ * Why the model provider stopped the scan, as the customer can act on it.
+ * Only allowlisted, structured fields: the provider's own text can echo the
+ * request (private code), which no redaction recognizes, so it is never
+ * stored, shown or logged.
+ */
+export interface ScanProviderStop {
+    /** The classifier's category (QUOTA_EXCEEDED, RATE_LIMIT, TRANSIENT…). */
+    category: string;
+    /** The HTTP status the provider answered, when there was one. */
+    status?: number;
+    /**
+     * When the provider said the limit resets, in UTC (ISO, to the second).
+     * Kept only when the provider named its zone: a bare time is the
+     * provider's clock, which the customer would read as their own.
+     */
+    resetsAt?: string;
+}
+
+const RESET_AT =
+    /\breset[^0-9]{0,40}(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(Z|(?:UTC|GMT)?\s*[+-]\d{2}:?\d{2}|UTC|GMT)?/i;
+
+/** The reset time in UTC, or nothing when the provider named no zone. */
+function resetAtOf(raw: string): string | undefined {
+    const m = RESET_AT.exec(raw);
+    if (!m?.[3]) return undefined;
+    // `UTC+08:00` is the offset after the name, never UTC itself.
+    const offset = m[3].replace(/^(?:UTC|GMT)\s*/i, '');
+    const zone = /^(?:Z|UTC|GMT|)$/i.test(offset)
+        ? 'Z'
+        : offset.replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
+    const time = m[2].length === 5 ? `${m[2]}:00` : m[2];
+    const at = new Date(`${m[1]}T${time}${zone}`);
+    return Number.isNaN(at.getTime())
+        ? undefined
+        : at.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function statusOf(error: unknown, depth = 0): number | undefined {
+    if (!error || typeof error !== 'object' || depth > 3) return undefined;
+    const e = error as Record<string, any>;
+    const own = e.statusCode ?? e.status;
+    if (typeof own === 'number') return own;
+    return statusOf(e.lastError ?? e.cause, depth + 1);
+}
+
+/** The provider error a lens ended in, reduced to what the scan may keep. */
+export function providerStopOf(error: unknown): ScanProviderStop {
+    const { category } = classifyLLMError(error);
+    const raw = error instanceof Error ? error.message : String(error);
+    const status = statusOf(error);
+    const resetsAt = resetAtOf(raw);
+    return {
+        category,
+        ...(status !== undefined ? { status } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+    };
+}
+
+export interface SecurityScanModel {
+    slot?: NormalizedModel;
+    modelName: string;
+    contextWindowTokens?: number;
+    reasoningEffort?: AgentLoopInput['reasoningEffort'];
+    reasoningConfigOverride?: string;
+    byokProvider?: string;
+    openrouterProviderOrder?: string[];
+    openrouterAllowFallbacks?: boolean;
+}
+
+export interface SecurityScanEngineDeps {
+    runLens?: (
+        input: AgentLoopInput,
+        secrets: AgentLoopSecrets,
+    ) => Promise<AgentLoopOutput>;
+    llm?: typeof LLM.run;
+    collectSurface?: typeof collectSurface;
+    /** The independent check each finding takes before it is reported. */
+    verify?: ScanVerifier;
+    now?: () => number;
+}
+
+export interface SecurityScanEngineParams {
+    organizationId: string;
+    teamId?: string;
+    repositoryId: string;
+    repositoryFullName: string;
+    sandbox: SandboxInstance;
+    model: SecurityScanModel;
+    meter: ScanBudgetMeter;
+    /** The job's signal; aborting it stops the scan at once. */
+    signal?: AbortSignal;
+    /** Abort in-flight lenses at this time (epoch ms); unfinished work resumes later. */
+    deadlineAt?: number;
+    /**
+     * Start no more units than this in one run: the rest wait for the next
+     * job, so one scan holds a worker for a bounded piece of work and other
+     * repositories' scans get their turn in between.
+     */
+    maxUnitsPerRun?: number;
+    maxUnits: number;
+    /** A plan from an earlier run of the same scan: skip mapping. */
+    units?: ScanUnit[];
+    progress?: ScanUnitProgress[];
+    /** What earlier runs of the same scan reported: not reported again. */
+    reported?: ScanReportedFinding[];
+    /**
+     * The repository's open findings of earlier scans. A fresh finding of
+     * the same bug is sighted as the one stored, never stored beside it:
+     * which of two places the dedup keeps follows the order units run in,
+     * and a new identity would open a second issue and resolve the first.
+     */
+    known?: ScanReportedFinding[];
+    /**
+     * Where the repository's open findings of earlier scans sit: read again
+     * whatever the pattern scan draws, so a fix can resolve them.
+     */
+    revisit?: Array<{ filePath: string; vulnerabilityClass: string }>;
+    /**
+     * A finding's own issue identity (ownFingerprintOf): names the issue a
+     * finding folded into another is one more place of. Without it no
+     * finding is folded into another.
+     */
+    identify?: (finding: ScanFinding) => string;
+    /**
+     * `incremental`: a candidate file whose every recorded conclusion still
+     * holds (`coverage`: its blob and its evidence files' blobs unchanged)
+     * is left out of the plan, so the scan spends only on what changed or
+     * was never read. `full` reads everything again. Default `full`.
+     */
+    mode?: SecurityScanMode;
+    /** What earlier scans concluded per file and class, tied to blobs. */
+    coverage?: CoverageEntry[];
+    /** Write and run a reproduction test for each finding (needs E2B). */
+    reproduce: boolean;
+    onPlanned?: (units: ScanUnit[], languages: string[]) => Promise<void>;
+    onUnitDone?: (
+        progress: ScanUnitProgress,
+        findings: ScanFinding[],
+        /**
+         * Stored findings a fresh one was dropped as a duplicate of: found
+         * again, so seen by this scan (once each, by fingerprint).
+         */
+        sighted?: ScanReportedFinding[],
+        /**
+         * The conclusions this unit reached, one per class read to the end,
+         * tied to the blobs they read: what a later incremental scan skips.
+         */
+        covered?: CoverageEntry[],
+    ) => Promise<void>;
+}
+
+export interface SecurityScanEngineResult {
+    units: ScanUnit[];
+    progress: ScanUnitProgress[];
+    findings: ScanFinding[];
+    /** Findings the independent check refuted, and why: never reported. */
+    refuted: RefutedFinding[];
+    languages: string[];
+    /** Every unit is done or failed; nothing is left for a later run. */
+    finished: boolean;
+    stoppedByBudget: boolean;
+    /**
+     * The model provider failed every lens of unit after unit, or refused
+     * with an error no retry fixes (quota, key, model): the scan stopped
+     * there instead of walking the rest of the plan.
+     */
+    stoppedByProvider?: ScanProviderStop;
+    examinedFiles: string[];
+    /** Per class, the files a lens of that class read to the end. */
+    examinedByClass: ScanExaminedClass[];
+    /**
+     * Every file the scanned commit tracks, when the whole list was read; a
+     * finding in a file outside it is gone with the file.
+     */
+    trackedFiles?: string[];
+    /**
+     * Set by the run that made the plan. Languages a pattern search failed
+     * for: their files may be missing from the plan.
+     */
+    mapFailedLanguages?: string[];
+    /** Candidate files the plan's limit left out: this scan never reads them. */
+    filesBeyondPlan?: number;
+    /**
+     * Set by the run that made the plan in incremental mode: candidate files
+     * left out because what an earlier scan concluded about them still holds.
+     */
+    unchangedFiles?: number;
+    surfaceErrors?: SurfaceMap['errors'];
+}
+
+const MAP_SCHEMA = z.object({
+    units: z.array(
+        z.object({
+            file: z.string(),
+            relatedFiles: z.array(z.string()),
+            classes: z.array(z.string()),
+            priority: z.number(),
+            reason: z.string(),
+        }),
+    ),
+});
+
+const FINALIZE_SCHEMA = z.object({
+    title: z.string(),
+    severity: z.enum(['critical', 'high', 'medium', 'low']),
+    cwe: z.string(),
+    attackPath: z.array(
+        z.object({ file: z.string(), line: z.number(), note: z.string() }),
+    ),
+    fix: z.string(),
+    appWide: z.boolean(),
+});
+
+const REPRO_SCHEMA = z.object({
+    path: z.string(),
+    content: z.string(),
+    command: z.string(),
+});
+
+/** A finding whose identity (its CWE, its function) could not be read. */
+const UNIDENTIFIED = Symbol('unidentified finding');
+
+export class SecurityScanEngine {
+    private readonly runLens: NonNullable<SecurityScanEngineDeps['runLens']>;
+    private readonly llm: typeof LLM.run;
+    private readonly collect: typeof collectSurface;
+    private readonly verifier: ScanVerifier;
+    private readonly now: () => number;
+
+    constructor(deps: SecurityScanEngineDeps = {}) {
+        this.runLens = deps.runLens ?? runAgentLoopViaCore;
+        this.llm = deps.llm ?? LLM.run.bind(LLM);
+        this.collect = deps.collectSurface ?? collectSurface;
+        this.verifier = deps.verify ?? verifyScanFinding;
+        this.now = deps.now ?? Date.now;
+    }
+
+    async run(
+        params: SecurityScanEngineParams,
+    ): Promise<SecurityScanEngineResult> {
+        // Every model request below is metered; reaching the cap aborts the
+        // lens that is running and no new one starts.
+        const budgetAbort = new AbortController();
+        params.meter.onExhausted(() => budgetAbort.abort(new Error('budget')));
+        // A unit that could not be stored fails the scan: the lenses still
+        // running stop too, instead of spending on work nothing will keep.
+        const failureAbort = new AbortController();
+        const sliceAbort = new AbortController();
+        const left =
+            params.deadlineAt === undefined
+                ? undefined
+                : Math.max(0, params.deadlineAt - this.now());
+        const timer =
+            left === undefined
+                ? undefined
+                : setTimeout(
+                      () => sliceAbort.abort(new Error('slice deadline')),
+                      left,
+                  );
+        if (left === 0) sliceAbort.abort(new Error('slice deadline'));
+        const signal = anySignal([
+            params.signal,
+            budgetAbort.signal,
+            failureAbort.signal,
+            sliceAbort.signal,
+        ]);
+        const bounded = { ...params, signal };
+        const mayCall = () => {
+            signal.throwIfAborted();
+            if (
+                params.deadlineAt !== undefined &&
+                this.now() >= params.deadlineAt
+            )
+                throw new Error('slice deadline');
+        };
+        // Dedup/SDK work can settle after the outer await gave up. Its next
+        // request must still be refused, even while the job persists results.
+        const guardedMeter: UsageMeter = {
+            record: (observation) => params.meter.record(observation),
+            admit: async (request) => {
+                mayCall();
+                const admission = await params.meter.admit(request);
+                try {
+                    mayCall();
+                    return admission;
+                } catch (error) {
+                    admission.settle(undefined);
+                    throw error;
+                }
+            },
+        };
+
+        try {
+            return await runWithUsageMeter(
+                guardedMeter,
+                () =>
+                    this.runMetered(bounded, signal, budgetAbort.signal, () =>
+                        failureAbort.abort(
+                            new Error('a unit could not be stored'),
+                        ),
+                    ),
+                {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                },
+            );
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /** One-shot calls do not cancel their socket; carry their reservation on. */
+    private async modelCall<S extends z.ZodType>(
+        params: SecurityScanEngineParams,
+        request: LlmRequest & { schema: S },
+    ): Promise<z.infer<S>> {
+        params.signal?.throwIfAborted();
+        if (params.deadlineAt !== undefined && this.now() >= params.deadlineAt)
+            throw new Error('slice deadline');
+        return scanAwait(this.llm(request), params.signal) as Promise<
+            z.infer<S>
+        >;
+    }
+
+    private async runMetered(
+        params: SecurityScanEngineParams,
+        signal: AbortSignal,
+        budgetSignal: AbortSignal,
+        abortAll: () => void,
+    ): Promise<SecurityScanEngineResult> {
+        const { files: listing, complete } = await this.listFiles(
+            params.sandbox,
+        );
+        const existingFiles = new Set(listing);
+        // Each tracked file's blob: what a conclusion is tied to.
+        const blobs = await this.blobsOf(params.sandbox);
+        const incremental =
+            params.mode === 'incremental' &&
+            !!params.coverage?.length &&
+            blobs.size > 0;
+        // Per file, the classes an earlier scan concluded and still hold:
+        // those are not read again, the rest of the file's classes are.
+        const held = incremental
+            ? heldClasses(params.coverage!, blobs)
+            : new Map<string, Set<VulnClass>>();
+        const languages = detectLanguages(listing);
+
+        // Collected on every run, a continuation too: the lenses read its
+        // hits as leads, and a resumed plan would audit without them.
+        const rawSurface = await this.collect(
+            params.sandbox.remoteCommands.grep as GrepFn,
+            { languages, signal },
+        );
+        // rg may see untracked files; only the checkout's listing can admit
+        // a candidate or a finding into this scan.
+        const surface: SurfaceMap = {
+            ...rawSurface,
+            hits: rawSurface.hits.filter((hit) => existingFiles.has(hit.file)),
+            files: Object.fromEntries(
+                Object.entries(rawSurface.files).filter(([file]) =>
+                    existingFiles.has(file),
+                ),
+            ),
+        };
+        // Every search that ran failed: an empty map is a broken sandbox, not
+        // a clean repository, and a scan of nothing must not end "completed".
+        const searchFailures = surface.errors.filter(
+            (e) => !e.message.startsWith('truncated'),
+        );
+        if (searchFailures.length && !surface.hits.length && !signal.aborted) {
+            logger.error({
+                message: 'Security scan could not map the repository',
+                context: SecurityScanEngine.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    failures: searchFailures.length,
+                    languages: searchFailures.map((e) => e.language),
+                },
+            });
+            throw new ScanFailure(SCAN_MAP_FAILED_MESSAGE);
+        }
+        // A file leaves the plan only when every class the map ties it to
+        // still holds: a class whose lens failed last time, or one the lenses
+        // gained since, brings it back.
+        const unchanged = incremental
+            ? unchangedFiles(
+                  params.coverage!,
+                  blobs,
+                  (file) => surface.files[file]?.classes,
+              )
+            : new Set<string>();
+        const hitsByFile = new Map<string, SurfaceHit[]>();
+        for (const hit of surface.hits) {
+            const list = hitsByFile.get(hit.file);
+            if (list) list.push(hit);
+            else hitsByFile.set(hit.file, [hit]);
+        }
+
+        let units = params.units;
+        let planGaps:
+            | {
+                  mapFailedLanguages: string[];
+                  filesBeyondPlan: number;
+                  unchangedFiles?: number;
+              }
+            | undefined;
+        if (!units?.length) {
+            // A search that failed beside others that worked leaves a map
+            // with holes: the scan runs on what it has and says which.
+            planGaps = {
+                mapFailedLanguages: [
+                    ...new Set(searchFailures.map((e) => e.language)),
+                ],
+                // Counted once the plan is made, below.
+                filesBeyondPlan: 0,
+            };
+            if (planGaps.mapFailedLanguages.length) {
+                logger.warn({
+                    message:
+                        'Security scan mapped the repository with failed searches',
+                    context: SecurityScanEngine.name,
+                    metadata: {
+                        organizationId: params.organizationId,
+                        teamId: params.teamId,
+                        repositoryId: params.repositoryId,
+                        languages: planGaps.mapFailedLanguages,
+                    },
+                });
+            }
+            // What an earlier scan concluded and still holds is not read
+            // again: the plan, the planner's additions and the revisits of
+            // open findings hold only files that changed or were never read.
+            const toRead = unchanged.size
+                ? withoutFiles(surface, unchanged)
+                : surface;
+            const readable = unchanged.size
+                ? new Set(listing.filter((f) => !unchanged.has(f)))
+                : existingFiles;
+            units = withoutHeldClasses(
+                withRevisits(
+                    await this.plan(
+                        params,
+                        toRead,
+                        listing.filter((f) => readable.has(f)),
+                        readable,
+                        languages,
+                    ),
+                    (params.revisit ?? []).filter(
+                        (r) => !unchanged.has(r.filePath),
+                    ),
+                    readable,
+                ),
+                held,
+            );
+            // Candidates the plan does not hold: past its limit, or crowded
+            // out by files the planner added. Only files a lens would read
+            // count; an auth check alone is no candidate.
+            const planned = new Set(units.map((u) => u.file));
+            const candidates = rankCandidates(
+                surface,
+                Infinity,
+                listing.filter(isSourceFile),
+            );
+            planGaps.filesBeyondPlan = candidates.filter(
+                (c) => !planned.has(c.file) && !unchanged.has(c.file),
+            ).length;
+            if (params.mode === 'incremental') {
+                planGaps.unchangedFiles = candidates.filter((c) =>
+                    unchanged.has(c.file),
+                ).length;
+            }
+            await params.onPlanned?.(units, languages);
+        }
+
+        const progress = new Map<string, ScanUnitProgress>(
+            (params.progress ?? []).map((p) => [p.unitId, p]),
+        );
+        if (params.units?.length && params.revisit?.length) {
+            // A plan carried on from an earlier scan: findings opened since
+            // it was made are read again too. An area it finished stays
+            // finished; the classes it lacks run in an area of their own.
+            const finished = new Set(
+                [...progress.values()]
+                    .filter((p) => p.state === 'done')
+                    .map((p) => p.unitId),
+            );
+            const before = units;
+            units = withRevisits(
+                units,
+                params.revisit,
+                existingFiles,
+                finished,
+            );
+            const changed =
+                units.length !== before.length ||
+                units.some(
+                    (u, i) => u.classes.length !== before[i].classes.length,
+                );
+            if (changed) {
+                await params.onPlanned?.(units, languages);
+            }
+        }
+        // The open findings of earlier scans not already this scan's.
+        const ours = new Set(
+            (params.reported ?? []).map((r) => r.fingerprint).filter(Boolean),
+        );
+        const known = (params.known ?? []).filter(
+            (k) => k.fingerprint && !ours.has(k.fingerprint),
+        );
+        this.known = new Set(known);
+        this.identify = params.identify;
+        const findings: ScanFinding[] = [];
+        const refuted: RefutedFinding[] = [];
+        const examined = new Set<string>();
+        const examinedByClass = new Map<VulnClass, Set<string>>();
+        let stoppedByBudget = false;
+        let stopped = false;
+        let stoppedByProvider: ScanProviderStop | undefined;
+        // Units in a row, in fold order, that read nothing: every lens failed.
+        let deadStreak = 0;
+
+        const queue = units.filter((unit) => {
+            const state = progress.get(unit.id)?.state;
+            return state !== 'done' && state !== 'failed';
+        });
+        let startedUnits = 0;
+        const mayStart = (): boolean => {
+            if (stopped) return false;
+            if (
+                params.maxUnitsPerRun !== undefined &&
+                startedUnits >= params.maxUnitsPerRun
+            ) {
+                return false;
+            }
+            if (signal.aborted && !budgetSignal.aborted) {
+                stopped = true;
+            } else if (budgetSignal.aborted || params.meter.isExhausted()) {
+                stoppedByBudget = true;
+                stopped = true;
+            } else if (params.deadlineAt && this.now() >= params.deadlineAt) {
+                stopped = true;
+            }
+            return !stopped;
+        };
+        const reproduceOneAtATime = serially();
+        // Units are audited at once but folded in one at a time, in the order
+        // they started (the plan's priority): the dedup compares a unit with
+        // everything folded before it, so two units cannot both report one
+        // bug, and of two reports of one bug the higher-priority unit's stays.
+        let folded: Promise<void> = Promise.resolve();
+
+        const fold = async (unit: ScanUnit, result: AuditResult) => {
+            refuted.push(...(result.refuted ?? []));
+            const refutedHere = result.refuted?.length
+                ? { refuted: result.refuted.length }
+                : {};
+            if (result.aborted) {
+                // What the unit found before it stopped is kept, but
+                // the unit is not counted as examined: its files were
+                // only partly read, so nothing there may be resolved
+                // as gone.
+                stopped = true;
+                // Compared with what was folded before it, as a finished
+                // unit is (the model's dedup needs a request the stop may no
+                // longer allow): a bug another unit reported is sighted, not
+                // stored twice.
+                const reportedSoFar = [
+                    ...known,
+                    ...(params.reported ?? []),
+                    ...findings,
+                ];
+                result.sighted = [...(result.sighted ?? [])];
+                result.findings = result.findings.filter((f) => {
+                    const repeats = duplicatesOf(reportedSoFar, f);
+                    if (repeats.length) {
+                        this.sightOwnPlace(f, result.sighted!);
+                    }
+                    if (this.refreshes(f, repeats, result.sighted!)) {
+                        return true;
+                    }
+                    result.sighted!.push(...repeats);
+                    return !repeats.length;
+                });
+                findings.push(...result.findings);
+                if (budgetSignal.aborted || params.meter.isExhausted()) {
+                    stoppedByBudget = true;
+                    // The lenses that ended stay ended: a scan that carries
+                    // the plan on runs only the rest of the unit.
+                    progress.set(unit.id, {
+                        unitId: unit.id,
+                        state: 'skipped_budget',
+                        findings: result.findings.length,
+                        ...(result.lensesRun?.length
+                            ? {
+                                  lensesRun: result.lensesRun,
+                                  lensesExamined: result.lensesExamined,
+                                  ...(result.lensesInherited?.length
+                                      ? {
+                                            lensesInherited:
+                                                result.lensesInherited,
+                                        }
+                                      : {}),
+                              }
+                            : {}),
+                        ...refutedHere,
+                    });
+                    await params.onUnitDone?.(
+                        progress.get(unit.id),
+                        result.findings,
+                        withFingerprint(result.sighted),
+                    );
+                } else {
+                    // The slice ended mid-unit: the unit runs again in the
+                    // next one, from the lenses it has not run yet. Its
+                    // findings so far are stored now so none is lost.
+                    const pending: ScanUnitProgress = {
+                        unitId: unit.id,
+                        state: 'pending',
+                        findings: 0,
+                        lensesRun: result.lensesRun,
+                        lensesExamined: result.lensesExamined,
+                        ...(result.lensesInherited?.length
+                            ? { lensesInherited: result.lensesInherited }
+                            : {}),
+                        ...refutedHere,
+                    };
+                    progress.set(unit.id, pending);
+                    if (
+                        result.findings.length ||
+                        result.sighted?.length ||
+                        result.lensesRun?.length ||
+                        result.refuted?.length
+                    ) {
+                        await params.onUnitDone?.(
+                            pending,
+                            result.findings,
+                            withFingerprint(result.sighted),
+                        );
+                    }
+                }
+                return;
+            }
+
+            // The unit ran beside units folded in after it started: what they
+            // reported was not in its view yet. Past the cap the meter refuses
+            // the root-cause comparison, and every finding is kept.
+            const reported = [
+                ...known,
+                ...(params.reported ?? []),
+                ...findings,
+            ];
+            // Earlier findings a fresh one turns out to repeat: found again.
+            const sighted = [...(result.sighted ?? [])];
+            const fresh = result.findings.filter((f) => {
+                const repeats = duplicatesOf(reported, f);
+                if (repeats.length) this.sightOwnPlace(f, sighted);
+                if (this.refreshes(f, repeats, sighted)) return true;
+                sighted.push(...repeats);
+                return !repeats.length;
+            });
+            result.findings = await this.consolidate(params, fresh, reported);
+
+            const unitProgress: ScanUnitProgress = {
+                unitId: unit.id,
+                state: result.error ? 'failed' : 'done',
+                findings: result.findings.length,
+                ...refutedHere,
+                examinedByClass: (result.examinedClasses ?? []).map(
+                    (vulnerabilityClass) => ({
+                        vulnerabilityClass,
+                        filePaths: [unit.file],
+                    }),
+                ),
+                ...(result.error ? { error: result.error } : {}),
+            };
+            progress.set(unit.id, unitProgress);
+            // A class counts as examined only where its lens ran to the end,
+            // and only in the unit's own file: a related file was followed
+            // for this unit's flow, never audited whole, and its findings are
+            // resolved only by its own unit.
+            for (const vulnClass of result.examinedClasses ?? []) {
+                const files = examinedByClass.get(vulnClass) ?? new Set();
+                files.add(unit.file);
+                examinedByClass.set(vulnClass, files);
+                // Shown as read; never used to resolve a finding.
+                [unit.file, ...unit.relatedFiles].forEach((f) =>
+                    examined.add(f),
+                );
+            }
+            findings.push(...result.findings);
+            // Only a class read to the end is a conclusion that holds; a class
+            // of the unit that was not is recorded as incomplete, so an
+            // earlier conclusion of it no longer keeps the file out.
+            const examinedHere = new Set(result.examinedClasses ?? []);
+            const covered = blobs.size
+                ? [
+                      ...[...examinedHere].map((vulnerabilityClass) =>
+                          coverageEntryOf({
+                              file: unit.file,
+                              vulnerabilityClass,
+                              evidence: [
+                                  ...unit.relatedFiles,
+                                  ...(result.readByClass?.[
+                                      vulnerabilityClass
+                                  ] ?? []),
+                              ],
+                              blobs,
+                          }),
+                      ),
+                      ...unit.classes
+                          .filter((c) => !examinedHere.has(c))
+                          .map((vulnerabilityClass) => {
+                              const entry = coverageEntryOf({
+                                  file: unit.file,
+                                  vulnerabilityClass,
+                                  evidence: [],
+                                  blobs,
+                              });
+                              return entry
+                                  ? { ...entry, incomplete: true }
+                                  : null;
+                          }),
+                  ].filter((e): e is CoverageEntry => !!e)
+                : [];
+            await params.onUnitDone?.(
+                unitProgress,
+                result.findings,
+                withFingerprint(sighted),
+                covered,
+            );
+        };
+
+        // The provider, not the code: a refusal no retry fixes stops the scan
+        // at once; a run of units that read nothing stops it too. Judged as
+        // each audit ends, before the worker takes another unit: a unit that
+        // fails in seconds would otherwise let the workers race far past it.
+        const noteProvider = (unit: ScanUnit, result: AuditResult) => {
+            if (result.aborted || stoppedByProvider) return;
+            const nothingRead =
+                !!result.error && !(result.examinedClasses ?? []).length;
+            deadStreak =
+                nothingRead && result.providerError ? deadStreak + 1 : 0;
+            if (
+                !result.providerError ||
+                // A refusal that let other lenses of the unit read was not
+                // the provider shutting the scan out.
+                !nothingRead ||
+                (!isTerminalCategory(
+                    result.providerError.category as Parameters<
+                        typeof isTerminalCategory
+                    >[0],
+                ) &&
+                    deadStreak < PROVIDER_FAILURE_STREAK)
+            ) {
+                return;
+            }
+            stoppedByProvider = result.providerError;
+            stopped = true;
+            logger.warn({
+                message:
+                    'Security scan stopped: the model provider failed unit after unit',
+                context: SecurityScanEngine.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    unit: unit.id,
+                    deadStreak,
+                    ...result.providerError,
+                },
+            });
+        };
+
+        const worker = async () => {
+            while (queue.length && mayStart()) {
+                const unit = queue.shift()!;
+                startedUnits++;
+                const unitHits = [unit.file, ...unit.relatedFiles].flatMap(
+                    (file) => hitsByFile.get(file) ?? [],
+                );
+                const audit = this.auditUnit(
+                    params,
+                    unit,
+                    unitHits,
+                    existingFiles,
+                    signal,
+                    [...known, ...(params.reported ?? []), ...findings],
+                    reproduceOneAtATime,
+                    progress.get(unit.id),
+                ).catch((error) => {
+                    // A unit that throws (a checkout a reproduction changed
+                    // and could not be put back) stops every unit: none may
+                    // go on reading what it would read.
+                    stopped = true;
+                    abortAll();
+                    throw error;
+                });
+                const turn = folded;
+                folded = audit.then(async (result) => {
+                    await turn;
+                    try {
+                        await fold(unit, result);
+                    } catch (error) {
+                        // A unit that could not be stored fails the scan: no
+                        // new unit starts, the ones running stop, and nothing
+                        // is resolved.
+                        stopped = true;
+                        abortAll();
+                        throw error;
+                    }
+                });
+                // The next unit's fold awaits this one only once its own
+                // audit ends; until then a failure here has no handler. The
+                // error still reaches the run through the last fold.
+                folded.catch(() => undefined);
+                // The worker takes its next unit once this one's audit ends,
+                // without waiting for earlier units to be folded in.
+                noteProvider(unit, await audit);
+            }
+        };
+        await Promise.all(Array.from({ length: UNIT_CONCURRENCY }, worker));
+        await folded;
+
+        if (stoppedByBudget) {
+            for (const unit of units) {
+                if (!progress.has(unit.id)) {
+                    progress.set(unit.id, {
+                        unitId: unit.id,
+                        state: 'skipped_budget',
+                        findings: 0,
+                    });
+                }
+            }
+        }
+
+        const progressList = units.map(
+            (u) =>
+                progress.get(u.id) ?? {
+                    unitId: u.id,
+                    state: 'pending' as const,
+                    findings: 0,
+                },
+        );
+        const finished = progressList.every(
+            (p) => p.state === 'done' || p.state === 'failed',
+        );
+
+        return {
+            units,
+            progress: progressList,
+            findings,
+            refuted,
+            languages,
+            finished: finished && !stoppedByProvider,
+            surfaceErrors: surface.errors,
+            stoppedByBudget,
+            ...(stoppedByProvider ? { stoppedByProvider } : {}),
+            ...planGaps,
+            examinedFiles: [...examined],
+            examinedByClass: [...examinedByClass].map(
+                ([vulnerabilityClass, files]) => ({
+                    vulnerabilityClass,
+                    filePaths: [...files],
+                }),
+            ),
+            ...(complete ? { trackedFiles: listing } : {}),
+        };
+    }
+
+    /** This run's open issues of earlier scans (SecurityScanEngineParams.known). */
+    private known: ReadonlySet<ScanReportedFinding> = new Set();
+
+    /** This run's finding identity (SecurityScanEngineParams.identify). */
+    private identify?: (finding: ScanFinding) => string;
+
+    /**
+     * A fresh finding kept off as a repeat (dropped, or stored as the issue
+     * it repeats) is found again under its own identity too: an issue that
+     * lists it as one of its places marks that place seen, or the place
+     * would be pruned by the scan that just found it.
+     */
+    private sightOwnPlace(
+        finding: ScanFinding,
+        sighted: ScanReportedFinding[],
+    ): void {
+        const fingerprint = this.identify?.(finding);
+        if (!fingerprint) return;
+        sighted.push({
+            vulnerabilityClass: finding.vulnerabilityClass,
+            cwe: finding.cwe,
+            title: finding.title,
+            description: finding.description,
+            severity: finding.severity,
+            filePath: finding.filePath,
+            startLine: finding.startLine,
+            endLine: finding.endLine,
+            fingerprint,
+        });
+    }
+
+    /**
+     * A fresh finding that repeats only open issues of earlier scans is
+     * stored as the first of them (`storedAs`): the issue keeps its identity
+     * and takes this scan's commit, lines, evidence and owner, and the
+     * sighting is on record as this scan's finding. One that repeats
+     * anything of this scan's own is a duplicate as before.
+     */
+    private refreshes(
+        finding: ScanFinding,
+        repeats: ScanReportedFinding[],
+        /** Receives the other issues it repeats: found again too. */
+        sighted: ScanReportedFinding[],
+    ): boolean {
+        // Anything of this scan's own among them (another unit already
+        // stored the bug): a duplicate, whatever it was stored as.
+        if (!repeats.length || !repeats.every((r) => this.known.has(r))) {
+            return false;
+        }
+        // Stored as one already (absorbed through more than one path, or
+        // compared again after its unit): it stays that one, and every other
+        // issue it repeats is found again.
+        if (finding.storedAs) {
+            sighted.push(
+                ...repeats.filter((r) => r.fingerprint !== finding.storedAs),
+            );
+            return true;
+        }
+        const [first, ...others] = repeats;
+        if (!first.fingerprint) {
+            return false;
+        }
+        finding.storedAs = first.fingerprint;
+        sighted.push(...others);
+        return true;
+    }
+
+    /** Whether `refreshes` would store the finding as an open issue, without recording it. */
+    private mayRefresh(
+        finding: ScanFinding,
+        repeats: ScanReportedFinding[],
+    ): boolean {
+        return (
+            repeats.every((r) => this.known.has(r)) &&
+            (!!finding.storedAs || !!repeats[0]?.fingerprint)
+        );
+    }
+
+    /**
+     * The independent check alone, on a finding already reported: what a
+     * scan runs for it, in a unit of its own file and class. The verifier's
+     * eval calls it (evals/security-scan/own-scan.js).
+     */
+    async verifyReported(
+        params: SecurityScanEngineParams,
+        finding: ScanFinding,
+    ) {
+        const unit: ScanUnit = {
+            id: `verify:${finding.filePath}`,
+            file: finding.filePath,
+            relatedFiles: [],
+            language: finding.language,
+            classes: [finding.vulnerabilityClass],
+            priority: 0,
+            reasons: [],
+        };
+        const signal = params.signal ?? new AbortController().signal;
+        return runWithUsageMeter(
+            params.meter,
+            () =>
+                this.verifyFinding(
+                    params,
+                    unit,
+                    finding.vulnerabilityClass,
+                    [],
+                    finding,
+                    signal,
+                ),
+            {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+                repositoryId: params.repositoryId,
+            },
+        );
+    }
+
+    private async verifyFinding(
+        params: SecurityScanEngineParams,
+        unit: ScanUnit,
+        vulnClass: VulnClass,
+        hits: SurfaceHit[],
+        finding: ScanFinding,
+        signal: AbortSignal,
+    ) {
+        const { snippet } = await this.readAround(
+            params.sandbox,
+            finding.filePath,
+            finding.startLine,
+            finding.endLine,
+            40,
+        );
+        try {
+            return await scanAwait(
+                this.verifier({
+                    lensInput: this.lensInput(
+                        params,
+                        unit,
+                        vulnClass,
+                        hits,
+                        signal,
+                    ),
+                    secrets: {
+                        remoteCommands: params.sandbox.remoteCommands,
+                        byokConfig: params.model.slot,
+                    },
+                    systemPrompt: VERIFY_SYSTEM_PROMPT,
+                    userPrompt: buildVerifyUserPrompt({
+                        vulnClass,
+                        title: finding.title,
+                        cwe: finding.cwe,
+                        severity: finding.severity,
+                        filePath: finding.filePath,
+                        startLine: finding.startLine,
+                        endLine: finding.endLine,
+                        description: finding.description,
+                        attackPath: finding.attackPath,
+                        code: snippet,
+                    }),
+                    signal,
+                }),
+                signal,
+            );
+        } catch (error) {
+            // Stopped by the cap or the slice: the caller sees the signal.
+            if (signal.aborted) {
+                return { keep: true, rationale: 'stopped', judged: false };
+            }
+            logger.warn({
+                message:
+                    'Security finding verification failed; kept as reported',
+                context: SecurityScanEngine.name,
+                error,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    unit: unit.id,
+                    vulnClass,
+                },
+            });
+            return {
+                keep: true,
+                rationale: 'verification failed',
+                judged: false,
+            };
+        }
+    }
+
+    /**
+     * One issue per root cause: each fresh finding is compared with what the
+     * scan and the repository's open issues already hold that it could share
+     * a cause with, and one the model ties to another becomes one more place
+     * of that issue (`occurrenceOf`). A place an issue already folded in is
+     * that issue again without asking. A failed comparison, or one the cap
+     * refuses, keeps the finding as its own issue: a duplicate costs less
+     * than a miss.
+     */
+    private async consolidate(
+        params: SecurityScanEngineParams,
+        fresh: ScanFinding[],
+        earlier: ScanReportedFinding[],
+    ): Promise<ScanFinding[]> {
+        const identify = params.identify;
+        if (!identify || !fresh.length) {
+            return fresh;
+        }
+        const identityOf = (f: ScanReportedFinding): string =>
+            f.fingerprint ??
+            (f as ScanFinding).occurrenceOf ??
+            (f as ScanFinding).storedAs ??
+            identify(f as ScanFinding);
+        const pool: ScanReportedFinding[] = earlier.map((f) => ({
+            ...f,
+            fingerprint: identityOf(f),
+        }));
+        const call: RootCauseCall = (request) =>
+            this.modelCall(params, {
+                byokConfig: params.model.slot,
+                schema: request.schema,
+                system: request.system,
+                user: request.user,
+                runName: request.runName,
+                organizationId: params.organizationId,
+            });
+        for (const finding of fresh) {
+            // Stored as the open issue it repeats in place: that issue already.
+            if (finding.storedAs) {
+                pool.push({ ...finding, fingerprint: finding.storedAs });
+                continue;
+            }
+            const own = identify(finding);
+            const holder = pool.find((p) =>
+                p.fingerprintAliases?.includes(own),
+            );
+            if (holder?.fingerprint && holder.fingerprint !== own) {
+                finding.occurrenceOf = holder.fingerprint;
+                continue;
+            }
+            try {
+                params.signal?.throwIfAborted();
+                const same = await sameRootCause(call, finding, pool);
+                if (same?.match.fingerprint && same.match.fingerprint !== own) {
+                    finding.occurrenceOf = same.match.fingerprint;
+                    continue;
+                }
+            } catch (error) {
+                if (!params.signal?.aborted) {
+                    logger.warn({
+                        message:
+                            'Security scan could not compare a finding for a shared root cause; kept as its own issue',
+                        context: SecurityScanEngine.name,
+                        error,
+                        metadata: {
+                            organizationId: params.organizationId,
+                            teamId: params.teamId,
+                            repositoryId: params.repositoryId,
+                        },
+                    });
+                }
+            }
+            pool.push({ ...finding, fingerprint: own });
+        }
+        return fresh;
+    }
+
+    /**
+     * Every file, never cut: a finding is kept only when its file is listed,
+     * so a cut would drop real findings in the files past it, mark them
+     * examined, and let the scan resolve their issues. `complete`: git listed
+     * the tracked files.
+     */
+    private async listFiles(
+        sandbox: SandboxInstance,
+    ): Promise<{ files: string[]; complete: boolean }> {
+        // NUL-separated: a plain listing quotes and escapes any path with
+        // a non-ASCII byte (core.quotePath), and `src/ação.ts` would then
+        // match no file a finding names.
+        const fromGit = await sandbox
+            .run(`git -C ${sandbox.repoDir} ls-files -z`, { timeoutMs: 60_000 })
+            .catch(() => undefined);
+        const tracked = fromGit?.exitCode === 0 && !!fromGit.stdout;
+        const files = (
+            tracked
+                ? fromGit.stdout.split('\0')
+                : (await sandbox.remoteCommands.listDir('.', 25))
+                      .split('\n')
+                      .map((l) => l.trim())
+        )
+            .map((l) => l.replace(/^\.\//, ''))
+            .filter((l) => l && !l.startsWith('Error:'));
+        return { files, complete: tracked };
+    }
+
+    /**
+     * Each tracked file's blob at the checkout, empty when git cannot list
+     * them: then no conclusion is tied to content, and none is skipped.
+     */
+    private async blobsOf(
+        sandbox: SandboxInstance,
+    ): Promise<Map<string, string>> {
+        const staged = await sandbox
+            .run(`git -C ${sandbox.repoDir} ls-files -s -z`, {
+                timeoutMs: 60_000,
+            })
+            .catch(() => undefined);
+        return staged?.exitCode === 0 && staged.stdout
+            ? parseStagedListing(staged.stdout)
+            : new Map();
+    }
+
+    private async plan(
+        params: SecurityScanEngineParams,
+        surface: SurfaceMap,
+        listing: string[],
+        existingFiles: Set<string>,
+        languages: string[],
+    ): Promise<ScanUnit[]> {
+        // As many candidates as the plan may hold: a cut below it would drop
+        // files from the plan, and from every scan run after it.
+        const candidates = rankCandidates(
+            surface,
+            params.maxUnits,
+            listing.filter(isSourceFile),
+        );
+        if (Object.keys(surface.files).length > params.maxUnits) {
+            logger.warn({
+                message: `Security scan plan holds ${params.maxUnits} of the repository's candidate files`,
+                context: SecurityScanEngine.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    candidates: Object.keys(surface.files).length,
+                },
+            });
+        }
+        try {
+            const plan = await this.modelCall(params, {
+                byokConfig: params.model.slot,
+                schema: MAP_SCHEMA,
+                system: MAP_SYSTEM_PROMPT,
+                user: buildMapUserPrompt({
+                    repositoryFullName: params.repositoryFullName,
+                    languages,
+                    candidates: candidates.slice(0, 150),
+                    listing: sampleListing(listing, MAP_LISTING_SAMPLE),
+                    maxUnits: params.maxUnits,
+                }),
+                runName: `${SCAN_RUN_NAME}-map`,
+                organizationId: params.organizationId,
+            });
+            return mergeMapPlan({
+                plan: plan?.units ?? [],
+                candidates,
+                existingFiles,
+                maxUnits: params.maxUnits,
+            });
+        } catch (error) {
+            // The map is a ranking aid; without it the scan still runs on the
+            // pattern scan's own order.
+            logger.warn({
+                message:
+                    'Security scan planner failed; using the pattern ranking',
+                context: SecurityScanEngine.name,
+                error,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                },
+            });
+            return heuristicUnits(candidates, params.maxUnits);
+        }
+    }
+
+    private async auditUnit(
+        params: SecurityScanEngineParams,
+        unit: ScanUnit,
+        hits: SurfaceHit[],
+        files: ReadonlySet<string>,
+        signal: AbortSignal,
+        /** What earlier units of this scan already reported. */
+        earlier: ScanReportedFinding[] = [],
+        /** Units share one sandbox: reproduction tests run one at a time. */
+        oneAtATime: Serial = serially(),
+        /** Where an earlier slice left this unit, if it did. */
+        resume?: ScanUnitProgress,
+    ): Promise<AuditResult> {
+        const findings: ScanFinding[] = [];
+        // Findings the independent check refuted: never reported.
+        const refuted: RefutedFinding[] = [];
+        let failures = 0;
+        let lastError: unknown;
+        // A refusal no retry fixes: no further lens of the unit runs.
+        let terminal = false;
+        // Classes a lens did not read to the end: failed, or stopped short.
+        const unfinished = new Set<VulnClass>();
+        // Classes whose lens ended, in this slice or an earlier one.
+        const ran = new Set<VulnClass>(resume?.lensesRun ?? []);
+        const examinedBefore = resume?.lensesExamined ?? [];
+        // Read to the end by an earlier scan of this commit: complete, not ours.
+        const inherited = new Set<VulnClass>(resume?.lensesInherited ?? []);
+        // Earlier findings one of this unit's repeated.
+        const sighted: ScanReportedFinding[] = [];
+        // The files each class's lens read: the evidence its conclusion holds on.
+        const readByClass: Partial<Record<VulnClass, string[]>> = {};
+        const progressSoFar = () => ({
+            sighted,
+            refuted,
+            readByClass,
+            lensesRun: [...ran],
+            lensesExamined: [
+                ...new Set([
+                    ...examinedBefore,
+                    ...[...ran].filter(
+                        (c) =>
+                            !unfinished.has(c) &&
+                            !resume?.lensesRun?.includes(c),
+                    ),
+                ]),
+            ],
+            ...(inherited.size ? { lensesInherited: [...inherited] } : {}),
+        });
+
+        const runs = unit.classes
+            .filter((vulnClass) => !ran.has(vulnClass))
+            .flatMap((vulnClass) =>
+                Array.from({ length: LENS_PASSES }, (_, pass) => ({
+                    vulnClass,
+                    pass,
+                })),
+            );
+        for (const { vulnClass, pass } of runs) {
+            // Past the slice's deadline a lens could run into the job's hard
+            // cut, which fails the scan: stop here, and the unit resumes in
+            // the next slice from the lenses it has not run.
+            if (
+                signal.aborted ||
+                (params.deadlineAt && this.now() >= params.deadlineAt)
+            ) {
+                return { findings, aborted: true, ...progressSoFar() };
+            }
+            try {
+                const input = this.lensInput(
+                    params,
+                    unit,
+                    vulnClass,
+                    hits,
+                    signal,
+                );
+                const already = findings.filter(
+                    (f) => f.vulnerabilityClass === vulnClass,
+                );
+                if (pass > 0 && already.length) {
+                    input.userPrompt += `\n\nAlready reported in these files by an earlier reading (do not report these again; look for the others):\n${already
+                        .map((f) => `- ${f.filePath}:${f.startLine} ${f.title}`)
+                        .join('\n')}`;
+                }
+                const run = () =>
+                    scanAwait(
+                        this.runLens(input, {
+                            remoteCommands: params.sandbox.remoteCommands,
+                            byokConfig: params.model.slot,
+                        }),
+                        signal,
+                    );
+                let output = await run();
+                // A completed empty turn can still omit its formal result.
+                // Investigate once more through the same native harness;
+                // never turn the first turn's prose into examined coverage.
+                // Partial findings and real interruptions keep their normal
+                // incomplete state. Both attempts share the scan's meter.
+                if (
+                    output.finishReason === 'completed' &&
+                    output.submittedResult === false &&
+                    !output.incompleteReason &&
+                    !output.findings?.suggestions?.length &&
+                    !output.unverifiedByVerify?.length &&
+                    !signal.aborted &&
+                    !params.meter.isExhausted() &&
+                    (params.deadlineAt === undefined ||
+                        this.now() < params.deadlineAt)
+                ) {
+                    logger.warn({
+                        message:
+                            'Security lens completed without a formal result; retrying once',
+                        context: SecurityScanEngine.name,
+                        metadata: {
+                            organizationId: params.organizationId,
+                            teamId: params.teamId,
+                            repositoryId: params.repositoryId,
+                            unit: unit.id,
+                            vulnClass,
+                        },
+                    });
+                    output = await run();
+                }
+                readByClass[vulnClass] = [
+                    ...new Set([
+                        ...(readByClass[vulnClass] ?? []),
+                        ...filesRead(output),
+                    ]),
+                ];
+                if (
+                    signal.aborted ||
+                    (params.deadlineAt !== undefined &&
+                        this.now() >= params.deadlineAt)
+                ) {
+                    return { findings, aborted: true, ...progressSoFar() };
+                }
+                // The harness reports a provider error or a run out of steps
+                // in the result, not by throwing. What such a lens found is
+                // kept; its class was not looked at to the end.
+                if (output.finishReason === 'error') {
+                    failures++;
+                    unfinished.add(vulnClass);
+                    // Rebuilt with its status and body, so the classifier
+                    // reads a spent quota or a refused key as what it is.
+                    const error =
+                        providerErrorFromResult(output) ??
+                        new Error('the lens ended in an error');
+                    lastError = error;
+                    const stop = providerStopOf(error);
+                    logger.warn({
+                        message: `Security lens ${vulnClass} ended in an error on ${unit.file}`,
+                        context: SecurityScanEngine.name,
+                        metadata: {
+                            organizationId: params.organizationId,
+                            teamId: params.teamId,
+                            repositoryId: params.repositoryId,
+                            unit: unit.id,
+                            errorName: output.errorName,
+                            // The name alone was all production logged: the
+                            // provider's reason was nowhere in the scan's logs.
+                            errorCategory: stop.category,
+                            errorStatus: stop.status,
+                        },
+                    });
+                    // A refusal no retry fixes fails every lens after it: the
+                    // unit stops once what this lens returned is kept.
+                    if (isTerminalCategory(classifyLLMError(error).category)) {
+                        terminal = true;
+                    }
+                } else if (
+                    (output.finishReason !== 'completed' &&
+                        !(
+                            output.finishReason === 'stopped' &&
+                            output.submittedResult === true
+                        )) ||
+                    output.incompleteReason ||
+                    output.submittedResult === false ||
+                    // The verifier failed on some of them: neither confirmed
+                    // nor refuted, so the class was not looked at to the end.
+                    output.unverifiedByVerify?.length
+                ) {
+                    unfinished.add(vulnClass);
+                }
+                const kept = (output.findings?.suggestions ?? []) as any[];
+                for (const suggestion of kept) {
+                    // The cap aborts the lens, not the finalize calls after
+                    // it: each one is a request.
+                    if (signal.aborted) {
+                        return { findings, aborted: true, ...progressSoFar() };
+                    }
+                    const path = admitFindingPath(
+                        suggestion.relevantFile,
+                        files,
+                    );
+                    if ('rejected' in path) {
+                        logger.log({
+                            message: `Security finding dropped: ${path.rejected === 'missing' ? 'names no file in the repository' : 'is in a test, fixture or vendored file'}`,
+                            context: SecurityScanEngine.name,
+                            metadata: {
+                                organizationId: params.organizationId,
+                                teamId: params.teamId,
+                                repositoryId: params.repositoryId,
+                                unit: unit.id,
+                                vulnClass,
+                                relevantFile: suggestion.relevantFile,
+                            },
+                        });
+                        continue;
+                    }
+                    const finding = await this.finalize(
+                        params,
+                        unit,
+                        vulnClass,
+                        { ...suggestion, relevantFile: path.file },
+                        files,
+                    );
+                    if (
+                        signal.aborted ||
+                        (params.deadlineAt && this.now() >= params.deadlineAt)
+                    ) {
+                        return { findings, aborted: true, ...progressSoFar() };
+                    }
+                    // Its CWE or its function could not be read, and both
+                    // are its identity: stored now, it would open a second
+                    // issue beside the one it is, and the class counted as
+                    // read would resolve that one as gone. The class was
+                    // not read to the end; it runs again.
+                    if (finding === UNIDENTIFIED) {
+                        unfinished.add(vulnClass);
+                        continue;
+                    }
+                    if (!finding) {
+                        continue;
+                    }
+                    const repeats = duplicatesOf(earlier, finding);
+                    // Kept only when it is no duplicate of this unit's own:
+                    // then new, or stored as the open issue it repeats.
+                    // Dropped, what it repeats is still found again.
+                    if (
+                        isDuplicate(findings, finding) ||
+                        (repeats.length && !this.mayRefresh(finding, repeats))
+                    ) {
+                        sighted.push(...repeats);
+                        if (repeats.length)
+                            this.sightOwnPlace(finding, sighted);
+                        continue;
+                    }
+                    // Only what would be reported takes the independent
+                    // check: a refuted finding is dropped, and an open issue
+                    // it repeated is not found again by it.
+                    const verdict = await this.verifyFinding(
+                        params,
+                        unit,
+                        vulnClass,
+                        hits,
+                        finding,
+                        signal,
+                    );
+                    if (
+                        signal.aborted ||
+                        (params.deadlineAt && this.now() >= params.deadlineAt)
+                    ) {
+                        return { findings, aborted: true, ...progressSoFar() };
+                    }
+                    if (!verdict.keep) {
+                        refuted.push({
+                            finding,
+                            rationale: verdict.rationale,
+                        });
+                        logger.log({
+                            message:
+                                'Security finding refuted by the independent check',
+                            context: SecurityScanEngine.name,
+                            metadata: {
+                                organizationId: params.organizationId,
+                                teamId: params.teamId,
+                                repositoryId: params.repositoryId,
+                                unit: unit.id,
+                                vulnClass,
+                                cwe: finding.cwe,
+                                filePath: finding.filePath,
+                                startLine: finding.startLine,
+                                rationale: verdict.rationale.slice(0, 300),
+                            },
+                        });
+                        continue;
+                    }
+                    if (verdict.severity) finding.severity = verdict.severity;
+                    if (verdict.assumption) {
+                        finding.assumption = verdict.assumption;
+                    }
+                    if (repeats.length) this.sightOwnPlace(finding, sighted);
+                    if (
+                        !repeats.length ||
+                        this.refreshes(finding, repeats, sighted)
+                    ) {
+                        findings.push(finding);
+                    } else {
+                        sighted.push(...repeats);
+                    }
+                }
+            } catch (error) {
+                if (
+                    signal.aborted ||
+                    (params.deadlineAt !== undefined &&
+                        this.now() >= params.deadlineAt)
+                ) {
+                    return { findings, aborted: true, ...progressSoFar() };
+                }
+                failures++;
+                lastError = error;
+                unfinished.add(vulnClass);
+                const stop = providerStopOf(error);
+                logger.warn({
+                    message: `Security lens ${vulnClass} failed on ${unit.file}`,
+                    context: SecurityScanEngine.name,
+                    error,
+                    metadata: {
+                        organizationId: params.organizationId,
+                        teamId: params.teamId,
+                        repositoryId: params.repositoryId,
+                        unit: unit.id,
+                        // The error object alone logged only its name: the
+                        // provider's reason was nowhere in the scan's logs.
+                        errorCategory: stop.category,
+                        errorStatus: stop.status,
+                    },
+                });
+                // A refusal no retry fixes fails every lens after it: the
+                // unit stops here, and the scan with it.
+                if (isTerminalCategory(classifyLLMError(error).category)) {
+                    terminal = true;
+                }
+            }
+            if (pass === LENS_PASSES - 1) {
+                ran.add(vulnClass);
+            }
+            if (terminal) break;
+        }
+
+        if (params.reproduce) {
+            // Past the slice's deadline a test install could outlive the
+            // sandbox: the finding ships with its attack path, no test.
+            // Checked again once its turn comes: other units' tests may have
+            // held the sandbox until past the deadline.
+            const pastDeadline = () =>
+                signal.aborted ||
+                (!!params.deadlineAt && this.now() >= params.deadlineAt);
+            for (const finding of findings) {
+                if (pastDeadline()) {
+                    break;
+                }
+                await oneAtATime(async () => {
+                    if (!pastDeadline()) {
+                        await this.reproduce(params, finding);
+                    }
+                });
+            }
+        }
+
+        // Not one class read to the end (lenses failed, ran out of steps or
+        // could not verify): the unit failed, so it runs again rather than
+        // passing for a clean area.
+        // A class no lens read to the end (failed, cut short, unverified)
+        // fails the unit: it is shown and runs again, while the classes that
+        // were read still count as examined.
+        const { lensesExamined: examinedClasses } = progressSoFar();
+        const examinedSet = new Set(examinedClasses);
+        const missing = unit.classes.filter(
+            (c) => !examinedSet.has(c) && !inherited.has(c),
+        );
+        if (missing.length) {
+            return {
+                findings,
+                error: examinedClasses.length
+                    ? `not read to the end: ${missing.join(', ')}`
+                    : runs.length > 0 && failures === runs.length
+                      ? 'every lens failed'
+                      : 'no lens read the area to the end',
+                ...(lastError !== undefined
+                    ? { providerError: providerStopOf(lastError) }
+                    : {}),
+                examinedClasses,
+                sighted,
+                refuted,
+                readByClass,
+            };
+        }
+        return { findings, examinedClasses, sighted, refuted, readByClass };
+    }
+
+    private lensInput(
+        params: SecurityScanEngineParams,
+        unit: ScanUnit,
+        vulnClass: VulnClass,
+        hits: SurfaceHit[],
+        signal: AbortSignal,
+    ): AgentLoopInput {
+        const m = params.model;
+        return {
+            systemPrompt: buildLensSystemPrompt(vulnClass),
+            userPrompt: buildLensUserPrompt({
+                repositoryFullName: params.repositoryFullName,
+                unit,
+                vulnClass,
+                hits,
+            }),
+            agentName: `security-scan-${vulnClass}`,
+            usageRunName: `${SCAN_RUN_NAME}-${vulnClass}`,
+            telemetryMetadata: {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+                repositoryId: params.repositoryId,
+                provider: m.modelName,
+            } as any,
+            repositoryFullName: params.repositoryFullName,
+            maxSteps: LENS_MAX_STEPS,
+            // No diff: the lens follows the data with the tools, and the
+            // recovery passes that chase uncovered diff hunks have nothing
+            // to chase.
+            skipHeavyPasses: true,
+            skipSynthesisRescue: true,
+            allowedLabels: ['security'],
+            laneFocus: buildLensFocus(vulnClass),
+            contextWindowTokens: m.contextWindowTokens,
+            // A whole-repository audit needs investigation, as do the map
+            // and finalize calls. Preserve an explicit BYOK effort/override;
+            // an unset effort must not silently disable thinking here.
+            reasoningEffort: m.reasoningEffort ?? 'high',
+            reasoningConfigOverride: m.reasoningConfigOverride,
+            byokProvider: m.byokProvider,
+            modelName: m.modelName,
+            openrouterProviderOrder: m.openrouterProviderOrder,
+            openrouterAllowFallbacks: m.openrouterAllowFallbacks,
+            parentSignal: signal,
+        };
+    }
+
+    private async readAround(
+        sandbox: SandboxInstance,
+        file: string,
+        start: number,
+        end: number,
+        pad = 25,
+    ): Promise<{ snippet: string; whole?: string; error?: unknown }> {
+        try {
+            const whole = await sandbox.remoteCommands.read(file, 0, 0);
+            const lines = whole.split('\n');
+            const from = Math.max(1, start - pad);
+            const to = Math.min(lines.length, end + pad);
+            const snippet = lines
+                .slice(from - 1, to)
+                .map((l, i) => `${from + i}: ${l}`)
+                .join('\n');
+            return { snippet, whole };
+        } catch (error) {
+            return { snippet: '', error };
+        }
+    }
+
+    private async finalize(
+        params: SecurityScanEngineParams,
+        unit: ScanUnit,
+        vulnClass: VulnClass,
+        suggestion: {
+            relevantFile?: string;
+            relevantLinesStart?: number;
+            relevantLinesEnd?: number;
+            suggestionContent?: string;
+            language?: string;
+        },
+        /** The tracked files, to spell the attack path's steps as they are. */
+        files: ReadonlySet<string> = new Set(),
+    ): Promise<ScanFinding | typeof UNIDENTIFIED | null> {
+        const filePath = (suggestion.relevantFile ?? '').replace(/^\.?\//, '');
+        if (!filePath || !suggestion.suggestionContent) {
+            return null;
+        }
+        const startLine = Math.max(1, suggestion.relevantLinesStart ?? 1);
+        const endLine = Math.max(
+            startLine,
+            suggestion.relevantLinesEnd ?? startLine,
+        );
+        const {
+            snippet,
+            whole,
+            error: unread,
+        } = await this.readAround(params.sandbox, filePath, startLine, endLine);
+        // Without the file there is no function to name, and the function
+        // is half the finding's identity.
+        if (whole === undefined) {
+            logger.warn({
+                message:
+                    'Security finding dropped: its file could not be read; its class runs again',
+                context: SecurityScanEngine.name,
+                error:
+                    unread instanceof Error
+                        ? unread
+                        : new Error(String(unread)),
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    filePath,
+                    unit: unit.id,
+                    vulnClass,
+                },
+            });
+            return UNIDENTIFIED;
+        }
+
+        let structured: z.infer<typeof FINALIZE_SCHEMA> | undefined;
+        try {
+            structured = await this.modelCall(params, {
+                byokConfig: params.model.slot,
+                schema: FINALIZE_SCHEMA,
+                system: FINALIZE_SYSTEM_PROMPT,
+                user: buildFinalizeUserPrompt({
+                    vulnClass,
+                    filePath,
+                    startLine,
+                    endLine,
+                    finding: suggestion.suggestionContent,
+                    code: snippet,
+                }),
+                runName: `${SCAN_RUN_NAME}-finalize`,
+                organizationId: params.organizationId,
+            });
+        } catch (error) {
+            logger.warn({
+                message:
+                    'Security finding could not be structured; its class runs again',
+                context: SecurityScanEngine.name,
+                error,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    filePath,
+                    unit: unit.id,
+                    vulnClass,
+                },
+            });
+        }
+        // Without the structured answer there is no CWE: the finding's
+        // identity is unknown.
+        if (!structured) {
+            return UNIDENTIFIED;
+        }
+
+        const firstLine = suggestion.suggestionContent
+            .split('\n')
+            .map((l) => l.trim())
+            .find((l) => l && !/^entry:/i.test(l));
+
+        return {
+            unitId: unit.id,
+            vulnerabilityClass: vulnClass,
+            cwe: normalizeCwe(structured.cwe) ?? DEFAULT_CWE[vulnClass],
+            title:
+                structured?.title?.trim() ||
+                (firstLine ?? 'Security vulnerability').slice(0, 120),
+            description: suggestion.suggestionContent.trim(),
+            severity: structured?.severity ?? 'high',
+            filePath,
+            startLine,
+            endLine,
+            language: unit.language,
+            symbol: enclosingSymbol(whole, startLine),
+            // Spelled as the listing spells them: the dedup matches a finding
+            // against another's steps by file.
+            attackPath: (structured?.attackPath ?? [])
+                .filter((s) => s?.file && Number.isFinite(s.line))
+                .slice(0, 12)
+                .map((step) => {
+                    const admitted = admitFindingPath(step.file, files);
+                    return {
+                        ...step,
+                        file:
+                            'file' in admitted
+                                ? admitted.file
+                                : step.file
+                                      .trim()
+                                      .replace(/\\/g, '/')
+                                      .replace(/^(?:\.\/)+/, ''),
+                    };
+                }),
+            suggestedFix: structured?.fix,
+            appWide: structured?.appWide === true,
+        };
+    }
+
+    private async reproduce(
+        params: SecurityScanEngineParams,
+        finding: ScanFinding,
+    ): Promise<void> {
+        const sandbox = params.sandbox;
+        try {
+            const { snippet } = await this.readAround(
+                sandbox,
+                finding.filePath,
+                finding.startLine,
+                finding.endLine,
+                60,
+            );
+            const repro = await this.modelCall(params, {
+                byokConfig: params.model.slot,
+                schema: REPRO_SCHEMA,
+                system: REPRO_SYSTEM_PROMPT,
+                user: buildReproUserPrompt({
+                    language: finding.language,
+                    finding: finding.description,
+                    filePath: finding.filePath,
+                    code: snippet,
+                    testHints: await this.testHints(sandbox, finding.language),
+                }),
+                runName: `${SCAN_RUN_NAME}-repro`,
+                organizationId: params.organizationId,
+            });
+            const path = repro.path.replace(/^\.?\//, '');
+            if (
+                !path ||
+                path.includes('..') ||
+                !repro.command.trim() ||
+                isPlaceholderTest(repro.content, repro.command)
+            ) {
+                return;
+            }
+            const record: NonNullable<ScanFinding['reproduction']> = {
+                path,
+                content: repro.content,
+                command: repro.command.trim(),
+                executed: false,
+            };
+            finding.reproduction = record;
+
+            if (sandbox.type !== 'e2b') {
+                return;
+            }
+            await this.runReproduction(params, record);
+        } catch (error) {
+            // A checkout that could not be put back stops the scan.
+            if (error instanceof ScanFailure) {
+                throw error;
+            }
+            logger.warn({
+                message: 'Reproduction test could not be produced',
+                context: SecurityScanEngine.name,
+                error,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    filePath: finding.filePath,
+                },
+            });
+        }
+    }
+
+    /**
+     * Runs a reproduction test where it cannot touch what the lenses read.
+     * The test and its command are model output or repository code:
+     * all of it runs as a user of its own (REPRO_USER), in
+     * a clone of the scanned commit in that user's home, kept for the job
+     * and reset to that commit before each test. That user cannot write
+     * the review user's home, whose git config
+     * and shell profile every lens command reads (a global gitignore hides
+     * files from rg), nor the checkout the lenses read, which only ever has
+     * its state checked: anything changed there anyway is put back, and if
+     * it cannot be, the scan stops rather than read changed code.
+     */
+    private async runReproduction(
+        params: SecurityScanEngineParams,
+        record: NonNullable<ScanFinding['reproduction']>,
+    ): Promise<void> {
+        const sandbox = params.sandbox;
+        const repo = shellQuote(sandbox.repoDir);
+        const workdir = REPRO_WORKDIR;
+        const work = shellQuote(workdir);
+        const target = `${workdir}/${record.path}`;
+        const quoted = shellQuote(target);
+        // What a command may take: its own timeout, or what is left of the
+        // slice when that is less.
+        const allowed = (timeoutMs: number) =>
+            params.deadlineAt === undefined
+                ? timeoutMs
+                : Math.min(timeoutMs, params.deadlineAt - this.now());
+        const run = (command: string, timeoutMs: number) => {
+            params.signal?.throwIfAborted();
+            const left = allowed(timeoutMs);
+            if (left <= 0) throw new Error('slice deadline');
+            return asReproUser(sandbox, command, Math.max(1, left));
+        };
+
+        // Without the scanned commit and the checkout's state, nothing could
+        // be checked afterwards: no test runs.
+        const scanned = await this.headOf(sandbox);
+        const before = scanned ? await this.checkoutState(sandbox) : null;
+        if (!scanned || !before) {
+            return;
+        }
+        // The checkout the lenses read, and its git metadata, are made
+        // read-only to the user the test runs as; without that no test runs.
+        if (
+            !(await this.lockAuditCheckout(sandbox)) ||
+            !(await this.prepareReproUser(sandbox))
+        ) {
+            return;
+        }
+
+        // A clone of its own, sharing the checkout's objects read-only: the
+        // command can write its index, files and branches, never the audit's.
+        const ready = this.reproClone
+            ? await run(
+                  `git -C ${work} reset -q --hard ${shellQuote(scanned)} && git -C ${work} clean -fdq -e node_modules -e .venv -e vendor`,
+                  60_000,
+              )
+            : await run(
+                  `rm -rf ${work} && git clone -q --shared --no-checkout ${repo} ${work} && git -C ${work} checkout -q --detach ${shellQuote(scanned)}`,
+                  120_000,
+              );
+        if (ready.exitCode !== 0) {
+            return;
+        }
+        this.reproClone = true;
+
+        try {
+            // Execution has no network. Use only what is already available:
+            // an automatic dependency download cannot succeed here and may
+            // consume the slice's remaining time before the test even starts.
+            // A file (or link) already there is the repository's own: never
+            // written over. The test stays on the issue, not run.
+            // Free only on test's own "no" (exit 1): a probe that failed or
+            // timed out says nothing, and nothing is written over.
+            const free = await run(
+                `test -e ${quoted} || test -L ${quoted}`,
+                10_000,
+            ).then((r) => r.exitCode === 1);
+            if (!free) {
+                return;
+            }
+            // Written by that user, never over a file already there.
+            const dir = target.slice(0, target.lastIndexOf('/'));
+            const written = await run(
+                `mkdir -p ${shellQuote(dir)} && (set -C; printf '%s' ${shellQuote(Buffer.from(record.content).toString('base64'))} | base64 -d > ${quoted})`,
+                30_000,
+            );
+            if (written.exitCode !== 0) {
+                return;
+            }
+            const testTimeoutMs = 180_000;
+            const limit = allowed(testTimeoutMs);
+            const startedAt = this.now();
+            const result = await run(
+                `cd ${work} && ${record.command}`,
+                testTimeoutMs,
+            );
+            // Cut short by the slice, not by its own timeout: a test that had
+            // not finished did not fail. Only a pass is an outcome then.
+            if (
+                result.exitCode !== 0 &&
+                limit < testTimeoutMs &&
+                this.now() - startedAt >= limit
+            ) {
+                return;
+            }
+            const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+            const inconclusive =
+                result.exitCode !== 0 &&
+                couldNotExercise(result.exitCode, output);
+            Object.assign(record, {
+                executed: true,
+                exitCode: result.exitCode,
+                // A test that could not even start says nothing about the
+                // finding: neither reproduced nor refuted.
+                ...(inconclusive
+                    ? { inconclusive: true }
+                    : { reproduced: result.exitCode === 0 }),
+                // Shown to whoever reads the issue. The sandbox holds no
+                // credential the command can read (the clone token lives only
+                // in the fetch's environment, the proxy's config is root-only),
+                // so this is a floor under what a repository could plant.
+                output: redactSecrets(output.trim()).slice(-4000),
+            });
+        } finally {
+            // Nothing it started outlives the test: a process left behind
+            // could still be writing while the lenses read.
+            await runCommand(
+                sandbox,
+                `pkill -KILL -u ${REPRO_USER}; true`,
+                10_000,
+                { asRoot: true },
+            );
+            await this.restoreCheckout(params, scanned, before, record);
+        }
+    }
+
+    /** Whether REPRO_USER exists and is ready to clone the checkout. */
+    private reproUserReady = false;
+
+    /**
+     * Creates the user reproduction tests run as, through the root channel,
+     * and checks as that user that it is not root, cannot write the review
+     * user's home nor the checkout, and that git reads the checkout.
+     */
+    private async prepareReproUser(sandbox: SandboxInstance): Promise<boolean> {
+        if (this.reproUserReady) {
+            return true;
+        }
+        const repo = shellQuote(sandbox.repoDir);
+        // The review user's home: crossed to reach the checkout, never
+        // listed or written.
+        const home = shellQuote(
+            sandbox.repoDir.slice(0, sandbox.repoDir.lastIndexOf('/')) || '/',
+        );
+        const created = await runCommand(
+            sandbox,
+            `(id -u ${REPRO_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash ${REPRO_USER}) && chmod o+x ${home}`,
+            30_000,
+            { asRoot: true },
+        );
+        this.reproUserReady =
+            created.exitCode === 0 &&
+            (
+                await asReproUser(
+                    sandbox,
+                    `[ "$(id -u)" != 0 ] && ! sudo -n true 2>/dev/null && [ ! -w ${home} ] && [ ! -w ${repo} ] && git config --global --add safe.directory ${repo} && git config --global --add safe.directory ${repo}/.git && git -C ${repo} rev-parse -q HEAD >/dev/null`,
+                    30_000,
+                )
+            ).exitCode === 0;
+        return this.reproUserReady;
+    }
+
+    /** Created once per job: the clone reproduction tests run in. */
+    private reproClone = false;
+
+    /** Whether the audit checkout is read-only to the review user. */
+    private auditCheckoutLocked = false;
+
+    /**
+     * Makes the checkout the lenses read, and its .git, read-only to the
+     * review user: owned by root, writable by nobody else. And pinned to its
+     * path: its parent is the review user's home, so a command could move
+     * the checkout aside, put another tree at its path while other units
+     * read, and move it back before any check. A bind mount of the checkout
+     * onto itself makes it a mount point, which nobody but root can rename
+     * or remove (EBUSY). Only possible in a sandbox whose review user cannot
+     * become root (privileges dropped) and through the provider's root
+     * channel; anywhere else, false. The sandbox is the slice's own (its
+     * lease key is unique), so it stays locked.
+     */
+    private async lockAuditCheckout(
+        sandbox: SandboxInstance,
+    ): Promise<boolean> {
+        if (this.auditCheckoutLocked) {
+            return true;
+        }
+        if (sandbox.type !== 'e2b' || sandbox.privilegesDropped !== true) {
+            return false;
+        }
+        const repo = shellQuote(sandbox.repoDir);
+        // git refuses a repository another user owns unless told it is safe.
+        const trusted = await runCommand(
+            sandbox,
+            `git config --global --add safe.directory ${repo}`,
+            10_000,
+        );
+        const locked =
+            trusted.exitCode === 0 &&
+            (
+                await runCommand(
+                    sandbox,
+                    `chown -R root:root ${repo} && chmod -R a+rX,go-w ${repo}`,
+                    120_000,
+                    { asRoot: true },
+                )
+            ).exitCode === 0;
+        const pinned =
+            locked &&
+            (
+                await runCommand(
+                    sandbox,
+                    `mountpoint -q ${repo} || mount --bind ${repo} ${repo}`,
+                    30_000,
+                    { asRoot: true },
+                )
+            ).exitCode === 0;
+        // Checked as the review user: neither the files nor .git writable,
+        // the checkout a mount point, and git still reads it.
+        const verified =
+            pinned &&
+            (
+                await runCommand(
+                    sandbox,
+                    `[ ! -w ${repo} ] && [ ! -w ${repo}/.git ] && [ ! -w ${repo}/.git/index ] && mountpoint -q ${repo} && git -C ${repo} rev-parse -q HEAD >/dev/null`,
+                    30_000,
+                )
+            ).exitCode === 0;
+        // Which directory was locked, checked again after each test.
+        this.auditIdentity = verified
+            ? await this.identityOf(sandbox)
+            : undefined;
+        this.auditCheckoutLocked = verified && !!this.auditIdentity;
+        return this.auditCheckoutLocked;
+    }
+
+    /** Device and inode of the checkout and of its .git. */
+    private auditIdentity: string | undefined;
+
+    private async identityOf(
+        sandbox: SandboxInstance,
+    ): Promise<string | undefined> {
+        const repo = shellQuote(sandbox.repoDir);
+        const r = await runCommand(
+            sandbox,
+            `stat -c '%d:%i' ${repo} ${repo}/.git`,
+            10_000,
+            { asRoot: true },
+        );
+        const id = r.stdout.trim();
+        return r.exitCode === 0 && id ? id : undefined;
+    }
+
+    private async headOf(
+        sandbox: SandboxInstance,
+    ): Promise<string | undefined> {
+        return sandbox
+            .run(`git -C ${shellQuote(sandbox.repoDir)} rev-parse HEAD`, {
+                timeoutMs: 10_000,
+            })
+            .then((r) =>
+                r.exitCode === 0 ? r.stdout?.trim() || undefined : undefined,
+            )
+            .catch(() => undefined);
+    }
+
+    /**
+     * What git sees in the checkout: changed tracked files, and files it does
+     * not track (an untracked directory as one entry). Null when unread.
+     */
+    private async checkoutState(
+        sandbox: SandboxInstance,
+    ): Promise<Set<string> | null> {
+        return sandbox
+            .run(
+                `git -C ${shellQuote(sandbox.repoDir)} status --porcelain -z --untracked-files=normal`,
+                { timeoutMs: 30_000 },
+            )
+            .then((r) =>
+                r.exitCode === 0
+                    ? new Set((r.stdout ?? '').split('\0').filter(Boolean))
+                    : null,
+            )
+            .catch(() => null);
+    }
+
+    /**
+     * The checkout as it was before the test: index, files and branch back
+     * to the scanned commit, files it planted removed. A checkout that cannot
+     * be read, or put back, stops the scan: the lenses would read changed code.
+     */
+    private async restoreCheckout(
+        params: SecurityScanEngineParams,
+        scanned: string,
+        before: Set<string>,
+        record: NonNullable<ScanFinding['reproduction']>,
+    ): Promise<void> {
+        const sandbox = params.sandbox;
+        const repo = shellQuote(sandbox.repoDir);
+        const unchanged = async () => {
+            const [state, head] = await Promise.all([
+                this.checkoutState(sandbox),
+                this.headOf(sandbox),
+            ]);
+            if (!state || !head) {
+                return null;
+            }
+            const appeared = [...state].filter((e) => !before.has(e));
+            return { appeared, moved: head !== scanned };
+        };
+
+        // The path still leads to the locked checkout, not to a tree put in
+        // its place; nothing at it can be trusted, or put back, otherwise.
+        // Unread, it could not be verified; read and different, it was
+        // swapped. Either way nothing there is read on.
+        const identity = this.auditIdentity
+            ? await this.identityOf(sandbox)
+            : undefined;
+        if (identity === undefined) {
+            throw new ScanFailure(SCAN_CHECKOUT_UNVERIFIED_MESSAGE);
+        }
+        if (identity !== this.auditIdentity) {
+            throw new ScanFailure(SCAN_CHECKOUT_TAMPERED_MESSAGE);
+        }
+        const found = await unchanged();
+        if (found && !found.appeared.length && !found.moved) {
+            return;
+        }
+        logger.warn({
+            message:
+                'A reproduction command changed the checkout; putting it back',
+            context: SecurityScanEngine.name,
+            metadata: {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+                repositoryId: params.repositoryId,
+                command: record.command.slice(0, 200),
+            },
+        });
+        const planted = (found?.appeared ?? [])
+            .filter((e) => e.startsWith('?? '))
+            .map((e) => shellQuote(`${sandbox.repoDir}/${e.slice(3)}`));
+        const commands = [
+            `rm -f ${repo}/.git/index.lock`,
+            `git -C ${repo} reset -q --hard ${shellQuote(scanned)}`,
+            ...(planted.length ? [`rm -rf -- ${planted.join(' ')}`] : []),
+        ];
+        for (const command of commands) {
+            // Through the root channel: the checkout is root's now.
+            const result = await runCommand(sandbox, command, 30_000, {
+                asRoot: true,
+            });
+            if (result.exitCode !== 0) {
+                throw new ScanFailure(SCAN_CHECKOUT_TAMPERED_MESSAGE);
+            }
+        }
+        const after = await unchanged();
+        if (!after || after.appeared.length || after.moved) {
+            throw new ScanFailure(SCAN_CHECKOUT_TAMPERED_MESSAGE);
+        }
+    }
+
+    private async testHints(
+        sandbox: SandboxInstance,
+        language: string,
+    ): Promise<string> {
+        const manifests: Record<string, string[]> = {
+            typescript: ['package.json'],
+            python: ['pyproject.toml', 'pytest.ini', 'setup.cfg'],
+            go: ['go.mod'],
+            java: ['pom.xml', 'build.gradle', 'build.gradle.kts'],
+            kotlin: ['build.gradle.kts', 'build.gradle'],
+            ruby: ['Gemfile'],
+            php: ['composer.json', 'phpunit.xml'],
+            rust: ['Cargo.toml'],
+            csharp: [],
+        };
+        const parts: string[] = [];
+        for (const file of manifests[language] ?? []) {
+            const content = await sandbox.remoteCommands
+                .read(file, 1, 80)
+                .catch(() => '');
+            if (content) {
+                parts.push(`${file}:\n${content}`);
+            }
+        }
+        const tests = await sandbox.remoteCommands
+            .exec?.(
+                `git ls-files | grep -E '(\\.spec\\.|\\.test\\.|_test\\.|test_|Test\\.)' | head -5`,
+            )
+            .catch(() => undefined);
+        if (tests?.stdout) {
+            parts.push(`Existing test files:\n${tests.stdout}`);
+        }
+        return parts.join('\n\n').slice(0, 6000);
+    }
+}
+
+/**
+ * A run that failed before it reached the code: the runner or a dependency
+ * is missing (the sandbox has no network to install one), or the command
+ * was cut by its timeout.
+ */
+export function couldNotExercise(exitCode: number, output: string): boolean {
+    if ([124, 126, 127].includes(exitCode)) return true;
+    return /EAI_AGAIN|ENOTFOUND|getaddrinfo|ECONNREFUSED registry|Cannot find module|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|No module named|command not found|: not found|npm ERR! code E|ERR_PNPM_|Could not resolve dependencies|cannot find package|go: downloading|no required module provides package|Could not find artifact|ClassNotFoundException/i.test(
+        output,
+    );
+}
+
+/** "OWASP A03:2021 / CWE-89" is CWE-89: the number after "CWE", not the first. */
+function normalizeCwe(value?: string): string | undefined {
+    const id = cweId(value);
+    return id ? `CWE-${id}` : undefined;
+}
+
+/**
+ * A command's result, whatever its exit: E2B throws on any exit but 0
+ * (CommandExitError, which carries the exit code and output); that is read
+ * back as the result it is. A throw with no exit code (a timeout, a lost
+ * sandbox) is 124, never success.
+ */
+async function runCommand(
+    sandbox: SandboxInstance,
+    command: string,
+    timeoutMs: number,
+    opts: { asRoot?: boolean } = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    try {
+        const r = await sandbox.run(command, {
+            timeoutMs,
+            ...(opts.asRoot ? { asRoot: true } : {}),
+        });
+        return {
+            exitCode: r.exitCode,
+            stdout: r.stdout ?? '',
+            stderr: r.stderr ?? '',
+        };
+    } catch (error) {
+        const e = error as {
+            exitCode?: unknown;
+            stdout?: unknown;
+            stderr?: unknown;
+            message?: unknown;
+        };
+        return typeof e?.exitCode === 'number'
+            ? {
+                  exitCode: e.exitCode,
+                  stdout: typeof e.stdout === 'string' ? e.stdout : '',
+                  stderr: typeof e.stderr === 'string' ? e.stderr : '',
+              }
+            : {
+                  exitCode: 124,
+                  stdout: '',
+                  stderr: String(e?.message ?? error),
+              };
+    }
+}
+
+/**
+ * The user reproduction tests and their installs run as. Not the review
+ * user: every lens command reads that user's home (git config, shell
+ * profile), which a build hook or a test could otherwise rewrite.
+ */
+const REPRO_USER = 'kodus-repro';
+const REPRO_WORKDIR = `/home/${REPRO_USER}/repo`;
+
+/** Each command runs as REPRO_USER in a fresh network namespace: no egress,
+ *  no host loopback proxy, for dependency hooks as well as the test.
+ *  Failure to create it refuses the command before any repository code. */
+function asReproUser(
+    sandbox: SandboxInstance,
+    command: string,
+    timeoutMs: number,
+) {
+    return runCommand(
+        sandbox,
+        `unshare --net -- runuser -l ${REPRO_USER} -c ${shellQuote(command)}`,
+        timeoutMs,
+        { asRoot: true },
+    );
+}
+
+function shellQuote(value: string): string {
+    return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Two lenses, two passes or two units reporting the same weakness on the same
+ * lines are one finding, and so are the route, the handler and the query of
+ * one missing check (one sits on the other's attack path). Two different
+ * weaknesses on neighbouring lines, a SQL injection and an XSS in one handler,
+ * stay two: the root-cause comparison that runs next judges what text alone
+ * shows is one bug.
+ */
+function isDuplicate(
+    existing: ScanReportedFinding[],
+    candidate: ScanReportedFinding,
+): boolean {
+    return duplicatesOf(existing, candidate).length > 0;
+}
+
+/** The existing findings `candidate` repeats. */
+function duplicatesOf(
+    existing: ScanReportedFinding[],
+    candidate: ScanReportedFinding,
+): ScanReportedFinding[] {
+    return existing.filter(
+        (f) =>
+            sameKind(f, candidate) &&
+            ((f.filePath === candidate.filePath &&
+                candidate.startLine <= f.endLine &&
+                f.startLine <= candidate.endLine) ||
+                onAttackPath(f, candidate) ||
+                onAttackPath(candidate, f)),
+    );
+}
+
+/** Same kind of weakness: the CWE's family when both have one, else the lens. */
+function sameKind(a: ScanReportedFinding, b: ScanReportedFinding): boolean {
+    const fa = cweFamily(a.cwe);
+    const fb = cweFamily(b.cwe);
+    return fa && fb ? fa === fb : a.vulnerabilityClass === b.vulnerabilityClass;
+}
+
+/** Whether `finding`'s location is a step of `path`'s attack path. */
+function onAttackPath(
+    path: ScanReportedFinding,
+    finding: ScanReportedFinding,
+): boolean {
+    return (path.attackPath ?? []).some(
+        (step) =>
+            step.file === finding.filePath &&
+            step.line >= finding.startLine - 2 &&
+            step.line <= finding.endLine + 2,
+    );
+}
+
+/** The stored identities of the findings, where they have one. */
+/** The stored findings among these, once each by fingerprint. */
+function withFingerprint(
+    findings: ScanReportedFinding[] = [],
+): ScanReportedFinding[] {
+    const byFingerprint = new Map<string, ScanReportedFinding>();
+    for (const f of findings) {
+        if (f.fingerprint && !byFingerprint.has(f.fingerprint)) {
+            byFingerprint.set(f.fingerprint, f);
+        }
+    }
+    return [...byFingerprint.values()];
+}
+
+/**
+ * The plan without the classes an earlier scan concluded for each unit's
+ * file and that still hold; a unit left with none is dropped.
+ */
+function withoutHeldClasses(
+    units: ScanUnit[],
+    held: ReadonlyMap<string, ReadonlySet<VulnClass>>,
+): ScanUnit[] {
+    if (!held.size) return units;
+    return units.flatMap((unit) => {
+        const done = held.get(unit.file);
+        if (!done?.size) return [unit];
+        const classes = unit.classes.filter((c) => !done.has(c));
+        return classes.length ? [{ ...unit, classes }] : [];
+    });
+}
+
+/** The surface without these files: what an incremental plan may hold. */
+function withoutFiles(
+    surface: SurfaceMap,
+    files: ReadonlySet<string>,
+): SurfaceMap {
+    return {
+        ...surface,
+        hits: surface.hits.filter((h) => !files.has(h.file)),
+        files: Object.fromEntries(
+            Object.entries(surface.files).filter(([file]) => !files.has(file)),
+        ),
+    };
+}
+
+/** The repository files a lens run read with its readFile tool. */
+function filesRead(output: AgentLoopOutput): string[] {
+    const read: string[] = [];
+    for (const call of output?.toolCalls ?? []) {
+        if ((call.toolName ?? call.tool) !== 'readFile') continue;
+        const args = (call.args ?? {}) as Record<string, unknown>;
+        const file = args.path ?? args.filePath ?? args.file;
+        if (typeof file === 'string' && file.trim()) {
+            read.push(file.trim().replace(/^\.?\//, ''));
+        }
+    }
+    return read;
+}
+
+function sampleListing(listing: string[], limit: number): string[] {
+    if (listing.length <= limit) {
+        return listing;
+    }
+    const step = listing.length / limit;
+    return Array.from(
+        { length: limit },
+        (_, i) => listing[Math.floor(i * step)],
+    );
+}
+
+/** A finding the independent check refuted, and why. */
+export interface RefutedFinding {
+    finding: ScanFinding;
+    rationale: string;
+}
+
+interface AuditResult {
+    findings: ScanFinding[];
+    /** The files each class's lens read. */
+    readByClass?: Partial<Record<VulnClass, string[]>>;
+    /** Findings the independent check refuted: not reported. */
+    refuted?: RefutedFinding[];
+    /** Earlier findings one of the unit's repeated, so dropped. */
+    sighted?: ScanReportedFinding[];
+    /** The classes whose every lens ran to the end. */
+    examinedClasses?: VulnClass[];
+    /** On a unit that stopped halfway, where to pick it up. */
+    lensesRun?: VulnClass[];
+    lensesExamined?: VulnClass[];
+    lensesInherited?: VulnClass[];
+    error?: string;
+    /** The provider error the unit's last failed lens ended in. */
+    providerError?: ScanProviderStop;
+    /** The unit stopped halfway: the cap, or the job ended. */
+    aborted?: boolean;
+}
+
+type Serial = <T>(task: () => Promise<T>) => Promise<T>;
+
+/** Runs the tasks handed to it one at a time, in the order handed. */
+function serially(): Serial {
+    let tail: Promise<unknown> = Promise.resolve();
+    return (task) => {
+        const run = tail.then(task, task);
+        tail = run.catch(() => undefined);
+        return run;
+    };
+}
+
+function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal {
+    const present = signals.filter(Boolean) as AbortSignal[];
+    if (typeof (AbortSignal as any).any === 'function') {
+        return (AbortSignal as any).any(present);
+    }
+    const controller = new AbortController();
+    for (const s of present) {
+        if (s.aborted) {
+            controller.abort(s.reason);
+            break;
+        }
+        s.addEventListener('abort', () => controller.abort(s.reason), {
+            once: true,
+        });
+    }
+    return controller.signal;
+}
+
+/** The meter can abort synchronously while a request promise is being made. */
+function scanAwait<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+    // Even when already aborted, the metered promise must have a rejection handler.
+    void work.catch(() => undefined);
+    return raceWithAbortSignal(work, signal);
+}

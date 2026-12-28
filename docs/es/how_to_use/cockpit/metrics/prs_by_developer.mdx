@@ -1,0 +1,36 @@
+---
+title: "PRs por Desarrollador"
+description: "Rastrea los Pull Requests cerrados por desarrollador agrupados por semana"
+---
+
+## Qué son los PRs por Desarrollador
+
+Los PRs por Desarrollador (PRs by Developer) cuentan los pull requests que cada miembro del equipo tuvo **cerrados**, agrupados por semana. Se centra en el trabajo terminado, para que puedas ver la producción y cómo se reparte en el equipo.
+
+En el Cockpit, es el gráfico **PRs Merged By Developer** de la pestaña **Productivity**: una barra apilada por semana, con un color por desarrollador. Pasa el cursor sobre una barra para ver el conteo de cada desarrollador.
+
+## Cómo lo Calculamos
+
+```
+Weekly PRs per Developer = COUNT(closed PRs) per developer per week
+```
+
+- Un PR cuenta en la semana en que se **cerró**, mergeado o cerrado sin merge. A pesar del nombre del gráfico, Cockpit no distingue entre ambos.
+- El desarrollador es el nombre de usuario del autor del PR en tu proveedor de Git.
+- Las semanas empiezan el lunes.
+- No se cuentan los PRs abiertos ni en borrador, los PRs sin fecha de cierre ni los PRs sin autor.
+
+## Actividad del Desarrollador vs. PRs por Desarrollador
+
+| | Actividad del Desarrollador | PRs por Desarrollador |
+| --- | --- | --- |
+| **Cuenta** | PRs abiertos | PRs cerrados |
+| **Base de fecha** | Fecha de apertura | Fecha de cierre |
+| **Filtro de estado** | Ninguno | Solo PRs cerrados |
+| **Se muestra como** | Tabla, una columna por semana | Barras apiladas por semana |
+
+## Contexto a Tener en Cuenta
+
+- Un desarrollador con menos PRs pero más grandes puede ser igual de productivo. Lee el gráfico junto a [Tamaño del PR](/es/how_to_use/cockpit/metrics/pr_size).
+- La producción varía según el tipo de trabajo, el rol y la fase del proyecto.
+- El trabajo revisado o hecho en pareja no se ve aquí.

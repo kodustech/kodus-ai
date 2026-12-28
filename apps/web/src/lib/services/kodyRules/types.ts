@@ -7,6 +7,42 @@ export enum KodyRuleInheritanceOrigin {
     DIRECTORY = 'directory',
 }
 
+export type KodyRuleAutoPause = {
+    state: 'ignored' | 'noisy' | 'unused';
+    /** ISO timestamps from the API. */
+    pausedAt: string;
+    windowStart: string;
+    windowEnd: string;
+    triggers: number;
+    implemented: number;
+    rate: number;
+    thumbsUp: number;
+    thumbsDown: number;
+};
+
+/** One automatic pause, from GET /kody-rules/auto-pause-history. */
+export type KodyRuleAutoPauseHistoryItem = KodyRuleAutoPause & {
+    id: string;
+    ruleId: string;
+    ruleTitle: string;
+    /** `global` for a global rule. */
+    repositoryId: string;
+    directoryId: string | null;
+    resumedAt: string | null;
+    /** Email of who resumed it. */
+    resumedBy: string | null;
+    /** False once the rule is deleted. */
+    ruleExists: boolean;
+    currentStatus: KodyRulesStatus | null;
+};
+
+export type KodyRuleAutoPauseHistoryPage = {
+    items: KodyRuleAutoPauseHistoryItem[];
+    nextCursor: string | null;
+    total: number;
+    firstPausedAt: string | null;
+};
+
 export type KodyRule = {
     uuid?: string;
     status: KodyRulesStatus;
@@ -14,19 +50,19 @@ export type KodyRule = {
     title: string;
     rule: string;
     path: string;
+    /**
+     * The library rule's language, forwarded on the import request so the
+     * server can persist the rule with a language scope. Without it the import
+     * lands unscoped and the rule applies to every file in every PR (#1832).
+     */
+    language?: keyof typeof ProgrammingLanguage;
     scope: 'file' | 'pull-request';
     severity: 'low' | 'medium' | 'high' | 'critical';
     repositoryId?: string;
     directoryId?: string;
     sourcePath?: string;
-    /**
-     * True when the source file currently carries an `@kody-sync`
-     * marker — the per-file override that keeps the rule synced
-     * even with the repo's auto-sync toggle off. Surfaced so the
-     * orphan chip can exclude these (they're not orphans) and the
-     * Auto-sync badge can render a pin affordance.
-     */
-    pinnedSync?: boolean;
+    /** For rules imported from a global-rules source repository. */
+    sourceRepositoryId?: string;
     /**
      * True when this rule is PAUSED because activating it would exceed
      * the free plan's active-rule quota, rather than a user-initiated
@@ -34,11 +70,21 @@ export type KodyRule = {
      * resume toggle.
      */
     lockedByPlan?: boolean;
+    /** The rule's .kody/rules file stopped parsing; the rule keeps its last text. */
+    sourceFileIssue?: "not_a_rule_template" | null;
+    /**
+     * Set while the rule is paused because Kody judged it ignored or noisy
+     * (`kodyRulesAutoPauseEnabled`). Cleared on resume.
+     */
+    autoPause?: KodyRuleAutoPause | null;
     centralizedConfig?: {
         path: string;
         status: KodyRuleCentralizedStatus;
     };
     origin: KodyRulesOrigin;
+    /** ISO timestamps from the API; "recent" sort and the table read them. */
+    createdAt?: string;
+    updatedAt?: string;
     requestType?: KodyRuleRequestType;
     targetRuleUuid?: string;
     resolvedAt?: string;

@@ -6,9 +6,15 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { IntegrationOAuthService } from '../integrations/integration-oauth.service';
-import { MCPIntegrationAuthType } from '../integrations/enums/integration.enum';
+import { In, Not, Repository } from 'typeorm';
+import {
+    IntegrationOAuthService,
+    RejectedCredentialOutcome,
+} from '../integrations/integration-oauth.service';
+import {
+    MCPIntegrationAuthType,
+    MCPIntegrationOAuthStatus,
+} from '../integrations/enums/integration.enum';
 import { MCPIntegrationInterface } from '../integrations/interfaces/mcp-integration.interface';
 import { IntegrationsService } from '../integrations/integrations.service';
 import {
@@ -26,6 +32,7 @@ import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { FinishOAuthDto } from './dto/finish-oauth.dto';
 import { InitiateConnectionDto } from './dto/initiate-connection.dto';
 import { InitiateOAuthDto } from './dto/initiate-oauth.dto';
+import { withoutHeaderValues } from '../integrations/header-values';
 import { QueryDto } from './dto/query.dto';
 import { UpdateConnectionDto } from './dto/update-connection.dto';
 import {
@@ -43,6 +50,22 @@ const MANAGED_CATEGORY_BY_ID: Record<string, string> = Object.fromEntries(
         .filter((server) => typeof server.category === 'string')
         .map((server) => [server.id, server.category as string]),
 );
+
+// Managed integrations Kodus no longer runs. Their connection rows outlive the
+// catalog entry, and every review would still try to register them (a 404 per
+// server, per review) — and on the free plan, which keeps the OLDEST three
+// connections, a dead one can hold the slot a working one needs. They are left
+// out of every connection listing; the rows themselves are kept.
+//   - context7-default: dropped from the catalog on 2026-07-01 (5702c4c26).
+//   - kodus-github-issues-default: replaced by kodus-issues-default on
+//     2026-06-12 (c6bc2dd64); /mcp/github-issues no longer exists.
+//   - kodus-osv-default: mcp-osv.kodus.io answers 404 "Application not
+//     found" (seen 2026-09-30, still on 2026-11-17).
+export const RETIRED_MANAGED_INTEGRATION_IDS = [
+    'context7-default',
+    'kodus-github-issues-default',
+    'kodus-osv-default',
+];
 
 // The available-integrations catalog comes from a slow per-provider fetch
 // (external round-trip), but it's static-ish. Cache it briefly per
@@ -88,18 +111,30 @@ export class McpService {
         @InjectRepository(MCPConnectionEntity)
         private connectionRepository: Repository<MCPConnectionEntity>,
         private readonly integrationsService: IntegrationsService,
-        private readonly configService: ConfigService,
+        configService: ConfigService,
         private readonly integrationOAuthService: IntegrationOAuthService,
     ) {}
 
     async getConnections(query: QueryDto, organizationId: string) {
         const { page, pageSize, ...where } = query;
+        if (
+            where.integrationId &&
+            RETIRED_MANAGED_INTEGRATION_IDS.includes(where.integrationId)
+        ) {
+            return { items: [], total: 0 };
+        }
         const [items, total] = await this.connectionRepository.findAndCount({
             // organizationId LAST so the auth-derived tenant always wins: a
             // client-supplied `organizationId` in the query must never override
             // it (cross-tenant leak). Defense-in-depth: the field is also gone
             // from QueryDto so it can't be passed at all.
-            where: { ...where, organizationId },
+            where: {
+                ...where,
+                integrationId:
+                    where.integrationId ??
+                    Not(In(RETIRED_MANAGED_INTEGRATION_IDS)),
+                organizationId,
+            },
             // Deterministic order: the free-plan cap keeps the first 3
             // connections (libs/mcp-server getConnections slice), so "first"
             // must be stable — oldest connections win.
@@ -487,10 +522,11 @@ export class McpService {
         organizationId: string,
         active: boolean = true,
     ) {
-        return this.integrationsService.find({
+        const integrations = await this.integrationsService.find({
             organizationId,
             active,
         });
+        return integrations.map(withoutStoredSecrets);
     }
 
     async getCustomIntegration(
@@ -498,11 +534,12 @@ export class McpService {
         integrationId: string,
         active: boolean = true,
     ) {
-        return this.integrationsService.findOne({
+        const integration = await this.integrationsService.findOne({
             organizationId,
             id: integrationId,
             active,
         });
+        return integration ? withoutStoredSecrets(integration) : null;
     }
 
     async getCustomIntegrationConnectionConfig(
@@ -528,7 +565,8 @@ export class McpService {
                 return integration;
             }
 
-            const { oauthScopes, tokens, ...rest } = integration as any;
+            const { oauthScopes, tokens, ...stored } = integration as any;
+            const rest = withoutAuthorizationFlowValues(stored);
 
             return {
                 ...rest,
@@ -557,7 +595,82 @@ export class McpService {
                 integrationId,
             );
 
+        // A lost OAuth grant takes the connection out of the runtime's ACTIVE
+        // list until the user connects again (which sets it back to ACTIVE).
+        if (
+            Object.keys(headers).length === 0 &&
+            (await this.integrationOAuthService.getOAuthStatus(
+                organizationId,
+                integrationId,
+            )) === MCPIntegrationOAuthStatus.INACTIVE
+        ) {
+            await this.expireConnectionOfLostGrant(
+                organizationId,
+                integrationId,
+            );
+        }
+
         return { headers };
+    }
+
+    /**
+     * An MCP server refused the credential the worker got from
+     * getKodusMCPConnectionConfig. Refresh it or, when it is gone for good,
+     * expire the connection: the runtime only lists ACTIVE connections, so the
+     * reviews stop sending it, and the plugin page asks to reconnect.
+     */
+    async handleRejectedKodusMcpCredential(
+        organizationId: string,
+        integrationId: string,
+        fingerprint: string,
+    ): Promise<{ outcome: RejectedCredentialOutcome }> {
+        const outcome =
+            await this.integrationOAuthService.handleRejectedCredential(
+                organizationId,
+                integrationId,
+                fingerprint,
+            );
+
+        // Both leave the stored credential INACTIVE; the expiry re-checks that
+        // in its own statement, so a reconnect in between stays ACTIVE.
+        if (outcome === 'grant_lost' || outcome === 'token_rejected') {
+            await this.expireConnectionOfLostGrant(
+                organizationId,
+                integrationId,
+            );
+        }
+
+        this.logger.warn(
+            `MCP server refused the ${integrationId} credential: ${outcome}`,
+            { organizationId, integrationId, outcome },
+        );
+        return { outcome };
+    }
+
+    /**
+     * Expire the connection only while its stored credential (OAuth grant or
+     * refused static token) is still INACTIVE, in the same statement: a
+     * reconnect that saved an ACTIVE credential in between must not be
+     * overwritten with EXPIRED.
+     */
+    private async expireConnectionOfLostGrant(
+        organizationId: string,
+        integrationId: string,
+    ): Promise<void> {
+        await this.connectionRepository
+            .createQueryBuilder()
+            .update()
+            .set({ status: MCPConnectionStatus.EXPIRED })
+            .where('"organizationId" = :organizationId', { organizationId })
+            .andWhere('"integrationId" = :integrationId', { integrationId })
+            .andWhere(
+                `EXISTS (SELECT 1 FROM "mcp-manager"."mcp_integration_oauth" o
+                    WHERE o."organizationId" = :organizationId
+                      AND o."integrationId" = :integrationId
+                      AND o."status" = :inactive)`,
+                { inactive: MCPIntegrationOAuthStatus.INACTIVE },
+            )
+            .execute();
     }
 
     /**
@@ -719,9 +832,11 @@ export class McpService {
                 );
             }
 
-            return this.integrationsService.createIntegration(
-                organizationId,
-                createIntegrationDto,
+            return withoutStoredColumns(
+                await this.integrationsService.createIntegration(
+                    organizationId,
+                    createIntegrationDto,
+                ),
             );
         }
 
@@ -769,7 +884,18 @@ export class McpService {
         }
 
         const allowedTools = tools.map((tool) => tool.slug);
-        const resolvedMcpUrl = mcpUrl || integration?.baseUrl || '';
+        // The catalog's URL wins: a managed integration's credential (its OAuth
+        // bearer or stored token) is sent to this URL on every call, so a URL in
+        // the request body must not replace it. Only an integration the catalog
+        // gives no URL (the first-party Kodus MCP, re-pinned to the platform's
+        // configuration when it connects) takes the one it was created with.
+        const resolvedMcpUrl = integration?.baseUrl || mcpUrl || '';
+        if (integration?.baseUrl && mcpUrl && mcpUrl !== integration.baseUrl) {
+            this.logger.warn(
+                'Ignored a managed MCP URL sent in the request body; the catalog URL is used',
+                { organizationId, integrationId },
+            );
+        }
 
         // Create new connection
         const newConnection = this.connectionRepository.create({
@@ -817,10 +943,12 @@ export class McpService {
             );
         }
 
-        return this.integrationsService.editIntegration(
-            organizationId,
-            integrationId,
-            updateIntegrationDto,
+        return withoutStoredColumns(
+            await this.integrationsService.editIntegration(
+                organizationId,
+                integrationId,
+                updateIntegrationDto,
+            ),
         );
     }
 
@@ -957,4 +1085,61 @@ export class McpService {
 
         throw new Error(`Provider ${provider} does not support OAuth flow`);
     }
+}
+
+/**
+ * What the authorization step of an OAuth integration keeps between its start
+ * and its callback. Only that step reads them, from the store: no response
+ * carries them, the connection config of the service caller included.
+ */
+const AUTHORIZATION_FLOW_VALUES = [
+    'codeVerifier',
+    'codeChallenge',
+    'state',
+] as const;
+
+/**
+ * The credentials an integration was saved with are only ever written: the
+ * edit form asks for them again, and the calls to the server read them from
+ * the store. A response never carries them back, nor its header values.
+ */
+const STORED_SECRETS = [
+    'bearerToken',
+    'apiKey',
+    'basicPassword',
+    'clientSecret',
+    'tokens',
+    ...AUTHORIZATION_FLOW_VALUES,
+] as const;
+
+function without<T extends object>(integration: T, keys: readonly string[]): T {
+    const copy = { ...integration } as Record<string, unknown>;
+    for (const key of keys) {
+        delete copy[key];
+    }
+    return copy as T;
+}
+
+export function withoutAuthorizationFlowValues<T extends object>(
+    integration: T,
+): T {
+    return without(integration, AUTHORIZATION_FLOW_VALUES);
+}
+
+/**
+ * The saved row, as create and edit return it, holds the credentials and the
+ * headers encrypted in `auth` and `headers`; the response leaves both out.
+ */
+function withoutStoredColumns<T extends object>(row: T): T {
+    return row ? without(row, ['auth', 'headers']) : row;
+}
+
+export function withoutStoredSecrets<T extends object>(integration: T): T {
+    const copy = without(integration, STORED_SECRETS) as T & {
+        headers?: Record<string, string>;
+    };
+    if ('headers' in copy) {
+        copy.headers = withoutHeaderValues(copy.headers);
+    }
+    return copy;
 }

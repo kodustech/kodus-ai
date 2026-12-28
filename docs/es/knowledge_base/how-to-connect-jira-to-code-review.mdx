@@ -1,0 +1,43 @@
+---
+title: "Conecta Jira y valida pull requests"
+description: "Configura Atlassian Rovo en Kodus y comprueba un PR contra su ticket de Jira."
+---
+
+Necesitas permiso de lectura en los proyectos de Jira que referencian tus pull requests.
+
+## Cómo conectar
+
+1. En la barra lateral, abre **Plugins** (instalar un plugin requiere el rol Owner)
+2. Haz clic en el mosaico de **Atlassian Rovo** (Jira)
+3. Haz clic en **Authenticate with** el plugin y autoriza el acceso a tu espacio de trabajo de Jira (OAuth), o ingresa tu correo de Atlassian y un token de API y haz clic en **Connect**
+4. El plugin se instala en cuanto se conecta, con sus herramientas de solo lectura seleccionadas. Para cambiarlas más tarde, ábrelo, edita **Selected tools** y haz clic en **Update Tools**
+
+Mantén seleccionadas estas herramientas, porque Kody lee los tickets con ellas: `getJiraIssue`, `getAccessibleAtlassianResources` y `getVisibleJiraProjects`. Una herramienta que desactives no se puede usar.
+
+## Qué habilita
+
+### Validación automática de lógica de negocio
+
+Menciona el ticket de Jira en el título, la rama o la descripción del PR. Con **Business Logic** activado en **Code review → What to review** (el valor predeterminado), Kody comprueba el PR en la primera revisión. Kody lee el ticket, su tarea principal y sus subtareas.
+
+### Validación bajo demanda
+
+Pega cualquier URL de Jira, o una clave de ticket, en un comentario de PR:
+
+```
+@kody -v business-logic https://your-org.atlassian.net/browse/PROJ-123
+```
+
+## Qué obtienes
+
+Kody publica un comentario **Kody · Business Logic** con los requisitos comprobados y el código en el que se basa cada resultado. Una nueva comprobación actualiza ese comentario. Consulta la [Validación de lógica de negocio](/es/how_to_use/code_review/business_logic_validation) para ver los estados y las opciones de comprobación.
+
+## Consejos para mejores resultados
+
+- Agrega **criterios de aceptación** a tus tickets de Jira. Si están bajo un encabezado o en un campo personalizado, define **Requirements → Where acceptance criteria live** en los ajustes de Business Logic.
+- Una subtarea de Jira se verifica contra los requisitos de su tarea padre que su título cubre.
+- Después de corregir una brecha, comenta `@kody -v business-logic` para volver a verificar.
+
+## Herramientas del plugin en conversaciones
+
+Kody puede usar el plugin cuando lo mencionas en un comentario de PR. También se puede activar para un [agente personalizado](/es/how_to_use/code_review/custom_agents_knowledge_and_tools#plugins-mcp).

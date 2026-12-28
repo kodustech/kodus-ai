@@ -1,0 +1,30 @@
+---
+title: "Sugestões da Kody"
+description: "Meça quantas das sugestões da Kody o seu time implementa"
+---
+
+## O que é a taxa de implementação
+
+A taxa de implementação é a parcela das sugestões que a Kody enviou que o seu time implementou. Mostra quanto do feedback da Kody vira mudança de código.
+
+No Cockpit, fica na aba **Kodus Review**, nos cards **Implementation rate** e **Suggestions sent** e nos gráficos abaixo deles. Veja [Kodus Review](/pt-BR/how_to_use/cockpit/kodus_review).
+
+## Como Calculamos
+
+```
+Implementation Rate = (Implemented Suggestions) ÷ (Suggestions Sent) × 100
+```
+
+- Apenas sugestões entregues como comentários de PR contam.
+- Uma sugestão conta como implementada quando seu status é **Implemented** ou **Partially implemented** no momento em que seu PR fecha.
+- Contam as sugestões em PRs fechados no intervalo de datas selecionado, agrupadas pela semana em que o PR foi fechado.
+- Sugestões que a verificação de implementação não conseguiu decidir ficam fora da taxa, não são contadas como ignoradas.
+
+Por exemplo, se a Kody enviou 20 sugestões e 16 foram implementadas, sua taxa de implementação é de 80%.
+
+## Como Melhorar
+
+- Configure Kody Rules específicas para os padrões do seu time
+- Confira a tabela **Kody Rules — health** em busca de regras ruidosas ou ignoradas, e então reescreva-as ou ajuste o escopo delas
+- Olhe **Implementation rate by category** para ver os temas mais ignorados
+- Leia as reações 👎 em **Negative feedback** para ver onde o time discorda (as reações são registradas como feedback e não alteram sozinhas os reviews seguintes; veja [Feedback nas sugestões](/pt-BR/how_to_use/code_review/learning/kody_learning))

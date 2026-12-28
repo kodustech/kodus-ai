@@ -11,6 +11,7 @@ import {
     mapSimpleModelsToEntities,
     mapSimpleModelToEntity,
 } from '@libs/core/infrastructure/repositories/mappers';
+import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 
 @Injectable()
 export class RuleLikesRepository implements IRuleLikeRepository {
@@ -21,23 +22,6 @@ export class RuleLikesRepository implements IRuleLikeRepository {
 
     getNativeCollection() {
         return this.likeModel.db.collection('ruleLikes');
-    }
-
-    private async like(
-        ruleId: string,
-        language: string,
-        userId?: string,
-    ): Promise<RuleLikeEntity | null> {
-        const res = await this.likeModel.updateOne(
-            { ruleId, userId },
-            { $setOnInsert: { language } },
-            { upsert: true },
-        );
-
-        if (!res.upsertedId) return null;
-
-        const doc = await this.likeModel.findById(res.upsertedId).exec();
-        return mapSimpleModelToEntity(doc, RuleLikeEntity);
     }
 
     async unlike(ruleId: string, userId?: string): Promise<boolean> {
@@ -67,7 +51,7 @@ export class RuleLikesRepository implements IRuleLikeRepository {
                 },
                 {
                     upsert: true,
-                    new: true,
+                    returnDocument: 'after',
                     setDefaultsOnInsert: true,
                 },
             )
@@ -94,6 +78,7 @@ export class RuleLikesRepository implements IRuleLikeRepository {
                 { $match: { ruleId } },
                 { $group: { _id: '$ruleId', count: { $sum: 1 } } },
             ])
+            .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
             .exec();
 
         return res?.count ?? 0;
@@ -111,6 +96,7 @@ export class RuleLikesRepository implements IRuleLikeRepository {
                 { $limit: limit },
                 { $project: { _id: 0, ruleId: '$_id', count: 1 } },
             ])
+            .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
             .exec();
     }
 
@@ -164,6 +150,9 @@ export class RuleLikesRepository implements IRuleLikeRepository {
             },
         ];
 
-        return this.likeModel.aggregate(pipeline).exec();
+        return this.likeModel
+            .aggregate(pipeline)
+            .option({ maxTimeMS: MONGO_QUERY_MAX_TIME_MS })
+            .exec();
     }
 }

@@ -1,4 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
+import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { environment } from '@libs/ee/configs/environment';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import {
@@ -33,11 +36,14 @@ import { NotificationService } from '@libs/notifications/application/notificatio
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { JoinOrganizationDto } from '@libs/identity/dtos/join-organization.dto';
-import { environment } from '@libs/ee/configs/environment';
 import {
     IParametersService,
     PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
+import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
+import { extractEmailDomain } from '@libs/identity/domain/email-address';
+import { GetOrganizationsByDomainUseCase } from '../organization/get-organizations-domain.use-case';
 
 @Injectable()
 export class JoinOrganizationUseCase implements IUseCase {
@@ -66,10 +72,33 @@ export class JoinOrganizationUseCase implements IUseCase {
         private readonly parametersService: IParametersService,
 
         private readonly notificationService: NotificationService,
+
+        private readonly telemetry: TelemetryService,
+
+        private readonly getOrganizationsByDomainUseCase: GetOrganizationsByDomainUseCase,
     ) {}
 
-    public async execute(data: JoinOrganizationDto): Promise<IUser> {
+    public async execute(
+        data: JoinOrganizationDto,
+        actor: UserRequest['user'],
+    ): Promise<IUser> {
         const { userId, organizationId } = data;
+
+        // Both ids come from the request body. A caller may only move their
+        // own account, and only into an organization that opened auto-join
+        // to their email domain — the same list the web shows on
+        // choose-workspace, which until now was the only place it was checked.
+        const domain = extractEmailDomain(actor?.email);
+        const joinable =
+            userId && userId === actor?.uuid && domain
+                ? await this.getOrganizationsByDomainUseCase.execute(
+                      domain,
+                      actor,
+                  )
+                : [];
+        if (!joinable.some((org) => org.uuid === organizationId)) {
+            throw new ForbiddenException('Organization not available to join');
+        }
 
         try {
             const user = await this.userService.findOne({
@@ -80,6 +109,21 @@ export class JoinOrganizationUseCase implements IUseCase {
             }
 
             const originalOrgId = user.organization.uuid;
+
+            // Joining by email domain is a claim on the address: anyone can
+            // sign up with someone else's. Only an account that proved it
+            // owns the address enters as ACTIVE; any other waits in
+            // PENDING_EMAIL (no access) until it opens the token we send.
+            // The domain lookup above lists nothing to an unproven account on
+            // an install that cannot send that token. Where the token can be
+            // sent, a proof counts only when how it was made is recorded:
+            // older records cannot tell an opened email from an accepted
+            // invitation link the inviter copied, so those prove it again.
+            const canSendProof =
+                environment.API_CLOUD_MODE || isEmailDeliveryConfigured();
+            const emailVerified = hasEmailProof(user, canSendProof, {
+                ssoDomainsProven: environment.API_CLOUD_MODE,
+            });
 
             const profile = await this.profileService.findOne({
                 user: { uuid: userId },
@@ -134,7 +178,7 @@ export class JoinOrganizationUseCase implements IUseCase {
                 );
             }
 
-            const requiresEmailConfirmation = environment.API_CLOUD_MODE;
+            const requiresEmailConfirmation = !emailVerified;
             const updatedUser = await this.userService.update(
                 {
                     uuid: user.uuid,
@@ -174,7 +218,26 @@ export class JoinOrganizationUseCase implements IUseCase {
                 });
             }
 
-            await this.cleanUp(originalOrgId);
+            // The account has moved: removing the organization it leaves is
+            // housekeeping and must not turn the join into an error. It fails
+            // when rows still point at that organization, e.g. the delivery
+            // of the confirmation email the account received there.
+            await this.cleanUp(originalOrgId).catch((error) =>
+                this.logger.warn({
+                    message: 'join_org step=cleanup_failed',
+                    error,
+                    context: JoinOrganizationUseCase.name,
+                    serviceName: JoinOrganizationUseCase.name,
+                    metadata: { userId, organizationId: originalOrgId },
+                }),
+            );
+
+            void this.telemetry.organizationJoined({
+                userId: user.uuid,
+                organizationId,
+                teamId: team.uuid,
+                via: 'invite',
+            });
 
             return updatedUser.toObject();
         } catch (error) {

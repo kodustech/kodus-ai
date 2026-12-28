@@ -1,0 +1,41 @@
+---
+title: Creating a Webhook
+description: "Manually create the Forgejo webhook when automatic registration didn't happen, and select the events Kodus consumes."
+icon: webhook
+---
+
+<Note>
+  Forgejo support is maintained by the community.
+</Note>
+
+Kodus usually creates the webhook automatically when you save the repository selection. That needs admin access to the repository and the `write:repository` scope on the token. If it didn't happen, **Repositories** lists the repository with the reason, and you can set the webhook up manually:
+
+<Note>
+  Webhook URLs must reach the Webhooks service (port 3332). Using the API domain only works if your reverse proxy routes `/.../webhook` paths to the webhooks service.
+</Note>
+
+1. Navigate to your Forgejo repository
+2. Open the repository's **Settings** tab
+3. Select **Webhooks**
+4. Click **Add webhook** → **Forgejo**
+5. Configure your webhook:
+
+   - **Target URL**: Enter the URL you set for `API_FORGEJO_CODE_MANAGEMENT_WEBHOOK` in your `.env` file (it ends with `/forgejo/webhook`)
+   - **HTTP method**: POST
+   - **POST content type**: `application/json`
+   - **Trigger on**: **Custom events**, then select:
+        - Repository events: **Push**
+        - Pull request events: **Modification**, **Synchronized** and **Comments**
+   - **Active**: Check
+
+6. Click **Add webhook**
+
+And that's it! You've successfully set up a webhook to do code reviews in your Forgejo repository.
+
+<Note>
+  Forgejo delivers pull request comments as `issue_comment`, and Kodus acts on `pull_request`, `push` and `issue_comment` deliveries. Of the pull request events it acts on `opened`, `synchronized`, `reopened` and `closed`; **Synchronized** is what delivers new commits on a pull request.
+
+  Push events matter on Forgejo specifically: they are the only event carrying both the previous
+  and current branch heads, which is how Kodus detects force-pushes and maps a branch back to its
+  open pull requests. Issue events are discarded on arrival.
+</Note>

@@ -36,10 +36,9 @@ import {
  * bullets (examples untouched — ruleBlock renders them separately) nearly
  * doubled occurrence-recall on terse models (gpt-5.4-mini 32%→59% avg) with no
  * regression on strong ones (kimi peak 95%, glm stable). Validated on the
- * Rails convention analog cases; see docs/plans/
- * kody-rules-summary-productization.md — including the variants that were
- * tried and REJECTED (examples-first ordering, verdict checklists, a third
- * "when not to flag" section — all reduced recall; don't re-add them).
+ * Rails convention analog cases (#1567). Variants tried and REJECTED
+ * (examples-first ordering, verdict checklists, a third "when not to flag"
+ * section) all reduced recall; don't re-add them.
  *
  * The summary is consumed EXCLUSIVELY by the review path (resolveForReview);
  * UI/sync/export always see the full rule text. `sourceHash` (sha256 of the
@@ -203,6 +202,7 @@ async function mapLimit<T, R>(
     limit: number,
     fn: (item: T) => Promise<R>,
 ): Promise<R[]> {
+    if (!Array.isArray(items)) return [];
     const out: R[] = new Array(items.length);
     let next = 0;
     await Promise.all(
@@ -227,7 +227,7 @@ export class KodyRuleSummaryService {
         // Required: generation runs on the customer's BYOK key — every call
         // MUST emit the usage span so tokens reach the user-facing analytics
         // (same contract as the shard judge's runStructuredReviewCall).
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {}
 
     isLong(ruleText: string | undefined | null): boolean {
@@ -274,8 +274,8 @@ export class KodyRuleSummaryService {
     }
 
     /**
-     * Generate a summary for one long rule. Model policy = the review's: BYOK
-     * main when configured; managed default only during trial; post-trial
+     * Generate a summary for one long rule. Model policy = the ruleGeneration
+     * task's: BYOK when configured; managed default only during trial; post-trial
      * without BYOK generates nothing. Returns null on gate/LLM/shape failure —
      * callers always fall back to the full rule text. No temperature is set:
      * some BYOK models (GLM) reject temperature 0 outright, and a failed call
@@ -290,12 +290,12 @@ export class KodyRuleSummaryService {
         }
         try {
             const [byokConfig, subscriptionStatus] = await Promise.all([
-                // Model policy = the review's: resolve the codeReview task to a
-                // `{main}` carrier (BYOK main when configured; managed default
-                // only during trial). undefined ⇒ no BYOK ⇒ env default downstream.
+                // Rule upkeep: resolve the ruleGeneration task (BYOK when
+                // configured; managed default only during trial). undefined ⇒
+                // no BYOK ⇒ env default downstream.
                 this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 ),
                 this.permissionValidationService.getSubscriptionStatus(
                     organizationAndTeamData,
@@ -510,12 +510,12 @@ export class KodyRuleSummaryService {
         }
         try {
             const [byokConfig, subscriptionStatus] = await Promise.all([
-                // Model policy = the review's: resolve the codeReview task to a
-                // `{main}` carrier (BYOK main when configured; managed default
-                // only during trial). undefined ⇒ no BYOK ⇒ env default downstream.
+                // Rule upkeep: resolve the ruleGeneration task (BYOK when
+                // configured; managed default only during trial). undefined ⇒
+                // no BYOK ⇒ env default downstream.
                 this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 ),
                 this.permissionValidationService.getSubscriptionStatus(
                     organizationAndTeamData,
@@ -909,6 +909,11 @@ export class KodyRuleSummaryService {
         }
         return rule.atoms.items.map((atom) => ({
             ...rule,
+            // The unit's own identity, kept beside the parent's `uuid` that the
+            // spread carries: every per-unit lookup (detector hits, candidate
+            // lines) keys on this one, or the atoms of a rule merge (#2509).
+            reviewUnitId: atom.id,
+            parentTitle: rule.title,
             title: atom.title,
             rule: atom.spec,
             examples: atom.examples ?? [],

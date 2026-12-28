@@ -1,11 +1,8 @@
-import type { NormalizedModel } from '@libs/llm/byok-config';
-
 import { IPullRequestMessages } from '@libs/code-review/domain/pullRequestMessages/interfaces/pullRequestMessages.interface';
 import { ISuggestionByPR } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
     CodeReviewConfig,
-    CodeSuggestion,
     Comment,
     CommentResult,
     FallbackSuggestionsBySeverity,
@@ -18,7 +15,32 @@ export const COMMENT_MANAGER_SERVICE_TOKEN = Symbol.for(
     'CommentManagerService',
 );
 
+export interface ApprovalReasonOptions {
+    /** Update Kody's earlier reason note, but never open one. */
+    onlyIfPresent?: boolean;
+    /** Supplied only after this run successfully submitted the approval. */
+    confirmedApproval?: {
+        headSha: string;
+        baseSha: string;
+        occurredAt?: string;
+    };
+}
+
+export interface StatusCommentIds {
+    commentId: number;
+    noteId: number;
+    threadId?: number;
+}
+
 export interface ICommentManagerService {
+    postApprovalReason(
+        organizationAndTeamData: OrganizationAndTeamData,
+        prNumber: number,
+        repository: { name: string; id: string },
+        reason: string,
+        kind: 'approve' | 'hold',
+        options?: ApprovalReasonOptions,
+    ): Promise<void>;
     createInitialComment(
         organizationAndTeamData: OrganizationAndTeamData,
         prNumber: number,
@@ -28,7 +50,8 @@ export interface ICommentManagerService {
         platformType: string,
         codeReviewConfig?: CodeReviewConfig,
         pullRequestMessages?: IPullRequestMessages,
-    ): Promise<{ commentId: number; noteId: number; threadId?: number }>;
+        previousGitlabNote?: { commentId: number; noteId: number },
+    ): Promise<StatusCommentIds>;
 
     processEndReviewMessageTemplate(
         template: string,
@@ -42,6 +65,7 @@ export interface ICommentManagerService {
     ): Promise<string>;
 
     generateSummaryPR(
+        /** Read from the code host just before the call: its `body` is the description the summary keeps or replaces. */
         pullRequest: any,
         repository: { name: string; id: string },
         changedFiles: Partial<FileChange>[],
@@ -54,6 +78,8 @@ export interface ICommentManagerService {
         platformType?: PlatformType,
         lineComments?: CommentResult[],
         prLevelCommentResults?: CommentResult[],
+        /** The team's own task id format, so its ids survive a replaced description. */
+        taskIdPattern?: string,
     ): Promise<string>;
 
     updateOverallComment(
@@ -73,7 +99,17 @@ export interface ICommentManagerService {
         reviewErrorCustomMessage?: string,
         linkedRepositoriesMetadata?: import('@libs/ee/linked-repositories').LinkedRepositoriesReviewMetadata,
         reviewWarnings?: import('@libs/code-review/infrastructure/agents/engine/review-warnings').ReviewWarning[],
-    ): Promise<void>;
+        singleAgentRun?: boolean,
+        approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        extraLine?: string,
+        prLevelCommentResults?: Array<CommentResult>,
+        /**
+         * Agent named on lastReviewError, or every primary reviewer that
+         * shares its quota failure.
+         */
+        reviewErrorAgentName?: string | readonly string[],
+        hideNewComment?: boolean,
+    ): Promise<StatusCommentIds | undefined>;
 
     updateSummarizationInPR(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -90,22 +126,14 @@ export interface ICommentManagerService {
         language: string,
         suggestionCopyPrompt?: boolean,
         fallbackSuggestionsBySeverity?: FallbackSuggestionsBySeverity,
+        platformType?: PlatformType,
+        onPromptReplyError?: (error: Error) => void,
+        reviewedCommit?: string,
     ): Promise<{
         lastAnalyzedCommit: any;
         commits: any[];
         commentResults: Array<CommentResult>;
     }>;
-
-    repeatedCodeReviewSuggestionClustering(
-        organizationAndTeamData: OrganizationAndTeamData,
-        prNumber: number,
-        suggestions: any[],
-        byokConfig?: NormalizedModel,
-    ): Promise<any>;
-
-    enrichParentSuggestionsWithRelated(
-        suggestions: CodeSuggestion[],
-    ): Promise<CodeSuggestion[]>;
 
     createPrLevelReviewComments(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -114,6 +142,8 @@ export interface ICommentManagerService {
         prLevelSuggestions: ISuggestionByPR[],
         language: string,
         suggestionCopyPrompt?: boolean,
+        platformType?: PlatformType,
+        onPromptReplyError?: (error: Error) => void,
     ): Promise<{ commentResults: Array<CommentResult> }>;
 
     findLastReviewComment(
@@ -147,5 +177,9 @@ export interface ICommentManagerService {
         reviewHasPartialErrors?: boolean,
         reviewErrorCustomMessage?: string,
         reviewWarnings?: import('@libs/code-review/infrastructure/agents/engine/review-warnings').ReviewWarning[],
+        approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
+        extraLine?: string,
     ): Promise<void>;
 }

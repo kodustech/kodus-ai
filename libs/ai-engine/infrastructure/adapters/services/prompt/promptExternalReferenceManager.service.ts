@@ -759,6 +759,7 @@ export class PromptExternalReferenceManagerService implements IPromptExternalRef
         return repositoryId;
     }
 
+    // oxlint-disable-next-line no-unused-private-class-members -- covered by its spec
     private normalizeToolKey(value?: string | null): string | undefined {
         if (!value) {
             return undefined;

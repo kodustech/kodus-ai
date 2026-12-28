@@ -1,0 +1,13 @@
+version: 1
+services:
+  compose:
+    files: [docker-compose.yml]
+suite:
+  runner: playwright
+  command: npx playwright test --reporter=junit {specs}
+  specs: "e2e/**/*.spec.ts"
+  shards: 24
+  fail_fast: false
+  batch:
+    specs: 4
+    target: 3m

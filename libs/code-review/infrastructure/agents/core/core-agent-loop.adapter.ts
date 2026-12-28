@@ -21,14 +21,25 @@
  *  - discardedBySeverity is [] by design: the new path has no severity
  *    pre-filter — verify alone decides keep/drop.
  */
+import { isClaudeModel } from '@libs/code-review/infrastructure/agents/core/finder-model-profile';
+import {
+    withClaudeOneProblem,
+    withClaudeWritingPolicy,
+} from '@libs/code-review/infrastructure/agents/prompts/one-problem-rule';
+import type { AgentSpec } from '@libs/agent-harness/domain/contracts/agent.contract';
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 
-import { ContextWindowCompressor } from '@libs/agent-harness/infrastructure/compression/context-window-compressor';
+import {
+    ContextWindowCompressor,
+    DEFAULT_SAFETY_MARGIN_RATIO,
+} from '@libs/agent-harness/infrastructure/compression/context-window-compressor';
 import { CompressionPolicy } from '@libs/agent-harness/infrastructure/policies/compression.policy';
 import { OverflowRecoveringRunner } from './overflow-recovering-runner';
 import { estimateOverheadTokens } from '@libs/agent-harness/infrastructure/compression/token-estimator';
 import { DiffCoverageLedger } from '@libs/code-review/infrastructure/agents/adapters/diff-coverage-ledger.adapter';
 import { buildFinderToolRegistry } from '@libs/code-review/infrastructure/agents/adapters/finder-tools.adapter';
+import { buildRepoInstructionTool } from '@libs/code-review/infrastructure/agents/adapters/repo-instruction-tool';
+import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 import {
     buildFinderAgentSpec,
     runFinderWithVerify,
@@ -39,6 +50,11 @@ import {
     buildFindingsFromVerify,
     summarizeFunnel,
 } from '@libs/code-review/infrastructure/agents/core/review-finding';
+import {
+    submittedWholeByTool,
+    submittedWholeResult,
+} from '@libs/code-review/infrastructure/agents/core/submitted-result';
+import { buildHeavyLensRun } from '@libs/ee/heavy-mode/heavy-lens-passes';
 import { createLogger } from '@libs/core/log/logger';
 import {
     type AgentLoopInput,
@@ -46,18 +62,37 @@ import {
     type AgentLoopSecrets,
     type VerificationTraceSummary,
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
+import { declaredAnswerTokens } from '@libs/llm/model-invocation';
+import { slotContextWindow, slotInputRoom } from '@libs/llm/slot-window';
 import { createAgentRunContext } from '@libs/llm/agent-run-context';
 import { buildProviderOptions } from '@libs/llm/reasoning-options';
 // buildAgentAnomalies is review-specific (anomaly summary shapes) — lives in its
 // own module (relocated out of the legacy llm/agent-loop.ts).
 import { buildAgentAnomalies } from '@libs/code-review/infrastructure/agents/core/agent-anomalies';
+import {
+    AstGrepOutputLog,
+    ReadFileOutputLog,
+    guideSourcesFor,
+    makeTargetBranchGuideLister,
+    makeTargetBranchGuideReader,
+    recordAstGrepOutputs,
+    recordReadFileOutputs,
+    type SpecCitationSources,
+} from '@libs/code-review/infrastructure/agents/core/convention-check';
 
 const funnelLogger = createLogger('review-funnel');
 
-export async function runAgentLoopViaCore(
+/**
+ * What one review agent runs with, its finder and its verifier alike: the
+ * runner (wrapped to recover from a context overflow when the window is
+ * known), the investigation tools, the provider options and the model ids.
+ * Called by runAgentLoopViaCore; the funnel's verify eval builds its verifier
+ * from it too.
+ */
+export function finderRunEnvironment(
     input: AgentLoopInput,
     secrets: AgentLoopSecrets,
-): Promise<AgentLoopOutput> {
+) {
     // The adapter resolves ONLY the slot — LLM.run (inside the runner) builds +
     // wraps the model (limiter with the finder's own queueTimeoutMs + reporter),
     // derives tuning, applies the prompt-cache, and records the cost span. The
@@ -72,7 +107,7 @@ export async function runAgentLoopViaCore(
         reporter: secrets.byokErrorReporter,
     });
 
-    const { registry: tools, cache: toolCache } = buildFinderToolRegistry({
+    const { registry: baseTools, cache: toolCache } = buildFinderToolRegistry({
         remoteCommands: secrets.remoteCommands,
         gitHubToken: secrets.gitHubToken,
         repositoryFullName: input.repositoryFullName,
@@ -81,12 +116,63 @@ export async function runAgentLoopViaCore(
         callGraph: input.callGraph,
         outlineFirst: input.outlineFirst,
         linkedRepoAccess: secrets.linkedRepoAccess,
+        referenceRepositories: secrets.referenceRepositories,
+        extraTools: secrets.extraTools,
     });
+    // Without a sandbox or tools of the agent's own there are no repository
+    // tools; that decides the self-contained regime, before the instructions
+    // tool is added.
+    const isSelfContained = baseTools.list().length === 0;
+    const reviewTools =
+        input.listsRepoInstructions && input.repoInstructions?.files?.length
+            ? new InMemoryToolRegistry([
+                  ...baseTools.list(),
+                  buildRepoInstructionTool(input.repoInstructions),
+              ])
+            : baseTools;
 
-    const coverageLedger = new DiffCoverageLedger({
-        changedFiles: input.changedFiles,
-        fileTiers: input.fileTiers,
-    });
+    // Second pass for convention findings (custom agents): needs the guides
+    // as they are on the target branch, so only with a sandbox that can run
+    // git. Without one, convention findings fall back to HV2 like any other.
+    const guideSources =
+        input.conventionGuides !== undefined
+            ? guideSourcesFor(
+                  input.conventionGuides,
+                  input.conventionGuideReader,
+                  makeTargetBranchGuideReader(
+                      secrets.remoteCommands,
+                      input.baseBranch,
+                  ),
+                  makeTargetBranchGuideLister(
+                      secrets.remoteCommands,
+                      input.baseBranch,
+                  ),
+              )
+            : undefined;
+    const readGuide = guideSources?.readGuide;
+    // What ast-grep matched in this review: a convention finding it backs
+    // needs no model check.
+    const astGrepLog = readGuide ? new AstGrepOutputLog() : undefined;
+    // What readFile showed the agent: a spec linked by pattern is quoted
+    // from it (#2921). Every pass builds from this registry, the verify that
+    // runs after the gate included, so only reads before the gate count.
+    const specPatterns = input.conventionSpecs ?? [];
+    const readFileLog =
+        readGuide && specPatterns.length ? new ReadFileOutputLog() : undefined;
+    const withAstGrep = astGrepLog
+        ? recordAstGrepOutputs(reviewTools, astGrepLog)
+        : reviewTools;
+    const tools = readFileLog
+        ? recordReadFileOutputs(withAstGrep, readFileLog)
+        : withAstGrep;
+    const specSources: SpecCitationSources | undefined = readFileLog && {
+        patterns: specPatterns,
+        reads: readFileLog,
+        pullRequest: input.specPullRequest ?? {
+            files: (input.changedFiles ?? []).map((file) => file.filename),
+            text: '',
+        },
+    };
 
     // Reasoning/thinking config (provider-specific) → providerOptions, forwarded
     // to every model call (finder + verifier). Ported from the legacy loop.
@@ -103,20 +189,6 @@ export async function runAgentLoopViaCore(
         },
     );
 
-    // Recall-pass gating — ported from the legacy loop: skip the heavy passes in
-    // fast mode, self-contained (no tools) trial flow, or when the caller asks.
-    // EXCEPTION: an explicit `heavy` opt-in (CLI `--heavy` / PR `@kody review
-    // --heavy`) forces the recall passes to run regardless — the whole point of
-    // heavy is more recall via resampling, so it must not be silently nullified
-    // by the default fast/self-contained gating.
-    const isSelfContained = tools.list().length === 0;
-    const skipHeavyPasses =
-        !input.heavy &&
-        (input.reviewMode === 'fast' ||
-            isSelfContained ||
-            !!input.skipHeavyPasses);
-    const skipSynthesisRescue = !!input.skipSynthesisRescue;
-
     const contextWindowTokens = input.contextWindowTokens;
     // Fixed per-request overhead (system prompt + tool schemas) the provider
     // re-sends on EVERY step. Counting it lets the compressor reserve a real
@@ -125,8 +197,18 @@ export async function runAgentLoopViaCore(
     // buildFinderAgentSpec adds submitResultTool to the model's tool set, so its
     // schema (~210 tokens) is part of the real overhead and must be counted too
     // — it matters on small windows where the safety margin is tight.
+    // Claude gets the WHAT/WHY/HOW writing policy (#1821), so its system
+    // prompt, and the overhead counted from it, carry the policy too.
+    // The primary decides, as it does for the finder profile: a fallback that
+    // serves a call keeps the primary's settings.
+    const claudeWording =
+        input.byokProvider === 'anthropic' ||
+        isClaudeModel(secrets.byokConfig?.model);
+    const finderSystemPrompt = claudeWording
+        ? withClaudeWritingPolicy(input.systemPrompt)
+        : input.systemPrompt;
     const overheadTokens = contextWindowTokens
-        ? estimateOverheadTokens(input.systemPrompt, [
+        ? estimateOverheadTokens(finderSystemPrompt, [
               ...tools.list(),
               submitResultTool,
           ])
@@ -144,43 +226,12 @@ export async function runAgentLoopViaCore(
     // tool built for the primary would be rejected by a non-strict fallback
     // (e.g. Gemini primary → OpenAI fallback). See supportsStrictToolsForRun.
     const fallbackModelId = secrets.byokConfig?.fallback?.model;
-    const buildSpecWithLedger = (ledger: DiffCoverageLedger) =>
-        buildFinderAgentSpec({
-            systemPrompt: input.systemPrompt,
-            modelId: specModelId,
-            fallbackModelId,
-            usageRunName: input.usageRunName,
-            agentName: input.agentName,
-            tools,
-            coverageLedger: ledger,
-            compressor: contextWindowTokens
-                ? new ContextWindowCompressor(contextWindowTokens, {
-                      overheadTokens,
-                  })
-                : undefined,
-            maxSteps: input.maxSteps ?? 20,
-            providerOptions,
-        });
-
-    // Base pass uses the reported `coverageLedger` (read back below for the
-    // coverage summary). Heavy resample passes run CONCURRENTLY, so each gets a
-    // FRESH ledger via makeResampleSpec — the CompletionGatePolicy mutates the
-    // ledger per tool call, and a shared one would race across parallel passes.
-    const finderSpec = buildSpecWithLedger(coverageLedger);
-    const makeResampleSpec = () =>
-        buildSpecWithLedger(
-            new DiffCoverageLedger({
-                changedFiles: input.changedFiles,
-                fileTiers: input.fileTiers,
-            }),
-        );
-
     // Overflow net (issue #1574): if a mis-sized window lets any finder sub-run
     // overflow mid-loop, re-run THAT pass once at a tighter window instead of
     // failing the review. Wrapping the shared runner covers every pass (base +
     // resamples + synthesis-rescue) at one seam. Only when a window is known —
     // otherwise `tighten` can't scale anything, so we skip the wrapper entirely.
-    const tightenCompression = (spec: typeof finderSpec, scale: number) =>
+    const tightenCompression = (spec: AgentSpec, scale: number) =>
         contextWindowTokens
             ? {
                   ...spec,
@@ -200,6 +251,118 @@ export async function runAgentLoopViaCore(
         ? new OverflowRecoveringRunner(runner, tightenCompression)
         : runner;
 
+    return {
+        runner,
+        tools,
+        toolCache,
+        isSelfContained,
+        providerOptions,
+        contextWindowTokens,
+        overheadTokens,
+        claudeWording,
+        finderSystemPrompt,
+        specModelId,
+        fallbackModelId,
+        finderRunner,
+        readGuide,
+        listGuideDir: guideSources?.listGuideDir,
+        astGrepLog,
+        specSources,
+        // What verify runs with (verifyFindings), as runFinderWithVerify gets it.
+        verifyParams: {
+            runner: finderRunner,
+            modelId: specModelId,
+            fallbackModelId,
+            tools,
+            providerOptions,
+            previousDecisions: input.previousDecisions,
+            repoInstructions: input.repoInstructions,
+            checksInstructionCitations: input.conventionGuides === undefined,
+            telemetryMetadata: input.telemetryMetadata,
+            agentName: input.agentName,
+            usageRunName: input.usageRunName,
+        },
+    };
+}
+
+export async function runAgentLoopViaCore(
+    input: AgentLoopInput,
+    secrets: AgentLoopSecrets,
+): Promise<AgentLoopOutput> {
+    const {
+        tools,
+        toolCache,
+        isSelfContained,
+        providerOptions,
+        contextWindowTokens,
+        overheadTokens,
+        claudeWording,
+        finderSystemPrompt,
+        specModelId,
+        fallbackModelId,
+        finderRunner,
+        readGuide,
+        listGuideDir,
+        astGrepLog,
+        specSources,
+        verifyParams,
+    } = finderRunEnvironment(input, secrets);
+
+    const coverageLedger = new DiffCoverageLedger({
+        changedFiles: input.changedFiles,
+        fileTiers: input.fileTiers,
+    });
+
+    // Recall-pass gating — ported from the legacy loop: skip the heavy passes in
+    // fast mode, self-contained (no tools) trial flow, or when the caller asks.
+    const skipHeavyPasses =
+        input.reviewMode === 'fast' ||
+        isSelfContained ||
+        !!input.skipHeavyPasses;
+    const skipSynthesisRescue = !!input.skipSynthesisRescue;
+
+    // Claude also gets the one-problem rule in the user prompt (#1821); every
+    // other model keeps the prompts as built.
+    const finderSpec = buildFinderAgentSpec({
+        systemPrompt: finderSystemPrompt,
+        modelId: specModelId,
+        fallbackModelId,
+        usageRunName: input.usageRunName,
+        agentName: input.agentName,
+        tools,
+        labels: input.allowedLabels,
+        coverageLedger,
+        compressor: contextWindowTokens
+            ? new ContextWindowCompressor(contextWindowTokens, {
+                  overheadTokens,
+              })
+            : undefined,
+        maxSteps: input.maxSteps ?? 20,
+        providerOptions,
+        acceptsRevisions: !!input.previousDecisions?.length,
+        acceptsConventions: !!readGuide,
+        fullOutput: input.conventionGuides !== undefined,
+    });
+    const finderPrompt = claudeWording
+        ? withClaudeOneProblem(input.userPrompt)
+        : input.userPrompt;
+
+    // Heavy mode: the M3 lenses of the categories the team has on.
+    const heavyLenses = input.heavy
+        ? buildHeavyLensRun({
+              input,
+              claudeWording,
+              isSelfContained,
+              modelId: specModelId,
+              fallbackModelId,
+              tools,
+              contextWindowTokens,
+              overheadTokens,
+              providerOptions,
+              onStarted: input.onHeavyLensesStarted,
+          })
+        : undefined;
+
     // Standard agent run context: runId + a signal that aborts on the parent job
     // signal OR after the hard per-agent timeout. Shared with conversation +
     // business so every agent has the same cancellation/timeout guarantee.
@@ -208,23 +371,96 @@ export async function runAgentLoopViaCore(
         parentSignal: input.parentSignal,
     });
 
+    // A custom agent checks its findings on its own model (#2172). Same slot
+    // as the finder, or none given: verify stays on the finder's runner.
+    const verifySlot = secrets.verifyByokConfig;
+    const verifyOnOwnModel =
+        !!verifySlot &&
+        (verifySlot.provider !== secrets.byokConfig?.provider ||
+            verifySlot.model !== secrets.byokConfig?.model);
+    // The check model's compressor keeps, beside the drift margin, what each
+    // attempt declares as its answer (its own limit, or what its adapter
+    // sends with none): a wide batch of reads plus a 64k answer overflowed.
+    // LLM.run re-sends a failed call to the slot's fallback with its own
+    // window and limit, so the room is the smaller of the two attempts'.
+    // The reasoning a verify run sends: the slot's own effort, with no
+    // default added (the finder and verify pass their options themselves).
+    const verifyOptionsFor = (slot: Parameters<typeof slotContextWindow>[0]) =>
+        buildProviderOptions(
+            `${input.agentName ?? 'finder'}/verify`,
+            input.telemetryMetadata,
+            {
+                reasoningEffort: slot?.reasoningEffort,
+                reasoningConfigOverride: slot?.reasoningConfigOverride,
+                byokProvider: slot?.provider,
+                modelName: slot?.model,
+                openrouterProviderOrder: slot?.openrouterProviderOrder,
+                openrouterAllowFallbacks: slot?.openrouterAllowFallbacks,
+            },
+        );
+    const verifyWindow = verifyOnOwnModel ? slotContextWindow(verifySlot) : 0;
+    const verifyRoom = verifyOnOwnModel
+        ? await slotInputRoom(
+              verifySlot,
+              async (slot) =>
+                  (await declaredAnswerTokens(
+                      slot,
+                      slot?.maxOutputTokens && slot.maxOutputTokens > 0
+                          ? slot.maxOutputTokens
+                          : undefined,
+                      // The run is configured once: its fallback attempt
+                      // sends these same options (agent-loop-call.ts).
+                      { providerOptions: verifyOptionsFor(verifySlot) },
+                  )) ?? 0,
+          )
+        : 0;
+    const ownVerify = verifyOnOwnModel
+        ? {
+              verifyRunner: new AiSdkAgentRunner(verifySlot, {
+                  organizationId: input.telemetryMetadata?.organizationId,
+                  provider:
+                      typeof verifySlot.provider === 'string'
+                          ? verifySlot.provider
+                          : undefined,
+                  queueTimeoutMs: secrets.byokQueueTimeoutMs,
+                  reporter: secrets.byokErrorReporter,
+              }),
+              verifyModelId: verifySlot.model ?? 'resolved',
+              verifyFallbackModelId: verifySlot.fallback?.model,
+              // Its own window: the check model's, not the finder's (#2233).
+              verifyCompressor: new ContextWindowCompressor(verifyWindow, {
+                  overheadTokens,
+                  safetyMarginTokens:
+                      Math.ceil(verifyWindow * DEFAULT_SAFETY_MARGIN_RATIO) +
+                      (verifyWindow - verifyRoom),
+              }),
+              verifyProviderOptions: verifyOptionsFor(verifySlot),
+          }
+        : {};
+
+    // The same verifyParams the verify eval reads (evals/funnel/verify/run.js),
+    // so the eval measures what production runs.
     const r = await runFinderWithVerify(
         {
-            runner: finderRunner,
+            ...verifyParams,
+            ...ownVerify,
             finderSpec,
-            makeResampleSpec,
-            modelId: specModelId,
-            fallbackModelId,
-            tools,
-            providerOptions,
             skipHeavyPasses,
             skipSynthesisRescue,
-            // HEAVY mode — extra critic pass. Only meaningful when heavy passes
-            // run at all (not fast/self-contained); harmless otherwise.
-            heavy: !!input.heavy && !skipHeavyPasses,
-            telemetryMetadata: input.telemetryMetadata,
-            agentName: input.agentName,
-            usageRunName: input.usageRunName,
+            teamSystemTools: input.teamSystemTools,
+            laneFocus: input.laneFocus,
+            ...(heavyLenses && { heavyLenses }),
+            ...(readGuide && {
+                conventionCheck: {
+                    readGuide,
+                    listGuideDir,
+                    guideFiles: input.conventionGuides,
+                    teamInstructions: input.teamInstructions,
+                    instructionFiles: input.repoInstructions?.files,
+                    astGrepLog,
+                    ...(specSources && { specs: specSources }),
+                },
+            }),
             // Wire the prose-findings recovery to the internal-model fallback.
             // The finder/recall passes stay decoupled from BYOK — they only see
             // the ProseRecoverer function.
@@ -234,9 +470,13 @@ export async function runAgentLoopViaCore(
                     secrets.byokConfig,
                     input.telemetryMetadata?.organizationId,
                     input.usageRunName,
+                    input.previousDecisions,
+                    input.telemetryMetadata?.teamId,
+                    input.conventionGuides !== undefined,
+                    input.changedFiles?.map((f) => f.filename),
                 ),
         },
-        { prompt: input.userPrompt },
+        { prompt: finderPrompt },
         ctx,
     ).finally(cleanup);
 
@@ -296,7 +536,11 @@ export async function runAgentLoopViaCore(
         (fu.cacheReadTokens ?? 0) + vu.cacheReadTokens + ru.cacheReadTokens;
 
     // Verify funnel made observable: before = kept + dropped, after = kept.
-    const verifiedBefore = r.kept.length + r.droppedByVerify.length;
+    const verifiedBefore =
+        r.kept.length +
+        r.droppedByVerify.length +
+        r.unverified.length +
+        r.droppedByQuoteCheck.length;
     const verification: VerificationTraceSummary | null =
         verifiedBefore === 0
             ? null
@@ -304,13 +548,18 @@ export async function runAgentLoopViaCore(
                   beforeCount: verifiedBefore,
                   afterCount: r.kept.length,
                   droppedByVerifier: r.droppedByVerify.length,
+                  unverified: r.unverified.length,
+                  ...(r.droppedByQuoteCheck.length > 0 && {
+                      droppedByQuoteCheck: r.droppedByQuoteCheck.length,
+                  }),
                   droppedByEvidenceFilter: 0,
+                  verifyMs: r.verifyMs,
                   decisions: [
                       ...r.kept.map((f, i) => ({
                           index: i,
                           relevantFile: f.relevantFile,
                           action: 'keep' as const,
-                          parseMode: 'direct' as const,
+                          parseMode: r.keptParseMode[i] ?? 'default-keep',
                           rationale: '',
                           verifierEvidence: r.keptEvidence[i] ?? {
                               strongFiles: [],
@@ -321,12 +570,51 @@ export async function runAgentLoopViaCore(
                           index: r.kept.length + i,
                           relevantFile: d.finding.relevantFile,
                           action: 'drop' as const,
-                          parseMode: 'direct' as const,
+                          parseMode: d.parseMode,
                           rationale: d.evidence ?? '',
                           verifierEvidence: d.verifierEvidence,
+                          droppedFinding: {
+                              oneSentenceSummary: d.finding.oneSentenceSummary,
+                              suggestionContent: d.finding.suggestionContent,
+                              relevantLinesStart: d.finding.relevantLinesStart,
+                              relevantLinesEnd: d.finding.relevantLinesEnd,
+                              label: d.finding.label,
+                              severity: d.finding.severity,
+                              producedBy: (d.finding as { producedBy?: string })
+                                  .producedBy,
+                          },
+                      })),
+                      ...r.unverified.map((u, i) => ({
+                          index: r.kept.length + r.droppedByVerify.length + i,
+                          relevantFile: u.finding.relevantFile,
+                          action: 'drop' as const,
+                          parseMode: 'verify-error' as const,
+                          rationale: u.error,
+                          verifierEvidence: { strongFiles: [], weakFiles: [] },
                       })),
                   ],
               };
+
+    // A finder run that ended without submitting a result did not finish
+    // looking: it ran out of steps, or the provider cut its turn so the tools
+    // it asked for never ran (the runner records that as `tool.skipped`). A run
+    // that answered in prose is not incomplete; prose recovery owns it (#2171).
+    // The result can come from any pass: a first pass whose result was
+    // unusable (no findings list, only its reasoning) followed by a synthesis
+    // rescue that submitted a whole one did deliver a result (#2384). Whether
+    // it stopped early is still the first pass's call (incompleteReason).
+    const submittedByTool = submittedWholeByTool(r.finderState);
+    const submitted = [r.finderState, ...(r.recallStates ?? [])].some(
+        submittedWholeResult,
+    );
+    const incompleteReason: AgentLoopOutput['incompleteReason'] =
+        r.finderState.status === 'budget-exhausted'
+            ? 'budget-exhausted'
+            : !submittedByTool &&
+                r.finderState.status !== 'error' &&
+                r.finderState.trace.some((e) => e.kind === 'tool.skipped')
+              ? 'truncated'
+              : undefined;
 
     // When the finder run errored (a provider/model throw the harness caught
     // and turned into an error-status result), surface the underlying message
@@ -343,6 +631,8 @@ export async function runAgentLoopViaCore(
         steps: r.finderState.steps.length,
         toolCalls,
         finishReason: r.finderState.status,
+        ...(incompleteReason && { incompleteReason }),
+        submittedResult: submitted,
         ...(errorEvent && {
             errorMessage: (errorEvent.detail?.message as string) || undefined,
             errorName: (errorEvent.detail?.name as string) || undefined,
@@ -360,9 +650,21 @@ export async function runAgentLoopViaCore(
             totalTokens: inputTokens + outputTokens,
         },
         discardedBySeverity: [],
-        droppedByVerify: r.droppedByVerify.map((d) => d.finding) as any,
+        droppedByVerify: r.droppedByVerify.map((d) => ({
+            ...d.finding,
+            discardReason: d.evidence,
+        })) as any,
+        unverifiedByVerify: r.unverified.map((u) => u.finding) as any,
+        ...(r.droppedByQuoteCheck.length > 0 && {
+            droppedByQuoteCheck: r.droppedByQuoteCheck.map((q) => ({
+                ...q.finding,
+                discardReason: q.detail,
+            })) as any,
+        }),
         coverage,
         verification,
+        recallPasses: r.passStats,
+        ...(r.lensOutcomes && { heavyLensOutcomes: r.lensOutcomes }),
         verificationUsage: {
             inputTokens: vu.inputTokens,
             cacheReadTokens: vu.cacheReadTokens,

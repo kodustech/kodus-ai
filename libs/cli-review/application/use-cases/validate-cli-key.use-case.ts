@@ -17,7 +17,8 @@ import {
     ITeamService,
     TEAM_SERVICE_TOKEN,
 } from '@libs/organization/domain/team/contracts/team.service.contract';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
 
 export interface ValidateCliKeyInput {
@@ -202,13 +203,15 @@ export class ValidateCliKeyUseCase {
                 email: jwtPayload.email,
             });
             if (
-                !user ||
-                user.role !== jwtPayload.role ||
-                user.status !== jwtPayload.status ||
-                user.status === STATUS.REMOVED
+                !sessionMatchesUser(
+                    jwtPayload,
+                    user,
+                    this.jwtConfig.secret,
+                ) ||
+                !statusCanUseApp(user.status)
             ) {
                 return buildInvalidPayload(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
 

@@ -1,0 +1,15 @@
+diff --git a/src/auth/password-reset.controller.ts b/src/auth/password-reset.controller.ts
+index 1111111..2222222 100644
+--- a/src/auth/password-reset.controller.ts
++++ b/src/auth/password-reset.controller.ts
+@@ -12,6 +12,10 @@ export class PasswordResetController {
+     constructor(private readonly resets: PasswordResetService) {}
+
+     async request(email: string): Promise<void> {
++        const recent = await this.resets.countSince(email, Date.now() - 60 * 60 * 1000);
++        if (recent >= 5) {
++            throw new HttpException('Too many password reset requests', 429);
++        }
+         await this.resets.sendEmail(email);
+     }
+ }

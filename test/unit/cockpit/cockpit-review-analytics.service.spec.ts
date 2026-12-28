@@ -25,9 +25,9 @@ describe('CockpitReviewAnalyticsService', () => {
     describe('getImplementationRateWeekly', () => {
         it('composes per-week rows with overall totals and severity breakdown', async () => {
             query.mockResolvedValue([
-                { week_start: '2026-05-04', severity: 'critical', sent: 10, implemented: 7 },
-                { week_start: '2026-05-04', severity: 'low', sent: 30, implemented: 3 },
-                { week_start: '2026-05-11', severity: 'critical', sent: 4, implemented: 2 },
+                { week_start: '2026-05-04', severity: 'critical', sent: 10, implemented: 7, not_measured: 0 },
+                { week_start: '2026-05-04', severity: 'low', sent: 30, implemented: 3, not_measured: 0 },
+                { week_start: '2026-05-11', severity: 'critical', sent: 4, implemented: 2, not_measured: 0 },
             ]);
 
             const rows = await service.getImplementationRateWeekly(baseQuery);
@@ -37,13 +37,54 @@ describe('CockpitReviewAnalyticsService', () => {
                 weekStart: '2026-05-04',
                 sent: 40,
                 implemented: 10,
+                notMeasured: 0,
                 rate: 0.25,
                 bySeverity: {
-                    critical: { sent: 10, implemented: 7, rate: 0.7 },
-                    low: { sent: 30, implemented: 3, rate: 0.1 },
+                    critical: {
+                        sent: 10,
+                        implemented: 7,
+                        notMeasured: 0,
+                        rate: 0.7,
+                    },
+                    low: {
+                        sent: 30,
+                        implemented: 3,
+                        notMeasured: 0,
+                        rate: 0.1,
+                    },
                 },
+                notImplementedThumbsDown: 0,
             });
             expect(rows[1].rate).toBe(0.5);
+        });
+
+        it('sums string counters numerically and keeps first-seen week order', async () => {
+            query.mockResolvedValue([
+                { week_start: '2026-05-11', severity: 'critical', sent: '4', implemented: '1', not_measured: 0 },
+                { week_start: '2026-05-11', severity: 'high', sent: 2, implemented: 2, not_measured: 0 },
+                { week_start: '2026-05-04', severity: 'low', sent: 5, implemented: 0, not_measured: 0 },
+            ]);
+
+            const rows = await service.getImplementationRateWeekly(baseQuery);
+
+            expect(rows.map((r) => r.weekStart)).toEqual([
+                '2026-05-11',
+                '2026-05-04',
+            ]);
+            expect(rows[0]).toMatchObject({ sent: 6, implemented: 3, rate: 0.5 });
+            expect(rows[0].bySeverity.critical).toEqual({
+                sent: 4,
+                implemented: 1,
+                notMeasured: 0,
+                rate: 0.25,
+            });
+            expect(rows[1].rate).toBe(0);
+        });
+
+        it('returns an empty array when there are no rows', async () => {
+            expect(await service.getImplementationRateWeekly(baseQuery)).toEqual(
+                [],
+            );
         });
 
         it('scopes by org, closed PRs and sent suggestions', async () => {
@@ -81,6 +122,23 @@ describe('CockpitReviewAnalyticsService', () => {
             expect(rows).toEqual([
                 { category: 'Security', sent: 48, implemented: 31, rate: 0.65 },
                 { category: 'Code Style', sent: 25, implemented: 4, rate: 0.16 },
+            ]);
+        });
+
+        it('coerces string counters and answers 0 for a category with nothing sent', async () => {
+            query.mockResolvedValue([
+                { category: 'security', sent: '10', implemented: '5' },
+                { category: 'Unknown', sent: 0, implemented: 0 },
+                { category: 'Single', sent: 1, implemented: 1 },
+            ]);
+
+            const rows =
+                await service.getImplementationRateByCategory(baseQuery);
+
+            expect(rows).toEqual([
+                { category: 'security', sent: 10, implemented: 5, rate: 0.5 },
+                { category: 'Unknown', sent: 0, implemented: 0, rate: 0 },
+                { category: 'Single', sent: 1, implemented: 1, rate: 1 },
             ]);
         });
     });
@@ -124,6 +182,33 @@ describe('CockpitReviewAnalyticsService', () => {
             // medium: full 0.52 inflated by rules; native is 0.22
             expect(rows[1].rate).toBe(0.52);
             expect(rows[1].nativeRate).toBe(0.22);
+        });
+
+        it('coerces string counters and answers a 0 native rate when nothing native was sent', async () => {
+            query.mockResolvedValue([
+                {
+                    severity: 'low',
+                    sent: '2',
+                    implemented: '1',
+                    native_sent: 0,
+                    native_implemented: 0,
+                },
+            ]);
+
+            const rows =
+                await service.getImplementationRateBySeverity(baseQuery);
+
+            expect(rows).toEqual([
+                {
+                    severity: 'low',
+                    sent: 2,
+                    implemented: 1,
+                    rate: 0.5,
+                    nativeSent: 0,
+                    nativeImplemented: 0,
+                    nativeRate: 0,
+                },
+            ]);
         });
     });
 
@@ -172,6 +257,7 @@ describe('CockpitReviewAnalyticsService', () => {
                 {
                     rule_id: 'rule-1',
                     triggers: 87,
+                    rated: 87,
                     implemented: 16,
                     thumbs_up: 2,
                     thumbs_down: 14,
@@ -181,10 +267,59 @@ describe('CockpitReviewAnalyticsService', () => {
 
             const rows = await service.getKodyRulesUsage(baseQuery);
 
-            const [sql] = query.mock.calls[0];
-            expect(sql).toContain('unnest(sc."brokenKodyRulesIds")');
-            expect(sql).toContain(`s."brokenKodyRulesIds" IS NOT NULL`);
-            expect(sql).toContain('"analytics"."suggestion_feedback"');
+            expect(
+                query.mock.calls.map(([sql, params]) => [
+                    sql.replace(/ +$/gm, ''),
+                    params,
+                ]),
+            ).toMatchInlineSnapshot(`
+                [
+                  [
+                    "WITH scoped AS (
+                                SELECT COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") AS target_id,
+                                       rule_id,
+                                       row_number() OVER (PARTITION BY rule_id, COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") ORDER BY s."suggestion_id") AS vote_row,
+                                       s."suggestionImplementationStatus",
+                                       (COALESCE(s."suggestionImplementationCheckOutcome", '') = 'unmeasured'
+                                 AND (s."suggestionImplementationStatus" IS NULL
+                                      OR s."suggestionImplementationStatus" NOT IN ('implemented','partially_implemented'))) AS undecided,
+                                       s."suggestionCreatedAt",
+                                       s."brokenKodyRulesIds"
+                                FROM "analytics"."suggestions_mv" s
+                                JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                                CROSS JOIN LATERAL unnest(s."brokenKodyRulesIds") AS rule_id
+                                WHERE pr."organizationId" = $1
+                                 AND s."organizationId" = $1
+                                 AND pr."closedAt" IS NOT NULL AND pr."closedAt" <> ''
+                                 AND pr."status" = 'closed'
+                                 AND pr."parsed_closed_at" BETWEEN $2::timestamptz AND $3::timestamptz
+                                 AND s."suggestionDeliveryStatus" = 'sent'
+
+
+                                    AND s."brokenKodyRulesIds" IS NOT NULL
+
+                            )
+                            SELECT
+                                rule_id,
+                                COUNT(*)::int AS triggers,
+                                COUNT(*) FILTER (WHERE NOT sc.undecided)::int AS rated,
+                                COUNT(*) FILTER (WHERE sc."suggestionImplementationStatus" IN ('implemented','partially_implemented'))::int AS implemented,
+                                COALESCE(SUM(f."thumbs_up"), 0)::int AS thumbs_up,
+                                COALESCE(SUM(f."thumbs_down"), 0)::int AS thumbs_down,
+                                to_char(MAX(sc."suggestionCreatedAt"), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_triggered_at
+                              FROM scoped sc
+                              LEFT JOIN "analytics"."suggestion_feedback" f
+                                     ON f."suggestion_id" = sc.target_id AND sc.vote_row = 1
+                             GROUP BY rule_id
+                             ORDER BY triggers DESC",
+                    [
+                      "org-1",
+                      "2026-03-01",
+                      "2026-06-01",
+                    ],
+                  ],
+                ]
+            `);
             expect(rows).toEqual([
                 {
                     ruleId: 'rule-1',
@@ -196,6 +331,29 @@ describe('CockpitReviewAnalyticsService', () => {
                     lastTriggeredAt: '2026-05-22T10:00:00Z',
                 },
             ]);
+        });
+
+        it('counts only suggestions created since the given instant', async () => {
+            await service.getKodyRulesUsage(baseQuery, {
+                suggestionsCreatedSince: '2026-05-15T12:00:00.000Z',
+            });
+
+            const [sql, params] = query.mock.calls[0];
+            expect(sql).toContain(`s."suggestionCreatedAt" >= $4::timestamptz`);
+            expect(params).toEqual([
+                'org-1',
+                '2026-03-01',
+                '2026-06-01',
+                '2026-05-15T12:00:00.000Z',
+            ]);
+        });
+
+        it('adds no creation filter by default', async () => {
+            await service.getKodyRulesUsage(baseQuery);
+
+            const [sql, params] = query.mock.calls[0];
+            expect(sql).not.toContain(`s."suggestionCreatedAt" >=`);
+            expect(params).toEqual(['org-1', '2026-03-01', '2026-06-01']);
         });
     });
 
@@ -364,14 +522,30 @@ describe('CockpitReviewAnalyticsService', () => {
                 await service.getNegativeFeedbackByCategory(baseQuery);
 
             const [sql, params] = query.mock.calls[0];
-            // feedback is scoped to suggestions on closed PRs in the window
-            // (joined), not by the reaction's own timestamp
-            expect(sql).toContain('"analytics"."suggestion_feedback" f');
-            expect(sql).toContain(
-                `JOIN "analytics"."suggestions_mv" s ON s."suggestion_id" = f."suggestion_id"`,
-            );
-            expect(sql).toContain(`pr."status" = 'closed'`);
-            expect(sql).toContain(`HAVING SUM(f."thumbs_up")`);
+            const compact = (query: string) => query.trim().replace(/\s+/g, ' ');
+            expect(compact(sql)).toBe(compact(`
+                SELECT COALESCE(f.category, 'Uncategorized') AS category,
+                       SUM(f."thumbs_up")::int AS thumbs_up,
+                       SUM(f."thumbs_down")::int AS thumbs_down
+                FROM (
+                    SELECT DISTINCT f."suggestion_id", f."thumbs_up", f."thumbs_down",
+                           pr.parsed_closed_at,
+                           CASE WHEN (CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END) IS NOT NULL
+                                THEN 'custom_agent' ELSE s."label" END AS category
+                    FROM "analytics"."suggestion_feedback" f
+                    JOIN "analytics"."suggestions_mv" s
+                      ON COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") = f."suggestion_id"
+                    JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                    WHERE pr."organizationId" = $1 AND s."organizationId" = $1
+                      AND pr."closedAt" IS NOT NULL AND pr."closedAt" <> ''
+                      AND pr."status" = 'closed'
+                      AND pr."parsed_closed_at" BETWEEN $2::timestamptz AND $3::timestamptz
+                      AND s."suggestionDeliveryStatus" = 'sent'
+                ) f
+                GROUP BY COALESCE(f.category, 'Uncategorized')
+                HAVING SUM(f."thumbs_up") + SUM(f."thumbs_down") > 0
+                ORDER BY thumbs_down DESC
+            `));
             expect(params).toEqual(['org-1', '2026-03-01', '2026-06-01']);
             expect(rows).toEqual([
                 { category: 'Code Style', thumbsUp: 1, thumbsDown: 19 },
@@ -437,6 +611,91 @@ describe('CockpitReviewAnalyticsService', () => {
             ]);
 
             const rows = await service.getRepositoriesHealth(baseQuery);
+            expect(
+                query.mock.calls.map(([sql, params]) => [
+                    sql.replace(/ +$/gm, ''),
+                    params,
+                ]),
+            ).toMatchInlineSnapshot(`
+                [
+                  [
+                    "WITH base AS MATERIALIZED (
+                                SELECT
+                                    COALESCE(pr.repo_full_name, 'Unknown') AS repository,
+                                    COALESCE(s."label", 'Unknown') AS category,
+                                    s."pullRequestId" AS pull_request_id,
+                                    COALESCE(CASE WHEN s."customAgentId" IS NOT NULL THEN s."raw"->>'singleCommentId' END, s."suggestion_id") AS suggestion_id,
+                                    s."suggestionImplementationStatus" AS impl_status,
+                                    (COALESCE(s."suggestionImplementationCheckOutcome", '') = 'unmeasured'
+                                 AND (s."suggestionImplementationStatus" IS NULL
+                                      OR s."suggestionImplementationStatus" NOT IN ('implemented','partially_implemented'))) AS undecided
+                                FROM "analytics"."suggestions_mv" s
+                                JOIN "analytics"."pull_requests_opt" pr ON pr."_id" = s."pullRequestId"
+                               WHERE pr."organizationId" = $1
+                                 AND s."organizationId" = $1
+                                 AND pr."closedAt" IS NOT NULL AND pr."closedAt" <> ''
+                                 AND pr."status" = 'closed'
+                                 AND pr."parsed_closed_at" BETWEEN $2::timestamptz AND $3::timestamptz
+                                 AND s."suggestionDeliveryStatus" = 'sent'
+
+
+                            ),
+                            per_category AS (
+                                SELECT repository, category,
+                                       COUNT(*) FILTER (WHERE NOT undecided)::int AS sent,
+                                       COUNT(*) FILTER (WHERE impl_status IN ('implemented','partially_implemented'))::int AS implemented
+                                  FROM base
+                                 GROUP BY repository, category
+                            ),
+                            per_repo AS (
+                                SELECT repository,
+                                       SUM(sent)::int AS sent,
+                                       SUM(implemented)::int AS implemented
+                                  FROM per_category
+                                 GROUP BY repository
+                            ),
+                            -- distinct PRs cannot be derived from per_category (it groups away
+                            -- PR identity); re-aggregate from the shared base instead.
+                            repo_prs AS (
+                                SELECT b.repository,
+                                       COUNT(DISTINCT b.pull_request_id)::int AS prs_reviewed,
+                                       COALESCE(SUM(f."thumbs_up"), 0)::int AS thumbs_up,
+                                       COALESCE(SUM(f."thumbs_down"), 0)::int AS thumbs_down
+                                  FROM (SELECT DISTINCT repository, pull_request_id, suggestion_id FROM base) b
+                                  LEFT JOIN "analytics"."suggestion_feedback" f
+                                         ON f."suggestion_id" = b.suggestion_id
+                                 GROUP BY b.repository
+                            ),
+                            weakest AS (
+                                SELECT DISTINCT ON (repository)
+                                       repository, category, sent, implemented
+                                  FROM per_category
+                                 WHERE sent >= 5
+                                 ORDER BY repository,
+                                          (implemented::numeric / NULLIF(sent, 0)) ASC,
+                                          sent DESC
+                            )
+                            SELECT pr_agg.repository,
+                                   rp.prs_reviewed,
+                                   rp.thumbs_up,
+                                   rp.thumbs_down,
+                                   pr_agg.sent,
+                                   pr_agg.implemented,
+                                   w.category AS weakest_category,
+                                   w.sent AS weakest_sent,
+                                   w.implemented AS weakest_implemented
+                              FROM per_repo pr_agg
+                              JOIN repo_prs rp ON rp.repository = pr_agg.repository
+                              LEFT JOIN weakest w ON w.repository = pr_agg.repository
+                             ORDER BY pr_agg.sent DESC",
+                    [
+                      "org-1",
+                      "2026-03-01",
+                      "2026-06-01",
+                    ],
+                  ],
+                ]
+            `);
 
             expect(rows[0]).toEqual({
                 repository: 'org/repo',

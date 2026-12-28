@@ -31,6 +31,12 @@ export const PipelineReasons = {
             message: 'Too Many Files',
             action: 'Reduce PR size for better review quality',
         } as PipelineReason,
+        UNREADABLE: {
+            message: 'Changes Unreadable',
+            description:
+                "The Git provider's diff of this PR could not be read in full; the review was not run",
+            action: 'Re-run the review',
+        } as PipelineReason,
     },
     COMMITS: {
         NO_NEW: {
@@ -41,11 +47,29 @@ export const PipelineReasons = {
             message: 'Only Merge Commits',
             description: 'Merge commits are skipped to avoid noise',
         } as PipelineReason,
+        REBASE_NO_CHANGES: {
+            message: 'Rebase Without Changes',
+            description:
+                'The rebase changed nothing in the code already reviewed',
+        } as PipelineReason,
+        REBASE_ONLY_REMOVALS: {
+            message: 'Rebase Only Removed Changes',
+            description:
+                'The rebase took reviewed changes out of the PR and added nothing to review',
+        } as PipelineReason,
         PROVIDER_RATE_LIMITED: {
             message: 'Provider Rate Limited',
             description:
                 'The Git provider throttled the commit fetch (HTTP 429); the review was not run',
             action: 'Re-run the review once the provider rate-limit window refills',
+        } as PipelineReason,
+    },
+    CODE_HOST: {
+        CREDENTIAL_REJECTED: {
+            message: 'Git Provider Rejected the Credential',
+            description:
+                "The Git provider refused Kodus's credential; the review was not run",
+            action: 'Update the credential in Settings → Git',
         } as PipelineReason,
     },
     PREREQUISITES: {
@@ -96,16 +120,6 @@ export const PipelineReasons = {
         NO_RESULTS: {
             message: 'No Validated Suggestions',
             description: 'Validation filtered out all suggestions',
-        } as PipelineReason,
-    },
-    FINE_TUNING: {
-        DISABLED: {
-            message: 'Fine-Tuning Disabled',
-            description: 'Context skipped as per configuration',
-        } as PipelineReason,
-        NO_MATCHES: {
-            message: 'No Matching Examples',
-            description: 'No relevant fine-tuning examples found',
         } as PipelineReason,
     },
 };

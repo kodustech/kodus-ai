@@ -239,17 +239,18 @@ export class BackfillHistoricalPRsUseCase {
                     };
                     const files = await with429Retry(
                         () =>
-                            this.codeManagementService.getFilesByPullRequestId(
-                                {
-                                    organizationAndTeamData,
-                                    repository: {
-                                        id: repository.id,
-                                        name: repository.name,
-                                    },
-                                    prNumber,
+                            this.codeManagementService.getFilesByPullRequestId({
+                                organizationAndTeamData,
+                                repository: {
+                                    id: repository.id,
+                                    name: repository.name,
                                 },
-                            ),
-                        { ...retryOpts, label: `backfill:getFiles PR#${prNumber}` },
+                                prNumber,
+                            }),
+                        {
+                            ...retryOpts,
+                            label: `backfill:getFiles PR#${prNumber}`,
+                        },
                     );
                     const prCommits = await with429Retry(
                         () =>
@@ -391,7 +392,15 @@ export class BackfillHistoricalPRsUseCase {
         const repoData = pr.head?.repo || pr.base?.repo;
 
         return {
-            title: pr.title || '',
+            // `pr.title || ''` looked defensive but wasn't: PullRequestsModel
+            // declares `title` as a required Mongoose String, and Mongoose's
+            // default required-check for String rejects an empty string too
+            // (`SchemaString._checkRequired` tests `.length`, not just
+            // null/undefined) — an empty title 500'd with the exact same
+            // "title: Path `title` is required." (prod, 157 occurrences).
+            // 'Untitled' matches the fallback already used elsewhere in this
+            // codebase (commentManager.service.ts) for the same case.
+            title: pr.title || 'Untitled',
             status: pr.state || 'unknown',
             merged: isMerged,
             // Same provider split as the loop above: GitHub sends `number`,
@@ -426,6 +435,7 @@ export class BackfillHistoricalPRsUseCase {
             user: {
                 id: String(pr.user?.id || ''),
                 username: pr.user?.login || pr.user?.name || '',
+                name: pr.user?.name || '',
             },
             reviewers:
                 pr.reviewers?.map((reviewer) => ({

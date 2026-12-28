@@ -13,8 +13,10 @@ import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
 import { toast } from "@components/ui/toaster/use-toast";
 import { requestSSODomainVerification } from "@services/ssoConfig/fetch";
-import { useOrganizationContext } from "src/features/organization/_providers/organization-context";
 import { isSelfHosted } from "src/core/utils/self-hosted";
+import { useOrganizationContext } from "src/features/organization/_providers/organization-context";
+
+import { DomainDnsVerification } from "./domain-dns-verification";
 
 interface DomainVerificationModalProps {
     open: boolean;
@@ -81,7 +83,7 @@ export const DomainVerificationModal = ({
             if (result?.sent === false) {
                 onAutoVerified?.({
                     domain: result.domain,
-                    contactEmail: result.contactEmail,
+                    contactEmail: result.contactEmail ?? trimmedContactEmail,
                     verifiedAt: new Date().toISOString(),
                 });
                 toast({
@@ -111,6 +113,36 @@ export const DomainVerificationModal = ({
         }
     };
 
+    if (!isSelfHosted) {
+        return (
+            <Dialog open={open} onOpenChange={onOpenChange}>
+                <DialogContent className="max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Verify Enterprise Domain</DialogTitle>
+                        <DialogDescription>
+                            Prove that your organization controls{" "}
+                            <strong>{domain}</strong> by publishing a TXT
+                            record in its DNS.
+                        </DialogDescription>
+                    </DialogHeader>
+                    {open && domain && (
+                        <DomainDnsVerification
+                            domain={domain}
+                            onVerified={(verifiedAt) =>
+                                onAutoVerified?.({
+                                    domain,
+                                    contactEmail: "",
+                                    verifiedAt,
+                                })
+                            }
+                            onClose={() => onOpenChange(false)}
+                        />
+                    )}
+                </DialogContent>
+            </Dialog>
+        );
+    }
+
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-w-md">
@@ -126,9 +158,8 @@ export const DomainVerificationModal = ({
                             </>
                         ) : (
                             <>
-                                Provide an email from{" "}
-                                <strong>{domain}</strong>. We will send a
-                                verification link.
+                                Provide an email from <strong>{domain}</strong>.
+                                We will send a verification link.
                             </>
                         )}
                     </DialogDescription>
@@ -151,7 +182,7 @@ export const DomainVerificationModal = ({
                     <div className="flex justify-end gap-2">
                         <Button
                             type="button"
-                            variant="secondary"
+                            variant="cancel"
                             size="md"
                             onClick={() => onOpenChange(false)}>
                             Cancel
@@ -163,7 +194,9 @@ export const DomainVerificationModal = ({
                             disabled={!domain || isSubmitting}
                             loading={isSubmitting}
                             onClick={handleSubmit}>
-                            {isSelfHosted ? "Verify domain" : "Send verification email"}
+                            {isSelfHosted
+                                ? "Verify domain"
+                                : "Send verification email"}
                         </Button>
                     </div>
                 </div>

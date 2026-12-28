@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -10,6 +15,15 @@ import { IParametersService } from '@libs/organization/domain/parameters/contrac
 import { ParametersEntity } from '@libs/organization/domain/parameters/entities/parameters.entity';
 import { IParameters } from '@libs/organization/domain/parameters/interfaces/parameters.interface';
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
+import { CentralizedConfigParameter } from '@libs/organization/domain/parameters/types/configValue.type';
+import {
+    centralizedConfigFor,
+    StoredCentralizedConfig,
+    withCentralizedConfigFor,
+} from '@libs/organization/domain/parameters/utils/centralized-config-scope';
+
+/** Saves racing on the shared centralized config row before giving up. */
+const CENTRALIZED_SAVE_ATTEMPTS = 5;
 
 @Injectable()
 export class ParametersService implements IParametersService {
@@ -60,6 +74,18 @@ export class ParametersService implements IParametersService {
         return this.parametersRepository.delete(uuid);
     }
 
+    compareAndSetConfigValue(
+        uuid: string,
+        expected: unknown,
+        next: unknown,
+    ): Promise<boolean> {
+        return this.parametersRepository.compareAndSetConfigValue(
+            uuid,
+            expected,
+            next,
+        );
+    }
+
     deleteByTeamId(teamId: string): Promise<void> {
         return this.parametersRepository.deleteByTeamId(teamId);
     }
@@ -68,9 +94,31 @@ export class ParametersService implements IParametersService {
         configKey: K,
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<ParametersEntity<K>> {
-        return this.parametersRepository.findByKey(
+        const parameter = await this.parametersRepository.findByKey(
             configKey,
             organizationAndTeamData,
+        );
+        if (configKey !== ParametersKey.CENTRALIZED_CONFIG || !parameter) {
+            return parameter;
+        }
+        // Each Git connection has its own centralized config; callers see the
+        // one of the connection they name.
+        return ParametersEntity.create({
+            ...parameter.toObject(),
+            configValue: centralizedConfigFor(
+                parameter.configValue as StoredCentralizedConfig,
+                organizationAndTeamData?.integrationId,
+            ),
+        } as IParameters<K>);
+    }
+
+    findActiveByKeyInOrganization<K extends ParametersKey>(
+        configKey: K,
+        organizationId: string,
+    ): Promise<ParametersEntity<K>[]> {
+        return this.parametersRepository.findActiveByKeyInOrganization(
+            configKey,
+            organizationId,
         );
     }
 
@@ -104,9 +152,16 @@ export class ParametersService implements IParametersService {
         parametersKey: K,
         configValue: ParametersEntity<K>['configValue'],
         organizationAndTeamData: OrganizationAndTeamData,
+        expectedConfigId?: string,
     ): Promise<ParametersEntity<K> | boolean> {
         try {
             const teamId = organizationAndTeamData.teamId;
+
+            // A team parameter belongs to one team: without it there is no
+            // row to read and none to write.
+            if (typeof teamId !== 'string' || !teamId) {
+                throw new BadRequestException('A team is required');
+            }
 
             const existingParameters = await this.findOne({
                 team: { uuid: teamId },
@@ -117,6 +172,24 @@ export class ParametersService implements IParametersService {
             const version = existingParameters
                 ? existingParameters.version + 1
                 : 1;
+
+            if (
+                parametersKey === ParametersKey.CENTRALIZED_CONFIG &&
+                existingParameters
+            ) {
+                return this.saveCentralizedConfig(
+                    existingParameters,
+                    configValue as CentralizedConfigParameter,
+                    organizationAndTeamData,
+                );
+            }
+            if (parametersKey === ParametersKey.CENTRALIZED_CONFIG) {
+                configValue = withCentralizedConfigFor(
+                    undefined,
+                    organizationAndTeamData.integrationId,
+                    configValue as CentralizedConfigParameter,
+                ) as ParametersEntity<K>['configValue'];
+            }
 
             if (parametersKey !== ParametersKey.CODE_REVIEW_CONFIG) {
                 return existingParameters
@@ -141,17 +214,61 @@ export class ParametersService implements IParametersService {
             // unique index (raised when two writers race past the app-level
             // guard) propagates into the surrounding catch instead of
             // escaping as an unhandled rejection.
+            const precondition: [expectedConfigId?: string] =
+                expectedConfigId === undefined ? [] : [expectedConfigId];
             return await this.parametersRepository.createNewActiveVersion(
                 parametersKey,
                 teamId,
                 configValue,
                 version,
+                ...precondition,
             );
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException('Failed to save parameters', {
                 cause: err,
             });
         }
+    }
+
+    /**
+     * Every Git connection's centralized config shares one row. Each save
+     * writes over the value it read only, and reads again when another save
+     * landed in between, so concurrent syncs of two connections keep both.
+     */
+    private async saveCentralizedConfig<K extends ParametersKey>(
+        read: ParametersEntity<K>,
+        value: CentralizedConfigParameter,
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean> {
+        let current: ParametersEntity<K> | undefined = read;
+        for (let attempt = 0; attempt < CENTRALIZED_SAVE_ATTEMPTS; attempt++) {
+            if (attempt > 0) {
+                current = await this.findOne({
+                    team: { uuid: organizationAndTeamData.teamId },
+                    configKey: read.configKey,
+                    active: true,
+                });
+                if (!current) break;
+            }
+            const next = withCentralizedConfigFor(
+                current.configValue as StoredCentralizedConfig,
+                organizationAndTeamData.integrationId,
+                value,
+            );
+            if (
+                await this.parametersRepository.compareAndSetConfigValue(
+                    current.uuid,
+                    current.configValue,
+                    next,
+                )
+            ) {
+                return true;
+            }
+        }
+        throw new ConflictException(
+            'The centralized config changed while saving; try again.',
+        );
     }
 
     private async updateExistingParameters<K extends ParametersKey>(

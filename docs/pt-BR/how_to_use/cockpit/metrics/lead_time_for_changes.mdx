@@ -1,0 +1,45 @@
+---
+title: "Tempo de Ciclo de PR"
+description: "Meça quanto tempo os pull requests ficam abertos, da abertura ao fechamento"
+---
+
+## O que é Tempo de Ciclo de PR
+
+O Tempo de Ciclo de PR mede quanto tempo um pull request fica aberto: desde quando é aberto até quando é fechado. Reflete a velocidade de review e merge do seu processo.
+
+No Cockpit, é o card **PR Cycle Time (p75)** e o gráfico **PR Cycle Time** na aba **Productivity**.
+
+## Como Calculamos
+
+```
+PR Cycle Time = (PR Closed Time) - (PR Opened Time)
+```
+
+- Ele começa na data de abertura do PR, e não no primeiro commit, porque branches com rebase podem carregar commits antigos que inflariam o número. Para o tempo antes da abertura do PR, veja [Lead Time Breakdown](/pt-BR/how_to_use/cockpit/metrics/lead_time_breakdown).
+- Cobre PRs fechados no intervalo de datas selecionado, com merge ou fechados sem merge.
+- O tempo após o fechamento (deploy, adoção pelos usuários) não é contado.
+
+O card mostra o 75º percentil (P75): três quartos dos PRs foram fechados mais rápido que isso, para que outliers incomumente longos não distorçam o resultado. O gráfico plota o P75 por semana, em horas.
+
+## Lendo o card
+
+O card mostra o P75 em horas e minutos, um badge de nível e o valor do período anterior de mesma duração, com a variação percentual. O rodapé diz "Last 2 weeks was …" qualquer que seja o intervalo selecionado; o número é do período anterior. Passe o mouse sobre o badge para ver os níveis:
+
+| Cycle time P75 | Nível |
+| --- | --- |
+| Menos de 48 horas | Elite |
+| 48 a 84 horas | High |
+| 84 a 160 horas | Fair |
+| Mais de 160 horas | Need focus |
+
+## Por que é Importante
+
+Tempos de ciclo altos podem indicar lotes grandes, processos de review demorados ou gargalos no fluxo de trabalho.
+
+## Como Melhorar
+
+- Divida grandes mudanças em PRs menores (200-400 linhas)
+- Defina expectativas e diretrizes claras de review
+- Use verificações automatizadas para detectar problemas antes do review
+- Distribua a carga de review por todo o time
+- Obtenha feedback antecipado durante o desenvolvimento

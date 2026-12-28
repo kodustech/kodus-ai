@@ -3,6 +3,7 @@ import {
     Controller,
     Delete,
     Get,
+    HttpCode,
     Param,
     Patch,
     Post,
@@ -30,8 +31,14 @@ import {
     getSchemaPath,
 } from '@nestjs/swagger';
 import { ErrorResponseDto } from '../../common/dto';
-import { AuthGuard } from '../../common/guards/auth.guard';
+import {
+    assertCanManageIntegrations,
+    assertServiceCaller,
+    AuthGuard,
+    withCredentialsFor,
+} from '../../common/guards/auth.guard';
 import { ConnectTokenDto } from './dto/connect-token.dto';
+import { CredentialRejectedDto } from './dto/credential-rejected.dto';
 import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { FinishOAuthDto } from './dto/finish-oauth.dto';
 import { InitiateConnectionDto } from './dto/initiate-connection.dto';
@@ -152,6 +159,7 @@ export class McpController {
         @Body() body: UpdateConnectionDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.updateConnection(body, request.organizationId);
     }
 
@@ -175,6 +183,7 @@ export class McpController {
         @Param('connectionId') connectionId: string,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.deleteConnection(
             connectionId,
             request.organizationId,
@@ -203,6 +212,7 @@ export class McpController {
         @Body() body: UpdateAllowedToolsDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.updateAllowedTools(
             integrationId,
             body.allowedTools,
@@ -233,8 +243,17 @@ export class McpController {
         type: String,
         example: 'GitHub',
     })
-    getIntegrations(@Query() query: QueryDto, @Req() request: FastifyRequest) {
-        return this.mcpService.getIntegrations(query, request.organizationId);
+    async getIntegrations(
+        @Query() query: QueryDto,
+        @Req() request: FastifyRequest,
+    ) {
+        const integrations = await this.mcpService.getIntegrations(
+            query,
+            request.organizationId,
+        );
+        return integrations?.map((integration) =>
+            withCredentialsFor(request, integration),
+        );
     }
 
     @Get(':provider/integrations/:integrationId')
@@ -257,16 +276,17 @@ export class McpController {
         type: String,
         example: 'int_456',
     })
-    getIntegration(
+    async getIntegration(
         @Param('integrationId') integrationId: string,
         @Param('provider') provider: string,
         @Req() request: FastifyRequest,
     ) {
-        return this.mcpService.getIntegration(
+        const integration = await this.mcpService.getIntegration(
             integrationId,
             provider,
             request.organizationId,
         );
+        return withCredentialsFor(request, integration);
     }
 
     @Get(':provider/integrations/:integrationId/required-params')
@@ -352,6 +372,7 @@ export class McpController {
         @Body() body: InitiateConnectionDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.initiateConnection(
             request.organizationId,
             provider,
@@ -379,6 +400,7 @@ export class McpController {
         @Query('active') active: boolean,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.getCustomIntegrations(
             request.organizationId,
             active,
@@ -411,6 +433,7 @@ export class McpController {
         @Query('active') active: boolean,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.getCustomIntegration(
             request.organizationId,
             integrationId,
@@ -436,6 +459,7 @@ export class McpController {
         @Param('integrationId') integrationId: string,
         @Req() request: FastifyRequest,
     ) {
+        assertServiceCaller(request);
         return this.mcpService.getCustomIntegrationConnectionConfig(
             request.organizationId,
             integrationId,
@@ -460,9 +484,40 @@ export class McpController {
         @Param('integrationId') integrationId: string,
         @Req() request: FastifyRequest,
     ) {
+        assertServiceCaller(request);
         return this.mcpService.getKodusMCPConnectionConfig(
             request.organizationId,
             integrationId,
+        );
+    }
+
+    @Post('integration/kodusmcp/:integrationId/credential-rejected')
+    @HttpCode(200)
+    @ApiOperation({
+        summary: 'Report a refused Kodus MCP credential',
+        description:
+            'The MCP server refused the credential from connection-config (HTTP 401). The manager refreshes it, or expires the connection when it is gone for good. Internal use only.',
+    })
+    @ApiParam({
+        name: 'integrationId',
+        type: String,
+        example: 'linear-default',
+    })
+    @ApiBody({ type: CredentialRejectedDto })
+    @ApiBadRequestResponse({ type: ErrorResponseDto })
+    @ApiUnauthorizedResponse({ type: ErrorResponseDto })
+    @ApiForbiddenResponse({ type: ErrorResponseDto })
+    @ApiInternalServerErrorResponse({ type: ErrorResponseDto })
+    reportRejectedKodusMcpCredential(
+        @Param('integrationId') integrationId: string,
+        @Body() body: CredentialRejectedDto,
+        @Req() request: FastifyRequest,
+    ) {
+        assertServiceCaller(request);
+        return this.mcpService.handleRejectedKodusMcpCredential(
+            request.organizationId,
+            integrationId,
+            body.fingerprint,
         );
     }
 
@@ -488,6 +543,7 @@ export class McpController {
         @Body() body: ConnectTokenDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.connectManagedToken(
             request.organizationId,
             integrationId,
@@ -523,6 +579,7 @@ export class McpController {
         @Body() body: CreateIntegrationDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.createIntegration(
             request.organizationId,
             provider,
@@ -557,6 +614,7 @@ export class McpController {
         @Body() body: CreateIntegrationDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.editIntegration(
             request.organizationId,
             provider,
@@ -590,6 +648,7 @@ export class McpController {
         @Param('integrationId') integrationId: string,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.deleteIntegration(
             request.organizationId,
             provider,
@@ -618,6 +677,7 @@ export class McpController {
         @Body() body: FinishOAuthDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.finalizeOAuthIntegration(
             request.organizationId,
             body,
@@ -646,6 +706,7 @@ export class McpController {
         @Body() body: InitiateOAuthDto,
         @Req() request: FastifyRequest,
     ) {
+        assertCanManageIntegrations(request);
         return this.mcpService.initiateOAuthIntegration(
             request.organizationId,
             body,

@@ -27,6 +27,7 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { LLM_TASK } from '@libs/llm/byok-config';
 import {
+    DETECTOR_INPUT_FIELDS,
     IKodyRuleDetectorCompiler,
     KODY_RULE_DETECTOR_COMPILER_TOKEN,
 } from '../../domain/contracts/kody-rule-detector-compiler.contract';
@@ -40,6 +41,37 @@ import {
     KodyRulesStatus,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+
+const LOGGED_ERROR_TYPES = [
+    'Error',
+    'TypeError',
+    'RangeError',
+    'MongoServerError',
+    'MongoNetworkError',
+    'MongoNetworkTimeoutError',
+    'MongoServerSelectionError',
+    'MongoBulkWriteError',
+    'MongooseError',
+    'ValidationError',
+    'CastError',
+    'VersionError',
+    'DocumentNotFoundError',
+    'HttpException',
+    'BadRequestException',
+    'ForbiddenException',
+    'NotFoundException',
+    'UnauthorizedException',
+] as const;
+
+const LOGGED_SYSTEM_CODES = [
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+] as const;
 
 @Injectable()
 export class CreateOrUpdateKodyRulesUseCase {
@@ -56,6 +88,7 @@ export class CreateOrUpdateKodyRulesUseCase {
         private readonly permissionValidationService: PermissionValidationService,
         @Inject(KODY_RULE_DETECTOR_COMPILER_TOKEN)
         private readonly detectorCompiler: IKodyRuleDetectorCompiler,
+        private readonly telemetry: TelemetryService,
     ) {}
 
     async execute(
@@ -107,7 +140,10 @@ export class CreateOrUpdateKodyRulesUseCase {
                     user: requestUser,
                     action: Action.Create,
                     resource: ResourceType.KodyRules,
-                    repoIds: await this.resolveAuthorizationRepoIds(kodyRule),
+                    repoIds: await this.resolveAuthorizationRepoIds(
+                        kodyRule,
+                        organizationId,
+                    ),
                 });
             }
 
@@ -126,7 +162,7 @@ export class CreateOrUpdateKodyRulesUseCase {
                 const centralizedEnabledForScope =
                     await this.isCentralizedEnabledForRuleMutation(
                         organizationAndTeamData,
-                        kodyRule.repositoryId,
+                        kodyRule,
                     );
 
                 if (centralizedEnabledForScope) {
@@ -147,6 +183,21 @@ export class CreateOrUpdateKodyRulesUseCase {
                     'Failed to create or update kody rule',
                 );
             }
+
+            void this.telemetry.kodyRuleChanged({
+                organizationId,
+                teamId: organizationAndTeamData.teamId,
+                actorUserId: userInfoData.userId,
+                action: kodyRule.uuid ? 'updated' : 'created',
+                origin: kodyRule.origin,
+                scope:
+                    kodyRule.repositoryId === 'global'
+                        ? 'global'
+                        : kodyRule.directoryId
+                          ? 'directory'
+                          : 'repository',
+                repositoryId: kodyRule.repositoryId,
+            });
 
             if (result.uuid && kodyRule.repositoryId && kodyRule.rule) {
                 this.logger.log({
@@ -181,28 +232,6 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     });
                 });
-
-                // T0 (#1449): compile a deterministic detector for mechanical
-                // rules so review checks them in pure code. Fire-and-forget,
-                // gated — a rule only gets a detector if it passes the compile
-                // gate; otherwise it stays semantic. Never blocks the save.
-                this.detectorCompiler
-                    .compileAndSave(organizationAndTeamData, result.uuid, {
-                        ...kodyRule,
-                        uuid: result.uuid,
-                        // Carry the persisted detector (the DTO has none) so
-                        // compileAndSave can clear a stale one when an edited
-                        // rule stops being mechanical.
-                        detector: (result as IKodyRule).detector,
-                    })
-                    .catch((error) => {
-                        this.logger.error({
-                            message: 'Background detector compile failed',
-                            context: CreateOrUpdateKodyRulesUseCase.name,
-                            error: this.normalizeError(error),
-                            metadata: { ruleId: result.uuid },
-                        });
-                    });
             } else {
                 this.logger.warn({
                     message:
@@ -218,22 +247,81 @@ export class CreateOrUpdateKodyRulesUseCase {
                 });
             }
 
+            // The save already returned the committed rule. Re-reading each rule
+            // here would add Mongo traffic to every centralized sync.
+            if (
+                result.uuid &&
+                result.repositoryId &&
+                result.rule &&
+                DETECTOR_INPUT_FIELDS.some(
+                    (field) => kodyRule[field] !== undefined,
+                )
+            ) {
+                void this.detectorCompiler
+                    .compileAndSave(
+                        organizationAndTeamData,
+                        result.uuid,
+                        result,
+                    )
+                    .catch((error) =>
+                        this.logDetectorCompileFailure(
+                            organizationId,
+                            result.uuid,
+                            error,
+                        ),
+                    );
+            }
+
             return result;
         } catch (error) {
             this.logger.error({
                 message: 'Could not create or update Kody rules',
                 context: CreateOrUpdateKodyRulesUseCase.name,
                 serviceName: 'CreateOrUpdateKodyRulesUseCase',
-                error: this.normalizeError(error),
                 metadata: {
-                    kodyRule,
-                    organizationAndTeamData: {
-                        organizationId,
-                    },
+                    organizationId,
+                    ruleId: kodyRule?.uuid,
+                    ...this.errorSummary(error),
                 },
             });
             throw error;
         }
+    }
+
+    // The MCP scheduler only takes identifiers. The compiler reads the
+    // committed rule inside its organization when the job starts.
+    async scheduleDetectorCompile(
+        organizationId: string,
+        ruleId: string,
+        teamId?: string,
+    ): Promise<void> {
+        if (!organizationId || !ruleId) return;
+        try {
+            const saved = await this.kodyRulesService.findById(
+                ruleId,
+                organizationId,
+            );
+            if (!saved?.repositoryId || !saved.rule) return;
+            await this.detectorCompiler.compileAndSave(
+                { organizationId, teamId },
+                ruleId,
+                saved,
+            );
+        } catch (error) {
+            this.logDetectorCompileFailure(organizationId, ruleId, error);
+        }
+    }
+
+    private logDetectorCompileFailure(
+        organizationId: string,
+        ruleId: string,
+        error: unknown,
+    ): void {
+        this.logger.error({
+            message: 'Background detector compile failed',
+            context: CreateOrUpdateKodyRulesUseCase.name,
+            metadata: { organizationId, ruleId, ...this.errorSummary(error) },
+        });
     }
 
     /**
@@ -245,11 +333,12 @@ export class CreateOrUpdateKodyRulesUseCase {
      * toggled child — demanding write access on the parent would mean a
      * repo admin cannot opt their own repo out of an inherited global
      * rule ("Error disabling inheritance" 403). When the ONLY change vs
-     * the stored rule is inheritance.exclude/include, authorize against
-     * the toggled ids instead.
+     * the stored rule is inheritance.exclude/include, and the stored rule
+     * is global, authorize against the toggled ids instead.
      */
     private async resolveAuthorizationRepoIds(
         kodyRule: CreateKodyRuleDto,
+        organizationId: string,
     ): Promise<string[] | undefined> {
         const ruleScope = kodyRule.repositoryId
             ? [kodyRule.repositoryId]
@@ -259,17 +348,39 @@ export class CreateOrUpdateKodyRulesUseCase {
             return ruleScope;
         }
 
-        const existing = await this.kodyRulesService.findById(kodyRule.uuid);
+        const existing = await this.kodyRulesService.findById(
+            kodyRule.uuid,
+            organizationId,
+        );
         if (!existing) {
-            return ruleScope;
+            throw new NotFoundException('Rule not found');
         }
 
         const toggledIds = this.getInheritanceOnlyToggledIds(
             existing,
             kodyRule,
         );
+        if (toggledIds) {
+            // Only a global rule is inherited by repositories. A rule kept
+            // in a repository is inherited by that repository's own
+            // directories, so its toggle is that repository's to make.
+            return this.isGlobalScope(existing.repositoryId)
+                ? toggledIds
+                : [existing.repositoryId];
+        }
 
-        return toggledIds ?? ruleScope;
+        // An update writes over the stored rule, so the caller needs the
+        // scope the rule is in as well as the one the request names.
+        return [
+            ...new Set([
+                existing.repositoryId || 'global',
+                ...(ruleScope ?? []),
+            ]),
+        ];
+    }
+
+    private isGlobalScope(repositoryId?: string): boolean {
+        return !repositoryId || repositoryId === 'global';
     }
 
     /**
@@ -298,8 +409,7 @@ export class CreateOrUpdateKodyRulesUseCase {
             'updatedAt',
         ]);
 
-        const normalized = (value: unknown) =>
-            JSON.stringify(value ?? null);
+        const normalized = (value: unknown) => JSON.stringify(value ?? null);
 
         for (const key of Object.keys(incoming)) {
             if (ignoredKeys.has(key)) {
@@ -363,7 +473,10 @@ export class CreateOrUpdateKodyRulesUseCase {
     ): Promise<CentralizedPrMetadata | null> {
         const existingRule =
             kodyRule.uuid &&
-            (await this.kodyRulesService.findById(kodyRule.uuid));
+            (await this.kodyRulesService.findById(
+                kodyRule.uuid,
+                organizationAndTeamData.organizationId,
+            ));
 
         if (kodyRule.uuid && !existingRule) {
             throw new NotFoundException('Rule not found');
@@ -449,6 +562,9 @@ export class CreateOrUpdateKodyRulesUseCase {
                     ruleContent: effectiveRule,
                     ruleType,
                     operation: kodyRule.uuid ? 'update' : 'create',
+                    ruleSource: existingRule
+                        ? (existingRule as Partial<IKodyRule>).centralizedConfig
+                        : undefined,
                 }),
             );
 
@@ -601,19 +717,56 @@ export class CreateOrUpdateKodyRulesUseCase {
         }
     }
 
+    /**
+     * Read from the config the rule's PR would have gone to: the one of its
+     * repository's Git connection, or of the connection whose own config
+     * synced it. Another connection's config does not govern the rule.
+     */
     private async isCentralizedEnabledForRuleMutation(
         organizationAndTeamData: OrganizationAndTeamData,
-        repositoryId?: string,
+        kodyRule: CreateKodyRuleDto,
     ): Promise<boolean> {
         const resolvedOrgAndTeamData = await this.resolveTeamContextIfMissing(
             organizationAndTeamData,
-            repositoryId,
+            kodyRule.repositoryId,
         );
+
+        const ruleSource =
+            kodyRule.centralizedConfig ??
+            (kodyRule.uuid
+                ? (
+                      (await this.kodyRulesService.findById(
+                          kodyRule.uuid,
+                          organizationAndTeamData.organizationId,
+                      )) as Partial<IKodyRule> | null
+                  )?.centralizedConfig
+                : undefined);
+
+        const scopedOrgAndTeamData =
+            await this.centralizedConfigPrService.scopeToRepositoryConnection(
+                resolvedOrgAndTeamData,
+                kodyRule.repositoryId,
+                ruleSource,
+            );
 
         const centralizedRepository =
             await this.centralizedConfigPrService.getCentralizedRepositoryIfEnabled(
-                resolvedOrgAndTeamData,
+                scopedOrgAndTeamData,
             );
+
+        if (centralizedRepository) {
+            this.logger.warn({
+                message:
+                    'Kody rule mutation reached the direct write while its centralized config is enabled',
+                context: CreateOrUpdateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: scopedOrgAndTeamData.teamId,
+                    integrationId: scopedOrgAndTeamData.integrationId,
+                    repositoryId: kodyRule.repositoryId,
+                },
+            });
+        }
 
         return Boolean(centralizedRepository);
     }
@@ -702,11 +855,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     ];
 
-                    // native carrier for the reference-detection chain.
+                    // Reference detection is rule upkeep: the ruleGeneration task.
                     const [byokConfig, subscriptionStatus] = await Promise.all([
                         this.permissionValidationService.resolveTaskSlot(
                             detectionOrgData,
-                            LLM_TASK.codeReview,
+                            LLM_TASK.ruleGeneration,
                         ),
                         this.permissionValidationService.getSubscriptionStatus(
                             detectionOrgData,
@@ -727,11 +880,14 @@ export class CreateOrUpdateKodyRulesUseCase {
                             },
                         );
 
+                    // No id means the rule references nothing: clear the
+                    // pointer. Null, not undefined — the repository skips
+                    // undefined fields, which would keep a stale pointer.
                     await this.kodyRulesService.updateRuleReferences(
                         organizationAndTeamData.organizationId,
                         ruleId,
                         {
-                            contextReferenceId,
+                            contextReferenceId: contextReferenceId ?? null,
                         },
                     );
 
@@ -761,6 +917,30 @@ export class CreateOrUpdateKodyRulesUseCase {
                 resolve();
             });
         });
+    }
+
+    // Error fields are runtime data that can quote the rule, so only values
+    // from fixed lists reach the log.
+    private errorSummary(error: unknown): {
+        errorType?: string;
+        errorCode?: string | number;
+    } {
+        if (!(error instanceof Error)) return {};
+        const type = LOGGED_ERROR_TYPES.find(
+            (name) => error.constructor?.name === name,
+        );
+        const code = (error as { code?: unknown }).code;
+        // Mongo server codes are protocol numbers, e.g. 11000 duplicate key.
+        const mongoCode =
+            type?.startsWith('Mongo') && Number.isInteger(code)
+                ? (code as number)
+                : undefined;
+        const systemCode = LOGGED_SYSTEM_CODES.find((c) => c === code);
+        const errorCode = mongoCode ?? systemCode;
+        return {
+            ...(type && { errorType: type }),
+            ...(errorCode !== undefined && { errorCode }),
+        };
     }
 
     private normalizeError(error: unknown): Error {

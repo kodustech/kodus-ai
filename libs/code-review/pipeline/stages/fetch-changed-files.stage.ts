@@ -9,10 +9,15 @@ import {
     IPullRequestManagerService,
     PULL_REQUEST_MANAGER_SERVICE_TOKEN,
 } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
-import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
+import { ignoredFilesForCustomAgents } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
+import { customAgentsLinkASpec } from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
+import { createGlobMatcher } from '@libs/common/utils/glob-utils';
+import { buildPatchLineLimitWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
     convertToUnifiedDiffWithLineNumbers,
+    exceedsPatchLineLimit,
     handlePatchDeletions,
+    MAX_PATCH_LINES,
 } from '@libs/common/utils/patch';
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
@@ -20,7 +25,9 @@ import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pi
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
 import { IStageValidationResult } from '@libs/core/infrastructure/pipeline/interfaces/stage-result.interface';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
+import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
 
 @Injectable()
 export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -29,16 +36,11 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
     readonly label = 'Loading Files Context';
 
     private readonly logger = createLogger(FetchChangedFilesStage.name);
-    /** Hard ceiling for the legacy engine (no chunking).
-     *  Lowered from 500 → 350 after the 2026-05-13 rate-limit incident:
-     *  PRs in the 351-500 range hit GitHub /contents once per file with
-     *  no shared cache, dominating quota during commercial hours. The
-     *  agent engine (with sandbox) doesn't suffer from this and keeps
-     *  its higher ceiling. */
-    private static readonly LEGACY_MAX_FILES = 350;
     /** Higher ceiling for the agent engine, which chunks by token budget.
      *  Still bounded to prevent abuse (huge auto-generated PRs). */
     private static readonly AGENT_MAX_FILES = 2000;
+    /** Files matched against `ignorePaths` between event-loop yields. */
+    private static readonly SPLIT_YIELD_EVERY = 500;
 
     constructor(
         @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
@@ -93,27 +95,25 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                     context.repository,
                     context.pullRequest,
                     baseCommit,
+                    reviewedBaseOf(context.lastExecution),
                 );
         }
 
         const ignorePaths = context.codeReviewConfig.ignorePaths || [];
-        const filteredFiles =
-            filesToProcess?.filter(
-                (file) =>
-                    file.status !== 'removed' &&
-                    !isFileMatchingGlob(file.filename, ignorePaths),
-            ) || [];
-        const ignoredList =
-            filesToProcess?.filter(
-                (file) =>
-                    file.status === 'removed' ||
-                    isFileMatchingGlob(file.filename, ignorePaths),
-            ) || [];
+        const { kept: filteredFiles, ignored: ignoredList } =
+            await this.splitIgnoredFiles(filesToProcess || [], ignorePaths);
         const filesToAnalyze = filteredFiles;
+        // Ignored files a custom agent still reviews (#2172): they keep a
+        // review alive on their own and count toward its ceiling.
+        const filesForCustomAgents = ignoredFilesForCustomAgents(
+            context,
+            ignoredList,
+        );
 
         const validation = this.validateFiles(
             filesToProcess,
             filesToAnalyze,
+            filesForCustomAgents,
             ignorePaths,
             FetchChangedFilesStage.AGENT_MAX_FILES,
         );
@@ -131,6 +131,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                     totalFilesBeforeFilter: filesToProcess?.length || 0,
                     ignorePaths,
                     technicalReason,
+                    customAgentRiskSkips: context.customAgentRiskSkips,
                     ...metadata,
                 },
             });
@@ -138,9 +139,14 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
             return this.updateContext(context, (draft) => {
                 draft.statusInfo = {
                     status: AutomationStatus.SKIPPED,
-                    message: message,
+                    message: withConditionSkipNote(
+                        message,
+                        context.customAgentRiskSkips,
+                    ),
                 };
                 draft.ignoredFiles = ignoredList?.map((f) => f.filename) || [];
+                draft.ignoredFileChanges =
+                    ignoredList?.filter((f) => f.status !== 'removed') || [];
             });
         }
 
@@ -167,21 +173,160 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                 filesToAnalyze,
             );
 
-        const filesWithLineNumbers =
-            this.prepareFilesWithLineNumbers(filesWithContent);
+        const cutAtLineLimit: string[] = [];
+        const filesWithLineNumbers = this.prepareFilesWithLineNumbers(
+            filesWithContent,
+            cutAtLineLimit,
+        );
 
         const stats = this.getStatsForPR(filesWithLineNumbers);
 
+        // PR-level rules can need a file changed in an earlier round, and a
+        // custom agent's spec counts only when the PR changes it (#2921), in
+        // any round. Fetch names from the platform's full PR listing, inside
+        // its existing cache. Only the selected round's patches and file
+        // contents are analyzed. A first round's files are the full listing.
+        const forPrRules = !!context.codeReviewConfig.kodyRules?.some(
+            (rule) => rule.scope === KodyRulesScope.PULL_REQUEST,
+        );
+        const forSpecs = customAgentsLinkASpec(context.codeReviewConfig);
+        let fullListing: string[] | undefined;
+        if (baseCommit && (forPrRules || forSpecs)) {
+            try {
+                const full =
+                    await this.pullRequestHandlerService.getChangedFilesMetadata(
+                        context.organizationAndTeamData,
+                        context.repository,
+                        context.pullRequest,
+                    );
+                fullListing = full.map((file) => file.filename);
+            } catch (error) {
+                this.logger.warn({
+                    message: forSpecs
+                        ? "Could not list the full PR; specs are matched against this round's files"
+                        : 'Could not list the full PR for PR-level rules',
+                    context: this.stageName,
+                    error,
+                    metadata: {
+                        ...context.organizationAndTeamData,
+                        prNumber: context.pullRequest.number,
+                        forPrRules,
+                        forSpecs,
+                    },
+                });
+            }
+        }
+        const prFilePaths = forPrRules ? fullListing : undefined;
+        const specPullRequestFiles = forSpecs
+            ? (fullListing ??
+              (filesToProcess ?? []).map((file) => file.filename))
+            : undefined;
+
+        const ignoredFileChanges = await this.withContentForCustomAgents(
+            context,
+            ignoredList?.filter((f) => f.status !== 'removed') || [],
+            filesForCustomAgents,
+            cutAtLineLimit,
+        );
+
+        if (cutAtLineLimit.length > 0) {
+            this.logger.warn({
+                message: `Cut ${cutAtLineLimit.length} file diff(s) at ${MAX_PATCH_LINES} lines for PR#${context.pullRequest.number}`,
+                context: this.stageName,
+                metadata: {
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository: context.repository.name,
+                    files: cutAtLineLimit,
+                },
+            });
+        }
+
         return this.updateContext(context, (draft) => {
             draft.changedFiles = filesWithLineNumbers;
+            draft.prFilePaths = prFilePaths;
+            draft.specPullRequestFiles = specPullRequestFiles;
             draft.pullRequest.stats = stats;
+            if (cutAtLineLimit.length > 0) {
+                draft.reviewWarnings = [
+                    ...(draft.reviewWarnings ?? []),
+                    buildPatchLineLimitWarning({
+                        filenames: cutAtLineLimit,
+                        maxLines: MAX_PATCH_LINES,
+                    }),
+                ];
+            }
             draft.ignoredFiles = ignoredList?.map((f) => f.filename) || [];
+            draft.ignoredFileChanges = ignoredFileChanges;
         });
+    }
+
+    /**
+     * A custom agent reviews an ignored file one of its include globs names
+     * explicitly (#2172), so those files get content and line numbers as the
+     * reviewed ones do; the rest stay as listed. Without such an agent
+     * nothing more is fetched.
+     */
+    private async withContentForCustomAgents(
+        context: CodeReviewPipelineContext,
+        ignoredFileChanges: FileChange[],
+        named: FileChange[],
+        cutAtLineLimit: string[],
+    ): Promise<FileChange[]> {
+        if (!named.length) {
+            return ignoredFileChanges;
+        }
+        const enriched = new Map(
+            this.prepareFilesWithLineNumbers(
+                await this.pullRequestHandlerService.enrichFilesWithContent(
+                    context.organizationAndTeamData,
+                    context.repository,
+                    context.pullRequest,
+                    named,
+                ),
+                cutAtLineLimit,
+            ).map((file) => [file.filename, file]),
+        );
+        return ignoredFileChanges.map(
+            (file) => enriched.get(file.filename) ?? file,
+        );
+    }
+
+    /**
+     * Splits the PR's files into the ones to review and the ignored ones
+     * (removed, or matching `ignorePaths`), in one pass and in order.
+     *
+     * The default `ignorePaths` has ~1,100 patterns, so this is the one
+     * per-file loop here that costs real CPU: an 8,319-file PR held the
+     * event loop for 22s on the two passes it used to take (2026-11-23).
+     * One pass, a matcher built once, and a yield every
+     * SPLIT_YIELD_EVERY files keep the other jobs on this worker running
+     * and the health check answered, however large the PR.
+     */
+    private async splitIgnoredFiles(
+        files: FileChange[],
+        ignorePaths: string[],
+    ): Promise<{ kept: FileChange[]; ignored: FileChange[] }> {
+        const isIgnored = createGlobMatcher(ignorePaths);
+        const kept: FileChange[] = [];
+        const ignored: FileChange[] = [];
+        for (let i = 0; i < files.length; i++) {
+            if (i > 0 && i % FetchChangedFilesStage.SPLIT_YIELD_EVERY === 0) {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+            }
+            const file = files[i];
+            if (file.status === 'removed' || isIgnored(file.filename)) {
+                ignored.push(file);
+            } else {
+                kept.push(file);
+            }
+        }
+        return { kept, ignored };
     }
 
     private validateFiles(
         filesToProcess: FileChange[],
         filteredFiles: FileChange[],
+        filesForCustomAgents: FileChange[],
         ignorePaths: string[],
         maxFilesToAnalyze: number,
     ): IStageValidationResult {
@@ -197,7 +342,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
             };
         }
 
-        if (!filteredFiles || filteredFiles.length === 0) {
+        if (!filteredFiles?.length && !filesForCustomAgents.length) {
             const ignoredFileNames = filesToProcess.map((f) => f.filename);
             const messageFiles = ignoredFileNames.slice(0, 5).join(', ');
             const suffix = ignoredFileNames.length > 5 ? '...' : '';
@@ -216,18 +361,19 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
             };
         }
 
-        if (filteredFiles.length > maxFilesToAnalyze) {
+        const count = filteredFiles.length + filesForCustomAgents.length;
+        if (count > maxFilesToAnalyze) {
             return {
                 canProceed: false,
                 details: {
                     reasonCode: AutomationMessage.TOO_MANY_FILES,
                     message: StageMessageHelper.skippedWithReason(
                         PipelineReasons.FILES.TOO_MANY,
-                        `Count: ${filteredFiles.length}, Limit: ${maxFilesToAnalyze}`,
+                        `Count: ${count}, Limit: ${maxFilesToAnalyze}`,
                     ),
-                    technicalReason: `Count: ${filteredFiles.length}, Limit: ${maxFilesToAnalyze}`,
+                    technicalReason: `Count: ${count}, Limit: ${maxFilesToAnalyze}`,
                     metadata: {
-                        count: filteredFiles.length,
+                        count,
                         limit: maxFilesToAnalyze,
                     },
                 },
@@ -237,7 +383,12 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
         return { canProceed: true };
     }
 
-    private prepareFilesWithLineNumbers(files: FileChange[]): FileChange[] {
+    /** Names of the files whose diff was cut at MAX_PATCH_LINES are pushed
+     *  to `cutAtLineLimit`. */
+    private prepareFilesWithLineNumbers(
+        files: FileChange[],
+        cutAtLineLimit: string[],
+    ): FileChange[] {
         if (!files?.length || files?.length === 0) {
             return [];
         }
@@ -262,6 +413,9 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                     patchFormatted,
                     file,
                 );
+                if (exceedsPatchLineLimit(patchFormatted)) {
+                    cutAtLineLimit.push(file.filename);
+                }
 
                 return {
                     ...file,
@@ -299,4 +453,18 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
             total_lines_changed: totalAdditions + totalDeletions,
         };
     }
+}
+
+/** The skip message, noting which run conditions kept custom agents out. */
+function withConditionSkipNote(
+    message: string | undefined,
+    skips: ReadonlyArray<{ reason: string }> | undefined,
+): string | undefined {
+    const notes = [
+        skips?.some((skip) => skip.reason.startsWith('risk-')) &&
+            'Risk-conditioned agents require confirmed PR risk.',
+        skips?.some((skip) => skip.reason.startsWith('condition ')) &&
+            'Some agents run only on pull requests matching their conditions.',
+    ].filter(Boolean);
+    return notes.length ? [message, ...notes].filter(Boolean).join(' ') : message;
 }

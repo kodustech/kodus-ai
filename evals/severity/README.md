@@ -1,46 +1,13 @@
-# Severity eval
+# severity
 
-Measures the review pipeline's **severity reclassification** step
-(`classify-severity.ts` / `severity-prompt.ts`) — the secondary pass that
-overwrites agent-assigned severity before `severityLevelFilter` and PR posting.
+> - **Answers:** Which severity prompt rates a suggestion at the level its text defines, on each model?
+> - **Runs:** on demand, by hand, while the prompt is designed (#1821); the step's eval is `evals/severity-levels`.
+> - **Run it:** `RECALL_MODEL=<id> node evals/severity/run.js --prompt=<version> [--samples=N] [--levels=high]`
+> - **Gate:** none: a research harness that compares prompt versions, not a floor.
+> - **Cost:** one call per PR and sample, 75 calls per sample for the 205 suggestions.
 
-## Why
-
-Under-severity is **silent recall loss**: a real bug reclassified from `high` →
-`low` is filtered out of the PR when the org threshold is `high`. This is the
-headline risk of routing severity through client BYOK instead of platform
-`gpt-5.4-mini`.
-
-## Metrics
-
-| Metric | Meaning |
-|---|---|
-| `exact_acc` | fraction matching judge severity |
-| `ordinal_mae` | mean \|rank_pred − rank_judge\| |
-| **`filter_false_drop@high`** | would pass filter under judge, fails under model — **must be 0** |
-| `filter_false_drop@medium` | same at medium threshold |
-| `parse_fail` | model returned unparseable JSON (defaults all medium in prod) |
-
-Judge for the smoke set is a **heuristic** (content cues + agent severity) so
-`--mock=heuristic` and CI need no LLM keys. Live multi-model runs should swap in
-an LLM judge (≠ candidate) before trusting BYOK readiness numbers.
-
-## Run
-
-```bash
-# CI / no keys
-node evals/severity/run.js --mock=heuristic --gate
-node evals/severity/run.js --mock=all-medium --gate   # expect false_drop if goldens are high
-node evals/severity/run.js --mock=agent
-
-# Live (needs model key from secondary-models.js)
-node evals/severity/run.js --model=gpt-5.4-mini --gate
-```
-
-Datasets: `evals/secondary/datasets/` (shared with format/dedup smoke).
-
-## Exit codes
-
-- `0` pass
-- `1` quality gate (`filter_false_drop@high` or parse fails)
-- `2` infra (missing datasets, model/key error)
+The prompt versions of #1821 (`prompts.js`; `prod` is the criteria prompt teams with their own
+flags still get) over the severity dataset (`dataset/items.json`), each suggestion rated from
+its text against `definitions.md`. `report.py` builds the results page from `results/` (local, not committed) and
+`tests.json`. Test 17b is what production runs (`severity-prompt.ts`), measured by
+`evals/severity-levels`.

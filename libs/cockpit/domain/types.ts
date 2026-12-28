@@ -122,16 +122,60 @@ export interface LeadTimeBreakdownRow {
 
 /** sent / implemented counters plus the derived 0..1 rate. */
 export interface ImplementationRateBreakdown {
+    /** Delivered suggestions the rate counts: those the last check could not decide are left out. */
     sent: number;
     implemented: number;
     rate: number;
+    /** Delivered suggestions the last implementation check could not decide. */
+    notMeasured?: number;
 }
 
 export interface ImplementationRateWeeklyRow
-    extends ImplementationRateBreakdown {
+    extends Omit<ImplementationRateBreakdown, 'rate'> {
     weekStart: string;
+    /** null when the check decided nothing that week. */
+    rate: number | null;
     /** keyed by lowercase severity (`critical`, `high`, `medium`, `low`). */
     bySeverity: Record<string, ImplementationRateBreakdown>;
+    /**
+     * Delivered suggestions that week the check decided were not applied and
+     * that got at least one 👎: what the team rejected, not just left.
+     */
+    notImplementedThumbsDown: number;
+}
+
+/** Implementation rate of one custom agent's findings. */
+export interface ImplementationRateByCustomAgentRow {
+    agentId: string;
+    /** The most recent name the agent's findings were stored with. */
+    agentName: string | null;
+    /** Decided suggestions: the rate's denominator. */
+    sent: number;
+    implemented: number;
+    /** Delivered suggestions the last implementation check could not decide. */
+    notMeasured: number;
+    thumbsUp: number;
+    thumbsDown: number;
+    /** 0..1; 0 when nothing was decided. */
+    implementationRate: number;
+}
+
+/** First suggestion each implementation check method measured, per org. */
+export interface ImplementationCheckMethodDates {
+    /** ISO timestamp; null when no suggestion carries a check outcome. */
+    v1: string | null;
+    /** ISO timestamp; null when no suggestion was measured by version 2+. */
+    v2: string | null;
+}
+
+/** A point on the Cockpit timeline where what the chart measures changed. */
+export interface TimelineMarker {
+    /** ISO timestamp. */
+    date: string;
+    /** `method`: we changed how it is measured; `config`: the org changed its setup. */
+    kind: 'method' | 'config';
+    title: string;
+    details: string[];
 }
 
 export interface ImplementationRateByCategoryRow
@@ -314,10 +358,13 @@ export interface SuggestionsExplorerQuery {
     severity?: string;
     /** Kody Rule UUID — matches suggestions enforcing this rule. */
     ruleId?: string;
+    /** Custom agent id — matches the findings of that agent. */
+    customAgentId?: string;
     implementationStatus?:
         | 'implemented'
         | 'partially_implemented'
-        | 'not_implemented';
+        | 'not_implemented'
+        | 'not_measured';
     search?: string;
     page?: number;
     pageSize?: number;
@@ -331,6 +378,8 @@ export interface SuggestionsExplorerItem {
     category: string | null;
     severity: string | null;
     implementationStatus: string | null;
+    /** The last implementation check could not decide this suggestion. */
+    notMeasured: boolean;
     summary: string | null;
     existingCode: string | null;
     improvedCode: string | null;
@@ -339,6 +388,11 @@ export interface SuggestionsExplorerItem {
     prNumber: number | null;
     commentId: number | null;
     createdAt: string | null;
+    /** The custom agent that made the finding; null for the main review. */
+    customAgentId: string | null;
+    customAgentName: string | null;
+    /** Set when the finding was posted inside this PR-level comment, not on its own. */
+    singleCommentId: string | null;
 }
 
 export interface SuggestionsExplorerResult {

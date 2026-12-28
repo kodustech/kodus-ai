@@ -40,6 +40,9 @@ export interface ReviewResult {
     issues: ReviewIssue[];
     filesAnalyzed: number;
     duration: number;
+    /** What the review did differently from what was asked (e.g. a `--heavy`
+     *  the plan runs Balanced), for callers that read no spinner. */
+    notices?: string[];
 }
 
 export interface ApiFileSuggestion {
@@ -48,6 +51,8 @@ export interface ApiFileSuggestion {
     filePath?: string;
     language?: string;
     suggestionContent: string;
+    /** The whole explanation; suggestionContent is the short body shown on the PR. */
+    fullExplanation?: string;
     existingCode?: string;
     improvedCode?: string;
     oneSentenceSummary?: string;
@@ -62,6 +67,7 @@ export interface ApiFileSuggestion {
 export interface ApiPrLevelSuggestion {
     id: string;
     suggestionContent: string;
+    fullExplanation?: string;
     oneSentenceSummary?: string;
     label?: string;
     severity?: ApiSeverity;
@@ -93,7 +99,31 @@ export interface BusinessValidationResponse {
     command: string;
     repositoryName?: string;
     taskReference?: string;
+    /** One line per requirement, then the status. */
     result: string;
+    /** The same verdict, structured. Absent on servers older than the requirement-level verdict. */
+    verdict?: BusinessValidationVerdict;
+}
+
+/** Per task, the requirements with their state, evidence and action, plus changes not in the task. */
+export interface BusinessValidationVerdict {
+    status:
+        | 'compliant'
+        | 'issues_found'
+        /** Every checked task passed, but another wasn't checked: too thin or not judged. */
+        | 'incomplete'
+        | 'skipped'
+        | 'task_too_thin'
+        | 'task_missing'
+        | 'task_required';
+    passed: boolean;
+    reason?: string;
+    message?: string;
+    tasks: Array<Record<string, unknown>>;
+    /** Tasks the model failed or ran out of time on: not checked. */
+    notJudged?: Array<Record<string, unknown>>;
+    /** Tasks beside checked ones with no criteria to check against. */
+    thinTasks?: Array<Record<string, unknown>>;
 }
 
 export interface ReviewConfig {
@@ -110,8 +140,10 @@ export interface ReviewConfig {
     fast?: boolean;
     /** Free-text steering directive (`--focus`); sanitized + capped server-side. */
     focus?: string;
-    /** Heavy mode (`--heavy`) — extra critic pass in the finder for more recall. */
+    /** `--heavy` / `--balanced`: the review mode asked for, over the one set in
+     *  settings. */
     heavy?: boolean;
+    balanced?: boolean;
     files?: FileContent[];
 }
 

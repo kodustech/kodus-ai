@@ -18,6 +18,7 @@ import { detectModelFamily } from '../kernel/model-family';
 import { registerProvider } from '../kernel/registry';
 import { anthropicEphemeralCacheHint } from '../kernel/anthropic-cache';
 import { withThinkingSignatureRepair } from './thinking-repair';
+import { withForcedJsonToolRestored } from './forced-json-tool';
 import { anthropicModelListing } from './listing';
 import type {
     ModelCapabilities,
@@ -30,13 +31,22 @@ import type {
 import type { TemperaturePolicy } from '../kernel/model-types';
 import {
     resolveCompatibleReasoningTraits,
+    reasonsWithNoLevelSent,
     compatibleTemperaturePolicy,
     type ModelReasoningTraits,
+    type StructuredOutputMode,
 } from '../kernel/reasoning-traits';
 import { normalizeSdkResult, normalizeSdkUsage } from '../kernel/usage';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
+import { effortFromOutputConfig } from '../kernel/override-wire-spelling';
 
-
+/** A real Claude id proxied over `anthropic_compatible` is still a Claude, so
+ *  its reasoning traits and temperature come from the native resolver — the
+ *  same check `reasoning()` makes. Kimi/GLM/DeepSeek ids resolve to `unknown`
+ *  (the resolver is anchored on `^claude-`) and keep the compatible table. */
+function isClaudeId(model?: string): boolean {
+    return resolveAnthropicModelTraits(model).generation !== 'unknown';
+}
 
 /** Claude families that support the newer adaptive thinking (type:'adaptive'
  *  + effort); older families use enabled + budgetTokens. Delegates to the
@@ -44,6 +54,13 @@ import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
  *  `anthropic.` / `@date` id spellings all resolve the same way here as they
  *  do in reasoning-options — the previous inline regex only knew 4.6–4.x and
  *  silently mis-classified every Claude 5. */
+/** The levels a compatible model with `adaptiveEffort` is offered: ours, which
+ *  its `output_config.effort` accepts as they are. */
+const ADAPTIVE_EFFORT_LEVELS = {
+    type: 'adaptive',
+    options: ['low', 'medium', 'high'],
+} as const satisfies ModelCapabilities['reasoningConfig'];
+
 export const anthropicModule: ProviderModule = {
     id: 'anthropic',
     aliases: ['anthropic_compatible'],
@@ -53,9 +70,25 @@ export const anthropicModule: ProviderModule = {
     settingsSchema: z.object({ baseURL: z.string().optional() }),
 
     capabilities(model: string): ModelCapabilities {
-        const reasoningConfig = anthropicReasoningConfig(model);
+        const compatible = resolveCompatibleReasoningTraits(model);
+        // MiniMax M3.1 takes adaptive thinking + effort, as adaptive Claude
+        // does: its levels are offered (#2036 QA), Off is not.
+        const adaptiveEffort =
+            !isClaudeId(model) && !!compatible.adaptiveEffort;
+        const reasoningConfig =
+            anthropicReasoningConfig(model) ??
+            (adaptiveEffort ? ADAPTIVE_EFFORT_LEVELS : undefined);
+        // Reasons on every call and cannot be turned off. With no level to
+        // send (MiniMax M2) the picker has nothing to offer; with levels
+        // (M3.1) it offers them without Off. Kimi k2.7-code/k3 and GLM-5.3
+        // also always think, but their default sends a thinking budget, so
+        // they are not this.
+        const alwaysOn =
+            (!reasoningConfig || adaptiveEffort) &&
+            reasonsWithNoLevelSent(compatible);
         return {
             supportsReasoning: !!reasoningConfig,
+            ...(alwaysOn ? { reasoningAlwaysOn: true } : {}),
             reasoningConfig,
             // Anthropic does structured output via tool use, not a native
             // response_format json_schema → 'none' at this tier.
@@ -90,8 +123,12 @@ export const anthropicModule: ProviderModule = {
                 baseURL: `${anthropicCompatibleRootURL(cfg.baseURL || '')}/v1`,
                 // Compose, don't replace: a caller-supplied transport (the
                 // probe's redirect-refusing fetch) still needs the signature
-                // repair, and the repair still needs the caller's guard.
-                fetch: withThinkingSignatureRepair(opts?.fetch ?? fetch),
+                // repair, and the repair still needs the caller's guard. The
+                // forced json tool is restored on the request side for the
+                // brands that accept it with thinking (forced-json-tool.ts).
+                fetch: withThinkingSignatureRepair(
+                    withForcedJsonToolRestored(opts?.fetch ?? fetch),
+                ),
                 // OpenCode Go also exposes an Anthropic Messages-compatible
                 // endpoint (opencode.ai/zen/go/v1/messages) alongside its
                 // OpenAI-compatible one — the SAME `x-opencode-session`
@@ -134,7 +171,11 @@ export const anthropicModule: ProviderModule = {
             // Kody-Rules failure). But the ALWAYS-thinking ones (Kimi k2.7-code/k3,
             // GLM-5.3) expose NO disable and would REJECT the field — for those,
             // omitting IS the only "off". Decide per model via the shared traits.
-            if ((cfg.provider as string) === 'anthropic_compatible') {
+            // A real Claude id proxied here keeps its own rule (below).
+            if (
+                (cfg.provider as string) === 'anthropic_compatible' &&
+                !isClaudeId(cfg.model)
+            ) {
                 return resolveCompatibleReasoningTraits(cfg.model)
                     .canDisableThinking
                     ? { anthropic: { thinking: { type: 'disabled' } } }
@@ -176,6 +217,18 @@ export const anthropicModule: ProviderModule = {
         // production slots run a bare `k3` id, so this caveat is live, not
         // hypothetical.
         if ((cfg.provider as string) === 'anthropic_compatible') {
+            // MiniMax M3.1: the level goes as adaptive thinking + effort, the
+            // shape it documents ("if `type` is sent it must be `adaptive`",
+            // effort low..max). It was dropped before, so every call ran at
+            // the model's default, `max` (#2036 QA).
+            if (
+                !isClaudeId(cfg.model) &&
+                resolveCompatibleReasoningTraits(cfg.model).adaptiveEffort
+            ) {
+                return {
+                    anthropic: { thinking: { type: 'adaptive' }, effort },
+                };
+            }
             // An 'effort-only' brand (MiniMax) has no `thinking` object, and its
             // `reasoning_effort` is a TOP-LEVEL field this transport's
             // providerOptions namespace cannot express — the same limit as the
@@ -184,8 +237,8 @@ export const anthropicModule: ProviderModule = {
             // instead of risking a rejected body. The faithful effort needs the
             // OpenAI transport, where the openai module now emits it.
             if (
-                resolveCompatibleReasoningTraits(cfg.model)
-                    .reasoningControl === 'effort-only'
+                resolveCompatibleReasoningTraits(cfg.model).reasoningControl ===
+                'effort-only'
             ) {
                 return {};
             }
@@ -259,7 +312,10 @@ export const anthropicModule: ProviderModule = {
     // Per-model reasoning facts — native Claude from its own trait resolver;
     // anthropic_compatible (Kimi/GLM/DeepSeek/unknown) from the shared table.
     reasoningTraits(cfg: ProviderBuildConfig): ModelReasoningTraits {
-        if ((cfg.provider as string) === 'anthropic_compatible') {
+        if (
+            (cfg.provider as string) === 'anthropic_compatible' &&
+            !isClaudeId(cfg.model)
+        ) {
             return resolveCompatibleReasoningTraits(cfg.model);
         }
         const t = resolveAnthropicModelTraits(cfg.model);
@@ -292,13 +348,25 @@ export const anthropicModule: ProviderModule = {
     // an anthropic-compatible upstream that DOES surface a split still works. output
     // is the FULL completion count and is NEVER reduced by reasoning (Q4 double-count
     // trap: reasoning is additive info only).
+    // The WIRE answer: the Anthropic protocol has no response_format at all —
+    // a structured call carries the schema on the protocol's own channel
+    // (`output_config`, or a forced tool definition), so the model is told the
+    // shape either way. Same for every brand built on this transport (Kimi over
+    // `anthropic_compatible`, Z.ai/GLM).
+    structuredOutputPolicy(_cfg: ProviderBuildConfig): StructuredOutputMode {
+        return 'none';
+    },
+
     temperaturePolicy(cfg: ProviderBuildConfig): TemperaturePolicy {
         // `anthropic_compatible` upstreams (Kimi/Z.ai/DeepSeek) implement the legacy
         // shape and ACCEPT temperature — but the always-thinking ones (Kimi
         // k2.7-code/k3, GLM-5.3) reason UNCONDITIONALLY, and the Anthropic protocol
         // pins temperature to 1 while thinking, so 1 is their only sound value.
         // Disable-able ones (Kimi k2.6, DeepSeek) keep a free temperature.
-        if ((cfg.provider as string) === 'anthropic_compatible') {
+        if (
+            (cfg.provider as string) === 'anthropic_compatible' &&
+            !isClaudeId(cfg.model)
+        ) {
             return compatibleTemperaturePolicy(cfg.model, cfg.reasoningEffort);
         }
         // Real Anthropic: 4.7+ REJECT temperature (a 400); older accept it. Native
@@ -328,18 +396,46 @@ export const anthropicModule: ProviderModule = {
         },
     ],
     providerOptionsNamespace: () => 'anthropic',
+    // The adapter renders `output_config.effort` from `effort` and strips the
+    // `output_config` spelling Anthropic's own API docs show.
+    normalizeReasoningOverride: (_ns, options) =>
+        effortFromOutputConfig(options),
     // Native Anthropic accepts the adaptive thinking shape (the form every Claude
-    // 4.6+ takes); an anthropic_compatible upstream isn't the brand, so it falls
-    // back to the generic enabled-thinking example (undefined here).
-    reasoningOverrideExample: (id) =>
-        id === 'anthropic_compatible'
+    // 4.6+ takes); an anthropic_compatible upstream isn't the brand, so it gets
+    // the enabled-thinking example, unless the model is adaptive-only.
+    reasoningOverrideExample: (id, model) =>
+        id === 'anthropic_compatible' &&
+        !resolveCompatibleReasoningTraits(model).adaptiveEffort
             ? // Kimi/Z.ai/DeepSeek over the Anthropic protocol implement the
               // LEGACY thinking shape (type:enabled + a token budget), never the
               // native adaptive+effort — so the example must carry budgetTokens or
               // it 400s ("thinking.budget_tokens: required"). See `reasoning()`.
               '{\n  "thinking": { "type": "enabled", "budgetTokens": 20000 }\n}'
-            : '{\n  "thinking": { "type": "adaptive" },\n  "effort": "high"\n}',
+            : // Native Anthropic, and a compatible model MiniMax documents as
+              // adaptive-only (M3.1: "if `type` is sent it must be
+              // `adaptive`"), where the budget shape is undocumented.
+              '{\n  "thinking": { "type": "adaptive" },\n  "effort": "high"\n}',
     modelListing: anthropicModelListing,
+    selfHostedEnv: (id) => {
+        if (id === 'anthropic') {
+            // The OpenAI-named vars are left to the inference path: on a
+            // self-hosted install they usually hold an OpenAI key (embeddings)
+            // and an OpenAI-protocol proxy URL.
+            return {
+                apiKeyVars: ['API_ANTHROPIC_API_KEY'],
+                baseURL: {},
+            };
+        }
+        if (id === 'anthropic_compatible') {
+            // No fallback: API_ANTHROPIC_API_KEY holds a real Anthropic key,
+            // and this endpoint is a third party.
+            return {
+                apiKeyVars: [],
+                baseURL: { required: true },
+            };
+        }
+        return null;
+    },
 };
 
 registerProvider(anthropicModule);

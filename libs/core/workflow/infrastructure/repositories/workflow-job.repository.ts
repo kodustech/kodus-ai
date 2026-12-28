@@ -1,6 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, Repository, EntityManager } from 'typeorm';
+import {
+    FindOptionsWhere,
+    Repository,
+    EntityManager,
+    In,
+    JsonContains,
+    Raw,
+} from 'typeorm';
 
 import { createLogger } from '@libs/core/log/logger';
 import {
@@ -15,6 +22,18 @@ import { IJobExecutionHistory } from '@libs/core/workflow/domain/interfaces/job-
 
 import { WorkflowJobModel } from './schemas/workflow-job.model';
 import { stripNulCharsWithReport } from './strip-nul';
+
+/**
+ * Keys of a CLI review payload (CliReviewJobPayload) that only the running
+ * review reads. A row still carrying any of them has not been trimmed.
+ */
+const CLI_REVIEW_RUN_ONLY_PAYLOAD_KEYS = [
+    'input',
+    'userEmail',
+    'cliAuth',
+    'gitContext',
+    'isTrialMode',
+];
 
 @Injectable()
 export class WorkflowJobRepository implements IWorkflowJobRepository {
@@ -154,7 +173,12 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
         }
     }
 
-    async update(id: string, data: Partial<IWorkflowJob>): Promise<any> {
+    async update(
+        id: string,
+        data: Partial<IWorkflowJob>,
+        expectedStatus?: JobStatus | JobStatus[],
+        expectedAttemptId?: string | null,
+    ): Promise<any> {
         try {
             const updateData: Partial<WorkflowJobModel> = {};
 
@@ -190,14 +214,38 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
                 { operation: 'update', jobId: id },
             );
 
-            if (data.metadata !== undefined) updateData.metadata = patch.metadata;
+            if (data.metadata !== undefined)
+                updateData.metadata = patch.metadata;
             if (data.waitingForEvent !== undefined)
                 updateData.waitingForEvent = patch.waitingForEvent;
             if (data.pipelineState !== undefined)
                 updateData.pipelineState = patch.pipelineState;
             if (data.payload !== undefined) updateData.payload = patch.payload;
 
-            await this.repository.update({ uuid: id }, updateData);
+            // A graph job can time out while its final UPDATE is in flight.
+            const result = await this.repository.update(
+                {
+                    uuid: id,
+                    ...(expectedStatus && {
+                        status: Array.isArray(expectedStatus)
+                            ? In(expectedStatus)
+                            : expectedStatus,
+                    }),
+                    ...(expectedAttemptId !== undefined && {
+                        metadata:
+                            expectedAttemptId === null
+                                ? Raw(
+                                      (alias) =>
+                                          `(${alias} ->> 'attemptId') IS NULL`,
+                                  )
+                                : JsonContains({
+                                      attemptId: expectedAttemptId,
+                                  }),
+                    }),
+                },
+                updateData,
+            );
+            if (expectedStatus && result?.affected === 0) return null;
 
             return await this.findOne(id);
         } catch (error) {
@@ -236,6 +284,7 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
         workflowType?: WorkflowType;
         organizationId?: string;
         teamId?: string;
+        correlationId?: string;
         limit?: number;
         offset?: number;
     }): Promise<{ data: IWorkflowJob[]; total?: number }> {
@@ -247,6 +296,7 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
             if (query.organizationId)
                 where.organizationId = query.organizationId;
             if (query.teamId) where.teamId = query.teamId;
+            if (query.correlationId) where.correlationId = query.correlationId;
 
             const [models, total] = await this.repository.findAndCount({
                 where,
@@ -303,6 +353,7 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
                     'workflowType',
                     'organizationId',
                     'startedAt',
+                    'payload',
                 ])
                 .execute();
 
@@ -316,6 +367,330 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
             });
             throw error;
         }
+    }
+
+    async cancelActiveByCorrelation(params: {
+        correlationId: string;
+        workflowType: string;
+    }): Promise<number> {
+        try {
+            const result = await this.repository
+                .createQueryBuilder()
+                .update(WorkflowJobModel)
+                .set({
+                    status: JobStatus.CANCELLED,
+                    completedAt: () => 'NOW()',
+                })
+                .where('"correlationId" = :correlationId', {
+                    correlationId: params.correlationId,
+                })
+                .andWhere('"workflowType" = :workflowType', {
+                    workflowType: params.workflowType,
+                })
+                .andWhere('status IN (:...statuses)', {
+                    statuses: [JobStatus.PENDING, JobStatus.PROCESSING],
+                })
+                .execute();
+            return result.affected ?? 0;
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to cancel active workflow jobs',
+                context: WorkflowJobRepository.name,
+                error,
+                metadata: {
+                    correlationId: params.correlationId,
+                    workflowType: params.workflowType,
+                },
+            });
+            throw error;
+        }
+    }
+
+    /**
+     * Deletes one batch of finished jobs last touched before `olderThan`,
+     * oldest first, and returns how many it read, how many went, and the
+     * `updatedAt` and uuid of the last one it read. Pass them back as `after`
+     * and `afterId` so the next batch starts right after it instead of
+     * re-walking rows it can never delete.
+     *
+     * Jobs an inbox or outbox row still references are kept (both FKs are
+     * ON DELETE NO ACTION; the outbox relay deletes processed messages after
+     * 7 days, so what remains is a failed message someone may still inspect),
+     * and so are the `keepWorkflowTypes` the caller names.
+     *
+     * Served by idx_workflow_jobs_updated_at and the job_id indexes on
+     * inbox/outbox (migration WorkflowJobsRetentionIndexes); without the
+     * job_id indexes every deleted row pays a sequential scan in the FK check.
+     * `updatedAt` travels as text: the column is timestamp without time zone,
+     * and a JS Date would shift it by the process time zone and drop the
+     * microseconds.
+     */
+    async deleteFinishedOlderThan(params: {
+        olderThan: Date;
+        batchSize: number;
+        after?: string;
+        afterId?: string;
+        keepWorkflowTypes?: WorkflowType[];
+    }): Promise<{
+        deleted: number;
+        candidates: number;
+        lastUpdatedAt?: string;
+        lastId?: string;
+    }> {
+        // `scan` walks idx_workflow_jobs_updated_at for the next batch and
+        // stops there (MATERIALIZED keeps the LIMIT ahead of the message
+        // checks): planned as one query, the checks read all of inbox and
+        // outbox into hashes and sorted every finished job, which on a
+        // 12M-row copy spilled to disk until it ran out. The checks are
+        // LIMIT 1 subqueries, not NOT EXISTS: the planner keeps them as one
+        // job_id index probe per row instead of turning them into a join that
+        // can still hash a whole message table.
+        //
+        // The DELETE repeats the candidate predicates: a row updated while
+        // the DELETE waited on its lock (FAILED retried back to PENDING) is
+        // re-checked against them and kept, not deleted by its uuid alone.
+        // Rows a message still holds are read and skipped, so the cursor
+        // moves past them. The cursor is ("updatedAt", uuid), exclusive: one
+        // UPDATE stamps many rows with the same updatedAt, so a timestamp
+        // alone either re-reads a held row forever or skips the rest of a
+        // tie. Without `afterId`, every row at `after` is included.
+        const raw = await this.repository.query(
+            `WITH scan AS MATERIALIZED (
+                    SELECT j."uuid", j."updatedAt"
+                      FROM "kodus_workflow"."workflow_jobs" j
+                     WHERE j."updatedAt" < $1
+                       AND ($6::timestamp IS NULL
+                            OR (j."updatedAt", j."uuid") > ($6::timestamp, COALESCE($8::uuid, '00000000-0000-0000-0000-000000000000'::uuid)))
+                       AND j."status" IN ($2, $3, $4)
+                       AND j."workflowType"::text <> ALL($7::text[])
+                     ORDER BY j."updatedAt", j."uuid"
+                     LIMIT $5
+             ),
+             last AS (
+                    SELECT s."updatedAt", s."uuid"
+                      FROM scan s
+                     ORDER BY s."updatedAt" DESC, s."uuid" DESC
+                     LIMIT 1
+             ),
+             doomed AS (
+                    SELECT s."uuid"
+                      FROM scan s
+                     WHERE (SELECT 1 FROM "kodus_workflow"."inbox_messages" i WHERE i."job_id" = s."uuid" LIMIT 1) IS NULL
+                       AND (SELECT 1 FROM "kodus_workflow"."outbox_messages" o WHERE o."job_id" = s."uuid" LIMIT 1) IS NULL
+             ),
+             gone AS (
+                DELETE FROM "kodus_workflow"."workflow_jobs" w
+                 USING doomed d
+                 WHERE w."uuid" = d."uuid"
+                   AND w."updatedAt" < $1
+                   AND w."status" IN ($2, $3, $4)
+                   AND w."workflowType"::text <> ALL($7::text[])
+             RETURNING w."uuid"
+             )
+             SELECT (SELECT count(*) FROM scan)::int AS "candidates",
+                    (SELECT count(*) FROM gone)::int AS "deleted",
+                    (SELECT l."updatedAt"::text FROM last l) AS "lastUpdatedAt",
+                    (SELECT l."uuid"::text FROM last l) AS "lastId"`,
+            [
+                params.olderThan,
+                JobStatus.COMPLETED,
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+                params.batchSize,
+                params.after ?? null,
+                params.keepWorkflowTypes ?? [],
+                params.afterId ?? null,
+            ],
+        );
+
+        const row = (Array.isArray(raw) ? raw[0] : raw) as
+            | {
+                  candidates: number;
+                  deleted: number;
+                  lastUpdatedAt: string | null;
+                  lastId: string | null;
+              }
+            | undefined;
+
+        // The SELECT always answers one row; without it nothing is known
+        // about the batch, and a 0 would read as "nothing left".
+        if (!row) {
+            throw new Error(
+                'Workflow job retention batch returned no result row',
+            );
+        }
+        return {
+            deleted: row.deleted,
+            candidates: row.candidates,
+            lastUpdatedAt: row.lastUpdatedAt ?? undefined,
+            lastId: row.lastId ?? undefined,
+        };
+    }
+
+    /**
+     * CLI review jobs are never deleted: a try.kodus.io share link
+     * (/r/<jobId>) reads the row. The link shows `publicPr`, `publicDiff`
+     * and `metadata.result`; the rest of the payload (the review input, the
+     * user's email, the CLI credentials, git context) is only read while the
+     * review runs. Past `olderThan` the payload keeps `organizationAndTeamData`,
+     * `publicPr` and `publicDiff` and drops everything else. `updatedAt` is
+     * left as it was.
+     *
+     * Trimmed rows stay old and keep their `updatedAt`, so the walk is a
+     * cursor: each batch reads the next `batchSize` finished CLI jobs after
+     * the (`updatedAt`, uuid) of the last row the previous batch read, and
+     * trims the ones still carrying a run-only key. Without the cursor every
+     * batch re-reads every row already trimmed. The payload is only looked at
+     * in the UPDATE, for the rows of the batch: as a filter in the walk the
+     * planner checks it before the type and reads the payload of every other
+     * old job in the range. The type is compared as the enum, not as text, so
+     * its index can serve the walk. `updatedAt` travels as text, as in
+     * deleteFinishedOlderThan.
+     */
+    async trimCliReviewPayloadsOlderThan(params: {
+        olderThan: Date;
+        batchSize: number;
+        after?: string;
+        afterId?: string;
+    }): Promise<{
+        trimmed: number;
+        candidates: number;
+        lastUpdatedAt?: string;
+        lastId?: string;
+    }> {
+        // The cursor is always a lower bound (-infinity on the first batch)
+        // so the planner can range-scan from it; `$8 IS NULL OR ...` hides it.
+        // The UPDATE repeats the status and age checks: a row retried back to
+        // PENDING while the UPDATE waited on its lock is re-checked and kept.
+        const raw = await this.repository.query(
+            `WITH scan AS MATERIALIZED (
+                    SELECT j."uuid", j."updatedAt"
+                      FROM "kodus_workflow"."workflow_jobs" j
+                     WHERE j."workflowType" = $1::"kodus_workflow"."workflow_jobs_workflowtype_enum"
+                       AND j."updatedAt" < $5
+                       AND j."updatedAt" >= COALESCE($8::timestamp, '-infinity'::timestamp)
+                       AND (j."updatedAt", j."uuid") > (COALESCE($8::timestamp, '-infinity'::timestamp), COALESCE($9::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
+                       AND j."status" IN ($2, $3, $4)
+                     ORDER BY j."updatedAt", j."uuid"
+                     LIMIT $7
+             ),
+             last AS (
+                    SELECT s."updatedAt", s."uuid"
+                      FROM scan s
+                     ORDER BY s."updatedAt" DESC, s."uuid" DESC
+                     LIMIT 1
+             ),
+             trimmed AS (
+                UPDATE "kodus_workflow"."workflow_jobs" w
+                   SET "payload" = jsonb_strip_nulls(jsonb_build_object(
+                           'organizationAndTeamData', w."payload" -> 'organizationAndTeamData',
+                           'publicPr', w."payload" -> 'publicPr',
+                           'publicDiff', w."payload" -> 'publicDiff'))
+                  FROM scan s
+                 WHERE w."uuid" = s."uuid"
+                   AND w."updatedAt" < $5
+                   AND w."status" IN ($2, $3, $4)
+                   AND w."payload" ?| $6::text[]
+             RETURNING w."uuid"
+             )
+             SELECT (SELECT count(*) FROM scan)::int AS "candidates",
+                    (SELECT count(*) FROM trimmed)::int AS "trimmed",
+                    (SELECT l."updatedAt"::text FROM last l) AS "lastUpdatedAt",
+                    (SELECT l."uuid"::text FROM last l) AS "lastId"`,
+            [
+                WorkflowType.CLI_CODE_REVIEW,
+                JobStatus.COMPLETED,
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+                params.olderThan,
+                CLI_REVIEW_RUN_ONLY_PAYLOAD_KEYS,
+                params.batchSize,
+                params.after ?? null,
+                params.afterId ?? null,
+            ],
+        );
+
+        const row = (Array.isArray(raw) ? raw[0] : raw) as
+            | {
+                  candidates: number;
+                  trimmed: number;
+                  lastUpdatedAt: string | null;
+                  lastId: string | null;
+              }
+            | undefined;
+
+        // The SELECT always answers one row; a 0 without it would read as
+        // "nothing left".
+        if (!row) {
+            throw new Error('CLI payload trim batch returned no result row');
+        }
+        return {
+            trimmed: row.trimmed,
+            candidates: row.candidates,
+            lastUpdatedAt: row.lastUpdatedAt ?? undefined,
+            lastId: row.lastId ?? undefined,
+        };
+    }
+
+    async failIfProcessing(
+        id: string,
+        data: { lastError: string; errorClassification: ErrorClassification },
+    ): Promise<boolean> {
+        try {
+            const result = await this.repository
+                .createQueryBuilder()
+                .update(WorkflowJobModel)
+                .set({
+                    status: JobStatus.FAILED,
+                    errorClassification: data.errorClassification,
+                    lastError: data.lastError,
+                    completedAt: () => 'NOW()',
+                })
+                .where('uuid = :id', { id })
+                .andWhere('status = :status', { status: JobStatus.PROCESSING })
+                .execute();
+            return (result.affected ?? 0) > 0;
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to mark PROCESSING workflow job as FAILED',
+                context: WorkflowJobRepository.name,
+                error,
+                metadata: { jobId: id },
+            });
+            throw error;
+        }
+    }
+
+    /**
+     * How many jobs the reapers failed in the last `windowMinutes` (their
+     * lastError starts with `lastErrorPrefix`). Feeds the windowed loss alert.
+     *
+     * The cut-off is computed in SQL, on the clock that stamped the rows
+     * (`completedAt` is set to NOW() by failStaleProcessing): a JS Date
+     * against these `timestamp without time zone` columns shifts with the
+     * process time zone. The reap also bumps `updatedAt`, so the same bound
+     * on it lets idx_workflow_jobs_updated_at pick the few recent rows
+     * instead of walking every FAILED job.
+     */
+    async countReapedSince(
+        windowMinutes: number,
+        lastErrorPrefix: string,
+    ): Promise<number> {
+        return this.repository
+            .createQueryBuilder('job')
+            .where('job.status = :status', { status: JobStatus.FAILED })
+            .andWhere(
+                'job."updatedAt" >= NOW() - make_interval(mins => :windowMinutes)',
+                { windowMinutes },
+            )
+            .andWhere(
+                'job."completedAt" >= NOW() - make_interval(mins => :windowMinutes)',
+                { windowMinutes },
+            )
+            .andWhere('job."lastError" LIKE :prefix', {
+                prefix: `${lastErrorPrefix.replace(/[\\%_]/g, '\\$&')}%`,
+            })
+            .getCount();
     }
 
     async getExecutionHistory(_jobId: string): Promise<IJobExecutionHistory[]> {

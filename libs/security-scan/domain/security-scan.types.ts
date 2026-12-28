@@ -1,0 +1,265 @@
+import type { VulnClass } from './surface/surface.types';
+import type { SecurityScanMode } from './coverage-ledger';
+
+export enum SecurityScanStatus {
+    QUEUED = 'queued',
+    RUNNING = 'running',
+    /** Every unit was examined. */
+    COMPLETED = 'completed',
+    /** Stopped before the end because the spend cap was reached. */
+    STOPPED_BY_BUDGET = 'stopped_by_budget',
+    FAILED = 'failed',
+    /** Stopped by the user before it finished. */
+    CANCELLED = 'cancelled',
+}
+
+/**
+ * What the customer agreed to spend on one scan. USD when the model has a
+ * known price; tokens otherwise (an `openai_compatible` model nobody priced).
+ */
+export interface SecurityScanBudget {
+    maxUsd?: number;
+    maxTokens?: number;
+}
+
+export interface SecurityScanSpend {
+    usd: number;
+    inputTokens: number;
+    outputTokens: number;
+    requests: number;
+}
+
+/**
+ * One piece of the repository the lenses examine together: a file the map
+ * marked as reachable from outside or holding a dangerous operation, plus the
+ * files the map tied to it.
+ */
+export interface ScanUnit {
+    id: string;
+    /** The file the unit is about; findings may land in `relatedFiles` too. */
+    file: string;
+    relatedFiles: string[];
+    language: string;
+    classes: VulnClass[];
+    /** Higher runs first; the budget may never reach the tail. */
+    priority: number;
+    /** Why the map picked it: the heuristic hits, or the model's note. */
+    reasons: string[];
+}
+
+export type ScanUnitState = 'pending' | 'done' | 'failed' | 'skipped_budget';
+
+export interface ScanUnitProgress {
+    unitId: string;
+    state: ScanUnitState;
+    findings: number;
+    /** Findings the independent check refuted in this unit: not reported. */
+    refuted?: number;
+    error?: string;
+    /**
+     * On a unit a slice left pending: the classes whose lens already ended,
+     * and of those, the ones read to the end. The next slice runs only the
+     * rest, so a unit longer than a slice still gets through.
+     */
+    lensesRun?: VulnClass[];
+    lensesExamined?: VulnClass[];
+    /**
+     * On a unit carried from an earlier scan of the same commit that its
+     * limit stopped halfway: the classes that scan read to the end. They do
+     * not run again and they complete the unit, but this scan did not read
+     * them: they resolve nothing.
+     */
+    lensesInherited?: VulnClass[];
+    /** Files fully read by each class, recorded with this unit. */
+    examinedByClass?: ScanExaminedClass[];
+}
+
+export interface SecurityScanOutcomeCounts {
+    created: number;
+    stillOpen: number;
+    reopened: number;
+    dismissed: number;
+    resolved: number;
+    /** Findings the independent check refuted: never reported. */
+    refuted?: number;
+    /** Open issues folded into another one with the same root cause. */
+    consolidated?: number;
+}
+
+/** The files a lens of one class read to the end. */
+export interface ScanExaminedClass {
+    vulnerabilityClass: VulnClass;
+    filePaths: string[];
+}
+
+export interface SecurityScanCoverage {
+    /** Files at least one lens examined in this scan. */
+    examinedFiles: string[];
+    /**
+     * Per class, what this scan examined: only these findings may be
+     * resolved for not being seen again. Absent on scans before it existed.
+     */
+    examinedByClass?: ScanExaminedClass[];
+    /**
+     * A carried-on plan's finished areas, read by the scan that finished
+     * them at this same commit: this scan does not read them again, yet
+     * resolves what they no longer hold.
+     */
+    inheritedExaminedByClass?: ScanExaminedClass[];
+    unitsTotal: number;
+    unitsDone: number;
+    unitsFailed: number;
+    unitsSkippedByBudget: number;
+    /** Languages the repository holds and how the map handled them. */
+    languages: string[];
+    /**
+     * What the plan could not hold, so a completed scan is not read as full
+     * coverage: languages whose pattern search failed, and candidate files
+     * past the plan's limit.
+     */
+    mapFailedLanguages?: string[];
+    filesBeyondPlan?: number;
+    /**
+     * Incremental scans: candidate files left out because what an earlier
+     * scan concluded about them still holds (nothing they read changed).
+     */
+    unchangedFiles?: number;
+}
+
+export interface SecurityScanRecord {
+    uuid: string;
+    organizationId: string;
+    teamId: string;
+    repository: {
+        id: string;
+        name: string;
+        fullName: string;
+        platform: string;
+        /**
+         * The Git instance (repositoryHost of its URL): an id is only unique
+         * on its platform's instance. Empty when the URL is unknown.
+         */
+        host: string;
+        defaultBranch: string;
+    };
+    status: SecurityScanStatus;
+    budget: SecurityScanBudget;
+    spend: SecurityScanSpend;
+    /**
+     * The most the scan may have been billed: raised before each request
+     * leaves, and set when a slice hands the scan on (requests it gave up on
+     * still in flight at their reservation). A slice starts from it when it
+     * is more than the spend: the one before ended with requests in flight.
+     */
+    committedSpend?: SecurityScanSpend;
+    /** The commit scanned; set once the sandbox has the repository. */
+    commitSha?: string;
+    /**
+     * The commit an inherited plan was made at, on a scan that carries on
+     * where an earlier one stopped: dropped if the branch has moved since.
+     */
+    planCommitSha?: string;
+    units: ScanUnit[];
+    progress: ScanUnitProgress[];
+    /** What the scan reported so far, so a continuation does not report it again. */
+    reported?: ScanReportedFinding[];
+    coverage?: SecurityScanCoverage;
+    outcome?: SecurityScanOutcomeCounts;
+    /** Model the scan ran on, as `provider:model`. */
+    modelName?: string;
+    /**
+     * The model the person picked for this scan (a model of the org's BYOK
+     * config); the deep scan routing's when unset.
+     */
+    modelId?: string;
+    /**
+     * `incremental` skips what earlier scans concluded and still holds;
+     * `full` reads everything again. Scans before it existed are `full`.
+     */
+    mode?: SecurityScanMode;
+    /** The schedule that started it, when a schedule did. */
+    scheduleId?: string;
+    includeLinkedRepositories?: boolean;
+    contractReport?: import('./rabbit-contract').RabbitContractReport;
+    requestedBy?: { userId?: string; email?: string };
+    error?: string;
+    startedAt?: string;
+    finishedAt?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+/**
+ * A finding the engine confirmed, before it becomes a Kody Issue. Independent
+ * of persistence so the eval scores exactly what production would store.
+ */
+export interface ScanFinding {
+    unitId: string;
+    /**
+     * The fingerprint of an open issue of an earlier scan this finding is
+     * found again as: stored under it, so the issue keeps its identity and
+     * takes this scan's code, lines, evidence and owner.
+     */
+    storedAs?: string;
+    /**
+     * The identity of the issue this finding is one more place of: the same
+     * root cause, reached or repeated elsewhere. Stored as an occurrence on
+     * that issue, never as an issue of its own nor over its body.
+     */
+    occurrenceOf?: string;
+    vulnerabilityClass: VulnClass;
+    cwe?: string;
+    title: string;
+    description: string;
+    severity: 'critical' | 'high' | 'medium' | 'low';
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    language: string;
+    symbol?: string;
+    attackPath: { file: string; line: number; note: string }[];
+    suggestedFix?: string;
+    /** One setting the whole application shares, not this place's own bug. */
+    appWide?: boolean;
+    /**
+     * The deployment or configuration fact the verdict depends on, when the
+     * verifier could not read it in the code.
+     */
+    assumption?: string;
+    reproduction?: {
+        path: string;
+        content: string;
+        command: string;
+        executed: boolean;
+        exitCode?: number;
+        reproduced?: boolean;
+        /**
+         * It ran but could not exercise the code: a dependency it could not
+         * install offline, a runner the sandbox lacks. No verdict either way.
+         */
+        inconclusive?: boolean;
+        output?: string;
+    };
+}
+
+/** The part of a reported finding the dedup compares a new one against. */
+export type ScanReportedFinding = Pick<
+    ScanFinding,
+    | 'vulnerabilityClass'
+    | 'cwe'
+    | 'title'
+    | 'description'
+    | 'severity'
+    | 'filePath'
+    | 'startLine'
+    | 'endLine'
+> &
+    Partial<Pick<ScanFinding, 'attackPath' | 'symbol'>> & {
+        /** The issue it was stored as: a scan carrying it on sights it too. */
+        fingerprint?: string;
+        /**
+         * The identities of the places folded into this issue as occurrences:
+         * a finding found again at one of them is that occurrence again.
+         */
+        fingerprintAliases?: string[];
+    };

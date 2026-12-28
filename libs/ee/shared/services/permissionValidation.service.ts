@@ -45,6 +45,10 @@ export enum PlanType {
 
 export enum ValidationErrorType {
     INVALID_LICENSE = 'INVALID_LICENSE',
+    /** The license read itself failed (billing 5xx, rate limit, timeout).
+     *  Distinct from INVALID_LICENSE: the org may be perfectly licensed, so
+     *  the caller must ask to retry rather than report the trial as ended. */
+    LICENSE_UNAVAILABLE = 'LICENSE_UNAVAILABLE',
     USER_NOT_LICENSED = 'USER_NOT_LICENSED',
     BYOK_REQUIRED = 'BYOK_REQUIRED',
     PLAN_LIMIT_EXCEEDED = 'PLAN_LIMIT_EXCEEDED',
@@ -84,6 +88,19 @@ export type ExecutionPermissionValidationOptions = {
      * single review costs one round trip to billing, not two.
      */
     usersWithLicense?: UserWithLicense[];
+    /**
+     * The task whose slot the gate resolves, credit-gates and probes for a
+     * broken credential; codeReview by default. A caller that runs its own
+     * task on the same rules (the Kody Runtime) names it, and the probe then
+     * runs whatever the contextName.
+     */
+    task?: LlmTask;
+    /**
+     * Whether a plan with seats needs `userGitId` licensed; true by default.
+     * A caller with no PR author to check (the Kody Runtime's model calls)
+     * passes false: the license, plan, BYOK and credit rules still apply.
+     */
+    requireUserSeat?: boolean;
 };
 
 /**
@@ -159,6 +176,51 @@ export class PermissionValidationService {
     }
 
     /**
+     * The prepaid-credit gate for a slot routed after the prerequisites ran:
+     * a heavy review runs on `codeReviewHeavy`, which can be routed by Kodus
+     * while `codeReview`, the slot the prerequisites gated, is not. Same rules
+     * as that gate, and a failed billing read lets the review run.
+     */
+    async gateKodusCreditsForSlot(
+        slot: NormalizedModel | undefined,
+        organizationAndTeamData: OrganizationAndTeamData,
+        contextName?: string,
+    ): Promise<ValidationResult | null> {
+        if (
+            this.isDevelopment ||
+            !this.isCloud ||
+            !slot ||
+            !isPlatformFundedProvider(slot.provider)
+        ) {
+            return null;
+        }
+        try {
+            const validation =
+                await this.licenseService.validateOrganizationLicense(
+                    organizationAndTeamData,
+                );
+            if (!validation) {
+                return null;
+            }
+            return this.gateKodusCredits(
+                slot,
+                validation,
+                organizationAndTeamData,
+                contextName,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the Kodus credit balance; the review runs',
+                context: contextName || PermissionValidationService.name,
+                error,
+                metadata: { organizationAndTeamData, model: slot.model },
+            });
+            return null;
+        }
+    }
+
+    /**
      * Identifies the plan type robustly
      */
     private identifyPlanType(planType: string | undefined): PlanType | null {
@@ -209,6 +271,7 @@ export class PermissionValidationService {
         contextName?: string,
         options: ExecutionPermissionValidationOptions = {},
     ): Promise<ValidationResult> {
+        const gatedTask = options.task ?? LLM_TASK.codeReview;
         try {
             // BYOK integrity — enforced UNIFORMLY (no dev/prod split): if the org
             // configured a codeReview model but its credential is broken, the review
@@ -232,13 +295,16 @@ export class PermissionValidationService {
                 // by name to avoid a code-review → ee/shared import cycle.
                 const isCodeReviewFlow =
                     contextName === CODE_REVIEW_PERMISSION_CONTEXT;
-                const storedByok = isCodeReviewFlow
+                const probeTask =
+                    options.task ??
+                    (isCodeReviewFlow ? LLM_TASK.codeReview : undefined);
+                const storedByok = probeTask
                     ? await this.getBYOKConfig(organizationAndTeamData)
                     : undefined;
-                if (storedByok) {
+                if (storedByok && probeTask) {
                     const { slot, verdict } = resolveTaskSlotFromConfig(
                         storedByok,
-                        LLM_TASK.codeReview,
+                        probeTask,
                     );
                     // A NAMED model that produced no slot = incomplete credential
                     // (the exact "configured but broken" case). An unnamed/absent
@@ -250,8 +316,7 @@ export class PermissionValidationService {
                         );
                         if (status !== 'trial') {
                             this.logger.warn({
-                                message:
-                                    'BYOK codeReview model configured but its credential is incomplete — blocking (never falls to the managed default outside trial)',
+                                message: `BYOK ${probeTask} model configured but its credential is incomplete — blocking (never falls to the managed default outside trial)`,
                                 context:
                                     contextName ||
                                     PermissionValidationService.name,
@@ -296,6 +361,7 @@ export class PermissionValidationService {
                     organizationAndTeamData,
                     userGitId,
                     contextName,
+                    gatedTask,
                 );
             }
 
@@ -328,7 +394,9 @@ export class PermissionValidationService {
 
                 return {
                     allowed: false,
-                    errorType: ValidationErrorType.INVALID_LICENSE,
+                    errorType: validation?.unavailable
+                        ? ValidationErrorType.LICENSE_UNAVAILABLE
+                        : ValidationErrorType.INVALID_LICENSE,
                     metadata: { validation },
                 };
             }
@@ -342,7 +410,7 @@ export class PermissionValidationService {
                 try {
                     trialByokConfig = await this.resolveTaskSlot(
                         organizationAndTeamData,
-                        LLM_TASK.codeReview,
+                        gatedTask,
                     );
                 } catch (error) {
                     byokLookupFailed = true;
@@ -533,7 +601,7 @@ export class PermissionValidationService {
 
             const byokConfig = await this.resolveTaskSlot(
                 organizationAndTeamData,
-                LLM_TASK.codeReview,
+                gatedTask,
             );
 
             // 3b. Kodus-routed slot: prepaid credits must cover the review.
@@ -581,7 +649,11 @@ export class PermissionValidationService {
                 }
             }
 
-            if (this.requiresUserLicense(identifiedPlanType) && !userGitId) {
+            const seatRequired =
+                options.requireUserSeat !== false &&
+                this.requiresUserLicense(identifiedPlanType);
+
+            if (seatRequired && !userGitId) {
                 this.logger.warn({
                     message: 'Plan requires licensed user, NOT_ERROR',
                     context: contextName || PermissionValidationService.name,
@@ -598,7 +670,7 @@ export class PermissionValidationService {
             }
 
             // 6. Validate specific user (ALWAYS validates if userGitId provided, except trial and free)
-            if (this.requiresUserLicense(identifiedPlanType) && userGitId) {
+            if (seatRequired && userGitId) {
                 const users =
                     options.usersWithLicense ??
                     (await this.licenseService.getAllUsersWithLicense(
@@ -663,11 +735,15 @@ export class PermissionValidationService {
      * Self-hosted permission validation:
      * - No license (Community Edition): allow everything
      * - With license: enforce seat limits and allow auto-assign
+     * An allowed run carries the org's BYOK slot for `task`, as on cloud, so
+     * callers that read `byokConfig` (Kody Issues) run on the org's model
+     * instead of the env default.
      */
     private async validateSelfHostedPermissions(
         organizationAndTeamData: OrganizationAndTeamData,
-        userGitId?: string,
-        contextName?: string,
+        userGitId: string | undefined,
+        contextName: string | undefined,
+        task: LlmTask,
     ): Promise<ValidationResult> {
         const validation =
             await this.licenseService.validateOrganizationLicense(
@@ -676,12 +752,20 @@ export class PermissionValidationService {
 
         // No license or invalid → Community Edition, allow everything
         if (!validation?.valid) {
-            return { allowed: true };
+            return this.allowedWithSelfHostedSlot(
+                organizationAndTeamData,
+                task,
+                contextName,
+            );
         }
 
         // Licensed self-hosted: enforce seat validation
         if (!userGitId) {
-            return { allowed: true };
+            return this.allowedWithSelfHostedSlot(
+                organizationAndTeamData,
+                task,
+                contextName,
+            );
         }
 
         const users = await this.licenseService.getAllUsersWithLicense(
@@ -707,7 +791,44 @@ export class PermissionValidationService {
             };
         }
 
-        return { allowed: true };
+        return this.allowedWithSelfHostedSlot(
+            organizationAndTeamData,
+            task,
+            contextName,
+        );
+    }
+
+    /** A failed BYOK read keeps the run going on the env model. */
+    private async allowedWithSelfHostedSlot(
+        organizationAndTeamData: OrganizationAndTeamData,
+        task: LlmTask,
+        contextName?: string,
+    ): Promise<ValidationResult> {
+        try {
+            const byokConfig = await this.resolveTaskSlot(
+                organizationAndTeamData,
+                task,
+            );
+            return byokConfig
+                ? { allowed: true, byokConfig }
+                : { allowed: true };
+        } catch (error) {
+            // Only the error class: a BYOK read can fail with key material in
+            // the message.
+            this.logger.warn({
+                message:
+                    'Self-hosted: could not read the BYOK config; using the env model',
+                context: contextName || PermissionValidationService.name,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    task,
+                    errorName:
+                        error instanceof Error ? error.name : typeof error,
+                },
+            });
+            return { allowed: true };
+        }
     }
 
     /**

@@ -33,10 +33,30 @@ describe('resolveSuggestionLabel', () => {
             'security',
         );
     });
-    it('mixed agent falls back to first allowed for an invalid label', () => {
-        expect(resolveSuggestionLabel({ label: 'style' }, mixedPolicy)).toBe(
-            'bug',
+    it('mixed agent passes a label off the list through and fills a missing one', () => {
+        expect(resolveSuggestionLabel({ label: 'Style' }, mixedPolicy)).toBe(
+            'style',
         );
+        expect(resolveSuggestionLabel({}, mixedPolicy)).toBe('bug');
+        expect(resolveSuggestionLabel({ label: null } as any, mixedPolicy)).toBe('bug');
+    });
+    it('mixed agent passes a known label this run does not allow through, for the category step to discard', () => {
+        expect(
+            resolveSuggestionLabel(
+                { label: 'security' },
+                { ...mixedPolicy, allowedLabels: ['performance'] },
+            ),
+        ).toBe('security');
+    });
+    it('mixed agent cannot claim kody_rules', () => {
+        expect(
+            resolveSuggestionLabel({ label: 'kody_rules' }, mixedPolicy),
+        ).toBe('bug');
+    });
+    it('passes repo_instruction through, for the category step to decide', () => {
+        expect(
+            resolveSuggestionLabel({ label: 'repo_instruction' }, mixedPolicy),
+        ).toBe('repo_instruction');
     });
 });
 
@@ -51,6 +71,32 @@ describe('mapAgentFindings', () => {
         labelPolicy: bugPolicy,
         logger: noLog,
         ...over,
+    });
+
+    it("keeps a convention finding's kind and source", () => {
+        // Lane credit in dedup and the rule citation in the comment read
+        // them from the suggestion; dropped here, neither ever applied.
+        const source = {
+            file: 'docs/ledger.md',
+            section: 'Posting',
+            quote: 'Debits equal credits.',
+        };
+        const r = mapAgentFindings(
+            {
+                findings: {
+                    suggestions: [
+                        {
+                            relevantFile: 'src/a.ts',
+                            suggestionContent: 'x',
+                            kind: 'convention',
+                            source,
+                        } as any,
+                    ],
+                },
+            },
+            ctx(),
+        );
+        expect(r.suggestions[0]).toMatchObject({ kind: 'convention', source });
     });
 
     it('drops suggestions with no content', () => {
@@ -77,6 +123,24 @@ describe('mapAgentFindings', () => {
             ctx(),
         );
         expect(r.suggestions).toHaveLength(0);
+        expect(r.droppedForPath).toBe(1);
+    });
+
+    it('counts path drops, not findings dropped for other reasons (#2066)', () => {
+        const r = mapAgentFindings(
+            {
+                findings: {
+                    suggestions: [
+                        { suggestionContent: 'x', relevantFile: 'other.ts' },
+                        { suggestionContent: 'y', relevantFile: 'src/a.ts' },
+                        { relevantFile: 'gone.ts' } as any,
+                    ],
+                },
+            },
+            ctx(),
+        );
+        expect(r.suggestions).toHaveLength(1);
+        expect(r.droppedForPath).toBe(1);
     });
 
     it('keeps + canonicalizes a matching finding (normalized path)', () => {
@@ -94,6 +158,111 @@ describe('mapAgentFindings', () => {
         expect(r.suggestions[0].relevantFile).toBe('src/a.ts'); // provider's original
         expect(r.suggestions[0].label).toBe('bug');
         expect(r.suggestions[0].severity).toBe('medium');
+    });
+
+    it('completes a path tail that matches exactly one changed file', () => {
+        const r = mapAgentFindings(
+            {
+                findings: {
+                    suggestions: [
+                        {
+                            suggestionContent: 'x',
+                            relevantFile: 'EventManager.ts',
+                        },
+                        {
+                            suggestionContent: 'y',
+                            relevantFile: 'core/EventManager.ts',
+                        },
+                        { suggestionContent: 'z', relevantFile: 'Manager.ts' },
+                    ],
+                },
+            },
+            ctx({
+                changedFiles: [
+                    file('packages/core/EventManager.ts'),
+                    file('src/a.ts'),
+                ],
+            }),
+        );
+        expect(r.suggestions.map((s) => s.relevantFile)).toEqual([
+            'packages/core/EventManager.ts',
+            'packages/core/EventManager.ts',
+        ]);
+    });
+
+    it('logs a completed path at log level with the review ids', () => {
+        const logger = { warn: jest.fn(), log: jest.fn() };
+        mapAgentFindings(
+            {
+                findings: {
+                    suggestions: [
+                        { suggestionContent: 'x', relevantFile: 'EventManager.ts' },
+                    ],
+                },
+            },
+            ctx({
+                changedFiles: [file('packages/core/EventManager.ts')],
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                logger,
+            }),
+        );
+        expect(logger.warn).not.toHaveBeenCalled();
+        expect(logger.log).toHaveBeenCalledWith(
+            expect.objectContaining({
+                metadata: expect.objectContaining({
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                }),
+            }),
+        );
+    });
+
+    it('gives a lean agent only the lean fields, and a full one everything', () => {
+        const finding = {
+            suggestionContent: 'x',
+            relevantFile: 'src/a.ts',
+            relevantLinesStart: 1,
+            relevantLinesEnd: 2,
+            label: 'bug',
+            language: 'ts',
+            existingCode: 'a',
+            improvedCode: 'b',
+            severity: 'high',
+        };
+        const map = (leanOutput: boolean) =>
+            mapAgentFindings(
+                { findings: { suggestions: [finding as any] } },
+                ctx({ changedFiles: [file('src/a.ts')], leanOutput }),
+            ).suggestions[0];
+        expect(Object.keys(map(true)).sort()).toEqual(
+            [
+                'label',
+                'llmPrompt',
+                'relevantFile',
+                'relevantLinesEnd',
+                'relevantLinesStart',
+                'severity',
+                'suggestionContent',
+            ].sort(),
+        );
+        expect(map(false)).toMatchObject({ existingCode: 'a', improvedCode: 'b', language: 'ts' });
+    });
+
+    it('drops a path tail shared by more than one changed file', () => {
+        const r = mapAgentFindings(
+            {
+                findings: {
+                    suggestions: [
+                        { suggestionContent: 'x', relevantFile: 'index.ts' },
+                    ],
+                },
+            },
+            ctx({
+                changedFiles: [file('a/index.ts'), file('b/index.ts')],
+            }),
+        );
+        expect(r.suggestions).toHaveLength(0);
     });
 
     it('kody-rules: attributes a uuid-less suggestion to the SINGLE selected rule', () => {
@@ -171,5 +340,24 @@ describe('mapAgentFindings', () => {
         expect(r.discardedBySeverity).toHaveLength(1);
         expect(r.discardedByVerify).toHaveLength(1);
         expect(r.discardedByVerify[0].label).toBe('bug');
+    });
+
+    it('counts a convention finding whose quote failed as discarded by verification', () => {
+        const r = mapAgentFindings(
+            {
+                findings: { suggestions: [] },
+                droppedByVerify: [
+                    { suggestionContent: 'b', relevantFile: 'src/a.ts' },
+                ],
+                droppedByQuoteCheck: [
+                    { suggestionContent: 'c', relevantFile: 'src/b.ts' },
+                ],
+            },
+            ctx(),
+        );
+        expect(r.discardedByVerify.map((s) => s.suggestionContent)).toEqual([
+            'b',
+            'c',
+        ]);
     });
 });

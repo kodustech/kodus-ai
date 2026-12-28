@@ -1,6 +1,7 @@
 import { authorizedFetch, TypedFetchError } from "@services/fetch";
 import { axiosAuthorized } from "src/core/utils/axios";
 import {
+    CheckSSODomainVerificationResponse,
     ConfirmSSODomainVerificationResponse,
     GetSSOConnectionTestResultResponse,
     RequestSSODomainVerificationResponse,
@@ -100,6 +101,19 @@ export const requestSSODomainVerification = async (params: {
         );
     return "data" in response
         ? (response.data as RequestSSODomainVerificationResponse)
+        : response;
+};
+
+export const checkSSODomainVerification = async (
+    domain: string,
+): Promise<CheckSSODomainVerificationResponse> => {
+    const response =
+        await axiosAuthorized.post<CheckSSODomainVerificationResponse>(
+            SSO_CONFIG_PATHS.DOMAIN_VERIFICATION_CHECK,
+            { domain },
+        );
+    return "data" in response
+        ? (response.data as CheckSSODomainVerificationResponse)
         : response;
 };
 

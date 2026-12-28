@@ -9,11 +9,7 @@ import { NotificationEvent } from './events';
  * without React on the API side.
  */
 export type CatalogIcon =
-    | 'bell'
-    | 'shield-alert'
-    | 'zap'
-    | 'info'
-    | 'credit-card';
+    'bell' | 'shield-alert' | 'zap' | 'info' | 'credit-card';
 
 /**
  * Static metadata for each event in the catalog.
@@ -203,6 +199,26 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'info',
     },
 
+    // ── Git integration ────────────────────────────────────────
+
+    // Every automatic review of the connection is skipped until its
+    // credential is updated, so it pages the owners like a failed payment.
+    // The label names the page, not an action: a GitHub App's 403 has no
+    // credential to update there.
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+        criticality: Criticality.CRITICAL,
+        category: 'review',
+        label: 'Git Provider Rejected the Credential',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        pageSeverity: true,
+        actionLabel: 'Open Git settings',
+        defaultRoles: [Role.OWNER],
+    },
+
     // ── Billing ────────────────────────────────────────────────
 
     [NotificationEvent.BILLING_PAYMENT_FAILED]: {
@@ -314,6 +330,17 @@ export const EVENT_DEFAULTS: Readonly<
         defaultRoles: [Role.OWNER, Role.BILLING_MANAGER],
     },
 
+    // ── Business Logic ─────────────────────────────────────────
+
+    [NotificationEvent.BUSINESS_LOGIC_SOURCE_UNAVAILABLE]: {
+        criticality: Criticality.TRANSACTIONAL,
+        category: 'review',
+        label: 'Business Logic Task Source Unavailable',
+        defaultChannels: new Set([NotificationChannel.IN_APP]),
+        icon: 'shield-alert',
+        defaultRoles: [Role.OWNER],
+    },
+
     // ── Kody Rules (file reference validation) ────────────────
 
     [NotificationEvent.RULE_FILE_REFERENCES_INVALID]: {
@@ -325,6 +352,23 @@ export const EVENT_DEFAULTS: Readonly<
             NotificationChannel.IN_APP,
         ]),
         icon: 'shield-alert',
+    },
+    [NotificationEvent.KODY_RULES_AUTO_PAUSED]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'kody_rules',
+        label: 'Kody Rules Paused Automatically',
+        defaultChannels: new Set([NotificationChannel.IN_APP]),
+        icon: 'bell',
+        actionLabel: 'Review',
+        defaultRoles: [Role.OWNER],
+    },
+    [NotificationEvent.KODY_RULES_AUTO_PAUSE_DIGEST]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'kody_rules',
+        label: 'Weekly Digest of Paused Kody Rules',
+        defaultChannels: new Set([NotificationChannel.EMAIL]),
+        icon: 'bell',
+        defaultRoles: [Role.OWNER],
     },
 };
 

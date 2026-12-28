@@ -1,5 +1,6 @@
+import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Injectable } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '@libs/core/log/logger';
 import { Sandbox } from 'e2b';
@@ -9,9 +10,13 @@ import {
 } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 import { SandboxLeaseRepository } from '@libs/sandbox/infrastructure/repositories/sandbox-lease.repository';
 import {
-    isLocalSandboxPath,
-    deleteLocalSandbox,
-} from './local-sandbox-cleanup.service';
+    E2B_DEPLOYMENT_METADATA_KEY,
+    e2bDeploymentTag,
+} from '@libs/sandbox/infrastructure/providers/e2b-sandbox.service';
+import {
+    isImmediateCleanupSandbox,
+    deleteImmediateSandbox,
+} from './immediate-sandbox-cleanup';
 
 const CLEANUP_CONCURRENCY = 5;
 
@@ -31,6 +36,21 @@ const MAX_KILL_RETRIES = 3;
 // prod failures are transient: TimeoutError/503) in exchange for a
 // guaranteed-bounded retry window.
 const HARD_KILL_RETRY_LIMIT = 20;
+
+// Orphan sweep: a PAUSED sandbox with no lease doc is unreachable — only
+// acquire() ever resumes a sandbox, and it only knows ids from leases — so it
+// sits paused forever. Sandboxes are created with onTimeout: 'pause', so
+// every path that drops a lease without a successful kill leaks one (21k had
+// piled up by 2026-09-24). A sandbox in use is at most ~65 min old (lease TTL
+// 30 min + a busy retire's 30 min + reaper tick), so the 3h floor leaves wide
+// margin. Ownership is the `deployment` tag, not this floor. The per-run cap
+// bounds a backlog.
+const ORPHAN_MIN_AGE_MS = 3 * 60 * 60 * 1000;
+const ORPHAN_SWEEP_MAX_PER_RUN = 2000;
+// Page budget per listing pass (E2B pages hold 100). Listing oldest-first puts
+// the orphans on the first pages; the budget stops an unfiltered pass from
+// walking the whole account every hour.
+const ORPHAN_SWEEP_MAX_PAGES = 30;
 
 const E2B_ALREADY_GONE_RE =
     /not found|does not exist|404|already (been )?(deleted|killed|terminated)/i;
@@ -78,7 +98,7 @@ export class SandboxLeaseReaperService {
         private readonly configService: ConfigService,
     ) {}
 
-    @Cron(CronExpression.EVERY_5_MINUTES)
+    @GatedCron(CronExpression.EVERY_5_MINUTES)
     async reapExpiredLeases(): Promise<void> {
         const lock = await this.acquireCronLock(
             'CRON:SANDBOX:LEASE_REAPER',
@@ -96,7 +116,7 @@ export class SandboxLeaseReaperService {
                 expired,
                 CLEANUP_CONCURRENCY,
                 async (lease) => {
-                    if (isLocalSandboxPath(lease.sandboxId)) {
+                    if (isImmediateCleanupSandbox(lease.sandboxId)) {
                         await this.cleanupLocalLease(lease, false);
                         return;
                     }
@@ -240,7 +260,7 @@ export class SandboxLeaseReaperService {
      * sweep, and Sandbox.kill / Mongo delete are individually idempotent
      * so even an unhandled worker crash mid-loop just gets retried next tick.
      */
-    @Cron('*/30 * * * * *')
+    @GatedCron('*/30 * * * * *')
     async killIdleSandboxes(): Promise<void> {
         const lock = await this.acquireCronLock(
             'CRON:SANDBOX:IDLE_KILL',
@@ -249,9 +269,8 @@ export class SandboxLeaseReaperService {
         if (!lock) return;
 
         try {
-            const ready = await this.leaseRepository.findReadyToKill(
-                new Date(),
-            );
+            const now = new Date();
+            const ready = await this.leaseRepository.findReadyToKill(now);
             if (ready.length === 0) return;
 
             const apiKey = this.configService.get<string>('API_E2B_KEY');
@@ -260,7 +279,7 @@ export class SandboxLeaseReaperService {
                 ready,
                 CLEANUP_CONCURRENCY,
                 async (lease) => {
-                    if (isLocalSandboxPath(lease.sandboxId)) {
+                    if (isImmediateCleanupSandbox(lease.sandboxId)) {
                         await this.cleanupLocalLease(lease, true);
                         return;
                     }
@@ -271,8 +290,31 @@ export class SandboxLeaseReaperService {
                     // the next 30s tick retries instead of orphaning the E2B
                     // sandbox with no lease left to reconcile against.
                     let sandboxGone = true;
+                    let docId = lease._id;
 
                     if (lease.sandboxId && apiKey) {
+                        // A holder may have joined since the read above: take
+                        // the lease off its prKey only if it is still idle.
+                        const detachedId =
+                            await this.leaseRepository.detachIdle(
+                                lease._id,
+                                lease.sandboxId,
+                                now,
+                            );
+                        if (!detachedId) {
+                            this.logger.log({
+                                message:
+                                    '[SANDBOX-IDLE-KILL] A holder joined before the kill — leaving the sandbox running',
+                                context: SandboxLeaseReaperService.name,
+                                metadata: {
+                                    prKey: lease._id,
+                                    sandboxId: lease.sandboxId,
+                                },
+                            });
+                            return;
+                        }
+                        docId = detachedId;
+
                         try {
                             await Sandbox.kill(lease.sandboxId, { apiKey });
                         } catch (err) {
@@ -308,7 +350,7 @@ export class SandboxLeaseReaperService {
                                 } else {
                                     sandboxGone = false;
                                     await this.leaseRepository.bumpKillRetry(
-                                        lease._id,
+                                        docId,
                                     );
 
                                     if (attempts === MAX_KILL_RETRIES) {
@@ -347,7 +389,7 @@ export class SandboxLeaseReaperService {
                         return;
                     }
 
-                    await this.leaseRepository.delete(lease._id);
+                    await this.leaseRepository.delete(docId);
 
                     this.logger.log({
                         message: '[SANDBOX-IDLE-KILL] Killed idle sandbox',
@@ -368,6 +410,132 @@ export class SandboxLeaseReaperService {
         }
     }
 
+    /**
+     * Hourly safety net for every lease-drop path, known or not: kills PAUSED
+     * sandboxes created by this deployment (`metadata.deployment`, set at
+     * create) that are older than ORPHAN_MIN_AGE_MS and have no lease doc
+     * left. Another deployment's sandboxes are never listed: its leases live
+     * in a Mongo this one cannot see.
+     */
+    @GatedCron(CronExpression.EVERY_HOUR)
+    async sweepOrphanedSandboxes(): Promise<void> {
+        const apiKey = this.configService.get<string>('API_E2B_KEY');
+        if (!apiKey) return;
+
+        const lock = await this.acquireCronLock(
+            'CRON:SANDBOX:ORPHAN_SWEEP',
+            55 * 60 * 1000,
+        );
+        if (!lock) return;
+
+        try {
+            const cutoff = Date.now() - ORPHAN_MIN_AGE_MS;
+            const candidates: string[] = [];
+            const collect = async (
+                metadata: Record<string, string> | undefined,
+                keep: (meta: Record<string, string>) => boolean,
+            ) => {
+                const paginator = Sandbox.list({
+                    apiKey,
+                    order: 'asc',
+                    query: metadata
+                        ? { state: ['paused'], metadata }
+                        : { state: ['paused'] },
+                });
+                for (
+                    let page = 0;
+                    page < ORPHAN_SWEEP_MAX_PAGES &&
+                    paginator.hasNext &&
+                    candidates.length < ORPHAN_SWEEP_MAX_PER_RUN;
+                    page++
+                ) {
+                    for (const info of await paginator.nextItems()) {
+                        if (
+                            info.metadata?.stage &&
+                            keep(info.metadata) &&
+                            new Date(info.startedAt).getTime() < cutoff
+                        ) {
+                            candidates.push(info.sandboxId);
+                        }
+                    }
+                }
+            };
+
+            // This deployment's sandboxes.
+            await collect(
+                {
+                    [E2B_DEPLOYMENT_METADATA_KEY]: e2bDeploymentTag(
+                        this.configService.get<string>('API_NODE_ENV'),
+                    ),
+                },
+                () => true,
+            );
+            // Legacy: created before the deployment tag existed (the existing
+            // backlog, and old-code replicas during a rolling deploy). No
+            // deployment keeps a paused sandbox past the age floor, so an
+            // untagged one that old is an orphan wherever it came from.
+            await collect(
+                undefined,
+                (meta) => !meta[E2B_DEPLOYMENT_METADATA_KEY],
+            );
+            const batch = candidates.slice(0, ORPHAN_SWEEP_MAX_PER_RUN);
+            if (batch.length === 0) return;
+
+            const leased =
+                await this.leaseRepository.findSandboxIdsWithLease(batch);
+            const orphans = batch.filter((id) => !leased.has(id));
+
+            let killed = 0;
+            let failed = 0;
+            await mapWithConcurrency(
+                orphans,
+                CLEANUP_CONCURRENCY,
+                async (sandboxId) => {
+                    try {
+                        await Sandbox.kill(sandboxId, { apiKey });
+                        killed++;
+                    } catch (err) {
+                        if (!isE2BAlreadyGoneError(err)) failed++;
+                    }
+                },
+            );
+
+            if (orphans.length > 0) {
+                // warn, not log: every orphan is a lease-drop path that
+                // skipped the kill — a steady non-zero count is a bug to find.
+                this.logger.warn({
+                    message:
+                        '[SANDBOX-ORPHAN-SWEEP] Killed paused sandboxes with no lease',
+                    context: SandboxLeaseReaperService.name,
+                    metadata: {
+                        candidates: batch.length,
+                        orphans: orphans.length,
+                        killed,
+                        failed,
+                    },
+                });
+            }
+        } catch (error) {
+            this.logger.error({
+                message: '[SANDBOX-ORPHAN-SWEEP] Sweep failed',
+                context: SandboxLeaseReaperService.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: {
+                    minAgeMs: ORPHAN_MIN_AGE_MS,
+                    deployment: e2bDeploymentTag(
+                        this.configService.get<string>('API_NODE_ENV'),
+                    ),
+                    maxPerRun: ORPHAN_SWEEP_MAX_PER_RUN,
+                },
+            });
+        } finally {
+            await this.releaseCronLock(
+                lock,
+                'Failed to release sandbox orphan-sweep lock',
+            );
+        }
+    }
+
     private async cleanupLocalLease(
         lease: {
             _id: string;
@@ -375,7 +543,7 @@ export class SandboxLeaseReaperService {
         },
         requireLeaseCountZero: boolean,
     ): Promise<void> {
-        if (!lease.sandboxId || !isLocalSandboxPath(lease.sandboxId)) return;
+        if (!lease.sandboxId || !isImmediateCleanupSandbox(lease.sandboxId)) return;
 
         // Re-check: a concurrent acquire may have bumped leaseCount
         const current = await this.leaseRepository.findByPrKey(lease._id);
@@ -397,7 +565,7 @@ export class SandboxLeaseReaperService {
         if (!claimed) return;
 
         try {
-            await deleteLocalSandbox(lease.sandboxId);
+            await deleteImmediateSandbox(lease.sandboxId);
             await this.leaseRepository.completeCleanup(
                 lease._id,
                 lease.sandboxId,

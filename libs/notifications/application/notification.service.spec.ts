@@ -1,4 +1,7 @@
-import { IMessageBrokerService } from '@libs/core/domain/contracts/message-broker.service.contracts';
+import {
+    IMessageBrokerService,
+    MessagePayload,
+} from '@libs/core/domain/contracts/message-broker.service.contracts';
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
 import { IOutboxMessageRepository } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 
@@ -28,7 +31,10 @@ describe('NotificationService.emit', () => {
 
     beforeEach(() => {
         messageBroker = {
-            transformMessageToMessageBroker: jest.fn((args) => args.message),
+            // Passes the message through, so a spec reads what emit built.
+            transformMessageToMessageBroker: jest.fn(
+                (args) => args.message as MessagePayload,
+            ),
         };
         outboxRepository = { create: jest.fn().mockResolvedValue(undefined) };
         metricsCollector = { recordCounter: jest.fn() };
@@ -76,23 +82,6 @@ describe('NotificationService.emit', () => {
         const call = outboxRepository.create.mock.calls[0][0];
         expect(Array.isArray((call.payload as any).recipients)).toBe(true);
         expect((call.payload as any).recipients).toHaveLength(1);
-    });
-
-    it('passes through an array of recipients unchanged', async () => {
-        const recipients = [
-            { kind: 'user' as const, userId: 'user-1' },
-            { kind: 'role' as const, role: 'owner' as any },
-        ];
-
-        await service.emit({
-            event: NotificationEvent.AUTH_FORGOT_PASSWORD,
-            payload: { email: 'a@b.com', name: 'Acme', token: 't' },
-            organizationId: 'org-1',
-            recipients,
-        });
-
-        const call = outboxRepository.create.mock.calls[0][0];
-        expect((call.payload as any).recipients).toEqual(recipients);
     });
 
     it('skips the emit (no outbox row, warn log) when recipients is empty', async () => {

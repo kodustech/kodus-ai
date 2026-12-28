@@ -3,18 +3,20 @@ import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
 import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
 
-import { ICodeBaseConfigService } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import {
+    ICodeBaseConfigService,
+    KodusConfigFileReadError,
+} from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import { isTransientProviderError } from '@libs/platform/infrastructure/adapters/services/transient-provider-error';
 import { GlobalParametersKey } from '@libs/core/domain/enums/global-parameters-key.enum';
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
-import { OrganizationParametersKey } from '@libs/core/domain/enums/organization-parameters-key.enum';
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import {
     CodeReviewConfig,
     CodeReviewConfigWithoutLLMProvider,
     FileChange,
     KodusConfigFile,
-    KodyFineTuningConfig,
     ReviewModeConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
@@ -29,9 +31,20 @@ import * as yaml from 'js-yaml';
 import { decrypt } from '@libs/common/utils/crypto';
 import { ValidateCodeManagementIntegration } from '@libs/common/utils/decorators/validate-code-management-integration.decorator';
 import { deepMerge } from '@libs/common/utils/deep';
+import { withDirectoryAgentLists } from '@libs/code-review/domain/custom-agents/directory-cascade';
+import {
+    resolveReviewSettings,
+    resolveRiskActivation,
+} from '@libs/code-review/domain/approval/migrate-review-settings';
+import {
+    riskCriteriaInputSchema,
+    riskReviewRoutingSchema,
+} from '@libs/core/infrastructure/config/types/general/risk-assessment';
+import { unavailableReviewSettings } from '@libs/code-review/domain/approval/unavailable-review-settings';
 import {
     buildDefaultGlobalCodeReviewConfig,
     getDefaultKodusConfigFile,
+    validateRiskApprovalSettings,
 } from '@libs/common/utils/validateCodeReviewConfigFile';
 import { CacheService } from '@libs/core/cache/cache.service';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
@@ -62,9 +75,18 @@ import {
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { KodyRulesValidationService } from '../kodyRules/service/kody-rules-validation.service';
+import { approvalPolicyProviderError } from '@libs/code-review/domain/approval/approval-policy-provider';
+import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
 
 const IP_E2B_CACHE_KEY = 'global:ip_e2b';
 const IP_E2B_CACHE_TTL = 604800000; // 1 week
+
+/** `typeof null` is `object`, and arrays are objects too. */
+function implicitRepliesValueType(value: unknown): string {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) return 'array';
+    return typeof value;
+}
 
 @Injectable()
 export default class CodeBaseConfigService implements ICodeBaseConfigService {
@@ -76,8 +98,10 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         private readonly integrationService: IIntegrationService,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly integrationConfigService: IIntegrationConfigService,
+        // Unused since fine-tuning left; kept so the evals that build this
+        // service by position keep the same arguments on both sides.
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
-        private readonly organizationParametersService: IOrganizationParametersService,
+        organizationParametersService: IOrganizationParametersService,
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService: IParametersService,
         @Inject(forwardRef(() => KODY_RULES_SERVICE_TOKEN))
@@ -93,10 +117,31 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
     }
 
     @ValidateCodeManagementIntegration()
+    async getApprovalLabelConfig(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        files: Pick<FileChange, 'filename'>[],
+    ) {
+        const parameter = await this.parametersService.findOne({
+            configKey: ParametersKey.CODE_REVIEW_CONFIG,
+            team: { uuid: organizationAndTeamData.teamId },
+            active: true,
+        });
+        // Resolve the branch lazily inside getKodusConfigFile only for file-backed settings.
+        return this.getMergedCodeReviewConfigs(
+            organizationAndTeamData,
+            repository,
+            parameter?.configValue,
+            undefined,
+            files,
+        );
+    }
+
+    @ValidateCodeManagementIntegration({ repositoryArgIndex: 1 })
     async getConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },
-        preliminaryFiles?: FileChange[],
+        preliminaryFiles?: Pick<FileChange, 'filename'>[],
     ): Promise<CodeReviewConfig> {
         try {
             const [
@@ -105,7 +150,6 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                 defaultBranch,
                 kodyRulesEntity,
                 reviewModeConfig,
-                kodyFineTuningConfig,
             ] = await Promise.all([
                 this.parametersService.findOne({
                     configKey: ParametersKey.CODE_REVIEW_CONFIG,
@@ -117,11 +161,12 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                     organizationAndTeamData,
                 ),
                 this.getDefaultBranch(organizationAndTeamData, repository),
-                this.kodyRulesService.findByOrganizationId(
+                // The review never applies a deleted rule, and deleted rules
+                // stay in the document: they are left on the server.
+                this.kodyRulesService.findLiveRulesByOrganizationId(
                     organizationAndTeamData.organizationId,
                 ),
                 this.getReviewModeConfigParameter(organizationAndTeamData),
-                this.getKodyFineTuningConfigParameter(organizationAndTeamData),
             ]);
 
             // Self-heal: a team can reach a review without its
@@ -170,6 +215,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                     repository.id,
                     mergedConfigs.directoryId,
                     limited,
+                    organizationAndTeamData.integrationId,
                 ) || { standardRules: [], memoryRules: [] };
 
             const fullConfig = {
@@ -181,7 +227,6 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                 kodyRules: standardRules,
                 kodyMemoryRules: memoryRules,
                 reviewModeConfig,
-                kodyFineTuningConfig,
                 // v2-only prompt overrides (categories and severity guidance). Read from repo/global parameters.
                 v2PromptOverrides: this.sanitizeV2PromptOverrides(
                     mergedConfigs.v2PromptOverrides,
@@ -218,7 +263,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             });
 
             if (!parameter?.configValue) {
-                return this.DEFAULT_CONFIG;
+                return this.mergeReviewSettings();
             }
 
             const globalDelta = parameter.configValue?.configs;
@@ -247,11 +292,14 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
 
             const directoryDelta = directoryConfig?.configs;
 
-            const merged = deepMerge(
-                this.DEFAULT_CONFIG,
-                globalDelta || {},
-                repoDelta || {},
-                directoryDelta || {},
+            const merged = withDirectoryAgentLists(
+                this.mergeReviewSettings(
+                    globalDelta || {},
+                    repoDelta || {},
+                    directoryDelta || {},
+                ),
+                this.mergeReviewSettings(globalDelta || {}, repoDelta || {}),
+                directoryDelta,
             );
 
             let configLevel = ConfigLevel.GLOBAL;
@@ -395,10 +443,14 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         repository: { name: string; id: string },
         parameter: CodeReviewParameter,
         defaultBranch: string,
-        preliminaryFiles?: FileChange[],
+        preliminaryFiles?: Pick<FileChange, 'filename'>[],
     ): Promise<CodeReviewConfigWithoutLLMProvider> {
         if (!parameter) {
-            return this.DEFAULT_CONFIG;
+            const config = this.mergeReviewSettings();
+            return {
+                ...config,
+                riskAssessmentMayBeActive: config.riskAssessmentActive === true,
+            };
         }
 
         const globalDelta = parameter?.configs;
@@ -422,32 +474,68 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
 
         const directoryDelta = directoryConfig?.configs;
 
+        // Keys the file loader dropped, kept so the review can name the ones
+        // a team writes expecting them to work (customAgents, knowledge).
+        const droppedFileKeys = new Set<string>();
+        const onDroppedKeys = (keys: string[]) =>
+            keys.forEach((key) => droppedFileKeys.add(key));
+
         const repositoryFileDelta = await this.getKodusConfigFile({
             organizationAndTeamData,
             repository,
             defaultBranch,
             overrideConfig: this.getFileOverridePreference(repoConfig),
+            tolerateReviewSettingsErrors: true,
+            onDroppedKeys,
         });
 
-        const directoryFileDelta = await this.getKodusConfigFile({
-            organizationAndTeamData,
-            repository,
-            directoryId: directoryConfig?.id,
-            defaultBranch,
-            overrideConfig: this.getFileOverridePreference(
-                repoConfig,
-                directoryConfig,
+        // Without a directory config this read has no directory to resolve and
+        // would fetch the root file a second time (and label it DIRECTORY).
+        const directoryFileDelta = directoryConfig
+            ? await this.getKodusConfigFile({
+                  organizationAndTeamData,
+                  repository,
+                  directoryId: directoryConfig.id,
+                  defaultBranch,
+                  overrideConfig: this.getFileOverridePreference(
+                      repoConfig,
+                      directoryConfig,
+                  ),
+                  onDroppedKeys,
+                  tolerateReviewSettingsErrors: true,
+              })
+            : undefined;
+
+        // kodus-config.yml never carries customAgents or knowledge (the file
+        // loader drops them), so the directory's stored delta is their only
+        // directory-level source.
+        const merged = withDirectoryAgentLists(
+            this.mergeReviewSettings(
+                globalDelta || {},
+                repoDelta || {},
+                repositoryFileDelta || {},
+                directoryDelta || {},
+                directoryFileDelta || {},
             ),
-        });
-
-        const merged = deepMerge(
-            this.DEFAULT_CONFIG,
-            globalDelta || {},
-            repoDelta || {},
-            repositoryFileDelta || {},
-            directoryDelta || {},
-            directoryFileDelta || {},
+            this.mergeReviewSettings(
+                globalDelta || {},
+                repoDelta || {},
+                repositoryFileDelta || {},
+            ),
+            directoryDelta,
         );
+        if (merged.reviewSettingsError)
+            this.logger.warn({
+                message: 'Invalid risk or approval settings',
+                context: CodeBaseConfigService.name,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    repositoryName: repository.name,
+                    defaultBranch,
+                    directoryId: directoryConfig?.id,
+                },
+            });
 
         let configLevel = ConfigLevel.GLOBAL;
         let directoryId: string | undefined = undefined;
@@ -462,10 +550,62 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
 
         return {
             ...merged,
+            approvalSettingsMayVaryByDirectory: (
+                repoConfig.directories ?? []
+            ).some(
+                (directory) =>
+                    this.getFileOverridePreference(repoConfig, directory) ||
+                    [
+                        'pullRequestApprovalActive',
+                        'approvalPolicies',
+                        'approvalLabels',
+                        'approvalAuthors',
+                        'humanReviewLabelEnabled',
+                        'humanReviewLabelName',
+                        'approvalSensitivePaths',
+                    ].some((key) => directory.configs?.[key] !== undefined),
+            ),
+            // A later incremental push may no longer touch a risk-enabled
+            // directory. Inspect possible scopes before omitting the full diff.
+            riskAssessmentMayBeActive:
+                !!merged.reviewSettingsError ||
+                merged.riskAssessmentActive === true ||
+                (repoConfig.directories ?? []).some((directory) => {
+                    if (this.getFileOverridePreference(repoConfig, directory))
+                        return true;
+                    const delta = directory.configs || {};
+                    // Only a directory's own fields need validation here;
+                    // common policies/agents were already resolved once above.
+                    if (
+                        (delta.riskCriteria !== undefined &&
+                            !riskCriteriaInputSchema.safeParse(
+                                delta.riskCriteria,
+                            ).success) ||
+                        (delta.riskReviewRouting !== undefined &&
+                            !riskReviewRoutingSchema.safeParse(
+                                delta.riskReviewRouting,
+                            ).success)
+                    )
+                        return true;
+                    try {
+                        return resolveRiskActivation(
+                            this.DEFAULT_CONFIG,
+                            globalDelta || {},
+                            repoDelta || {},
+                            repositoryFileDelta || {},
+                            delta,
+                        ).active;
+                    } catch {
+                        return true;
+                    }
+                }),
             configLevel,
             directoryId,
             directoryPath,
             directoryFolders: this.getDirectoryFolders(directoryConfig),
+            ...(droppedFileKeys.size && {
+                kodusConfigFileDroppedKeys: [...droppedFileKeys],
+            }),
         } as CodeReviewConfigWithoutLLMProvider;
     }
 
@@ -491,6 +631,20 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         }
 
         return this.DEFAULT_CONFIG.kodusConfigFileOverridesWebPreferences;
+    }
+
+    private mergeReviewSettings(...sources: object[]): CodeReviewConfig {
+        try {
+            return resolveReviewSettings(this.DEFAULT_CONFIG, ...sources);
+        } catch (error) {
+            const reason = `Risk or approval settings are invalid: ${error instanceof Error ? error.message : 'Invalid configuration.'}`;
+            return resolveReviewSettings(
+                this.DEFAULT_CONFIG,
+                ...sources.map((source) =>
+                    unavailableReviewSettings(source, reason),
+                ),
+            );
+        }
     }
 
     private getDefaultConfigs(): CodeReviewConfig {
@@ -526,8 +680,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             });
 
             const platform = integration.platform.toLowerCase() as
-                | 'github'
-                | 'gitlab';
+                'github' | 'gitlab';
             const authDetails = integration?.authIntegration?.authDetails;
             const accessToken = await this.getAccessToken(
                 platform,
@@ -588,8 +741,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             });
 
             const platform = integration.platform.toLowerCase() as
-                | 'github'
-                | 'gitlab';
+                'github' | 'gitlab';
             const authDetails = integration?.authIntegration?.authDetails;
             const accessToken = await this.getAccessToken(
                 platform,
@@ -698,6 +850,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         return defaultBranch;
     }
 
+    /** `strict` keeps Bitbucket and Forgejo from guessing a branch when the lookup fails. */
+    private async getDefaultBranchOrReadError(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+    ): Promise<string> {
+        try {
+            return await this.codeManagementService.getDefaultBranch({
+                organizationAndTeamData,
+                repository,
+                strict: true,
+            });
+        } catch (error) {
+            if (isTransientProviderError(error)) {
+                throw new KodusConfigFileReadError(error);
+            }
+            throw error;
+        }
+    }
+
     async getKodusConfigFile(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string };
@@ -706,6 +877,13 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         directoryId?: string;
         defaultBranch?: string;
         removeProperties?: boolean;
+        /** Told the top-level keys stripped from the file as unknown. */
+        onDroppedKeys?: (keys: string[]) => void;
+        /** Pipeline reads isolate policy errors; settings editing stays strict. */
+        tolerateReviewSettingsErrors?: boolean;
+        /** A non-boolean `conversation.implicitReplies` was dropped. */
+        onRejectedImplicitReplies?: () => void;
+        throwOnReadError?: boolean;
     }): Promise<KodusConfigFile | undefined> {
         const {
             organizationAndTeamData,
@@ -724,12 +902,21 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         const hasIntegration =
             await this.codeManagementService.getTypeIntegration(
                 organizationAndTeamData,
+                { id: repository.id, name: repository.name },
             );
         if (!hasIntegration) return;
 
         const defaultBranchName =
             defaultBranch ||
-            (await this.getDefaultBranch(organizationAndTeamData, repository));
+            (params.throwOnReadError
+                ? await this.getDefaultBranchOrReadError(
+                      organizationAndTeamData,
+                      repository,
+                  )
+                : await this.getDefaultBranch(
+                      organizationAndTeamData,
+                      repository,
+                  ));
 
         const kodusConfigFileContent = await this.getConfigurationFile(
             organizationAndTeamData,
@@ -737,6 +924,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             defaultBranchName,
             directoryPath,
             directoryId,
+            params.throwOnReadError,
         );
 
         if (!kodusConfigFileContent) {
@@ -744,16 +932,63 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         }
 
         const parsedConfig = yaml.load(kodusConfigFileContent);
-        const kodusConfigYMLfile =
+        let kodusConfigYMLfile =
             parsedConfig && typeof parsedConfig === 'object'
                 ? (parsedConfig as KodusConfigFile)
                 : ({} as KodusConfigFile);
 
         // strip properties not in default config
+        const droppedKeys: string[] = [];
         for (const key in kodusConfigYMLfile) {
             if (!(key in this.DEFAULT_CONFIG)) {
+                droppedKeys.push(key);
                 delete kodusConfigYMLfile[key as keyof KodusConfigFile];
             }
+        }
+        if (droppedKeys.length) params.onDroppedKeys?.(droppedKeys);
+
+        kodusConfigYMLfile = this.withoutInvalidConversation(
+            kodusConfigYMLfile,
+            (valueType) => {
+                // The value comes from repository YAML. Log its type only:
+                // the field can hold an arbitrary string or object.
+                this.logger.warn({
+                    message:
+                        'Ignoring an invalid conversation.implicitReplies in kodus-config.yml: the stored setting applies',
+                    context: CodeBaseConfigService.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repository,
+                        valueType,
+                    },
+                });
+                params.onRejectedImplicitReplies?.();
+            },
+        );
+
+        const contractErrors = validateRiskApprovalSettings(kodusConfigYMLfile);
+        let settingsError = contractErrors.length
+            ? `Invalid code review settings in kodus-config.yml: ${contractErrors.map((error) => error.instancePath).join(', ')}`
+            : undefined;
+        if (
+            !settingsError &&
+            kodusConfigYMLfile.approvalPolicies !== undefined
+        ) {
+            const providerError = approvalPolicyProviderError(
+                approvalPoliciesSchema.parse(
+                    kodusConfigYMLfile.approvalPolicies,
+                ),
+                hasIntegration,
+            );
+            if (providerError) settingsError = providerError;
+        }
+        if (settingsError) {
+            if (!params.tolerateReviewSettingsErrors)
+                throw new Error(settingsError);
+            kodusConfigYMLfile = unavailableReviewSettings(
+                kodusConfigYMLfile,
+                settingsError,
+            );
         }
 
         if (removeProperties) {
@@ -764,12 +999,53 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         return kodusConfigYMLfile;
     }
 
+    /**
+     * `conversation.implicitReplies` (#2576) is only meaningful as a boolean.
+     * Any other value (a quoted "false", YAML 1.2 `no`, `0`, an empty key) is
+     * dropped, so a reply reads the file as if the key were missing. `onRejected`
+     * tells sync, which would otherwise treat the missing key as a deletion of
+     * a boolean already stored for that scope.
+     */
+    private withoutInvalidConversation(
+        file: KodusConfigFile,
+        onRejected: (valueType: string) => void,
+    ): KodusConfigFile {
+        const conversation: unknown = file.conversation;
+        if (conversation === undefined) return file;
+
+        const block =
+            conversation !== null &&
+            typeof conversation === 'object' &&
+            !Array.isArray(conversation)
+                ? (conversation as Record<string, unknown>)
+                : undefined;
+        if (
+            block &&
+            (block.implicitReplies === undefined ||
+                typeof block.implicitReplies === 'boolean')
+        ) {
+            return file;
+        }
+
+        onRejected(
+            implicitRepliesValueType(
+                block ? block.implicitReplies : conversation,
+            ),
+        );
+
+        const { conversation: _, ...rest } = file;
+        if (!block) return rest as KodusConfigFile;
+        const { implicitReplies: __, ...validConversation } = block;
+        return { ...rest, conversation: validConversation } as KodusConfigFile;
+    }
+
     private async getConfigurationFile(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { id: string; name: string },
         defaultBranchName = 'main',
         directoryPath?: string,
         directoryId?: string,
+        throwOnReadError = false,
     ): Promise<string | null> {
         const configFileName = 'kodus-config.yml';
         let fullPath = configFileName;
@@ -787,16 +1063,25 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             fullPath = `${normalizedPath}${configFileName}`;
         }
 
-        const response =
-            await this.codeManagementService.getRepositoryContentFile({
-                organizationAndTeamData,
-                repository: { id: repository.id, name: repository.name },
-                file: { filename: fullPath },
-                pullRequest: {
-                    head: { ref: defaultBranchName },
-                    base: { ref: defaultBranchName },
-                },
-            });
+        let response: any;
+        try {
+            response =
+                await this.codeManagementService.getRepositoryContentFile({
+                    organizationAndTeamData,
+                    repository: { id: repository.id, name: repository.name },
+                    file: { filename: fullPath },
+                    pullRequest: {
+                        head: { ref: defaultBranchName },
+                        base: { ref: defaultBranchName },
+                    },
+                    throwOnReadError,
+                });
+        } catch (error) {
+            if (throwOnReadError && isTransientProviderError(error)) {
+                throw new KodusConfigFileReadError(error);
+            }
+            throw error;
+        }
 
         if (!response || !response.data || !response.data.content) {
             return null;
@@ -815,25 +1100,6 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         _organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<ReviewModeConfig> {
         return ReviewModeConfig.HEAVY_MODE;
-    }
-
-    private async getKodyFineTuningConfigParameter(
-        organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<KodyFineTuningConfig> {
-        const kodyFineTuningConfig =
-            await this.organizationParametersService.findByKey(
-                OrganizationParametersKey.KODY_FINE_TUNING_CONFIG,
-                organizationAndTeamData,
-            );
-
-        const enableService =
-            kodyFineTuningConfig?.configValue?.enabled !== undefined
-                ? kodyFineTuningConfig.configValue.enabled
-                : true;
-
-        return {
-            enabled: enableService,
-        };
     }
 
     async getE2BIpAddress(): Promise<string | null> {
@@ -972,16 +1238,15 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                 },
             );
 
-            const matchingEntries = groupMatchers.filter(
-                ({ normalizedPath }) =>
-                    affectedPaths.some((filePath: string) => {
-                        const normalizedFile = normalizePath(filePath);
+            const matchingEntries = groupMatchers.filter(({ normalizedPath }) =>
+                affectedPaths.some((filePath: string) => {
+                    const normalizedFile = normalizePath(filePath);
 
-                        return isPathCoveredByDirectory(
-                            normalizedPath,
-                            normalizedFile,
-                        );
-                    }),
+                    return isPathCoveredByDirectory(
+                        normalizedPath,
+                        normalizedFile,
+                    );
+                }),
             );
 
             // Deduplicate by group id
@@ -1038,20 +1303,18 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             const normalizedAffectedPath = normalizePath(affectedPath);
 
             // Build a flat list of { groupId, folderPath } from all groups (with legacy `path` fallback)
-            const allFolderEntries = repoConfig.directories.flatMap(
-                (group) => {
-                    const folders =
-                        group.folders?.length > 0
-                            ? group.folders
-                            : (group as any).path
-                              ? [{ path: (group as any).path }]
-                              : [];
-                    return folders.map((folder) => ({
-                        groupId: group.id,
-                        folderPath: folder.path,
-                    }));
-                },
-            );
+            const allFolderEntries = repoConfig.directories.flatMap((group) => {
+                const folders =
+                    group.folders?.length > 0
+                        ? group.folders
+                        : (group as any).path
+                          ? [{ path: (group as any).path }]
+                          : [];
+                return folders.map((folder) => ({
+                    groupId: group.id,
+                    folderPath: folder.path,
+                }));
+            });
 
             const matchingFolders = allFolderEntries.filter(
                 ({ folderPath }) => {
@@ -1094,18 +1357,15 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
     }
 
     private extractUniqueDirectoryPaths(
-        files: { filename: string }[] = [],
+        files: Pick<FileChange, 'filename'>[] = [],
     ): string[] {
         const paths = new Set<string>();
 
-        (files || []).forEach((file) => {
-            const lastSlashIndex = file.filename.lastIndexOf('/');
+        (files || []).forEach(({ filename }) => {
+            const lastSlashIndex = filename.lastIndexOf('/');
 
             if (lastSlashIndex > 0) {
-                const directoryPath = file.filename.substring(
-                    0,
-                    lastSlashIndex,
-                );
+                const directoryPath = filename.substring(0, lastSlashIndex);
                 paths.add(directoryPath);
             }
         });

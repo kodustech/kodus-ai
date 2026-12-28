@@ -1,3 +1,10 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
+import {
+    is429Error,
+    isTransientFetchError,
+    with429Retry,
+} from '@libs/core/infrastructure/http/rate-limit-retry';
+import type { ApprovalTeamMembership } from '@libs/platform/domain/platformIntegrations/types/codeManagement/approvalTeamMembership.type';
 import { Injectable } from '@nestjs/common';
 import axios, { AxiosInstance } from 'axios';
 
@@ -10,9 +17,12 @@ import {
     AzureRepoChange,
     AzureRepoCommentType,
     AzureRepoCommit,
+    AzureRepoCommitDiff,
+    AzureRepoDiffChange,
     AzureRepoFileContent,
     AzureRepoFileItem,
     AzureRepoIteration,
+    AzureRepoPRBuildStatus,
     AzureRepoPRThread,
     AzureRepoReviewerWithVote,
     AzureRepoSubscription,
@@ -21,21 +31,95 @@ import {
     AzurePRStatus,
     AzureRepoPullRequest,
 } from '@libs/platform/domain/azure/entities/azureRepoPullRequest.type';
+import { assertAzureOrganizationName } from './azure-organization-name';
 import { AzureReposProject } from '@libs/platform/domain/azure/entities/azureReposProject.type';
 import { AzureReposRepository } from '@libs/platform/domain/azure/entities/azureReposRepository.type';
+
+/**
+ * Without it, Azure DevOps answers a token it refuses with a redirect to the
+ * Microsoft sign-in page, which a caller reads as an empty answer; with it,
+ * a 401.
+ */
+export const AZURE_DEVOPS_AUTH_HEADERS = {
+    'X-TFS-FedAuthRedirect': 'Suppress',
+} as const;
+
+/** `diffs/commits` returns 100 entries when `$top` is left out (#2268). */
+const DIFF_PAGE_SIZE = 1000;
+const DIFF_MAX_PAGES = 50;
 
 @Injectable()
 export class AzureReposRequestHelper {
     constructor() {}
+
+    async getApprovalTeamMembership(params: {
+        orgName: string;
+        token: string;
+        projectId: string;
+        team: string;
+        author: string;
+    }): Promise<ApprovalTeamMembership> {
+        const instance = await this.azureRequest(params);
+        let containsGroups = false;
+        // Native teams can contain groups that this endpoint cannot expand.
+        // A direct match is evidence; a missing user in an unexpanded group is unknown.
+        for (let skip = 0; skip < 10_000; skip += 100) {
+            const { data } = await instance.get(
+                `/_apis/projects/${encodeURIComponent(params.projectId)}/teams/${encodeURIComponent(params.team)}/members`,
+                {
+                    params: {
+                        'api-version': '7.1',
+                        '$top': 100,
+                        '$skip': skip,
+                    },
+                },
+            );
+            if (!Array.isArray(data?.value)) return 'unavailable';
+            for (const member of data.value) {
+                const identity = member?.identity;
+                if (!identity) return 'unavailable';
+                if (
+                    !identity.isContainer &&
+                    identity.uniqueName?.toLowerCase() ===
+                        params.author.toLowerCase()
+                )
+                    return 'member';
+                containsGroups ||= identity.isContainer === true;
+            }
+            if (data.value.length < 100)
+                return containsGroups ? 'unavailable' : 'not-member';
+        }
+        return 'unavailable';
+    }
 
     async getProjects(params: {
         orgName: string;
         token: string;
     }): Promise<AzureReposProject[]> {
         const instance = await this.azureRequest(params);
-        const { data } = await instance.get('/_apis/projects?api-version=7.1');
+        const projects: AzureReposProject[] = [];
+        let continuationToken: string | undefined;
 
-        return data?.value;
+        // The endpoint returns one page (100 projects by default) and a
+        // continuation token header while more remain.
+        do {
+            const query = continuationToken
+                ? `&continuationToken=${encodeURIComponent(continuationToken)}`
+                : '';
+            const response = await instance.get(
+                `/_apis/projects?api-version=7.1&$top=500${query}`,
+            );
+
+            projects.push(...(response?.data?.value ?? []));
+
+            const next = response?.headers?.['x-ms-continuationtoken'];
+            continuationToken =
+                typeof next === 'string' && next && next !== continuationToken
+                    ? next
+                    : undefined;
+        } while (continuationToken);
+
+        return projects;
     }
 
     /**
@@ -72,12 +156,47 @@ export class AzureReposRequestHelper {
         projectId: string;
         repositoryId: string;
         prId: number | string;
-    }): Promise<AzureRepoPullRequest> {
+        includeAgentLabels?: boolean;
+    }): Promise<AzureRepoPullRequest & { agentLabels?: string[] }> {
         const instance = await this.azureRequest(params);
         const { data } = await instance.get(
             `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullrequests/${params.prId}?api-version=7.1`,
         );
-        return data;
+        if (!params.includeAgentLabels || !data) return data;
+        const url = `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullRequests/${params.prId}/labels?api-version=7.1`;
+        try {
+            const labels = await with429Retry(() => instance.get(url), {
+                label: 'Azure PR labels',
+                maxAttempts: 2,
+            });
+            const values = labels.data?.value;
+            if (
+                !Array.isArray(values) ||
+                values.some(
+                    (label) =>
+                        typeof label?.name !== 'string' || !label.name.trim(),
+                )
+            ) {
+                return { ...data, agentLabels: undefined };
+            }
+            return {
+                ...data,
+                agentLabels: values.map(
+                    (label: { name: string }) => label.name,
+                ),
+            };
+        } catch (error) {
+            // Never pass Axios request headers to pipeline logs.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                (axios.isAxiosError(error) &&
+                    (error.response?.status ?? 0) >= 500)
+            ) {
+                throw new AzureLabelReadError();
+            }
+            return { ...data, agentLabels: undefined };
+        }
     }
 
     async getPullRequestsByRepo(params: {
@@ -140,6 +259,24 @@ export class AzureReposRequestHelper {
         const instance = await this.azureRequest(params);
         const { data } = await instance.get(
             `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullRequests/${params.prId}/threads?api-version=7.1`,
+        );
+        return data?.value ?? [];
+    }
+
+    /**
+     * Statuses posted against a pull request. Azure attaches these to the PR
+     * rather than to a commit, so callers pass `prId` and not a SHA.
+     */
+    async getPullRequestStatuses(params: {
+        orgName: string;
+        token: string;
+        projectId: string;
+        repositoryId: string;
+        prId: number | string;
+    }): Promise<AzureRepoPRBuildStatus[]> {
+        const instance = await this.azureRequest(params);
+        const { data } = await instance.get(
+            `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullRequests/${params.prId}/statuses?api-version=7.1`,
         );
         return data?.value ?? [];
     }
@@ -276,10 +413,21 @@ export class AzureReposRequestHelper {
         return data;
     }
 
-    async listSubscriptionsByProject(params: {
+    /**
+     * Azure exposes no server-side filter on this endpoint: it always returns
+     * every service hook subscription in the organization, and narrowing by
+     * project happens in our code. The response therefore grows with the
+     * organization and one call costs roughly 1.75 of the 200 TSTUs an account
+     * gets per sliding 5-minute window.
+     *
+     * Callers that need this for many repositories must take a single snapshot
+     * and reuse it. Calling it once per repository per event is what exhausted
+     * a customer's rate limit and had Azure delay every request the Kodus
+     * service account made, code reviews included (issue #1956).
+     */
+    async listSubscriptions(params: {
         orgName: string;
         token: string;
-        projectId: string;
     }): Promise<AzureRepoSubscription[]> {
         const instance = await this.azureRequest(params);
 
@@ -287,31 +435,18 @@ export class AzureReposRequestHelper {
             '/_apis/hooks/subscriptions?api-version=7.1',
         );
 
-        return res.data.value.filter(
-            (sub) => sub.publisherInputs?.projectId === params.projectId,
-        );
+        return res.data?.value ?? [];
     }
 
-    async findExistingWebhook(params: {
+    async listSubscriptionsByProject(params: {
         orgName: string;
         token: string;
         projectId: string;
-        eventType: string;
-        repoId: string;
-        url: string;
-    }): Promise<AzureRepoSubscription | undefined> {
-        const instance = await this.azureRequest(params);
+    }): Promise<AzureRepoSubscription[]> {
+        const subscriptions = await this.listSubscriptions(params);
 
-        const { data } = await instance.get(
-            '/_apis/hooks/subscriptions?api-version=7.1',
-        );
-
-        return data.value.find(
-            (sub) =>
-                sub.eventType === params.eventType &&
-                sub.publisherInputs?.projectId === params.projectId &&
-                sub.publisherInputs?.repository === params.repoId &&
-                sub.consumerInputs?.url?.includes(params.url),
+        return subscriptions.filter(
+            (sub) => sub.publisherInputs?.projectId === params.projectId,
         );
     }
 
@@ -384,6 +519,8 @@ export class AzureReposRequestHelper {
         token: string;
         useGraphApi?: boolean;
     }): Promise<AxiosInstance> {
+        assertAzureOrganizationName(orgName);
+
         const baseURL = useGraphApi
             ? `https://vssps.dev.azure.com/${orgName}`
             : `https://dev.azure.com/${orgName}`;
@@ -394,6 +531,7 @@ export class AzureReposRequestHelper {
             headers: {
                 'Authorization': `Basic ${Buffer.from(`:${decrypt(token)}`).toString('base64')}`,
                 'Content-Type': 'application/json',
+                ...AZURE_DEVOPS_AUTH_HEADERS,
             },
         });
 
@@ -480,6 +618,7 @@ export class AzureReposRequestHelper {
             fromDate?: string;
             toDate?: string;
             branch?: string;
+            top?: number;
         };
     }): Promise<AzureRepoCommit[]> {
         const {
@@ -503,6 +642,7 @@ export class AzureReposRequestHelper {
                 author: filters.author,
                 fromDate: filters.fromDate,
                 toDate: filters.toDate,
+                $top: filters.top,
                 itemVersion: {
                     version: filters.branch,
                     versionType: filters.branch ? 'branch' : undefined,
@@ -630,7 +770,7 @@ export class AzureReposRequestHelper {
         baseCommit: string;
         targetCommitId: string;
         filePath?: string;
-    }): Promise<any[]> {
+    }): Promise<AzureRepoCommitDiff> {
         const instance = await this.azureRequest(params);
 
         const queryParams = [
@@ -648,8 +788,22 @@ export class AzureReposRequestHelper {
         const url = `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/diffs/commits?${queryParams.join('&')}`;
 
         try {
-            const { data } = await instance.get(url);
-            return data?.changes || [];
+            const changes: AzureRepoDiffChange[] = [];
+            // Azure leaves `allChangesIncluded` out of every page but the last.
+            for (let page = 0; page < DIFF_MAX_PAGES; page++) {
+                const { data } = await instance.get(
+                    `${url}&$top=${DIFF_PAGE_SIZE}&$skip=${changes.length}`,
+                );
+                if (!Array.isArray(data?.changes)) break;
+                const pageChanges: AzureRepoDiffChange[] = data.changes;
+                changes.push(...pageChanges);
+
+                if (data?.allChangesIncluded === true) {
+                    return { changes, allChangesIncluded: true };
+                }
+                if (!pageChanges.length) break;
+            }
+            return { changes, allChangesIncluded: false };
         } catch (error) {
             if (
                 error.response?.data?.message?.includes('TF401175') ||
@@ -705,6 +859,8 @@ export class AzureReposRequestHelper {
         repositoryId: string;
         prId: number;
         comment: string;
+        /** Open the thread closed: a note that asks nothing of the author. */
+        resolved?: boolean;
     }): Promise<any> {
         const instance = await this.azureRequest(params);
 
@@ -715,7 +871,7 @@ export class AzureReposRequestHelper {
                     commentType: AzureRepoCommentType.TEXT,
                 },
             ],
-            status: 'active',
+            status: params.resolved ? 'closed' : 'active',
         };
 
         const { data } = await instance.post(
@@ -772,31 +928,51 @@ export class AzureReposRequestHelper {
     }): Promise<{ content: string } | null> {
         const instance = await this.azureRequest(params);
 
-        // Azure DevOps expects plain branch names for versionDescriptor.version.
+        // Azure DevOps expects plain names for versionDescriptor.version.
         // Normalize typical refs (e.g., "refs/heads/main" -> "main").
-        const normalizedBranch = params.branch?.replace(/^refs\/heads\//, '');
+        const isTag = params.branch?.startsWith('refs/tags/') ?? false;
+        const normalizedBranch = params.branch
+            ?.replace(/^refs\/heads\//, '')
+            .replace(/^refs\/tags\//, '');
 
-        const versionQuery = normalizedBranch
-            ? `versionDescriptor.version=${encodeURIComponent(normalizedBranch)}&versionDescriptor.versionType=branch`
-            : params.commitId
-              ? `versionDescriptor.version=${encodeURIComponent(params.commitId)}&versionDescriptor.versionType=commit`
-              : '';
-
-        const queryParts = [
-            `path=${encodeURIComponent(params.filePath)}`,
-            versionQuery,
-            'includeContent=true',
-            'resolveLfs=true',
-            'api-version=7.1',
-        ].filter(Boolean);
-
-        const { data } = await instance.get(
-            `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/items?${queryParts.join('&')}`,
-        );
-
-        return {
-            content: data?.content || '',
+        const read = async (versionType: 'branch' | 'tag') => {
+            const versionQuery = normalizedBranch
+                ? `versionDescriptor.version=${encodeURIComponent(normalizedBranch)}&versionDescriptor.versionType=${versionType}`
+                : params.commitId
+                  ? `versionDescriptor.version=${encodeURIComponent(params.commitId)}&versionDescriptor.versionType=commit`
+                  : '';
+            const queryParts = [
+                `path=${encodeURIComponent(params.filePath)}`,
+                versionQuery,
+                'includeContent=true',
+                'resolveLfs=true',
+                'api-version=7.1',
+            ].filter(Boolean);
+            const { data } = await instance.get(
+                `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/items?${queryParts.join('&')}`,
+            );
+            return { content: data?.content || '' };
         };
+
+        if (isTag) return read('tag');
+        try {
+            return await read('branch');
+        } catch (error) {
+            // A plain name may be a tag (a skill or doc pinned with "Use a
+            // branch or tag instead"): Azure resolves it only as a tag.
+            // Only when the name is not a branch (TF401175, the version could
+            // not be resolved); a file missing on the branch is not retried.
+            const response = (
+                error as {
+                    response?: { status?: number; data?: { message?: string } };
+                }
+            )?.response;
+            const versionNotFound =
+                (response?.status === 404 || response?.status === 400) &&
+                /TF401175/.test(response?.data?.message ?? '');
+            if (!normalizedBranch || !versionNotFound) throw error;
+            return read('tag');
+        }
     }
 
     async getCommitsForPullRequest(params: {

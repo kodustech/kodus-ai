@@ -1,6 +1,9 @@
 import { createLogger } from '@libs/core/log/logger';
 import { CentralizedConfigPrService } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
-import { CentralizedPrMetadata } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
+import {
+    CentralizedPrMetadata,
+    isCentralizedPrMetadata,
+} from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import {
     Action,
     ResourceType,
@@ -12,6 +15,7 @@ import {
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { buildKodyRuleCentralizedMutationRequest } from '@libs/centralized-config/utils/kody-rules-centralized-pr.builder';
+import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import { Inject } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
@@ -34,6 +38,7 @@ export class ChangeStatusKodyRulesUseCase {
         private readonly centralizedConfigPrService: CentralizedConfigPrService,
         private readonly findRulesInOrganizationByRuleFilterKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
         private readonly authorizationService: AuthorizationService,
+        private readonly telemetry: TelemetryService,
         @Inject(REQUEST)
         private readonly request: Request & {
             user: {
@@ -82,9 +87,8 @@ export class ChangeStatusKodyRulesUseCase {
 
             const repoIds = Array.from(
                 new Set(
-                    targetRules
-                        .map((rule) => rule.repositoryId)
-                        .filter((repoId): repoId is string => !!repoId),
+                    // A rule stored without a repository is a workspace rule.
+                    targetRules.map((rule) => rule.repositoryId || 'global'),
                 ),
             );
 
@@ -189,12 +193,21 @@ export class ChangeStatusKodyRulesUseCase {
                     );
                 }
 
-                if (this.isCentralizedPrMetadata(result)) {
+                if (isCentralizedPrMetadata(result)) {
                     centralizedPrResult = result;
                 } else {
                     updated.push(result);
                 }
             }
+
+            void this.telemetry.kodyRuleChanged({
+                organizationId: organizationAndTeamData.organizationId,
+                teamId,
+                actorUserId: this.request.user?.uuid,
+                action: 'status_changed',
+                status,
+                ruleCount: targetRules.length,
+            });
 
             if (centralizedPrResult) {
                 return centralizedPrResult;
@@ -233,20 +246,10 @@ export class ChangeStatusKodyRulesUseCase {
                 repositoryId: rule.repositoryId,
                 groupFolderName: groupFolderName ?? undefined,
                 ruleContent: rule,
-                ruleType: (rule.type as KodyRulesType) || KodyRulesType.STANDARD,
+                ruleType:
+                    (rule.type as KodyRulesType) || KodyRulesType.STANDARD,
                 operation: 'delete',
             }),
-        );
-    }
-
-    private isCentralizedPrMetadata(
-        value: Partial<IKodyRule> | IKodyRule | CentralizedPrMetadata,
-    ): value is CentralizedPrMetadata {
-        return (
-            typeof value === 'object' &&
-            value !== null &&
-            'mode' in value &&
-            (value as { mode?: string }).mode === 'centralized-pr'
         );
     }
 }

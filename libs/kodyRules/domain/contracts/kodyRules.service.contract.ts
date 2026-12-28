@@ -11,7 +11,9 @@ import {
     FindMemoriesFilters,
     FindMemoriesResult,
     IKodyRule,
+    KodyRuleCompileInput,
     IKodyRuleContextNeed,
+    KodyRuleSourceFileIssue,
     IKodyRuleFileScope,
     IKodyRuleCompileAttempt,
     IKodyRuleDetector,
@@ -77,7 +79,8 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationId: string,
         ruleId: string,
         references: {
-            contextReferenceId?: string;
+            /** `null` clears it; `undefined` leaves the stored value. */
+            contextReferenceId?: string | null;
             // Todos os outros campos de referência foram movidos para Context OS
         },
     ): Promise<IKodyRule | null>;
@@ -90,6 +93,17 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationId: string,
         ruleId: string,
         detector: IKodyRuleDetector | null,
+        expectedInput?: KodyRuleCompileInput,
+    ): Promise<IKodyRule | null>;
+
+    /**
+     * Flag (or, with `null`, clear) a rule whose source file stopped parsing
+     * as a Kody rule template. The rule itself is left as it is.
+     */
+    updateRuleSourceFileIssue(
+        organizationId: string,
+        ruleId: string,
+        issue: KodyRuleSourceFileIssue | null,
     ): Promise<IKodyRule | null>;
 
     /**
@@ -101,6 +115,7 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationId: string,
         ruleId: string,
         contextNeed: IKodyRuleContextNeed | null,
+        expectedInput?: KodyRuleCompileInput,
     ): Promise<IKodyRule | null>;
 
     /**
@@ -113,6 +128,7 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationId: string,
         ruleId: string,
         fileScope: IKodyRuleFileScope | null,
+        expectedInput?: KodyRuleCompileInput,
     ): Promise<IKodyRule | null>;
 
     /**
@@ -125,6 +141,7 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationId: string,
         ruleId: string,
         compileAttempt: IKodyRuleCompileAttempt | null,
+        expectedInput?: KodyRuleCompileInput,
     ): Promise<IKodyRule | null>;
 
     getRulesLimitStatus(
@@ -133,9 +150,7 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         total: number;
     }>;
 
-    countRulesByRepository(
-        organizationId: string,
-    ): Promise<
+    countRulesByRepository(organizationId: string): Promise<
         Array<{
             repositoryId: string;
             directoryId: string | null;
@@ -153,6 +168,12 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationAndTeamData: OrganizationAndTeamData,
         memory: IKodyRuleMemory,
         userInfo?: UserInfo,
+        /**
+         * The stored memories a generated one is compared with, and so may be
+         * merged into or answered by; every memory of the organization when
+         * absent.
+         */
+        comparable?: (stored: Partial<IKodyRule>) => boolean,
     ): Promise<CreateOrUpdateMemoryResult | null>;
 
     findMemories(

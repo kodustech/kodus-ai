@@ -91,6 +91,11 @@ class CliConfigDto {
     heavy?: boolean;
 
     @IsOptional()
+    @IsBoolean()
+    @ApiPropertyOptional({ type: Boolean, example: false })
+    balanced?: boolean;
+
+    @IsOptional()
     @IsArray()
     @ArrayMaxSize(500, {
         message: 'Too many files (max 500 files per request)',
@@ -155,7 +160,7 @@ export class CliReviewRequestDto {
     @MaxLength(40, { message: 'Merge-base SHA too long' })
     @ApiPropertyOptional({
         description:
-            "Merge-base between HEAD and the upstream default branch (git merge-base HEAD origin/main). The sandbox checks out this commit (guaranteed to be on the remote) and applies the diff on top, so reviews work for branches not yet pushed and uncommitted changes.",
+            'Merge-base between HEAD and the upstream default branch (git merge-base HEAD origin/main). The sandbox checks out this commit (guaranteed to be on the remote) and applies the diff on top, so reviews work for branches not yet pushed and uncommitted changes.',
         example: 'a1b2c3d4e5f6g7h8i9j0',
     })
     mergeBaseSha?: string;

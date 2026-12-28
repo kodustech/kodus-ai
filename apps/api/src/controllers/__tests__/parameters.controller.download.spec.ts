@@ -39,10 +39,19 @@ const buildController = (
         null as any, // listCodeReviewAutomationLabelsWithStatusUseCase
         null as any, // getDefaultConfigUseCase
         null as any, // getCodeReviewParameterUseCase
+        null as any, // getCodeReviewScopesUseCase
         null as any, // centralizedConfigSyncUseCase
         centralizedConfigDownloadZipUseCase as any,
         null as any, // centralizedConfigInitUseCase
         null as any, // codeBaseConfigService
+        null as any, // connectionAccess
+        {
+            // A single-connection workspace: nothing to scope.
+            workspaceConfigScope: jest.fn(
+                async (workspace: object) => workspace,
+            ),
+            downloadScope: jest.fn().mockResolvedValue({}),
+        } as any,
     );
 
 describe('ParametersController › downloadCentralizedConfig', () => {
@@ -57,9 +66,12 @@ describe('ParametersController › downloadCentralizedConfig', () => {
             execute: jest.fn().mockResolvedValue(archive),
         };
 
-        const controller = buildController(centralizedConfigDownloadZipUseCase, {
-            user,
-        });
+        const controller = buildController(
+            centralizedConfigDownloadZipUseCase,
+            {
+                user,
+            },
+        );
 
         const response = buildResponse();
         const chunks: Buffer[] = [];
@@ -74,7 +86,7 @@ describe('ParametersController › downloadCentralizedConfig', () => {
         });
         expect(
             centralizedConfigDownloadZipUseCase.execute,
-        ).toHaveBeenCalledWith(user, 'team-1');
+        ).toHaveBeenCalledWith(user, 'team-1', {});
 
         const output = Buffer.concat(chunks);
         expect(output.subarray(0, 4)).toEqual(ZIP_MAGIC);
@@ -88,9 +100,12 @@ describe('ParametersController › downloadCentralizedConfig', () => {
             execute: jest.fn().mockResolvedValue(archive),
         };
 
-        const controller = buildController(centralizedConfigDownloadZipUseCase, {
-            user,
-        });
+        const controller = buildController(
+            centralizedConfigDownloadZipUseCase,
+            {
+                user,
+            },
+        );
 
         const response = buildResponse();
         response.resume();
@@ -113,9 +128,12 @@ describe('ParametersController › downloadCentralizedConfig', () => {
             execute: jest.fn(),
         };
 
-        const controller = buildController(centralizedConfigDownloadZipUseCase, {
-            user: { uuid: 'user-1' },
-        });
+        const controller = buildController(
+            centralizedConfigDownloadZipUseCase,
+            {
+                user: { uuid: 'user-1' },
+            },
+        );
 
         await expect(
             controller.downloadCentralizedConfig(

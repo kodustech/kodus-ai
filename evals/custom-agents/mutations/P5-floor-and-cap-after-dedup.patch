@@ -1,0 +1,54 @@
+diff --git a/libs/code-review/pipeline/stages/agent-review.stage.ts b/libs/code-review/pipeline/stages/agent-review.stage.ts
+--- a/libs/code-review/pipeline/stages/agent-review.stage.ts
++++ b/libs/code-review/pipeline/stages/agent-review.stage.ts
+@@ -1410,18 +1410,25 @@
+             let severityNormalized: Partial<CodeSuggestion>[] =
+                 repeatCheck.kept;
+ 
++            const dedup = await this.dedupSuggestionStreams(
++                severityNormalized,
++                prNumber,
++                context,
++                telemetryMeta,
++            );
++            let deduped = dedup.deduped;
+             // A custom agent's own severity floor and comment limit apply
+             // whatever the team's filter is (#2172), and also before dedup:
+             // a finding dropped after it had absorbed a native one would take
+             // the native comment with it.
+             if (customAgentsById.size > 0) {
+-                const belowAgentFloor = severityNormalized.filter(
++                const belowAgentFloor = deduped.filter(
+                     (s) =>
+                         customAgentSeverityVerdict(s, customAgentsById) ===
+                         false,
+                 );
+                 if (belowAgentFloor.length) {
+-                    severityNormalized = severityNormalized.filter(
++                    deduped = deduped.filter(
+                         (s) => !belowAgentFloor.includes(s),
+                     );
+                     for (const s of belowAgentFloor) {
+@@ -1434,20 +1441,13 @@
+                     }
+                 }
+                 const capped = capCustomAgentComments(
+-                    severityNormalized,
++                    deduped,
+                     customAgentsById,
+                 );
+-                severityNormalized = capped.kept;
++                deduped = capped.kept;
+                 allDiscarded.push(...capped.overflow);
+             }
+ 
+-            const dedup = await this.dedupSuggestionStreams(
+-                severityNormalized,
+-                prNumber,
+-                context,
+-                telemetryMeta,
+-            );
+-            let deduped = dedup.deduped;
+             const dedupTrace = dedup.dedupTrace;
+             // A custom agent's findings the dedup merged into another
+             // comment, which posts in their place: neither posted as the

@@ -8,6 +8,7 @@ import {
 import { getDefaultKodusConfigFile } from '@libs/common/utils/validateCodeReviewConfigFile';
 import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { createLogger } from '@libs/core/log/logger';
 import {
     CodeReviewConfig,
     FileChange,
@@ -17,6 +18,72 @@ import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/
 import { CommentResult } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 
+/**
+ * Longest comment body each host accepts. GitHub rejects anything longer with
+ * a 422, which loses the whole start/end review comment, not just the prompt.
+ * Bitbucket documents no limit; 32 KB is a conservative ceiling.
+ */
+const COMMENT_BODY_LIMITS: Partial<Record<PlatformType, number>> = {
+    [PlatformType.GITHUB]: 65_536,
+    [PlatformType.BITBUCKET]: 32_768,
+    [PlatformType.AZURE_REPOS]: 150_000,
+    [PlatformType.GITLAB]: 1_000_000,
+    [PlatformType.FORGEJO]: 1_048_576,
+};
+
+/** Share of the comment the @agentPrompt block may take; the template keeps the rest. */
+const AGENT_PROMPT_SHARE = 0.75;
+
+/**
+ * Share the @changedFiles tables may take together: what the rest of the
+ * template needs is left alone, and less when the fixes share the comment.
+ */
+const CHANGED_FILES_SHARE = 0.75;
+const CHANGED_FILES_SHARE_BESIDE_AGENT_PROMPT = 0.15;
+
+const commentBodyLimit = (platformType?: PlatformType): number =>
+    COMMENT_BODY_LIMITS[platformType] ??
+    COMMENT_BODY_LIMITS[PlatformType.GITHUB];
+
+/**
+ * Entities, not backslashes: GitHub never reads one as markup. Only GitHub gets
+ * them, since it is the only host where they were seen to render as the name.
+ */
+const escapeMarkup = (path: string): string =>
+    path
+        .replace(/&(?=#?\w+;)/g, '&amp;')
+        .replace(
+            /[\\`*[\]<>|~]|(?<![a-z0-9])_|_(?![a-z0-9])/gi,
+            (char) => `&#${char.charCodeAt(0)};`,
+        );
+
+/**
+ * A repository path as text in one table cell. Off GitHub a pipe becomes its
+ * full-width twin, the one form that cannot end the cell in any renderer, and
+ * other markup stays as the author wrote it. Names without markup are unchanged.
+ */
+const pathText = (path: string, platformType?: PlatformType): string => {
+    const line = path.replace(/[\r\n]+/g, ' ');
+    return platformType === PlatformType.GITHUB
+        ? escapeMarkup(line)
+        : line.replace(/\|/g, '\uFF5C');
+};
+
+/**
+ * Where nothing links the name, `@group` or `#12` would notify or cross-link.
+ * The zero-width space is the character itself, so no host has to decode it.
+ */
+const withoutReferences = (text: string): string =>
+    text.replace(/(?<![\w&])([@#!])(?=[\w{&<])/g, '$1\u200B');
+
+/** The host already encodes the URL; this keeps it inside `(…)` and the cell. */
+const escapeUrl = (url: string): string =>
+    url.replace(
+        /[\s()<>|\\]/g,
+        (char) =>
+            `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+    );
+
 export interface PlaceholderContext {
     changedFiles?: FileChange[];
     codeReviewConfig?: CodeReviewConfig;
@@ -25,6 +92,8 @@ export interface PlaceholderContext {
     organizationAndTeamData?: OrganizationAndTeamData;
     prNumber?: number;
     lineComments?: CommentResult[];
+    /** Longest each @changedFiles table may be; set by processTemplate. */
+    changedFilesMaxChars?: number;
 }
 
 /**
@@ -44,6 +113,7 @@ export type PlaceholderHandler = (
 
 @Injectable()
 export class MessageTemplateProcessor {
+    private readonly logger = createLogger(MessageTemplateProcessor.name);
     private handlers = new Map<string, PlaceholderHandler>();
 
     // Deprecated placeholder names kept resolvable for backward-compat with
@@ -70,6 +140,12 @@ export class MessageTemplateProcessor {
             async (context: PlaceholderContext) => {
                 return this.getConsolidatedLLMPromptBody(
                     context.lineComments || [],
+                    context.platformType,
+                    {
+                        organizationAndTeamData:
+                            context.organizationAndTeamData,
+                        prNumber: context.prNumber,
+                    },
                 );
             },
         );
@@ -95,11 +171,26 @@ export class MessageTemplateProcessor {
         template: string,
         context: PlaceholderContext,
     ): Promise<string> {
-        let processedContent = template;
-
         const placeholderRegex = /@(\w+)/g;
         const matches = [...template.matchAll(placeholderRegex)];
+        const names = matches.map(([, name]) => this.aliases.get(name) ?? name);
+        const tables = names.filter((name) => name === 'changedFiles').length;
+        const share =
+            names.includes('agentPrompt') && context.lineComments?.length
+                ? CHANGED_FILES_SHARE_BESIDE_AGENT_PROMPT
+                : CHANGED_FILES_SHARE;
+        const handlerContext: PlaceholderContext = {
+            ...context,
+            changedFilesMaxChars: Math.floor(
+                (commentBodyLimit(context.platformType) * share) /
+                    Math.max(1, tables),
+            ),
+        };
 
+        // Built from the template's own positions: what a handler returns is
+        // never searched for placeholders, nor read as a `$` pattern.
+        let processedContent = '';
+        let copiedUpTo = 0;
         for (const match of matches) {
             const placeholder = match[1];
             const aliasTarget = this.aliases.get(placeholder);
@@ -108,15 +199,14 @@ export class MessageTemplateProcessor {
                 (aliasTarget ? this.handlers.get(aliasTarget) : undefined);
 
             if (handler) {
-                const replacement = await handler(context);
-                processedContent = processedContent.replace(
-                    match[0],
-                    replacement,
-                );
+                const replacement = await handler(handlerContext);
+                processedContent +=
+                    template.slice(copiedUpTo, match.index) + replacement;
+                copiedUpTo = match.index + match[0].length;
             }
         }
 
-        return processedContent;
+        return processedContent + template.slice(copiedUpTo);
     }
 
     // Registra novos handlers dinamicamente
@@ -143,12 +233,16 @@ export class MessageTemplateProcessor {
 
         const translation = this.getTranslation(context.language);
 
-        const filesTable = context.changedFiles
-            .map(
-                (file) =>
-                    `| [${file.filename}](${file.blob_url}) | ${file.status} | ${file.additions} | ${file.deletions} | ${file.changes} |`,
-            )
-            .join('\n');
+        // Only GitHub gives a page for the file; elsewhere the name stands
+        // alone instead of linking to "undefined".
+        const rows = context.changedFiles.map((file) => {
+            const text = pathText(file.filename, context.platformType);
+            const name = file.blob_url
+                ? `[${text}](${escapeUrl(file.blob_url)})`
+                : withoutReferences(text);
+            return `| ${name} | ${file.status} | ${file.additions} | ${file.deletions} | ${file.changes} |`;
+        });
+        const filesTable = this.fitRows(rows, context).join('\n');
 
         return `
 <details>
@@ -159,6 +253,39 @@ export class MessageTemplateProcessor {
 ${filesTable}
 </details>`.trim();
     };
+
+    /**
+     * Whole rows, in order, while they fit; the last one counts the files left
+     * out. A host that rejects the body loses the whole comment, and with it
+     * the one the end of the review edits.
+     */
+    private fitRows(rows: string[], context: PlaceholderContext): string[] {
+        const budget =
+            context.changedFilesMaxChars ??
+            Math.floor(
+                commentBodyLimit(context.platformType) * CHANGED_FILES_SHARE,
+            );
+        let used = 0;
+        const firstOut = rows.findIndex(
+            (row) => (used += row.length + 1) > budget,
+        );
+        if (firstOut === -1) return rows;
+
+        this.logger.warn({
+            message: `@changedFiles cut to ${firstOut}/${rows.length} files to fit the comment size limit`,
+            context: MessageTemplateProcessor.name,
+            metadata: {
+                organizationAndTeamData: context.organizationAndTeamData,
+                prNumber: context.prNumber,
+                platformType: context.platformType,
+                budget,
+            },
+        });
+        return [
+            ...rows.slice(0, firstOut),
+            `| … +${rows.length - firstOut} | | | | |`,
+        ];
+    }
 
     /**
      * Generate the accordion with the change summary
@@ -381,6 +508,8 @@ ${reviewOptionsMarkdown}
 
     private buildConsolidatedCommentBody(
         prompts: ConsolidatedPromptEntry[],
+        omitted = 0,
+        total = prompts.length,
     ): string {
         const taskList = prompts
             .map(
@@ -403,7 +532,7 @@ ${reviewOptionsMarkdown}
                     : '';
 
                 return [
-                    `### [${index + 1}/${prompts.length}] ${location}`,
+                    `### [${index + 1}/${total}] ${location}`,
                     ``,
                     `Issue identified during code review:`,
                     prompt.trim(),
@@ -425,6 +554,12 @@ ${reviewOptionsMarkdown}
             `---`,
             ``,
             tasks,
+            ...(omitted > 0
+                ? [
+                      ``,
+                      `${omitted} more fixes are not included here: this comment would exceed the platform's size limit. Each one has its own "Prompt for LLM" on its review comment.`,
+                  ]
+                : []),
             ``,
             `---`,
             ``,
@@ -442,7 +577,7 @@ ${reviewOptionsMarkdown}
         const fence = '`'.repeat(Math.max(3, longestBacktickRun + 1));
 
         return [
-            `**Kody Code Review** — ${prompts.length} suggested fix${prompts.length > 1 ? 'es' : ''}.`,
+            `**Kody Code Review** — ${total} suggested fix${total > 1 ? 'es' : ''}.`,
             `Paste the prompt below to your agent and all review fixed at once!\n`,
             `<details>`,
             `<summary>🛠️ Open Agent Prompt</summary>`,
@@ -455,9 +590,53 @@ ${reviewOptionsMarkdown}
         ].join('\n');
     }
 
-    public getConsolidatedLLMPromptBody(lineComments: CommentResult[]): string {
+    public getConsolidatedLLMPromptBody(
+        lineComments: CommentResult[],
+        platformType?: PlatformType,
+        logContext?: {
+            organizationAndTeamData?: OrganizationAndTeamData;
+            prNumber?: number;
+        },
+    ): string {
         const prompts = this.extractPromptsFromComments(lineComments);
         if (prompts.length === 0) return '';
-        return this.buildConsolidatedCommentBody(prompts);
+
+        const budget = Math.floor(
+            commentBodyLimit(platformType) * AGENT_PROMPT_SHARE,
+        );
+        const full = this.buildConsolidatedCommentBody(prompts);
+        if (full.length <= budget) return full;
+
+        // Keep whole fixes, in order, while the block fits; cutting one in
+        // half would hand the agent a broken instruction.
+        let kept = prompts.length - 1;
+        let body = this.buildConsolidatedCommentBody(
+            prompts.slice(0, kept),
+            prompts.length - kept,
+            prompts.length,
+        );
+        while (kept > 1 && body.length > budget) {
+            kept--;
+            body = this.buildConsolidatedCommentBody(
+                prompts.slice(0, kept),
+                prompts.length - kept,
+                prompts.length,
+            );
+        }
+
+        this.logger.warn({
+            message: `@agentPrompt cut to ${kept}/${prompts.length} fixes to fit the comment size limit`,
+            context: MessageTemplateProcessor.name,
+            metadata: {
+                ...logContext,
+                platformType,
+                budget,
+                fullChars: full.length,
+                keptChars: body.length,
+                kept,
+                total: prompts.length,
+            },
+        });
+        return body;
     }
 }

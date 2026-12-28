@@ -1,0 +1,134 @@
+---
+title: "Funções do Workspace"
+description: "Saiba mais sobre o controle de acesso baseado em funções (RBAC) nos workspaces da Kodus, incluindo as diferentes funções de usuário e suas permissões."
+---
+
+<Note>
+**Membros do Workspace vs. Licenças de PR**: São completamente separados e não se afetam.
+
+- **Membros do Workspace**: Pessoas com conta no workspace da Kodus. Cada uma tem um papel que define o acesso, e todos os planos permitem membros ilimitados.
+- **Licenças de PR**: Desenvolvedores da sua organização Git que recebem reviews da Kody (baseado no seu plano)
+</Note>
+
+## Entendendo as Licenças de PR
+
+A aba **PR licenses** lista as pessoas que podem abrir pull requests nos repositórios que a Kody revisa: os membros da sua organização Git, mais os autores recentes de PR, com os bots marcados. As licenças são atribuídas a elas ali, e o seu plano decide quantos seats existem. Veja [Atribuição Automática de Licença](/pt-BR/how_to_use/auto_license_assignment).
+
+**Por que um desenvolvedor não está aparecendo?** A lista vem da sua plataforma de código. Clique em **Refresh members** para recarregá-la. Se a pessoa continuar sem aparecer, use **Assign by git ID** para atribuir um seat diretamente. Se a sua plataforma de código não responder, a aba avisa e a limpeza automática de seats é pausada.
+
+**Exemplo:** Você pode ter 1 admin de workspace gerenciando as configurações, enquanto 20 desenvolvedores recebem reviews automatizados. Todos os planos incluem PRs ilimitados; em um plano pago, uma licença decide quais desenvolvedores são revisados.
+
+## Visão Geral
+
+Os workspaces da Kodus suportam **Controle de Acesso Baseado em Funções (RBAC)**, permitindo gerenciar permissões de usuário e níveis de acesso dentro da sua organização. Cada membro do workspace tem uma de quatro funções, cada uma com permissões específicas.
+
+## Funções Disponíveis
+
+Cada função fornece diferentes níveis de acesso e capacidades dentro do workspace:
+
+### Owner (Proprietário)
+
+**Acesso administrativo completo** ao workspace e a todos os seus recursos. Pode visualizar, editar e excluir todas as configurações em todos os repositórios.
+
+
+
+### Billing Manager (Gestor de Cobrança)
+
+Acesso de **gerenciamento financeiro e de cobrança**. Gerencia o plano e o faturamento, e pode visualizar licenças de desenvolvedor, configurações de code review, Kody Rules, repositórios, plugins, uso de tokens e activity logs, mas não pode editá-los. Sem acesso a pull requests, Cockpit ou reviews via CLI.
+
+### Repository Admin (Admin de Repositório)
+
+Acesso de **gerenciamento de repositório**. Vê todas as configurações, pull requests, issues, Cockpit, plugins e uso de tokens de toda a organização (somente leitura), e pode editar configurações de code review, Kody Rules e issues dos repositórios atribuídos a ele. Aparece como **Repo Admin** no app.
+
+### Contributor (Colaborador)
+
+**Acesso somente leitura** a toda a organização. Os Contributors podem visualizar configurações, Kody Rules, pull requests e issues em todos os repositórios (sem necessidade de atribuição de repositórios), mas não podem editar nada. Cockpit, uso de tokens, faturamento e gerenciamento de usuários permanecem exclusivos de admins.
+
+## Matriz de Permissões por Função
+
+O que cada função pode fazer:
+
+<Snippet file="rbac-matrix-generated.mdx" />
+
+## Gerenciando Membros do Workspace
+
+Os membros do workspace são gerenciados na aba **Workspace members** de **Organization → Subscription** — não existe uma página de membros separada. Apenas os **Owners** podem convidar membros, alterar funções ou remover membros.
+
+### Adicionando Novos Membros
+
+1. Na barra lateral, abra **Organization → Subscription** e escolha a aba **Workspace members**
+2. Clique em **Invite member**
+3. Em **Workspace member invitation**, digite o e-mail do membro e clique em **Add to invite list** (repita para mais pessoas)
+4. Clique em **Send invites**
+5. Os membros convidados entram como **Contributor**; altere a função deles depois (veja abaixo)
+
+### Auto-Join para Membros do Workspace
+
+Ative o auto-join para permitir que usuários com domínios de e-mail correspondentes entrem no seu workspace automaticamente.
+
+**Como ativar:**
+1. Vá para **Organization → General** ([app.kodus.io/organization/general](https://app.kodus.io/organization/general))
+2. Em **Auto Join**, ative **Enable Auto Join**, informe o seu domínio e salve
+3. Atualmente funciona apenas com o domínio de e-mail da sua conta registrada
+4. Precisa de um domínio diferente? Fale com a gente na comunidade
+
+**Como funciona:**
+- Usuários que se cadastram com o seu domínio de e-mail podem escolher entrar na sua organização
+- Na Kodus Cloud, eles precisam confirmar o e-mail depois de escolher entrar
+- Todos os usuários de auto-join entram com a função **Contributor** (acesso somente leitura a toda a organização)
+- Como Owner, ajuste a função deles se precisarem de permissões de edição
+
+### Alterando Funções de Membros
+
+1. Vá para **Organization → Subscription → Workspace members**
+2. Encontre o membro cuja função você quer alterar
+3. Abra o seletor na coluna **Role** dele
+4. Selecione a nova função (**Owner**, **Billing Manager**, **Repo Admin** ou **Contributor**)
+5. A alteração entra em vigor imediatamente
+
+Você não pode alterar a sua própria função. As mudanças de função e as remoções de membros notificam os Owners da organização.
+
+Para um **Repository Admin**, atribua os repositórios que ele pode editar com o botão **+** ao lado da função, que abre **Assign repositories**.
+
+### Removendo Membros
+
+1. Em **Organization → Subscription → Workspace members**, localize o membro a ser removido
+2. Abra o menu **Actions** (três pontos) na linha dele
+3. Selecione **Delete**
+4. Confirme com **Remove** no diálogo
+
+O mesmo menu tem **Approve** para membros marcados como **Needs approval** e **Copy invite link** para compartilhar de novo o link de convite de um membro.
+
+## Considerações de Segurança
+
+1. **Princípio do Menor Privilégio**: Sempre atribua a função com o mínimo de permissões necessárias
+2. **Auditorias Regulares**: Revise periodicamente as funções dos membros e ajuste conforme necessário
+3. **Revisões de Acesso**: Realize revisões trimestrais de acesso e permissões do workspace
+4. **Revogação Imediata**: Remova o acesso imediatamente quando um membro sair da organização
+
+## Solução de Problemas
+
+<AccordionGroup>
+  <Accordion title="Não consigo convidar novos membros para o workspace">
+    Apenas os Owners podem convidar membros. Se você é um Owner e **Invite member** está desabilitado, confira a sua função em **Organization → Subscription → Workspace members**.
+  </Accordion>
+
+  <Accordion title="Um membro não consegue editar configurações de code review">
+    - Confirme que o membro é um Repo Admin ou um Owner. Billing Managers e Contributors podem visualizar as configurações, mas não editá-las.
+    - Para um Repo Admin, verifique se o repositório está atribuído a ele (**Assign repositories** na coluna **Role** de **Workspace members**).
+  </Accordion>
+
+  <Accordion title="As informações de faturamento não estão visíveis para um membro do time">
+    **Organization → Subscription** só é visível para Owners e Billing Managers. Repo Admins e Contributors não a veem.
+  </Accordion>
+
+  <Accordion title="Um membro não consegue acessar o Cockpit">
+    O Cockpit é visível para Repo Admins e Owners, não para Contributors ou Billing Managers. O Cockpit também exige um plano Teams ou Enterprise; veja [Planos e Licenças](/pt-BR/how_to_use/pricing).
+  </Accordion>
+
+  <Accordion title="Um desenvolvedor não está aparecendo em PR licenses">
+    - Clique em **Refresh members** na aba **PR licenses** e confira se o desenvolvedor pertence à sua organização Git ou abriu PRs recentemente em um repositório que a Kody revisa.
+    - Use **Assign by git ID** para atribuir um seat a alguém que não está listado.
+    - Lembre-se: as licenças de PR vêm do seu provider Git, não dos membros do workspace.
+  </Accordion>
+</AccordionGroup>

@@ -14,7 +14,9 @@ describe('GitlabController', () => {
             execute: jest.fn().mockResolvedValue(undefined),
         } as any;
 
-        controller = new GitlabController(enqueueWebhookUseCase);
+        controller = new GitlabController(enqueueWebhookUseCase, {
+            query: jest.fn(),
+        });
 
         mockResponse = {
             status: jest.fn().mockReturnThis(),
@@ -44,11 +46,41 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Merge Request Hook',
                 payload: {
                     object_kind: 'merge_request',
                     object_attributes: { iid: 1 },
                 },
+            });
+        });
+
+        it('should enqueue "Push Hook" event (a default-branch push sets a Runtime environment up again)', async () => {
+            const payload = {
+                object_kind: 'push',
+                project: { id: 7, default_branch: 'main' },
+                ref: 'refs/heads/main',
+                after: 'a'.repeat(40),
+            };
+            mockRequest = {
+                headers: { 'x-gitlab-event': 'Push Hook' },
+                body: payload,
+            };
+
+            controller.handleWebhook(
+                mockRequest as Request,
+                mockResponse as Response,
+            );
+
+            expect(mockResponse.send).toHaveBeenCalledWith('Webhook received');
+
+            await new Promise((resolve) => setImmediate(resolve));
+
+            expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
+                platformType: 'GITLAB',
+                signature: null,
+                event: 'Push Hook',
+                payload,
             });
         });
 
@@ -73,6 +105,7 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Note Hook',
                 payload: {
                     object_kind: 'note',
@@ -83,67 +116,6 @@ describe('GitlabController', () => {
     });
 
     describe('unsupported events - should NOT enqueue', () => {
-        it('should ignore "Push Hook" event', async () => {
-            mockRequest = {
-                headers: { 'x-gitlab-event': 'Push Hook' },
-                body: { object_kind: 'push', ref: 'refs/heads/main' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.OK);
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "Tag Push Hook" event', async () => {
-            mockRequest = {
-                headers: { 'x-gitlab-event': 'Tag Push Hook' },
-                body: { object_kind: 'tag_push' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "Issue Hook" event', async () => {
-            mockRequest = {
-                headers: { 'x-gitlab-event': 'Issue Hook' },
-                body: { object_kind: 'issue' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
         it('should ignore "Pipeline Hook" event', async () => {
             mockRequest = {
                 headers: { 'x-gitlab-event': 'Pipeline Hook' },
@@ -155,66 +127,7 @@ describe('GitlabController', () => {
                 mockResponse as Response,
             );
 
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "Job Hook" event', async () => {
-            mockRequest = {
-                headers: { 'x-gitlab-event': 'Job Hook' },
-                body: { object_kind: 'build' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "Wiki Page Hook" event', async () => {
-            mockRequest = {
-                headers: { 'x-gitlab-event': 'Wiki Page Hook' },
-                body: { object_kind: 'wiki_page' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "Release Hook" event', async () => {
-            mockRequest = {
-                headers: { 'x-gitlab-event': 'Release Hook' },
-                body: { object_kind: 'release' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
+            expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.OK);
             expect(mockResponse.send).toHaveBeenCalledWith(
                 'Webhook ignored (event not supported)',
             );

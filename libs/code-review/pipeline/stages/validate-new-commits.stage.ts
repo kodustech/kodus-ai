@@ -15,11 +15,43 @@ import {
     AutomationStatus,
 } from '@libs/automation/domain/automation/enum/automation-status';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import {
+    lastReviewModeOf,
+    type RequestedReviewMode,
+} from '@libs/code-review/domain/review-mode';
 import { Commit } from '@libs/core/infrastructure/config/types/general/commit.type';
+import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { IStageValidationResult } from '@libs/core/infrastructure/pipeline/interfaces/stage-result.interface';
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
+import { PlatformType } from '@libs/core/domain/enums';
+import { truncateMiddle } from '@libs/agent-harness/infrastructure/compression/context-compressor';
+import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
+import {
+    credentialRefusalReport,
+    credentialRefusalSkip,
+} from './credential-refusal-skip';
+
+// File names come from the PR and reach the check summary, which renders
+// Markdown: each is quoted as inline code it cannot break out of. A very long
+// one keeps its start and its file name around a marked cut.
+const quote = (name: string) =>
+    '`' + truncateMiddle(name.replace(/[`\r\n]/g, ' '), 200) + '`';
+const listFiles = (names: string[], shown = 5) => {
+    const quoted = names.slice(0, shown).map(quote).join(', ');
+    return names.length > shown
+        ? `${quoted} and ${names.length - shown} more files`
+        : quoted;
+};
+
+// A file that left the PR with nothing the interdiff could read (a binary, a
+// pure rename) is named without claiming reviewed changes left with it.
+const tookOut = (reverted: string[], dropped: string[]) =>
+    !reverted.length
+        ? `The rebase took ${listFiles(dropped)} out of the PR`
+        : `The rebase took the reviewed changes to ${listFiles(reverted)} out of the PR` +
+          (dropped.length ? `, and ${listFiles(dropped)} as well` : '');
 
 @Injectable()
 export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -42,6 +74,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
         private readonly automationExecutionService: IAutomationExecutionService,
         @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
         private readonly pullRequestHandlerService: IPullRequestManagerService,
+        private readonly credentialAlert: CodeHostCredentialAlertService,
     ) {
         super();
     }
@@ -61,6 +94,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
         let lastExecutionResult: any;
         let forceFullRerun = false;
         let orphanedBaseCommit: CodeReviewPipelineContext['orphanedBaseCommit'];
+        let rebaseInterdiffFiles: FileChange[] | undefined;
 
         if (lastExecution?.dataExecution?.lastAnalyzedCommit) {
             lastAnalyzedCommit = lastExecution.dataExecution.lastAnalyzedCommit;
@@ -69,6 +103,12 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                 noteId: lastExecution?.dataExecution?.noteId,
                 threadId: lastExecution?.dataExecution?.threadId,
                 lastAnalyzedCommit: lastAnalyzedCommit,
+                riskAssessment: lastExecution?.dataExecution?.riskAssessment,
+                approvalPolicyEligibility:
+                    lastExecution?.dataExecution?.approvalPolicyEligibility,
+                reviewedBaseBranch:
+                    lastExecution?.dataExecution?.reviewedBaseBranch,
+                reviewedBaseSha: lastExecution?.dataExecution?.reviewedBaseSha,
             };
 
             this.logger.log({
@@ -84,6 +124,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
             forceFullRerun = await this.shouldForceFullRerun(
                 context,
                 lastExecution.uuid,
+                lastReviewModeOf(lastExecution.dataExecution),
             );
         } else {
             this.logger.log({
@@ -107,6 +148,14 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     context.pullRequest,
                 );
         } catch (error) {
+            const refused = credentialRefusalSkip(
+                context,
+                error,
+                'the commit list',
+            );
+            if (refused) {
+                return this.skipOnRefusedCredential(context, refused);
+            }
             if (!is429Error(error)) {
                 throw error;
             }
@@ -148,11 +197,11 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                 newCommits = allCommits.slice(lastCommitIndex + 1);
             } else {
                 // Base commit is no longer reachable from the PR branch
-                // (rebase or force-push rewrote history). Falling back to a
-                // full review is the only safe option — using compare(orphan, head)
-                // would return diff lines that came from the target branch via
-                // rebase, and Kody would comment on code the author never wrote.
-                forceFullRerun = true;
+                // (rebase or force-push rewrote history). compare(orphan, head)
+                // would return lines that came from the target branch via the
+                // rebase, so what is new is read by comparing the PR diff at
+                // the orphan with the current one (#2037). When that diff
+                // can't be read, the whole PR is reviewed again.
                 if (lastExecutionResult) {
                     lastExecutionResult.lastAnalyzedCommit = undefined;
                 }
@@ -162,7 +211,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     totalCommits: allCommits.length,
                 };
                 this.logger.warn({
-                    message: `Orphaned base commit detected for PR#${context.pullRequest.number} — falling back to full review`,
+                    message: `Orphaned base commit detected for PR#${context.pullRequest.number}`,
                     context: this.stageName,
                     metadata: {
                         organizationAndTeamData:
@@ -175,6 +224,170 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                         reason: 'orphaned_base_commit',
                     },
                 });
+
+                // `--force` and `-v <agent>` ask for the whole PR. The earlier
+                // diff is read against the base commit the last review saw
+                // (#2872); without one, a PR retargeted since then cannot be
+                // compared, its earlier diff being read against the new base
+                // branch.
+                const reviewedBaseBranch =
+                    lastExecution?.dataExecution?.reviewedBaseBranch;
+                const reviewedBaseSha: string | undefined =
+                    lastExecution?.dataExecution?.reviewedBaseSha || undefined;
+                const retargeted =
+                    !reviewedBaseSha &&
+                    !!reviewedBaseBranch &&
+                    reviewedBaseBranch !== context.pullRequest?.base?.ref;
+                let interdiff: Awaited<
+                    ReturnType<IPullRequestManagerService['getRebaseInterdiff']>
+                > = null;
+                try {
+                    interdiff =
+                        forceFullRerun || retargeted
+                            ? null
+                            : await this.pullRequestHandlerService.getRebaseInterdiff(
+                                  context.organizationAndTeamData,
+                                  context.repository,
+                                  context.pullRequest,
+                                  lastCommitSha,
+                                  reviewedBaseSha,
+                              );
+                } catch (error) {
+                    const refused = credentialRefusalSkip(
+                        context,
+                        error,
+                        'the diff',
+                    );
+                    if (refused) {
+                        return this.skipOnRefusedCredential(context, refused);
+                    }
+                    // A full review would hit the throttled host harder; skip
+                    // like a rate-limited commit fetch does.
+                    if (!is429Error(error)) throw error;
+                    this.logger.warn({
+                        message: `Skipping code review for PR#${context.pullRequest.number} — provider rate-limited the diff fetch (HTTP 429)`,
+                        context: this.stageName,
+                        metadata: {
+                            organizationAndTeamData:
+                                context.organizationAndTeamData,
+                            repository: context.repository.name,
+                            pullRequestNumber: context.pullRequest.number,
+                            orphanedSha: lastCommitSha,
+                            reason: 'provider_rate_limited',
+                        },
+                    });
+                    return this.updateContext(context, (draft) => {
+                        draft.statusInfo = {
+                            status: AutomationStatus.SKIPPED,
+                            message: StageMessageHelper.skippedWithReason(
+                                PipelineReasons.COMMITS.PROVIDER_RATE_LIMITED,
+                                'Provider rate-limited the diff fetch (HTTP 429)',
+                            ),
+                        };
+                    });
+                }
+
+                if (forceFullRerun) {
+                    orphanedBaseCommit.interdiff = {
+                        fallback: 'full_review_requested',
+                    };
+                } else if (retargeted) {
+                    forceFullRerun = true;
+                    orphanedBaseCommit.interdiff = {
+                        fallback: 'base_branch_changed',
+                    };
+                } else if (!interdiff) {
+                    forceFullRerun = true;
+                    orphanedBaseCommit.interdiff = {
+                        fallback: 'previous_diff_unavailable',
+                    };
+                } else {
+                    // A file that lost a reviewed change (#2319) comes back
+                    // whole; the other files keep only what is new (#2872).
+                    rebaseInterdiffFiles = interdiff.files;
+                    orphanedBaseCommit.interdiff = {
+                        filesToReview: interdiff.files.length,
+                        unchangedFiles: interdiff.unchangedFiles.length,
+                        partialFiles: interdiff.partialFiles.length,
+                        uncomparedFiles: interdiff.uncomparedFiles.length,
+                        revertedFiles: interdiff.revertedFiles.length,
+                        hunksKept: interdiff.hunksKept,
+                        hunksDropped: interdiff.hunksDropped,
+                        previousDiffBase: interdiff.previousDiffBase,
+                    };
+                }
+
+                this.logger.log({
+                    message: forceFullRerun
+                        ? `Rebase of PR#${context.pullRequest.number}: reviewing the whole PR`
+                        : `Rebase of PR#${context.pullRequest.number}: ${rebaseInterdiffFiles.length} file(s) changed since the last review`,
+                    context: this.stageName,
+                    metadata: {
+                        organizationAndTeamData:
+                            context.organizationAndTeamData,
+                        repository: context.repository.name,
+                        pullRequestNumber: context.pullRequest.number,
+                        orphanedSha: lastCommitSha,
+                        currentHeadSha: context.pullRequest.head?.sha,
+                        interdiff: orphanedBaseCommit.interdiff,
+                        reviewedBaseSha,
+                        unchangedFiles: interdiff?.unchangedFiles,
+                        partialFiles: interdiff?.partialFiles,
+                        uncomparedFiles: interdiff?.uncomparedFiles,
+                        revertedFiles: interdiff?.revertedFiles,
+                        reason: 'rebase_interdiff',
+                    },
+                });
+
+                if (rebaseInterdiffFiles && !rebaseInterdiffFiles.length) {
+                    // Files whose every reviewed change left the PR, or that
+                    // left it with nothing the interdiff could read, have
+                    // nothing left in it to review, but the push did change
+                    // something.
+                    const reverted = interdiff?.revertedFiles ?? [];
+                    const dropped = interdiff?.droppedFiles ?? [];
+                    const gone = [...reverted, ...dropped];
+                    // The PR still holds exactly what the last review read, so
+                    // a clean review stays ready at the rebased head (#2896),
+                    // when it was decided on the base the interdiff read.
+                    const reviewed = lastExecution?.dataExecution?.humanReview;
+                    const headSha = context.pullRequest.head?.sha;
+                    const baseSha = context.pullRequest.base?.sha;
+                    const rebasedHumanReview =
+                        !gone.length &&
+                        reviewed?.headSha === lastCommitSha &&
+                        !!reviewedBaseSha &&
+                        reviewed.baseSha === reviewedBaseSha &&
+                        headSha &&
+                        baseSha
+                            ? { headSha, baseSha, reason: reviewed.reason }
+                            : undefined;
+                    const message = gone.length
+                        ? StageMessageHelper.skippedWithReason(
+                              PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                              tookOut(reverted, dropped),
+                          )
+                        : StageMessageHelper.skippedWithReason(
+                              PipelineReasons.COMMITS.REBASE_NO_CHANGES,
+                              'The rebase changed nothing since the last review',
+                          );
+                    return this.updateContext(context, (draft) => {
+                        draft.statusInfo = {
+                            status: AutomationStatus.SKIPPED,
+                            message,
+                        };
+                        draft.prAllCommits = allCommits;
+                        if (lastExecutionResult) {
+                            draft.lastExecution = lastExecutionResult;
+                        }
+                        draft.orphanedBaseCommit = orphanedBaseCommit;
+                        draft.rebasedHumanReview = rebasedHumanReview;
+                        draft.pipelineMetadata = {
+                            ...draft.pipelineMetadata,
+                            forceFullRerun: false,
+                        };
+                    });
+                }
             }
         }
 
@@ -205,6 +418,14 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
             });
 
             return this.updateContext(context, (draft) => {
+                draft.unchangedReviewedHead =
+                    details?.reasonCode ===
+                        AutomationMessage.NO_NEW_COMMITS_SINCE_LAST &&
+                    !!context.pullRequest.head?.sha &&
+                    details.metadata?.headSha ===
+                        context.pullRequest.head.sha &&
+                    details.metadata?.lastAnalyzedCommit ===
+                        context.pullRequest.head.sha;
                 draft.statusInfo = {
                     status: AutomationStatus.SKIPPED,
                     message: reasonCode,
@@ -234,14 +455,25 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
             },
         });
 
+        const previousStatusNote =
+            context.platformType === PlatformType.GITLAB
+                ? await this.findPreviousStatusNote(context)
+                : undefined;
+
         return this.updateContext(context, (draft) => {
             draft.prCommits = newCommits;
             draft.prAllCommits = allCommits;
             if (lastExecutionResult) {
                 draft.lastExecution = lastExecutionResult;
             }
+            if (previousStatusNote) {
+                draft.previousStatusNote = previousStatusNote;
+            }
             if (orphanedBaseCommit) {
                 draft.orphanedBaseCommit = orphanedBaseCommit;
+            }
+            if (rebaseInterdiffFiles) {
+                draft.rebaseInterdiffFiles = rebaseInterdiffFiles;
             }
             draft.pipelineMetadata = {
                 ...draft.pipelineMetadata,
@@ -250,10 +482,86 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
         });
     }
 
+    // The credential will be refused on every read until the workspace
+    // reconnects, so the run stops here and the owners are told.
+    private async skipOnRefusedCredential(
+        context: CodeReviewPipelineContext,
+        refused: NonNullable<ReturnType<typeof credentialRefusalSkip>>,
+    ): Promise<CodeReviewPipelineContext> {
+        await this.credentialAlert.report(
+            credentialRefusalReport(context, refused.status, this.stageName),
+        );
+        return this.updateContext(context, (draft) => {
+            draft.statusInfo = refused.statusInfo;
+        });
+    }
+
+    // The status note the latest finished run posted, so the next run edits it
+    // on GitLab (#1721). A partial or failed run posts one too; only the last
+    // SUCCESS is lastExecution. A failed lookup posts a new note, as before.
+    private async findPreviousStatusNote(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext['previousStatusNote']> {
+        try {
+            const previous =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        status: [
+                            AutomationStatus.SUCCESS,
+                            AutomationStatus.PARTIAL_ERROR,
+                            AutomationStatus.ERROR,
+                        ],
+                        teamAutomation: { uuid: context.teamAutomationId },
+                        pullRequestNumber: context.pullRequest.number,
+                        repositoryId: context?.repository?.id,
+                    },
+                );
+            const data = previous?.dataExecution;
+            return data?.commentId
+                ? {
+                      commentId: data.commentId,
+                      noteId: data.noteId,
+                      threadId: data.threadId,
+                  }
+                : undefined;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read the previous status note for PR#${context.pullRequest.number}`,
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository: context.repository.name,
+                    pullRequestNumber: context.pullRequest.number,
+                },
+            });
+            return undefined;
+        }
+    }
+
     private async shouldForceFullRerun(
         context: CodeReviewPipelineContext,
         lastExecutionId: string,
+        lastMode: RequestedReviewMode,
     ): Promise<boolean> {
+        // `--heavy` / `--balanced` / `--ultra` asking for a mode the last
+        // review did not run in reviews the whole PR: only the commits since
+        // that review would be left, usually none.
+        const requested = context.requestedReviewMode;
+        if (requested && requested !== lastMode) {
+            this.logger.log({
+                message: `Forcing full re-review for PR#${context.pullRequest.number}: ${requested} review asked after a ${lastMode} one`,
+                context: this.stageName,
+                metadata: {
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository: context.repository.name,
+                    pullRequestNumber: context.pullRequest.number,
+                    lastExecutionId,
+                },
+            });
+            return true;
+        }
+
         // `@kody review --force` (origin = 'command-force') always forces a
         // full re-review regardless of the previous execution's status. This
         // is the whole point of the flag — let customers re-run a successful
@@ -261,6 +569,12 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
         // upstream issue invalidated it. Without this the bypass in
         // validateCommits() lets the pipeline run, but newCommits ends up
         // empty and the agent has nothing to analyze.
+        // `@kody -v <agent>` asks one custom agent to review the whole PR,
+        // not only what changed since the last review.
+        if (context.onlyCustomAgent) {
+            return true;
+        }
+
         if (context.origin === 'command-force') {
             this.logger.log({
                 message: `Forcing full re-review for PR#${context.pullRequest.number} via --force flag`,

@@ -1,0 +1,30 @@
+---
+title: "Actividad del Desarrollador"
+description: "Consulta cuántos pull requests abre cada desarrollador, semana a semana"
+---
+
+## Qué es la Actividad del Desarrollador
+
+La Actividad del Desarrollador (Developer Activity) muestra los pull requests que abre cada desarrollador a lo largo del tiempo, para que puedas ver la carga de trabajo y los patrones de actividad en todo el equipo.
+
+En el Cockpit, es el gráfico **Team Activity** de la pestaña **Productivity**: una tabla con una fila por desarrollador y una columna por semana (de domingo a sábado), de la más reciente a la más antigua. Cada fila muestra el total de PRs del desarrollador en el rango, y cada semana muestra una barra por cada PR abierto.
+
+## Cómo la Calculamos
+
+```
+Activity = COUNT(PRs opened) per developer per week
+```
+
+- Un PR cuenta en la fecha en que se **abrió**, sin importar su estado actual (abierto, mergeado o cerrado). Para un PR abierto antes de que se conectara su repositorio, y que no esté entre los PRs importados al conectar, esa es la fecha en que Kodus lo registró por primera vez.
+- El desarrollador es el nombre de usuario del autor del PR en tu proveedor de Git. Los PRs sin autor se excluyen.
+- Cubre el rango de fechas seleccionado en la parte superior del Cockpit.
+
+Compárala con [PRs por Desarrollador](/es/how_to_use/cockpit/metrics/prs_by_developer), que cuenta los PRs por la fecha en que se **cerraron**.
+
+## Por qué Importa
+
+- **Equilibrar la carga de trabajo**: ve si el trabajo está repartido de forma pareja en el equipo
+- **Rastrear tendencias**: ve cómo cambia la actividad a lo largo del tiempo
+- **Detectar cuellos de botella**: encuentra dónde se acumula el trabajo en unas pocas personas
+
+El conteo de PRs no dice nada sobre el tamaño o la dificultad de los PRs, así que léelo junto a [Tamaño del PR](/es/how_to_use/cockpit/metrics/pr_size).

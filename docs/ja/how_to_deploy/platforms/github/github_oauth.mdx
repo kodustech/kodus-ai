@@ -1,0 +1,47 @@
+---
+title: GitHub OAuthアプリ（GitHubでサインイン）
+description: "Kodusのユーザー向けに「Sign in with GitHub」を有効にするGitHub OAuth Appの作成手順。コードレビュー用のGitHub Appとは別物です。"
+icon: github
+---
+
+コードレビューの自動化やWebhookに使用されるGitHub Appインテグレーションとは別に、ユーザーがGitHubでKodusにサインインできるようにしたい場合に使用します。
+
+## 前提条件
+
+- **WEB_DOMAIN**: フロントエンドのURL（例：`https://app.yourdomain.com`または`http://localhost:3000`）
+
+## ステップ1：OAuthアプリの作成
+
+1. GitHubで**Settings** > **Developer Settings** > **OAuth Apps**に移動
+2. **New OAuth App**をクリック
+3. 基本情報（アプリケーション名、ホームページURL）を入力
+
+## ステップ2：コールバックURLの設定
+
+**Authorization callback URL**を以下に設定します：
+
+```
+WEB_DOMAIN/api/auth/callback/github
+```
+
+URLが実際のWebドメインとスキーム（http/https）と一致していることを確認してください。
+
+## ステップ3：.envへの認証情報の追加
+
+アプリを作成したら、GitHubから認証情報をコピーしてKodusの環境に追加します：
+
+```
+WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
+WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
+```
+
+## 環境変数の概要
+
+```bash
+WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
+WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
+```
+
+これらの変数はWebアプリケーションとAPIの両方が読み取ります。それぞれに個別の環境がある場合（例：Helmチャートのサービスごとの`extraEnv`）は、両方に設定してください。
+
+変更を適用するためにWebアプリケーションとAPIを再起動してください。

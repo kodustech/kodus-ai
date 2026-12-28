@@ -77,6 +77,14 @@ that means "no BYOK configured" returns `undefined`; don't reintroduce `null`.
   `wrapLanguageModel`; the failure reporter is injected).
 - **`structured-review-call.ts`** — `runStructuredReviewCall` / `runTextReviewCall`,
   the executors `LLM.run` delegates to (span + telemetry + `BaseReviewCallParams`).
+- **`providers/kernel/structured-output.ts`** — `resolveStructuredOutputPolicy`:
+  what a structured call for a given config actually puts on the wire
+  (`json_schema` / `json_object` / `none`). Every provider module declares it
+  (`structuredOutputPolicy(cfg)`, required, sibling to `temperaturePolicy`) and
+  its `build()` derives `supportsStructuredOutputs` from the same call, so the
+  declaration and the request body cannot drift. On a `json_object` route the
+  wire carries NO schema, so the executor writes the schema — and the word
+  "json", which those providers require — into the prompt itself (#1916).
 - **`reasoning-options.ts`** — builds provider-specific reasoning/thinking
   `providerOptions` (Anthropic / Gemini / OpenAI / OpenRouter / compatible) from a
   normalized `ReasoningEffort`, plus OpenRouter provider-pinning.
@@ -93,10 +101,18 @@ that means "no BYOK configured" returns `undefined`; don't reintroduce `null`.
 - **`llm-call.ts`** — call timeouts (`AGENT_TIMEOUT_MS`, `LLM_CALL_TIMEOUT_MS`,
   `timeoutSignal`, `hardTimeout`) and `tracedGenerateText` (generateText + hard
   timeout for providers that ignore AbortSignal).
-- **`preflight-context.ts`** — `assertPromptFitsInContext`: refuse a call whose
-  estimated prompt won't fit the model's context window (avoids futile retries).
 - **`system-cache.ts`** — `systemCacheControl`: registry-driven provider options to
   cache the (large) system prompt on Anthropic models across an agent loop's steps.
+- **`one-shot-cache.ts`** — prompt cache for one-shot calls that share a prefix
+  (the Kody Rules shards of a review). A caller declares `promptCache: { system?,
+  userPrefixes? }` on `LLM.run`, each prefix extending the one before it and
+  getting its own breakpoint (at most 4, system included); `resolvePrefixCacheHint`
+  asks the provider module (`prefixCacheHint`, else `systemCacheControl`) for its
+  marker: Claude native and on Vertex `anthropic.cacheControl`, Claude on Bedrock
+  `bedrock.cachePoint`, OpenAI gpt-5.6+ `promptCacheBreakpoint` plus explicit mode.
+  A marked call drops an automatic `cacheControl` from the slot: it would write a
+  turn nothing reads. A call that declares nothing, or has nothing to mark, is sent
+  unchanged.
 
 Consumed by `code-review`, `cli-review`, `organization`, … — any lib that needs to
 create or describe an LLM model. Keep this free of review/agent-specific shapes

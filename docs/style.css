@@ -1,3 +1,61 @@
+#content:has(> .kodus-feature-badges:first-child) {
+    margin-top: 0.875rem;
+}
+
+.kodus-feature-badges {
+    --badge-detail-bg: #fffdfa;
+    --badge-detail-fg: #332b25;
+    --badge-detail-border: #e3d8cd;
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    margin-bottom: 1.625rem;
+}
+
+.dark .kodus-feature-badges {
+    --badge-detail-bg: #21212c;
+    --badge-detail-fg: #efebe6;
+    --badge-detail-border: #3b3540;
+}
+
+.kodus-feature-badges button {
+    padding: 0.125rem 0;
+    border-radius: 0.5rem;
+    cursor: pointer;
+}
+
+.kodus-feature-badges button:focus-visible {
+    outline: 2px solid #d58a48;
+    outline-offset: 2px;
+}
+
+:root:not(.dark) .kodus-feature-badges button > [data-shape] {
+    --color-text: #604631;
+}
+
+.kodus-feature-badge-detail {
+    position: absolute;
+    z-index: 2;
+    inset-inline-start: 0;
+    inset-block-start: 100%;
+    width: min(100%, 22rem);
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--badge-detail-border);
+    border-radius: 0.625rem;
+    background: var(--badge-detail-bg);
+    color: var(--badge-detail-fg);
+    box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 14%);
+    font-size: 0.875rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.kodus-feature-badge-detail[hidden] {
+    display: none;
+}
+
 #content-area:has(.kodus-changelog-release) #header .eyebrow {
     display: none;
 }
@@ -217,6 +275,7 @@ header a[href*="changelog"]:hover svg {
 .kodus-changelog-shell:has(#kodus-filter-notifications:checked) .filter-notifications,
 .kodus-changelog-shell:has(#kodus-filter-kody-rules:checked) .filter-kody-rules,
 .kodus-changelog-shell:has(#kodus-filter-mcp:checked) .filter-mcp,
+.kodus-changelog-shell:has(#kodus-filter-custom-agents:checked) .filter-custom-agents,
 .kodus-changelog-shell:has(#kodus-filter-billing-licenses:checked) .filter-billing-licenses,
 .kodus-changelog-shell:has(#kodus-filter-cli:checked) .filter-cli,
 .kodus-changelog-shell:has(#kodus-filter-security:checked) .kodus-changelog-section:has(.filter-security),
@@ -230,6 +289,7 @@ header a[href*="changelog"]:hover svg {
 .kodus-changelog-shell:has(#kodus-filter-notifications:checked) .kodus-changelog-section:has(.filter-notifications),
 .kodus-changelog-shell:has(#kodus-filter-kody-rules:checked) .kodus-changelog-section:has(.filter-kody-rules),
 .kodus-changelog-shell:has(#kodus-filter-mcp:checked) .kodus-changelog-section:has(.filter-mcp),
+.kodus-changelog-shell:has(#kodus-filter-custom-agents:checked) .kodus-changelog-section:has(.filter-custom-agents),
 .kodus-changelog-shell:has(#kodus-filter-billing-licenses:checked) .kodus-changelog-section:has(.filter-billing-licenses),
 .kodus-changelog-shell:has(#kodus-filter-cli:checked) .kodus-changelog-section:has(.filter-cli) {
     display: block;
@@ -246,6 +306,7 @@ header a[href*="changelog"]:hover svg {
 .kodus-changelog-shell:has(#kodus-filter-notifications:checked) .kodus-changelog-release:has(.filter-notifications),
 .kodus-changelog-shell:has(#kodus-filter-kody-rules:checked) .kodus-changelog-release:has(.filter-kody-rules),
 .kodus-changelog-shell:has(#kodus-filter-mcp:checked) .kodus-changelog-release:has(.filter-mcp),
+.kodus-changelog-shell:has(#kodus-filter-custom-agents:checked) .kodus-changelog-release:has(.filter-custom-agents),
 .kodus-changelog-shell:has(#kodus-filter-billing-licenses:checked) .kodus-changelog-release:has(.filter-billing-licenses),
 .kodus-changelog-shell:has(#kodus-filter-cli:checked) .kodus-changelog-release:has(.filter-cli) {
     display: grid;
@@ -279,6 +340,12 @@ header a[href*="changelog"]:hover svg {
 
 .kodus-changelog-item + .kodus-changelog-item {
     margin-top: 2.5rem;
+}
+
+.kodus-changelog-copy + .kodus-changelog-title,
+.kodus-changelog-list + .kodus-changelog-title,
+.kodus-changelog-video + .kodus-changelog-title {
+    margin-top: 1.75rem;
 }
 
 .kodus-changelog-title {

@@ -9,7 +9,6 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 @Schema({
     collection: 'codeReviewSettingsLog',
     timestamps: true,
-    autoIndex: true,
 })
 export class CodeReviewSettingsLogModel extends CoreDocument {
     @Prop({ type: String, required: true })
@@ -48,4 +47,12 @@ export class CodeReviewSettingsLogModel extends CoreDocument {
 
 export const CodeReviewSettingsLogSchema = SchemaFactory.createForClass(
     CodeReviewSettingsLogModel,
+);
+
+// The activity log reads `find({ organizationId, ... }).sort({ createdAt: -1 })`
+// (CodeReviewSettingsLogRepository.find). Without this the collection had only
+// `_id`, so every read was a full collection scan plus an in-memory sort.
+CodeReviewSettingsLogSchema.index(
+    { organizationId: 1, createdAt: -1 },
+    { name: 'idx_org_createdAt', background: true },
 );

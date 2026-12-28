@@ -1,5 +1,11 @@
 # review-chain — LLM-resilience ledger
 
+> - **Answers:** Is every LLM call in the review chain wired to the shared output recovery, and does that recovery normalize every wire shape?
+> - **Runs:** every engine PR (`evals/wiring-smoke.js`).
+> - **Run it:** `pnpm eval:review-chain` · `pnpm eval:shape-invariance`
+> - **Gate:** exit 1 on a boundary that lost its resilience, or on an LLM call-site missing from the manifest.
+> - **Cost:** none (no model).
+
 Two deterministic, no-key, gating checks over the review chain's LLM boundaries:
 
 1. **`run.js` — the wiring ledger. This is a LINT/tripwire, NOT behavioral
@@ -69,12 +75,10 @@ update its entry. The accepted, non-gating entries and their status:
   all-medium (no dropped findings). Wiring it onto the shared
   `extractJsonFromText` is a nice-to-have, and needs its own RED→GREEN (no
   dedicated spec today).
-- **reference-detector** — uses a parallel `extractJsonFromResponse` that carries
-  its OWN tested 42-row contract (aggressive bracket-slice + fail-safe on
-  malformed). It is NOT a silent-loss gap. A swap to `extractJsonFromText`
-  regresses 5 of its contract rows (the shared extractor is deliberately more
-  conservative), so consolidating is a semantics migration + test update, not a
-  drop-in — left as-is.
+- **reference-detector** — text call, parsed with the shared `normalizeEnvelope`
+  (a bare, fenced, prose-wrapped or wrapped array, or one reference without the
+  array); only items naming a file are kept, and an unparseable reply is
+  marked unreliable so it is not cached.
 - **format-suggestion-content** — text call, output used as prose; no shape
   concern.
 
@@ -90,6 +94,6 @@ update its entry. The accepted, non-gating entries and their status:
 
 Semantic correctness of a well-formed answer — recall / false negatives. A model
 that returns a schema-valid `{codeSuggestions:[]}` on a PR that *does* have bugs
-passes every check here. That needs a golden set + a live model (the run-suite
-`--model=` legs), not a deterministic gate. The largest prod bucket (empty
+passes every check here. That needs a golden set + a live model (the nightly and
+the weekly runs, `evals/README.md`), not a deterministic gate. The largest prod bucket (empty
 responses, ~27%) is likewise a model/transport question, not a shape one.

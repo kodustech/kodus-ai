@@ -1,5 +1,5 @@
 jest.mock('e2b', () => ({
-    Sandbox: { kill: jest.fn() },
+    Sandbox: { kill: jest.fn(), list: jest.fn() },
 }));
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -16,6 +16,17 @@ import { Sandbox } from 'e2b';
 import { SandboxLeaseReaperService } from './sandbox-lease-reaper.service';
 
 const mockKill = Sandbox.kill as jest.Mock;
+const mockList = (Sandbox as any).list as jest.Mock;
+
+function paginatorOf(...pages: any[][]) {
+    const remaining = [...pages];
+    return {
+        get hasNext() {
+            return remaining.length > 0;
+        },
+        nextItems: jest.fn(async () => remaining.shift() ?? []),
+    };
+}
 
 describe('SandboxLeaseReaperService', () => {
     let service: SandboxLeaseReaperService;
@@ -30,6 +41,12 @@ describe('SandboxLeaseReaperService', () => {
         completeCleanup: jest.fn(),
         failCleanup: jest.fn(),
         bumpKillRetry: jest.fn().mockResolvedValue(undefined),
+        // The idle lease comes off its prKey onto a retired doc before the kill
+        detachIdle: jest.fn(
+            async (_id: string, sandboxId: string) =>
+                `org:retired:${sandboxId}`,
+        ),
+        findSandboxIdsWithLease: jest.fn().mockResolvedValue(new Set()),
     };
 
     const distributedLockService = {
@@ -55,20 +72,6 @@ describe('SandboxLeaseReaperService', () => {
     });
 
     describe('reapExpiredLeases', () => {
-        it('deletes the lease when Sandbox.kill succeeds', async () => {
-            leaseRepository.findExpired.mockResolvedValue([
-                { _id: 'org:repo:1', sandboxId: 'sbx-1', state: 'READY' },
-            ]);
-            mockKill.mockResolvedValue(undefined);
-
-            await service.reapExpiredLeases();
-
-            expect(mockKill).toHaveBeenCalledWith('sbx-1', {
-                apiKey: 'fake-api-key',
-            });
-            expect(leaseRepository.delete).toHaveBeenCalledWith('org:repo:1');
-        });
-
         it('deletes the lease when the sandbox is already gone', async () => {
             leaseRepository.findExpired.mockResolvedValue([
                 { _id: 'org:repo:1', sandboxId: 'sbx-1', state: 'READY' },
@@ -92,7 +95,9 @@ describe('SandboxLeaseReaperService', () => {
                 { _id: 'org:repo:1', sandboxId: 'sbx-1', state: 'READY' },
             ]);
             mockKill.mockRejectedValue(
-                new Error('TimeoutError: The operation was aborted due to timeout'),
+                new Error(
+                    'TimeoutError: The operation was aborted due to timeout',
+                ),
             );
 
             await service.reapExpiredLeases();
@@ -220,17 +225,6 @@ describe('SandboxLeaseReaperService', () => {
     });
 
     describe('killIdleSandboxes', () => {
-        it('deletes the lease when Sandbox.kill succeeds', async () => {
-            leaseRepository.findReadyToKill.mockResolvedValue([
-                { _id: 'org:repo:1', sandboxId: 'sbx-1', killAt: new Date() },
-            ]);
-            mockKill.mockResolvedValue(undefined);
-
-            await service.killIdleSandboxes();
-
-            expect(leaseRepository.delete).toHaveBeenCalledWith('org:repo:1');
-        });
-
         it('does NOT delete the lease when Sandbox.kill fails for a real reason', async () => {
             leaseRepository.findReadyToKill.mockResolvedValue([
                 { _id: 'org:repo:1', sandboxId: 'sbx-1', killAt: new Date() },
@@ -257,7 +251,7 @@ describe('SandboxLeaseReaperService', () => {
             await service.killIdleSandboxes();
 
             expect(leaseRepository.bumpKillRetry).toHaveBeenCalledWith(
-                'org:repo:1',
+                'org:retired:sbx-1',
             );
             expect(leaseRepository.delete).not.toHaveBeenCalled();
         });
@@ -277,7 +271,9 @@ describe('SandboxLeaseReaperService', () => {
             await service.killIdleSandboxes();
 
             expect(leaseRepository.bumpKillRetry).not.toHaveBeenCalled();
-            expect(leaseRepository.delete).toHaveBeenCalledWith('org:repo:1');
+            expect(leaseRepository.delete).toHaveBeenCalledWith(
+                'org:retired:sbx-1',
+            );
         });
 
         it('deletes the lease when the sandbox is already gone', async () => {
@@ -288,7 +284,233 @@ describe('SandboxLeaseReaperService', () => {
 
             await service.killIdleSandboxes();
 
-            expect(leaseRepository.delete).toHaveBeenCalledWith('org:repo:1');
+            expect(leaseRepository.delete).toHaveBeenCalledWith(
+                'org:retired:sbx-1',
+            );
+        });
+
+        // findReadyToKill is a read; a holder can join before the kill (#2628)
+        it('kills nothing when a holder joined after the read', async () => {
+            const now = new Date();
+            leaseRepository.findReadyToKill.mockResolvedValue([
+                { _id: 'org:repo:1', sandboxId: 'sbx-1', killAt: now },
+            ]);
+            leaseRepository.detachIdle.mockResolvedValueOnce(null as any);
+
+            await service.killIdleSandboxes();
+
+            expect(leaseRepository.detachIdle).toHaveBeenCalledWith(
+                'org:repo:1',
+                'sbx-1',
+                leaseRepository.findReadyToKill.mock.calls[0][0],
+            );
+            expect(mockKill).not.toHaveBeenCalled();
+            expect(leaseRepository.delete).not.toHaveBeenCalled();
+        });
+
+        it('kills a detached lease and removes its retired doc', async () => {
+            leaseRepository.findReadyToKill.mockResolvedValue([
+                { _id: 'org:repo:1', sandboxId: 'sbx-1', killAt: new Date() },
+            ]);
+            mockKill.mockResolvedValue(true);
+
+            await service.killIdleSandboxes();
+
+            expect(mockKill).toHaveBeenCalledWith('sbx-1', {
+                apiKey: 'fake-api-key',
+            });
+            expect(leaseRepository.delete).toHaveBeenCalledWith(
+                'org:retired:sbx-1',
+            );
+        });
+    });
+    describe('sweepOrphanedSandboxes', () => {
+        const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000);
+
+        beforeEach(() => {
+            configService.get.mockImplementation((key: string) =>
+                key === 'API_NODE_ENV' ? 'production' : 'fake-api-key',
+            );
+            mockList.mockReset();
+            mockList.mockImplementation(() => paginatorOf());
+        });
+
+        it('kills paused sandboxes that are old, ours, and have no lease', async () => {
+            const ours = (stage = 'review') => ({
+                stage,
+                deployment: 'production',
+            });
+            mockList
+                .mockReturnValueOnce(
+                    paginatorOf(
+                        [
+                            {
+                                sandboxId: 'orphan-1',
+                                startedAt: hoursAgo(5),
+                                metadata: ours(),
+                            },
+                            {
+                                sandboxId: 'leased',
+                                startedAt: hoursAgo(5),
+                                metadata: ours(),
+                            },
+                        ],
+                        [
+                            {
+                                sandboxId: 'too-young',
+                                startedAt: hoursAgo(0.2),
+                                metadata: ours(),
+                            },
+                            {
+                                sandboxId: 'orphan-2',
+                                startedAt: hoursAgo(48),
+                                metadata: ours('conversation'),
+                            },
+                        ],
+                    ),
+                )
+                .mockReturnValueOnce(paginatorOf([]));
+            leaseRepository.findSandboxIdsWithLease.mockResolvedValue(
+                new Set(['leased']),
+            );
+            mockKill.mockResolvedValue(true);
+
+            await service.sweepOrphanedSandboxes();
+
+            // Only this deployment's sandboxes: another environment sharing
+            // the E2B key keeps its leases in a Mongo we cannot see.
+            expect(mockList).toHaveBeenNthCalledWith(1, {
+                apiKey: 'fake-api-key',
+                order: 'asc',
+                query: {
+                    state: ['paused'],
+                    metadata: { deployment: 'production' },
+                },
+            });
+            expect(
+                leaseRepository.findSandboxIdsWithLease,
+            ).toHaveBeenCalledWith(['orphan-1', 'leased', 'orphan-2']);
+            expect(mockKill.mock.calls.map((c) => c[0]).sort()).toEqual([
+                'orphan-1',
+                'orphan-2',
+            ]);
+        });
+
+        it('also reaps legacy untagged sandboxes, never another deployment tagged ones', async () => {
+            mockList.mockReturnValueOnce(paginatorOf([])).mockReturnValueOnce(
+                paginatorOf([
+                    {
+                        sandboxId: 'legacy-orphan',
+                        startedAt: hoursAgo(5),
+                        metadata: { stage: 'review' },
+                    },
+                    {
+                        sandboxId: 'other-deployment',
+                        startedAt: hoursAgo(5),
+                        metadata: { stage: 'review', deployment: 'homolog' },
+                    },
+                    {
+                        sandboxId: 'not-ours',
+                        startedAt: hoursAgo(5),
+                        metadata: {},
+                    },
+                    {
+                        sandboxId: 'legacy-young',
+                        startedAt: hoursAgo(0.5),
+                        metadata: { stage: 'review' },
+                    },
+                ]),
+            );
+            mockKill.mockResolvedValue(true);
+
+            await service.sweepOrphanedSandboxes();
+
+            expect(mockList).toHaveBeenNthCalledWith(2, {
+                apiKey: 'fake-api-key',
+                order: 'asc',
+                query: { state: ['paused'] },
+            });
+            expect(mockKill.mock.calls.map((c) => c[0])).toEqual([
+                'legacy-orphan',
+            ]);
+        });
+
+        it('stops each listing pass at the page budget', async () => {
+            // Pages of sandboxes neither pass keeps (too young), so only
+            // the page budget can end the listing.
+            const nextItems = jest.fn(async () => [
+                {
+                    sandboxId: 'young',
+                    startedAt: hoursAgo(0.5),
+                    metadata: { stage: 'review' },
+                },
+            ]);
+            mockList.mockImplementation(() => ({ hasNext: true, nextItems }));
+
+            await service.sweepOrphanedSandboxes();
+
+            // 2 passes × 30 pages, never an unbounded walk of the account.
+            expect(nextItems).toHaveBeenCalledTimes(60);
+            expect(mockKill).not.toHaveBeenCalled();
+        });
+
+        it('tags the listing "unknown" when API_NODE_ENV is unset', async () => {
+            configService.get.mockImplementation((key: string) =>
+                key === 'API_E2B_KEY' ? 'fake-api-key' : undefined,
+            );
+
+            await service.sweepOrphanedSandboxes();
+
+            expect(mockList).toHaveBeenNthCalledWith(
+                1,
+                expect.objectContaining({
+                    query: {
+                        state: ['paused'],
+                        metadata: { deployment: 'unknown' },
+                    },
+                }),
+            );
+        });
+
+        it('keeps sweeping when one kill fails', async () => {
+            mockList.mockReturnValueOnce(
+                paginatorOf([
+                    {
+                        sandboxId: 'a',
+                        startedAt: hoursAgo(5),
+                        metadata: { stage: 'review' },
+                    },
+                    {
+                        sandboxId: 'b',
+                        startedAt: hoursAgo(5),
+                        metadata: { stage: 'review' },
+                    },
+                ]),
+            );
+            mockKill
+                .mockRejectedValueOnce(new Error('503'))
+                .mockResolvedValueOnce(true);
+
+            await expect(
+                service.sweepOrphanedSandboxes(),
+            ).resolves.toBeUndefined();
+            expect(mockKill).toHaveBeenCalledTimes(2);
+        });
+
+        it('does nothing without an E2B key (self-hosted / local sandboxes)', async () => {
+            configService.get.mockImplementation(() => undefined);
+
+            await service.sweepOrphanedSandboxes();
+
+            expect(mockList).not.toHaveBeenCalled();
+        });
+
+        it('does nothing when another worker holds the sweep lock', async () => {
+            distributedLockService.acquire.mockResolvedValue(null);
+
+            await service.sweepOrphanedSandboxes();
+
+            expect(mockList).not.toHaveBeenCalled();
         });
     });
 });

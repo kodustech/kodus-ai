@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
+
+import { kodusDataSourceFactory } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
 import { AppConfigModule } from './config/config.module';
@@ -16,10 +18,16 @@ import { HealthController } from './health/health.controller';
             imports: [ConfigModule],
             useFactory: getTypeOrmConfig,
             inject: [ConfigService],
+            dataSourceFactory: kodusDataSourceFactory,
         }),
         JwtModule.register({
             global: true,
-            secret: process.env.API_MCP_MANAGER_JWT_SECRET,
+            // Verify tokens with the orchestrator's JWT secret — that is the
+            // key the access tokens the web app forwards here are signed with
+            // (the legacy API_MCP_MANAGER_JWT_SECRET was never wired to a
+            // signer and shipped empty). The AuthGuard now verifies, not just
+            // decodes, so this secret must be present.
+            secret: process.env.API_JWT_SECRET,
         }),
         McpModule,
     ],

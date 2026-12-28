@@ -13,6 +13,7 @@ export interface ModelTokenRates {
 }
 
 export interface ResolvedModelPricing {
+    kodus?: boolean;
     model: string;
     source: PricingSource;
     priced: boolean;
@@ -47,6 +48,8 @@ export const UNATTRIBUTED_CREDENTIAL = "unattributed";
 
 /** Spend attributed to a single BYOK model over a period, in US$. */
 export interface ModelSpend {
+    /** Portion of spentUsd billed by Kodus. */
+    kodusSpentUsd?: number;
     model: string;
     spentUsd: number;
 }

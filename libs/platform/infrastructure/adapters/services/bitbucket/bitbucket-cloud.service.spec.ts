@@ -1,5 +1,61 @@
 import { BitbucketCloudService } from './bitbucket-cloud.service';
 
+it('maps both source and destination commits on a pull request', () => {
+    const service = new BitbucketCloudService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+    );
+    const result = (service as any).transformPullRequest(
+        {
+            id: 42,
+            source: { commit: { hash: 'source-tip' } },
+            destination: { commit: { hash: 'target-tip' } },
+        },
+        { organizationId: 'org-1', teamId: 'team-1' },
+    );
+
+    expect(result.head.sha).toBe('source-tip');
+    expect(result.base.sha).toBe('target-tip');
+});
+
+it('propagates a failed strict Bitbucket comment lookup', async () => {
+    const service = new BitbucketCloudService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+    );
+    jest.spyOn(service as any, 'getAuthDetails').mockResolvedValue({
+        token: 'fake-token',
+    });
+    jest.spyOn(service as any, 'getWorkspaceFromRepository').mockResolvedValue(
+        'workspace-1',
+    );
+    jest.spyOn(service as any, 'instanceBitbucketApi').mockReturnValue({
+        pullrequests: {
+            listComments: jest
+                .fn()
+                .mockRejectedValue(new Error('Bitbucket unavailable')),
+        },
+    });
+
+    await expect(
+        service.getAllCommentsInPullRequest({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repository: { id: 'repo-1', name: 'repo' },
+            prNumber: 42,
+            failOnError: true,
+        }),
+    ).rejects.toThrow('Bitbucket unavailable');
+});
+
 /**
  * Regression test for "fix(platform): rethrow transient fetch failures
  * from getCommits swallow" (2026-07-29): getCommitsForPullRequestForCodeReview
@@ -69,6 +125,33 @@ describe('BitbucketCloudService.getCommitsForPullRequestForCodeReview — transi
 
     it('still returns null (historical contract) for a non-transient error', async () => {
         listCommits.mockRejectedValue(new Error('Repository not found'));
+
+        await expect(
+            service.getCommitsForPullRequestForCodeReview(params as any),
+        ).resolves.toBeNull();
+    });
+
+    it.each([401, 403])(
+        'rethrows when Bitbucket refuses the credential (%s), not "no commits"',
+        async (status) => {
+            // The SDK's HTTPError carries the status and the request.
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                name: 'HTTPError',
+                status,
+                request: {},
+            });
+            listCommits.mockRejectedValue(refusal);
+
+            await expect(
+                service.getCommitsForPullRequestForCodeReview(params as any),
+            ).rejects.toBe(refusal);
+        },
+    );
+
+    it('still returns null for a 404', async () => {
+        listCommits.mockRejectedValue(
+            Object.assign(new Error('Not Found'), { status: 404, request: {} }),
+        );
 
         await expect(
             service.getCommitsForPullRequestForCodeReview(params as any),

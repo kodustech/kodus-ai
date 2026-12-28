@@ -1,0 +1,131 @@
+---
+title: "Proxy inverso"
+description: "Configura un proxy inverso para Kodus."
+icon: "server" 
+tags: ["reverse-proxy", "nginx"]
+---
+
+<Info>
+Omite esta página si un balanceador de carga u otro proxy ya enruta el tráfico hacia Kodus.
+</Info>
+
+Para hacer que tu instancia de Kodus sea accesible desde sistemas externos (necesario para los webhooks de revisión de código y el acceso público), deberás configurar un proxy inverso con Nginx. Enruta tres servicios: la aplicación web (puerto 3000), la API (puerto 3001) y el servicio de webhooks (puerto 3332). El instalador publica los tres en el host.
+
+Aquí hay una configuración de Nginx de ejemplo para dos subdominios:
+
+```nginx
+# Server block for the Kodus Web Application
+server {
+    listen 80;
+    server_name kodus-web.yourdomain.com; # Replace with your actual web app domain
+
+    location / {
+        proxy_pass http://localhost:3000; # Points to the Kodus Web App container
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+        proxy_buffer_size 16k;
+        proxy_buffers 8 16k;
+        proxy_busy_buffers_size 32k;
+    }
+}
+
+# Server block for the Kodus API
+server {
+    listen 80;
+    server_name kodus-api.yourdomain.com; # Replace with your actual API domain
+
+    client_max_body_size 50m;
+
+    location ~ ^/(github|gitlab|bitbucket|azure-repos|forgejo)/webhook {
+        proxy_pass http://localhost:3332; # Points to the Kodus Webhooks service
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+    }
+
+    location / {
+        proxy_pass http://localhost:3001; # Points to the Kodus API service
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+    }
+}
+```
+
+<Note>
+  Los webhooks son gestionados por un servicio separado (puerto 3332). El bloque `location ~ ^/(github|gitlab|bitbucket|azure-repos|forgejo)/webhook` es necesario si las URLs de tus webhooks usan el dominio de la API. El mismo dominio de la API también sirve `/mcp` cuando `API_MCP_SERVER_ENABLED=true`.
+</Note>
+
+### Opcional: Subdominio dedicado para webhooks
+
+Si prefieres un dominio separado para los webhooks (ej., `kodus-webhooks.yourdomain.com`), agrega un bloque de servidor que apunte al servicio de webhooks:
+
+```nginx
+server {
+    listen 80;
+    server_name kodus-webhooks.yourdomain.com;
+
+    location / {
+        proxy_pass http://localhost:3332; # Webhooks service
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+    }
+}
+```
+
+Guarda esta configuración en `/etc/nginx/sites-available/kodus` (o con el nombre de tu elección, ej., `kodus-web` y `kodus-api` como archivos separados si lo prefieres) y crea un enlace simbólico para habilitarla:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/kodus /etc/nginx/sites-enabled/
+sudo nginx -t  # Test the configuration
+sudo systemctl reload nginx  # Apply the changes
+```
+
+<Info>
+  **Ajusta `.env` a las URLs públicas.** Una vez que el proxy esté funcionando, define esto en `.env` y ejecuta `./scripts/install.sh` otra vez para recrear los contenedores:
+
+  - `NEXTAUTH_URL`, `API_FRONTEND_URL` y `API_USER_INVITE_BASE_URL`: la URL pública `https://` de la aplicación web.
+  - Las URLs de webhook (por ejemplo `API_GITHUB_CODE_MANAGEMENT_WEBHOOK`): una URL `https://` que llegue al **servicio de webhooks**. Usa el dominio de la API solo si `/.../webhook` enruta al puerto `3332`, o usa un dominio dedicado para webhooks como `https://kodus-webhooks.yourdomain.com/github/webhook`.
+  - `API_URL`, solo si usas SSO: la URL pública de la API, como `https://kodus-api.yourdomain.com`.
+
+  `WEB_HOSTNAME_API` y `WEB_PORT_API` no apuntan al proxy. El servidor de la aplicación web llama a la API a través de la red de Docker, así que conserva los valores por defecto (`localhost` y `3001`). Cuando `WEB_PORT_API` está definido, la aplicación web llama a `http://<WEB_HOSTNAME_API>:<WEB_PORT_API>`, por lo que un host HTTPS público con el puerto `443` falla.
+
+  Una URL de webhook incorrecta no genera ningún error: el repositorio se conecta y las revisiones nunca empiezan.
+</Info>
+
+### Habilitar SSL (recomendado)
+
+Para despliegues en producción, recomendamos encarecidamente configurar SSL con Let's Encrypt:
+
+```bash
+# Install Certbot for Let's Encrypt
+sudo apt-get update
+sudo apt-get install certbot python3-certbot-nginx
+
+# Obtain and install certificates (add -d for the webhooks domain if you use one)
+sudo certbot --nginx -d kodus-web.yourdomain.com -d kodus-api.yourdomain.com # Replace with your actual domains
+```
+
+Esto configurará automáticamente tu Nginx para usar HTTPS y redirigir el tráfico HTTP para esos dominios.

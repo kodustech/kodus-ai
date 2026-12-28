@@ -1,3 +1,5 @@
+import { stripRemoteImages } from './strip-remote-images.util';
+
 /**
  * Shown to the user when the conversation agent produced nothing usable —
  * better a clear message than a raw `{"content":""}` blob in a PR comment.
@@ -73,7 +75,7 @@ export function normalizeConversationResponse(raw: unknown): string | null {
                 continue;
             }
 
-            return trimmed;
+            return stripRemoteImages(trimmed);
         }
 
         if (isContentEnvelope(value)) {

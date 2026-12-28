@@ -74,8 +74,16 @@ load_config_file() {
         if [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
             key="${BASH_REMATCH[1]}"
             val="${BASH_REMATCH[2]}"
-            val="${val%\"}"; val="${val#\"}"
-            val="${val%\'}"; val="${val#\'}"
+            if [[ ${#val} -ge 2 && "$val" == \'*\' ]]; then
+                # setup.sh single-quotes a value with shell syntax and writes
+                # a quote inside it as '\'' (scripts/selfhosted/setup.sh).
+                local quote="'" escaped="'\\''"
+                val="${val:1:${#val}-2}"
+                val="${val//"$escaped"/$quote}"
+            else
+                val="${val%\"}"; val="${val#\"}"
+                val="${val%\'}"; val="${val#\'}"
+            fi
             if [ -z "${!key+x}" ]; then
                 export "$key=$val"
             fi
@@ -274,7 +282,7 @@ case "$MODE" in
             export API_OPEN_AI_API_KEY="$E2E_LLM_API_KEY"
             export API_LLM_PROVIDER="${E2E_LLM_PROVIDER:-openai_compatible}"
             export API_OPENAI_FORCE_BASE_URL="${E2E_LLM_BASE_URL:-https://api.fireworks.ai/inference/v1}"
-            export API_LLM_PROVIDER_MODEL="${E2E_LLM_MODEL:-accounts/fireworks/models/deepseek-v4-flash-0731}"
+            export API_LLM_PROVIDER_MODEL="${E2E_LLM_MODEL:-accounts/fireworks/models/deepseek-v4p1-flash}"
         fi
 
         # Resolve only the secrets the matrix will actually use. Cloud-only

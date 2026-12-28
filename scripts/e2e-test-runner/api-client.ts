@@ -51,7 +51,7 @@ export class KodusApiClient {
     private organizationId?: string;
     private teamId?: string;
 
-    constructor(private config: TestConfig) {
+    constructor(config: TestConfig) {
         this.client = axios.create({
             baseURL: config.apiBaseUrl,
             headers: {
@@ -221,7 +221,7 @@ export class KodusApiClient {
      * Check webhook status for a repository
      */
     async checkWebhookStatus(repositoryId: string): Promise<{ active: boolean }> {
-        const response = await this.client.get('/code-management/webhook-status', {
+        const response = await this.client.get('/code-management/hook-status', {
             headers: this.getAuthHeaders(),
             params: {
                 organizationId: this.organizationId,

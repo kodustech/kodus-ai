@@ -1,0 +1,18 @@
+diff --git a/libs/code-review/infrastructure/agents/core/convention-check.ts b/libs/code-review/infrastructure/agents/core/convention-check.ts
+index c2d060846..d69abb246 100644
+--- a/libs/code-review/infrastructure/agents/core/convention-check.ts
++++ b/libs/code-review/infrastructure/agents/core/convention-check.ts
+@@ -416,9 +416,10 @@ export async function checkConventionQuotes(
+     };
+     const reject = (finding: FinderSuggestion, detail: string) =>
+         rejected.push({ finding, reason: QUOTE_NOT_FOUND, detail });
+-    const instructionByPath = new Map(
+-        instructionFiles.map((f) => [stripLeading(f.path), f]),
+-    );
++    const instructionByPath = new Map<
++        string,
++        { path: string; content: string }
++    >();
+ 
+     for (const cited of candidates) {
+         const file = canonicalGuideCitation(

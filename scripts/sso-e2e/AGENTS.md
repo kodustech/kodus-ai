@@ -6,7 +6,7 @@ non-obvious failure modes that are easy to re-introduce.
 
 ## Why this exists
 
-The SSO cookie-domain regression (Dmitry's `*.web.scorpion.co` bug) is
+The SSO cookie-domain regression (a customer's `*.web.acme.co` bug) is
 guarded at three layers:
 
 1. **Unit tests** — `apps/api/src/utils/__tests__/derive-sso-cookie-domain.spec.ts` (16 cases)
@@ -24,7 +24,7 @@ directly) when:
 
 - Modifying `auth.controller.ts` SSO callback path
 - Modifying `derive-sso-cookie-domain.ts` (logic or signature)
-- Modifying `apps/web/src/app/(auth)/sso-callback/page.tsx`
+- Modifying `apps/web/src/app/(auth)/sso-callback/route.ts`
 - Modifying `libs/ee/sso/strategies/saml-auth.strategy.ts`
 - Bumping `passport-saml`, `next-auth`, `@nestjs/passport`
 
@@ -43,7 +43,7 @@ mkcert, manual browser interaction, and ~5min wall time.
 | Shape | Hosts | Cookie domain | Real-world analog |
 |---|---|---|---|
 | `kodus.lvh.me` (default) | `api.kodus.lvh.me` ↔ `app.kodus.lvh.me` | `.kodus.lvh.me` | SaaS (`.kodus.io`) — 3-label common parent |
-| `web.scorpion.lvh.me` | `api.web.scorpion.lvh.me` ↔ `app.web.scorpion.lvh.me` | `.web.scorpion.lvh.me` | Dmitry self-hosted (`.web.scorpion.co`) — 4-label common parent |
+| `web.acme.lvh.me` | `api.web.acme.lvh.me` ↔ `app.web.acme.lvh.me` | `.web.acme.lvh.me` | Customer self-hosted (`.web.acme.co`) — 4-label common parent |
 
 Switch via `SSO_E2E_DOMAIN=<shape> ./scripts/sso-e2e/run.sh`.
 The mkcert wildcard cert covers both shapes in one SAN list, and Caddy
@@ -53,9 +53,10 @@ serves both name patterns from the same TLS material.
 
 ### `secure: true` cookie + http drops silently
 
-If you see `Set-Cookie` in the API response but
-`document.cookie` in the browser is empty, you're hitting an http URL
-in production-mode. The `Secure` flag tells Chrome to drop on receive.
+If you see `Set-Cookie` in the API response but the browser's cookie
+jar (DevTools > Application, or Playwright `context.cookies()`) has no
+`sso_handoff`, you're hitting an http URL in production-mode. The cookie
+is `HttpOnly`, so `document.cookie` never shows it. The `Secure` flag tells Chrome to drop on receive.
 This stack uses Caddy + mkcert exactly to avoid this. If you build a
 variant without TLS, instrument the controller with a `console.log`
 (see "Method A" in README) instead of trying to read the cookie.

@@ -9,17 +9,90 @@ import {
     GEN_AI,
 } from '../types';
 import { createLogger, deepSanitize } from '@libs/core/log/logger';
+import { mongoAppName } from '@libs/core/infrastructure/database/mongo/mongo-app-name';
 import {
     LogLevel,
     MongoDBExporterConfig,
     MongoDBLogItem,
-    MongoDBTelemetryItem,
+    MongoDBTelemetryItem as TelemetryItem,
     ObservabilityStorageConfig,
 } from '../flow-types';
 import { promises as fs } from 'fs';
 import { EOL, tmpdir } from 'os';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
+import { ObjectId } from 'mongodb';
+
+type MongoDBTelemetryItem = Omit<TelemetryItem, '_id'> & {
+    _id?: ObjectId | string;
+};
+
+function isKodusUsage(attributes: TraceItem['attributes']): boolean {
+    const label = attributes?.['gen_ai.response.model'];
+    return typeof label === 'string' && label.startsWith('kodus:');
+}
+
+// The sanitizer replaces nested values once the byte budget runs out.
+// Give billing metadata first access to that same budget. Never reconstruct
+// a missing receipt or bypass redaction and validation with a raw copy.
+function sanitizeSpan(attributes: TraceItem['attributes']) {
+    try {
+        if (!isKodusUsage(attributes)) return deepSanitize(attributes);
+        const first: TraceItem['attributes'] = {};
+        for (const key of [
+            'gen_ai.response.model',
+            GEN_AI.USAGE_TOTAL_TOKENS,
+            'organizationId',
+            'teamId',
+            'tu',
+            'kodusReceipt',
+            'kodusAmountUsd',
+        ]) {
+            if (Object.hasOwn(attributes, key)) first[key] = attributes[key];
+        }
+        return deepSanitize({ ...first, ...attributes });
+    } catch {
+        // Preserve the sanitizer's handling of hostile getters.
+        return deepSanitize(attributes);
+    }
+}
+
+function walDate(value: unknown): Date {
+    if (typeof value !== 'string') throw new Error('Invalid WAL date');
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime()) || date.toISOString() !== value)
+        throw new Error('Invalid WAL date');
+    return date;
+}
+
+type InsertFailure = {
+    writeErrors?: Array<{ index: number; code?: number; errmsg?: string }>;
+    result?: {
+        insertedIds?: Record<string, unknown>;
+        getWriteConcernError?: () => unknown;
+    };
+};
+
+// A replay may meet its own already committed _id. Other unique indexes
+// and other spans must still go through normal failure handling.
+function committedBillingRetries(
+    error: unknown,
+    batch: MongoDBTelemetryItem[],
+) {
+    const failure = error as InsertFailure;
+    const committed = new Set<number>();
+    if (!Array.isArray(failure?.writeErrors)) return committed;
+    for (const { index, code, errmsg } of failure.writeErrors) {
+        const item = batch[index];
+        if (
+            code === 11000 &&
+            errmsg?.includes('index: _id_ dup key') &&
+            item?._id instanceof ObjectId
+        )
+            committed.add(index);
+    }
+    return committed;
+}
 
 /** Severity order for the Mongo log store, matching Pino's. Used to honor the
  *  SAME `API_LOG_LEVEL` the console respects, so the store doesn't fill with
@@ -55,6 +128,16 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     // practical command-payload limits with margin.
     private maxLogDocumentBytes = 12 * 1024 * 1024;
     private maxLogInsertBatchBytes = 14 * 1024 * 1024;
+    // The drop warning goes through the logger, and the logger feeds this
+    // exporter: with the buffer full, each warning would drop one more item
+    // and log again, synchronously, until the main thread stalls. While the
+    // warning is written the exporter ignores its own log, and the drops are
+    // reported once per interval as totals instead of once per item.
+    private writingOwnDropWarning = false;
+    private readonly dropWarningIntervalMs = 60_000;
+    private lastDropWarningAt = 0;
+    private pendingDroppedCount = 0;
+    private pendingDroppedBytes = 0;
     private maxLogBufferBytes = 64 * 1024 * 1024;
     // Memoized serialized size per log item. Items are stable references
     // (never mutated after creation) and flow unchanged through screening,
@@ -68,6 +151,8 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     private healthCheckTimer: NodeJS.Timeout | null = null;
 
     private isFlushingLogs = false;
+    private activeLogFlush: Promise<void> | null = null;
+    private activeTelemetryFlush: Promise<void> | null = null;
     private isFlushingTelemetry = false;
 
     // Write-Ahead Log (WAL) for critical spans
@@ -130,6 +215,32 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         };
 
         this.logger = createLogger('mongodb-exporter');
+    }
+
+    // createdAt predates buffering and WAL retries. Keep event time and
+    // retention unchanged while recording the latest insert attempt.
+    private stampKodusPublication(batch: MongoDBTelemetryItem[]): void {
+        const kodusPublishedAt = new Date(Date.now());
+        let delayed = 0;
+        for (const item of batch) {
+            if (isKodusUsage(item.attributes)) {
+                Object.assign(item, { kodusPublishedAt });
+                if (
+                    kodusPublishedAt.getTime() - item.timestamp.getTime() >
+                    86_400_000
+                )
+                    delayed++;
+            }
+        }
+        // The billing window intentionally excludes old history. Alert on
+        // replay instead of silently extending the customer debit window.
+        if (delayed)
+            this.logger.warn({
+                message:
+                    'Kodus spans delayed over 24h: reconcile against the journal before any manual charge',
+                context: this.constructor.name,
+                metadata: { delayed },
+            });
     }
 
     /**
@@ -243,6 +354,14 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                 if (!trimmed) continue;
                 try {
                     const item = JSON.parse(trimmed) as MongoDBTelemetryItem;
+                    item.timestamp = walDate(item.timestamp);
+                    if (item.createdAt != null)
+                        item.createdAt = walDate(item.createdAt);
+                    // BSON ObjectIds become hex strings in the JSONL file.
+                    item._id =
+                        item._id == null
+                            ? new ObjectId()
+                            : ObjectId.createFromHexString(String(item._id));
                     this.criticalTelemetryBuffer.push(item);
                     recovered++;
                 } catch (parseError) {
@@ -517,8 +636,12 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
             const { MongoClient: mongoClient } = await import('mongodb');
 
             this.client = new mongoClient(this.config.connectionString, {
-                maxPoolSize: 20, // Aumentado para alto volume
-                minPoolSize: 5, // Pool mínimo sempre ativo
+                appName: mongoAppName('exporter'),
+                // One batched insertMany every few seconds per process: a few
+                // connections are plenty, and none needs to stay open idle
+                // (minPoolSize holds per replica-set member).
+                maxPoolSize: 5,
+                minPoolSize: 0,
                 serverSelectionTimeoutMS: 3000, // Mais rápido
                 connectTimeoutMS: 5000, // Timeout menor
                 socketTimeoutMS: 30000, // Evita conexões travadas
@@ -666,14 +789,16 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                 // Ignore general index creation errors
             }
 
-            // Telemetry indexes
-            await this.collections.telemetry.createIndex({ timestamp: 1 });
+            // Telemetry keeps only `correlationId`: the per-execution lookups
+            // (traceability.ts, scripts/analyze-pr-performance.cli.ts) read
+            // spans by it, and no compound has it as a prefix. The other
+            // single-field indexes this created on every boot (timestamp,
+            // tenantId, name, agentName, toolName, phase) serve no read: Token
+            // Usage reads through the tu_cover_* compounds the migrations build
+            // (database/mongo/token-usage/ensure-indexes.ts), and a dropped
+            // index came back, rebuilt over the whole collection, on the next
+            // deploy of every service.
             await this.collections.telemetry.createIndex({ correlationId: 1 });
-            await this.collections.telemetry.createIndex({ tenantId: 1 });
-            await this.collections.telemetry.createIndex({ name: 1 });
-            await this.collections.telemetry.createIndex({ agentName: 1 });
-            await this.collections.telemetry.createIndex({ toolName: 1 });
-            await this.collections.telemetry.createIndex({ phase: 1 });
 
             this.logger.log({
                 message: 'Performance indexes created successfully',
@@ -898,9 +1023,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         // "Executing Query", "Execution context set"). info/warn/error still
         // persist for audit.
         const minLevel = process.env.API_LOG_LEVEL || 'info';
-        if (
-            (LOG_LEVEL_RANK[level] ?? 1) < (LOG_LEVEL_RANK[minLevel] ?? 1)
-        ) {
+        if ((LOG_LEVEL_RANK[level] ?? 1) < (LOG_LEVEL_RANK[minLevel] ?? 1)) {
             return;
         }
 
@@ -916,7 +1039,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         const normalizedContext: Record<string, any> = {
             ...(context || {}),
         };
-        const orgTeam = (context as any)?.organizationAndTeamData;
+        const orgTeam = this.organizationAndTeamDataOf(context);
         if (orgTeam && typeof orgTeam === 'object') {
             if (!normalizedContext.organizationId && orgTeam.organizationId) {
                 normalizedContext.organizationId = orgTeam.organizationId;
@@ -968,8 +1091,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         // unrelated" and "we do not know whether these lines are related",
         // which are opposite conclusions to draw from the same query.
         const providedCorrelationId = normalizedContext?.correlationId as
-            | string
-            | undefined;
+            string | undefined;
         const correlationId = providedCorrelationId || randomUUID();
 
         // Ensure tenantId exists in metadata (common requirement).
@@ -1031,16 +1153,25 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         const logItem = deepSanitize(rawLogItem) as MongoDBLogItem;
         if (this.isLogItemOversized(logItem)) {
-            this.logger.warn({
-                message:
-                    'Dropping oversized log entry before buffering (exceeds BSON safety threshold)',
-                context: this.constructor.name,
-                metadata: {
-                    maxLogDocumentBytes: this.maxLogDocumentBytes,
-                    message,
-                    component,
-                },
-            });
+            // The warning goes back through this exporter. It carries only
+            // sizes, never the message: the message is the large part, and it
+            // is free-form content that may hold secrets.
+            const messageText = String(message ?? '');
+            this.writingOwnDropWarning = true;
+            try {
+                this.logger.warn({
+                    message:
+                        'Dropping oversized log entry before buffering (exceeds BSON safety threshold)',
+                    context: this.constructor.name,
+                    metadata: {
+                        maxLogDocumentBytes: this.maxLogDocumentBytes,
+                        messageLength: messageText.length,
+                        component,
+                    },
+                });
+            } finally {
+                this.writingOwnDropWarning = false;
+            }
             return;
         }
 
@@ -1052,12 +1183,55 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         }
     }
 
+    /**
+     * The organization/team pair reaches the exporter in several shapes.
+     * `SimpleLogger` flattens the log call's `metadata` into the processor
+     * context, so a service that logs `metadata: { params }` arrives here as
+     * `{ params }`; other callers set the pair at the top level. Reading only
+     * the top level stored `organizationId: "unknown"` for 61% of the error
+     * rows, including the ~28,600 Bitbucket Cloud and Azure Repos rows that
+     * carried it inside `params` (#2639).
+     *
+     * `params` and `payload` carry the pair either nested as
+     * `organizationAndTeamData` or flat: the Kody Learning cron logs
+     * `params: { organizationId, teamId }` and the feedback sync logs
+     * `payload: { organizationId, teamId }`.
+     *
+     * The shallowest shape that names an organization wins, so an explicit
+     * pair is never overridden by a payload, and a partial or empty pair
+     * does not hide a full one further down.
+     */
+    private organizationAndTeamDataOf(context?: LogContext): any {
+        const ctx = context as any;
+        const candidates = [
+            ctx?.organizationAndTeamData,
+            ctx?.params?.organizationAndTeamData,
+            ctx?.params,
+            ctx?.payload?.organizationAndTeamData,
+            ctx?.payload,
+        ];
+        const carries = (candidate: any, key: string): boolean =>
+            !!candidate &&
+            typeof candidate === 'object' &&
+            typeof candidate[key] === 'string' &&
+            candidate[key].length > 0;
+
+        return (
+            candidates.find((candidate) =>
+                carries(candidate, 'organizationId'),
+            ) ?? candidates.find((candidate) => carries(candidate, 'teamId'))
+        );
+    }
+
     process(
         level: LogLevel,
         message: string,
         context?: LogContext,
         error?: Error,
     ): void {
+        if (this.writingOwnDropWarning) {
+            return;
+        }
         void this.exportLog(level, message, context, error);
     }
 
@@ -1086,9 +1260,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         const agentName = item.attributes[AGENT.NAME] as string;
         const toolName = item.attributes[TOOL.NAME] as string;
         const phase = item.attributes['agent.phase'] as
-            | 'think'
-            | 'act'
-            | 'observe';
+            'think' | 'act' | 'observe';
 
         const telemetryItem: MongoDBTelemetryItem = {
             timestamp: new Date(item.startTime),
@@ -1104,7 +1276,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
             // Same circular-ref / BSON-safety guard as exportLog — span
             // attributes can carry rich payloads (LLM input/output, MCP
             // tool args) that occasionally contain self-references.
-            attributes: deepSanitize(item.attributes),
+            attributes: sanitizeSpan(item.attributes),
             status: item.status.code as any,
             error: item.status.message
                 ? {
@@ -1120,6 +1292,8 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         if (isCritical) {
             // Span crítico (LLM = billing): NUNCA descarta + WAL
+            // Allocate before WAL serialization, once per actual call.
+            telemetryItem._id = new ObjectId();
             this.criticalTelemetryBuffer.push(telemetryItem);
 
             // WAL: Persiste localmente (async, não bloqueia)
@@ -1263,20 +1437,43 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
             droppedCount++;
         }
 
-        if (droppedCount > 0) {
+        if (droppedCount === 0) {
+            return;
+        }
+
+        this.pendingDroppedCount += droppedCount;
+        this.pendingDroppedBytes += droppedBytes;
+        const now = Date.now();
+        if (
+            this.writingOwnDropWarning ||
+            now - this.lastDropWarningAt < this.dropWarningIntervalMs
+        ) {
+            return;
+        }
+
+        const reportedCount = this.pendingDroppedCount;
+        const reportedBytes = this.pendingDroppedBytes;
+        this.pendingDroppedCount = 0;
+        this.pendingDroppedBytes = 0;
+        this.lastDropWarningAt = now;
+        this.writingOwnDropWarning = true;
+        try {
             this.logger.warn({
                 message:
                     'Log buffer capacity exceeded; dropping oldest buffered log items',
                 context: this.constructor.name,
                 metadata: {
-                    droppedCount,
-                    droppedBytes,
+                    droppedCount: reportedCount,
+                    droppedBytes: reportedBytes,
+                    reportIntervalMs: this.dropWarningIntervalMs,
                     maxBufferSize: this.maxBufferSize,
                     maxLogBufferBytes: this.maxLogBufferBytes,
                     bufferedItems: this.logBuffer.length,
                     bufferedBytes: totalBytes,
                 },
             });
+        } finally {
+            this.writingOwnDropWarning = false;
         }
     }
 
@@ -1374,6 +1571,8 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     private extractRebufferable<T extends { _id?: unknown }>(
         error: unknown,
         originalBatch: T[],
+        preserveId?: (item: T) => boolean,
+        committed?: Set<number>,
     ): T[] {
         const insertedIndices = new Set<number>();
         const err = error as {
@@ -1405,9 +1604,21 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         const survivors: T[] = [];
         originalBatch.forEach((item, idx) => {
-            if (insertedIndices.has(idx)) {
+            // A network failure may list every generated id in insertedIds
+            // without any server acknowledgement. Stable billing ids make
+            // replay safe even if a write actually reached MongoDB.
+            const stable = preserveId?.(item);
+            if (
+                committed?.has(idx) ||
+                (insertedIndices.has(idx) &&
+                    (!stable || knownFailedIndices.size > 0))
+            ) {
                 return;
             } // already committed
+            if (stable) {
+                survivors.push(item);
+                return;
+            }
             if (haveSignal && !knownFailedIndices.has(idx)) {
                 // Unclear status: with explicit signal present but this
                 // index not marked failed, treat as "may have committed
@@ -1428,9 +1639,26 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     }
 
     /**
-     * Flush logs para MongoDB
+     * Flush logs para MongoDB. A call made while a flush is writing gets that
+     * flush's promise, so a caller that awaits it (dispose) waits for the
+     * write instead of returning before it lands.
      */
-    private async flushLogs(): Promise<void> {
+    private flushLogs(): Promise<void> {
+        if (this.activeLogFlush) {
+            return this.activeLogFlush;
+        }
+        // Cleared only by the flush it holds: a call made from inside
+        // writeLogs before the field is set must not clear the running one.
+        const running = this.writeLogs().finally(() => {
+            if (this.activeLogFlush === running) {
+                this.activeLogFlush = null;
+            }
+        });
+        this.activeLogFlush = running;
+        return running;
+    }
+
+    private async writeLogs(): Promise<void> {
         if (!this.config.enableObservability) {
             return;
         }
@@ -1469,10 +1697,8 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
             });
         }
 
-        const {
-            accepted: flushableLogs,
-            droppedCount: oversizedCount,
-        } = this.dropOversizedLogItems(sanitizedLogs);
+        const { accepted: flushableLogs, droppedCount: oversizedCount } =
+            this.dropOversizedLogItems(sanitizedLogs);
         if (oversizedCount > 0) {
             this.logger.warn({
                 message: `Dropping ${oversizedCount} oversized log entr${oversizedCount === 1 ? 'y' : 'ies'} from flush batch (exceeded BSON safety threshold)`,
@@ -1532,7 +1758,10 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                         error: error as Error,
                     });
 
-                    await this.handleConnectionError(error as Error, 'flushLogs');
+                    await this.handleConnectionError(
+                        error as Error,
+                        'flushLogs',
+                    );
 
                     const uncommitted = this.extractRebufferable(error, batch);
                     if (this.isNonRetryableLogWriteError(error)) {
@@ -1633,7 +1862,21 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     /**
      * Flush telemetry para MongoDB (Dual Buffer: Crítico + Normal)
      */
-    private async flushTelemetry(): Promise<void> {
+    /** Same contract as flushLogs. */
+    private flushTelemetry(): Promise<void> {
+        if (this.activeTelemetryFlush) {
+            return this.activeTelemetryFlush;
+        }
+        const running = this.writeTelemetry().finally(() => {
+            if (this.activeTelemetryFlush === running) {
+                this.activeTelemetryFlush = null;
+            }
+        });
+        this.activeTelemetryFlush = running;
+        return running;
+    }
+
+    private async writeTelemetry(): Promise<void> {
         if (!this.config.enableObservability) {
             return;
         }
@@ -1714,10 +1957,32 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                     // walPath. We only unlink the in-flight file on success.
                     const handedOff = await this.beginWalHandoff();
                     try {
-                        await this.collections.telemetry.insertMany(
-                            criticalToFlush,
-                            { ordered: false },
-                        );
+                        this.stampKodusPublication(criticalToFlush);
+                        try {
+                            await this.collections.telemetry.insertMany(
+                                criticalToFlush,
+                                { ordered: false },
+                            );
+                        } catch (error) {
+                            const duplicates = committedBillingRetries(
+                                error,
+                                criticalToFlush,
+                            );
+                            const result = (error as InsertFailure)?.result;
+                            if (
+                                !duplicates.size ||
+                                result?.getWriteConcernError?.() ||
+                                !criticalToFlush.every(
+                                    (_, i) =>
+                                        duplicates.has(i) ||
+                                        Object.hasOwn(
+                                            result?.insertedIds ?? {},
+                                            i,
+                                        ),
+                                )
+                            )
+                                throw error;
+                        }
                         this.recordSuccess();
 
                         // P0 #1: success → remove only the IN-FLIGHT WAL
@@ -1759,14 +2024,13 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                         );
 
                         // Re-buffer ONLY items the server didn't commit.
-                        // `_id` is stripped so retry asks Mongo to generate
-                        // a fresh id — kills the E11000 loop from issue
-                        // #1106. Critical spans are never dropped on full
-                        // success; here partial commits drop the committed
-                        // half (intentionally — they're already persisted).
+                        // Keep billing IDs on ambiguous writes. A later _id
+                        // conflict proves the original write already landed.
                         const toRetry = this.extractRebufferable(
                             error,
                             criticalToFlush,
+                            (item) => item._id instanceof ObjectId,
+                            committedBillingRetries(error, criticalToFlush),
                         );
                         if (toRetry.length > 0) {
                             this.criticalTelemetryBuffer.unshift(...toRetry);
@@ -1812,6 +2076,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
                 if (normalToFlush.length > 0) {
                     try {
+                        this.stampKodusPublication(normalToFlush);
                         await this.collections.telemetry.insertMany(
                             normalToFlush,
                             {
@@ -1871,6 +2136,9 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
      * Flush todos os buffers
      */
     async flush(): Promise<void> {
+        await Promise.allSettled([this.flushLogs(), this.flushTelemetry()]);
+        // A flush already running when this was called only wrote what it
+        // had taken; what was buffered during its write goes now.
         await Promise.allSettled([this.flushLogs(), this.flushTelemetry()]);
     }
 

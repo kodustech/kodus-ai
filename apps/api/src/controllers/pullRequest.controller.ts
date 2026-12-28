@@ -1,6 +1,7 @@
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { JWT } from '@libs/core/infrastructure/config/types/jwt/jwt';
-import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { sessionMatchesUser } from '@libs/identity/domain/auth/session-claims';
+import { statusCanUseApp } from '@libs/identity/domain/user/user-status-access';
 import {
     AUTH_SERVICE_TOKEN,
     IAuthService,
@@ -9,10 +10,12 @@ import { BackfillHistoricalPRsUseCase } from '@libs/platformData/application/use
 import { GetEnrichedPullRequestsUseCase } from '@libs/code-review/application/use-cases/dashboard/get-enriched-pull-requests.use-case';
 import {
     GetPullRequestsDailyDigestUseCase,
+    parsePullRequestsDailyDigestFields,
     PullRequestsDailyDigest,
 } from '@libs/code-review/application/use-cases/dashboard/get-pull-requests-daily-digest.use-case';
 import {
     GetPullRequestsFacetsUseCase,
+    parsePullRequestsFacetFields,
     PullRequestsFacets,
 } from '@libs/code-review/application/use-cases/dashboard/get-pull-requests-facets.use-case';
 import {
@@ -23,6 +26,7 @@ import {
     GetAwaitingPullRequestsUseCase,
     AwaitingPullRequest,
 } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
+import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import {
@@ -49,22 +53,31 @@ import { REQUEST } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { fromEvent, interval, merge, Subject } from 'rxjs';
-import { filter, map, takeUntil } from 'rxjs/operators';
+import { from, fromEvent, interval, merge, Subject } from 'rxjs';
+import { filter, map, mergeMap, takeUntil } from 'rxjs/operators';
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { BackfillPRsDto } from '../dtos/backfill-prs.dto';
 import { EnrichedPullRequestsQueryDto } from '@libs/code-review/dtos/dashboard/enriched-pull-requests-query.dto';
-import { PaginatedEnrichedPullRequestsResponse } from '@libs/code-review/dtos/dashboard/paginated-enriched-pull-requests.dto';
+import {
+    PaginatedEnrichedPullRequestsResponse,
+    PullRequestExecutionsTotals,
+} from '@libs/code-review/dtos/dashboard/paginated-enriched-pull-requests.dto';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
     IPullRequestsService,
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import {
+    AppliesConnectionScope,
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
-import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
+import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
+import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import {
+    checkPermissions,
+    checkRepoPermissions,
+} from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
     ApiBearerAuth,
     ApiCreatedResponse,
@@ -72,9 +85,11 @@ import {
     ApiOkResponse,
     ApiOperation,
     ApiProduces,
+    ApiQuery,
     ApiTags,
     ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { isUUID } from 'class-validator';
 import {
     ITeamCliKeyService,
     TEAM_CLI_KEY_SERVICE_TOKEN,
@@ -90,14 +105,21 @@ import {
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
+import { FindTeamKeyPullRequestUseCase } from '@libs/code-review/application/use-cases/pullRequests/find-team-key-pull-request.use-case';
 import { PullRequestSuggestionsResponseDto } from '../dtos/pull-request-suggestions-response.dto';
 import {
     PullRequestBackfillResponseDto,
     PullRequestExecutionsResponseDto,
 } from '../dtos/pull-request-executions-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
+
+/** How long a stream trusts the repository scope it read. */
+const EXECUTION_STREAM_SCOPE_TTL_MS = 15_000;
 
 @ApiTags('Pull Requests')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('pull-requests')
 export class PullRequestController implements OnApplicationShutdown {
     private readonly jwtConfig: JWT;
@@ -111,6 +133,7 @@ export class PullRequestController implements OnApplicationShutdown {
         private readonly getPullRequestAuthorsUseCase: GetPullRequestAuthorsUseCase,
         private readonly getPullRequestSuggestionsUseCase: GetPullRequestSuggestionsUseCase,
         private readonly getPullRequestFilesUseCase: GetPullRequestFilesUseCase,
+        private readonly getPrDecisionUseCase: GetPrDecisionUseCase,
         private readonly codeManagementService: CodeManagementService,
         private readonly backfillHistoricalPRsUseCase: BackfillHistoricalPRsUseCase,
         @Inject(REQUEST)
@@ -128,6 +151,8 @@ export class PullRequestController implements OnApplicationShutdown {
         private readonly jwtService: JwtService,
         private readonly configService: ConfigService,
         private readonly eventEmitter: EventEmitter2,
+        private readonly authorizationService: AuthorizationService,
+        private readonly findTeamKeyPullRequestUseCase: FindTeamKeyPullRequestUseCase,
     ) {
         this.jwtConfig = this.configService.get<JWT>('jwtConfig');
     }
@@ -140,6 +165,7 @@ export class PullRequestController implements OnApplicationShutdown {
     @Get('/executions')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -154,12 +180,34 @@ export class PullRequestController implements OnApplicationShutdown {
     public async getPullRequestExecutions(
         @Query() query: EnrichedPullRequestsQueryDto,
     ): Promise<PaginatedEnrichedPullRequestsResponse> {
-        return await this.getEnrichedPullRequestsUseCase.execute(query);
+        return this.getEnrichedPullRequestsUseCase.execute(query);
+    }
+
+    @Get('/executions/totals')
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.PullRequests,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Count PR executions',
+        description:
+            'Totals for the filters of GET /pull-requests/executions: matching executions and the distinct pull requests behind them. Covers the DB-level filters (repository, PR number, title, status, dates); paging and suggestion/author filters are ignored.',
+    })
+    public async getPullRequestExecutionsTotals(
+        @Query() query: EnrichedPullRequestsQueryDto,
+    ): Promise<PullRequestExecutionsTotals> {
+        return await this.getEnrichedPullRequestsUseCase.countTotals(query);
     }
 
     @Get('/executions/summary')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -169,17 +217,28 @@ export class PullRequestController implements OnApplicationShutdown {
     @ApiOperation({
         summary: 'Daily PR digest',
         description:
-            "Today's counts: reviewed, needs attention, errored, awaiting review.",
+            "Today's counts: reviewed, needs attention, errored, awaiting review. A count is null when it was not requested.",
+    })
+    @ApiQuery({
+        name: 'fields',
+        required: false,
+        description:
+            'Comma-separated counts to compute (reviewedToday, needsAttention, erroredToday, awaitingReview). Default: all.',
     })
     public async getPullRequestsDailyDigest(
         @Query('teamId') teamId?: string,
+        @Query('fields') fields?: string | string[],
     ): Promise<PullRequestsDailyDigest> {
-        return await this.getPullRequestsDailyDigestUseCase.execute({ teamId });
+        return await this.getPullRequestsDailyDigestUseCase.execute({
+            teamId,
+            fields: parsePullRequestsDailyDigestFields(fields),
+        });
     }
 
     @Get('/executions/facets')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -189,23 +248,32 @@ export class PullRequestController implements OnApplicationShutdown {
     @ApiOperation({
         summary: 'PR segment facet counts',
         description:
-            'All-time counts per segment (all, needs attention, errored, awaiting, mine).',
+            'All-time counts per segment (all, needs attention, errored, awaiting, mine). A segment is null when it was not requested or could not be counted.',
+    })
+    @ApiQuery({
+        name: 'fields',
+        required: false,
+        description:
+            'Comma-separated segments to count (all, needsAttention, errored, awaiting, mine). Each is a query of its own; ask only for what is shown. Default: every segment the scope uses.',
     })
     public async getPullRequestsFacets(
         @Query('teamId') teamId?: string,
         // 'mine' narrows the actionable facet to the caller's own PRs (the dev
         // "Minha fila" view); default 'team' counts the whole team scope.
         @Query('scope') scope?: 'mine' | 'team',
+        @Query('fields') fields?: string | string[],
     ): Promise<PullRequestsFacets> {
         return await this.getPullRequestsFacetsUseCase.execute({
             teamId,
             scope: scope === 'mine' ? 'mine' : 'team',
+            fields: parsePullRequestsFacetFields(fields),
         });
     }
 
     @Get('/awaiting')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -225,6 +293,7 @@ export class PullRequestController implements OnApplicationShutdown {
     @Get('/authors')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -255,6 +324,7 @@ export class PullRequestController implements OnApplicationShutdown {
     @Sse('/executions/events')
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -275,11 +345,46 @@ export class PullRequestController implements OnApplicationShutdown {
             );
         }
 
+        // A member who reads only some repositories (assignment, or the
+        // Git connections they are granted) hears only about those. The
+        // scope is read again every few seconds, so a revoked grant stops
+        // the stream without a reconnect.
+        const user = this.request.user;
+        let scope: { value: Promise<string[] | null>; readAt: number } | null =
+            null;
+        const currentScope = () => {
+            if (
+                !scope ||
+                Date.now() - scope.readAt >= EXECUTION_STREAM_SCOPE_TTL_MS
+            ) {
+                scope = {
+                    value: this.authorizationService.getRepositoryScope({
+                        user,
+                        action: Action.Read,
+                        resource: ResourceType.PullRequests,
+                    }),
+                    readAt: Date.now(),
+                };
+            }
+            return scope.value;
+        };
+
         const events$ = fromEvent(
             this.eventEmitter,
             PR_EXECUTION_UPDATED_EVENT,
         ).pipe(
             filter((event: any) => event?.organizationId === organizationId),
+            mergeMap((event: any) =>
+                from(currentScope()).pipe(
+                    filter(
+                        (readable) =>
+                            readable === null ||
+                            event?.repositoryId == null ||
+                            readable.includes(String(event.repositoryId)),
+                    ),
+                    map(() => event),
+                ),
+            ),
             map((event: any) => ({
                 data: {
                     type: 'execution_updated',
@@ -473,6 +578,10 @@ export class PullRequestController implements OnApplicationShutdown {
 
         const bearerToken = authHeader?.replace(/^Bearer\s+/i, '');
         let organizationId: string | undefined;
+        // Set on the JWT route only: a team CLI key is team-wide.
+        let jwtUser: Partial<IUser> | undefined;
+        // Set on the team-key route: the key reads its own workspace only.
+        let keyTeamId: string | undefined;
 
         // Route 1: Team CLI key (via x-team-key or Bearer kodus_...)
         if (teamKey || bearerToken?.startsWith('kodus_')) {
@@ -484,6 +593,7 @@ export class PullRequestController implements OnApplicationShutdown {
                 );
             }
             organizationId = teamData.organization.uuid;
+            keyTeamId = teamData.team?.uuid;
         }
         // Route 2: JWT Bearer token
         else if (bearerToken) {
@@ -501,13 +611,11 @@ export class PullRequestController implements OnApplicationShutdown {
             });
 
             if (
-                !user ||
-                user.role !== jwtPayload.role ||
-                user.status !== jwtPayload.status ||
-                user.status === STATUS.REMOVED
+                !sessionMatchesUser(jwtPayload, user, this.jwtConfig.secret) ||
+                !statusCanUseApp(user.status)
             ) {
                 throw new UnauthorizedException(
-                    'User account is inactive or removed',
+                    'This account cannot use this session. Sign in to the app to continue.',
                 );
             }
 
@@ -515,6 +623,7 @@ export class PullRequestController implements OnApplicationShutdown {
             if (!organizationId) {
                 throw new UnauthorizedException('Invalid JWT payload');
             }
+            jwtUser = user;
         } else {
             throw new UnauthorizedException('Team API key or JWT required');
         }
@@ -535,18 +644,35 @@ export class PullRequestController implements OnApplicationShutdown {
             }
         }
 
-        const prEntity = await this.findPrEntity({
-            prUrl,
-            repositoryId,
-            prNumber,
-            organizationId,
-        });
+        const prEntity = jwtUser
+            ? await this.findPrEntity({
+                  prUrl,
+                  repositoryId,
+                  prNumber,
+                  organizationId,
+              })
+            : await this.findTeamKeyPullRequestUseCase.execute({
+                  prUrl,
+                  repositoryId,
+                  prNumber,
+                  organizationId,
+                  teamId: keyTeamId,
+              });
 
         if (!prEntity) {
             throw new NotFoundException('Pull request not found');
         }
 
         const pr = prEntity.toObject();
+
+        if (jwtUser) {
+            await this.authorizationService.ensure({
+                user: jwtUser,
+                action: Action.Read,
+                resource: ResourceType.PullRequests,
+                repoIds: [String(pr.repository?.id)],
+            });
+        }
         const { response, suggestionsCount } =
             await this.getPullRequestSuggestionsUseCase.execute({
                 organizationId,
@@ -655,9 +781,10 @@ export class PullRequestController implements OnApplicationShutdown {
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
-        checkPermissions({
+        checkRepoPermissions({
             action: Action.Read,
             resource: ResourceType.PullRequests,
+            repo: { key: { query: 'repositoryId' } },
         }),
     )
     @ApiOperation({
@@ -682,6 +809,56 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryId,
             repositoryName,
             prNumber: parseInt(prNumber, 10),
+        });
+    }
+
+    @Get('/decision')
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkRepoPermissions({
+            action: Action.Read,
+            resource: ResourceType.PullRequests,
+            repo: { key: { query: 'repositoryId' } },
+        }),
+    )
+    @ApiOperation({
+        summary: 'Get the approval decision of a review run',
+        description:
+            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. With `executionId`, returns what that run of this PR stored instead, or null when the id is not a run of this PR or the run has not decided. It reads the stored result and never runs a new assessment.',
+    })
+    public async getPullRequestDecision(
+        @Query('repositoryId') repositoryId: string,
+        @Query('prNumber') prNumber: string,
+        @Query('teamId') teamId: string,
+        @Query('repositoryName') repositoryName?: string,
+        @Query('executionId') executionId?: string,
+    ) {
+        const organizationId = this.request.user?.organization?.uuid;
+        const number = Number.parseInt(prNumber, 10);
+        // The execution lookup resolves the team's automations first; without
+        // a team it finds none and would answer "no decision" for a PR that has one.
+        if (
+            !organizationId ||
+            !repositoryId ||
+            !teamId ||
+            !Number.isInteger(number)
+        ) {
+            throw new NotFoundException('Missing required parameters');
+        }
+        // Run ids are UUIDs; anything else is answered here instead of
+        // failing as a query.
+        if (executionId && !isUUID(executionId)) {
+            throw new BadRequestException('executionId must be a UUID');
+        }
+
+        return this.getPrDecisionUseCase.execute({
+            organizationId,
+            teamId,
+            repositoryId,
+            repositoryName,
+            prNumber: number,
+            executionId: executionId || undefined,
         });
     }
 
@@ -723,6 +900,19 @@ export class PullRequestController implements OnApplicationShutdown {
         repositories = repositories.filter(
             (r: any) => r && (r.selected === true || r.isSelected === true),
         );
+
+        // A repo-scoped member only backfills their own repositories.
+        const repositoryScope =
+            await this.authorizationService.getRepositoryScope({
+                user: this.request.user,
+                action: Action.Create,
+                resource: ResourceType.PullRequests,
+            });
+        if (repositoryScope !== null) {
+            repositories = repositories.filter((r: any) =>
+                repositoryScope.includes(String(r.id)),
+            );
+        }
 
         if (repositoryIds && repositoryIds.length > 0) {
             repositories = repositories.filter(

@@ -4,6 +4,10 @@ import { DeepPartial } from 'typeorm';
 
 import { createLogger } from '@libs/core/log/logger';
 import {
+    migratedReviewLayer,
+    resolveReviewSettings,
+} from '@libs/code-review/domain/approval/migrate-review-settings';
+import {
     IParametersService,
     PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
@@ -42,6 +46,9 @@ import {
     KodusConfigFile,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { PromptSourceType } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
+import { maskCodeReviewConfigSecrets } from '@libs/code-review/domain/custom-agents/cli-secrets';
+import { customAgentsRevisionsAtLevel } from '@libs/code-review/domain/custom-agents/revision';
+import { withoutRetiredSuggestionControl } from '@libs/common/utils/codeReview/retired-suggestion-control';
 
 type CodeReviewRepositoryEntry = NonNullable<
     IParameters<ParametersKey.CODE_REVIEW_CONFIG>['configValue']['repositories']
@@ -145,28 +152,26 @@ export class GetCodeReviewParameterUseCase {
 
             const parameters = parametersEntity.toObject();
 
-            const filteredRepositories = [];
-            for (const repo of parameters.configValue.repositories || []) {
-                const hasPermission = options.skipAuthorization
-                    ? true
-                    : await this.authorizationService.check({
+            const repositories = parameters.configValue.repositories || [];
+            const filteredRepositories = options.skipAuthorization
+                ? repositories
+                : await this.authorizationService.filterRepositories(
+                      {
                           user,
                           action: Action.Read,
                           resource: ResourceType.CodeReviewSettings,
-                          repoIds: [repo.id],
-                      });
+                      },
+                      repositories,
+                  );
 
-                if (hasPermission) {
-                    filteredRepositories.push(repo);
-                }
-            }
-
+            // CLI secrets of custom agents are write-only: mask them before
+            // any formatting, so no level of the response carries ciphertext.
             const hasPermissionParameters = {
                 ...parameters,
-                configValue: {
+                configValue: maskCodeReviewConfigSecrets({
                     ...parameters.configValue,
                     repositories: filteredRepositories,
-                },
+                }),
             };
 
             const formattedConfigValue =
@@ -212,7 +217,10 @@ export class GetCodeReviewParameterUseCase {
             return {
                 ...hasPermissionParameters,
                 configValue: {
-                    ...formattedConfigValue,
+                    ...this.withCustomAgentsRevisions(
+                        formattedConfigValue,
+                        parameters.configValue,
+                    ),
                     configs: {
                         ...formattedConfigValue.configs,
                         showToggleCodeReviewVersion,
@@ -230,17 +238,57 @@ export class GetCodeReviewParameterUseCase {
         }
     }
 
+    /**
+     * Puts beside each level (global, repository, directory) the revision of
+     * the custom agents and knowledge it resolves to, read from the stored
+     * config. The screen sends them back with its save, so a save made from
+     * lists someone else replaced since is refused instead of dropping their
+     * changes. They sit beside `configs`, never inside it.
+     */
+    private withCustomAgentsRevisions(
+        formatted: FormattedGlobalCodeReviewConfig,
+        stored: IParameters<ParametersKey.CODE_REVIEW_CONFIG>['configValue'],
+    ): FormattedGlobalCodeReviewConfig {
+        const revisionsAt = (repositoryId?: string, directoryId?: string) => {
+            const revisions = customAgentsRevisionsAtLevel(stored, {
+                repositoryId,
+                directoryId,
+            });
+            return {
+                customAgentsRevision: revisions.customAgents,
+                knowledgeRevision: revisions.knowledge,
+            };
+        };
+
+        return {
+            ...formatted,
+            ...revisionsAt(),
+            repositories: (formatted.repositories ?? []).map((repository) => ({
+                ...repository,
+                ...revisionsAt(repository.id),
+                directories: (repository.directories ?? []).map(
+                    (directory) => ({
+                        ...directory,
+                        ...revisionsAt(repository.id, directory.id),
+                    }),
+                ),
+            })),
+        } as FormattedGlobalCodeReviewConfig;
+    }
+
     private async getCodeReviewConfigFormatted(
         organizationAndTeamData: OrganizationAndTeamData,
         configValue: IParameters<ParametersKey.CODE_REVIEW_CONFIG>['configValue'],
         includeFileOverlay: boolean,
     ): Promise<FormattedGlobalCodeReviewConfig> {
         const defaultConfig = getDefaultKodusConfigFile();
-        const formattedDefaultConfig = this.formatDefaultConfig(defaultConfig);
+        const formattedDefaultConfig = this.formatDefaultConfig(
+            resolveReviewSettings(defaultConfig),
+        );
 
         let formattedGlobalConfig = this.formatLevel(
             formattedDefaultConfig,
-            configValue.configs,
+            migratedReviewLayer(defaultConfig, [], configValue.configs),
             FormattedConfigLevel.GLOBAL,
         );
 
@@ -273,7 +321,12 @@ export class GetCodeReviewParameterUseCase {
                     formattedGlobalConfig,
                     repo,
                     includeFileOverlay,
-                    { providerLimit, deadlineAt },
+                    {
+                        providerLimit,
+                        deadlineAt,
+                        rawGlobal: configValue.configs ?? {},
+                        defaults: defaultConfig,
+                    },
                 ),
             ),
         );
@@ -325,6 +378,10 @@ export class GetCodeReviewParameterUseCase {
         overlay: {
             providerLimit: ReturnType<typeof pLimit>;
             deadlineAt: number;
+            rawGlobal: object;
+            defaults: DeepPartial<
+                import('@libs/core/infrastructure/config/types/general/codeReview.type').CodeReviewConfig
+            >;
         },
     ): Promise<FormattedRepositoryCodeReviewConfig> {
         const repository = { id: repo.id, name: repo.name };
@@ -396,6 +453,7 @@ export class GetCodeReviewParameterUseCase {
             scope: { directoryPath?: string; directoryId?: string },
             overrideConfig: boolean,
             logMetadata: Record<string, unknown>,
+            parents: object[],
         ): Promise<{
             file?: KodusConfigFile;
             overlay: KodusConfigFileOverlay;
@@ -441,6 +499,8 @@ export class GetCodeReviewParameterUseCase {
                         ...scope,
                     }),
                 );
+                // Invalid inheritance is a failed overlay, not a missing repository.
+                if (file) migratedReviewLayer(overlay.defaults, parents, file);
 
                 // An empty result is NOT_FOUND, never LOADED. getKodusConfigFile
                 // returns undefined both for a repository that simply has no
@@ -481,17 +541,29 @@ export class GetCodeReviewParameterUseCase {
             }
         };
 
-        const repoFileResult = await readKodusConfigFile({}, repoOverride, {});
+        const repoFileResult = await readKodusConfigFile({}, repoOverride, {}, [
+            overlay.rawGlobal,
+            repo.configs ?? {},
+        ]);
+        const parentSources = [overlay.rawGlobal, repo.configs ?? {}];
 
         const formattedRepoConfig = this.formatLevel(
             formattedGlobalConfig,
-            repo.configs,
+            migratedReviewLayer(
+                overlay.defaults,
+                [overlay.rawGlobal],
+                repo.configs,
+            ),
             FormattedConfigLevel.REPOSITORY,
         );
 
         let formattedRepoFileConfig = this.formatLevel(
             formattedRepoConfig,
-            repoFileResult.file,
+            migratedReviewLayer(
+                overlay.defaults,
+                parentSources,
+                repoFileResult.file,
+            ),
             FormattedConfigLevel.REPOSITORY_FILE,
         );
 
@@ -519,27 +591,43 @@ export class GetCodeReviewParameterUseCase {
                         directoryId: dir.id,
                         directoryPath: dir.folders?.[0]?.path,
                     },
+                    [
+                        ...parentSources,
+                        repoFileResult.file ?? {},
+                        dir.configs ?? {},
+                    ],
                 );
 
                 const formattedDirConfig = this.formatLevel(
                     formattedRepoFileConfig,
-                    dir.configs,
+                    migratedReviewLayer(
+                        overlay.defaults,
+                        [...parentSources, repoFileResult.file ?? {}],
+                        dir.configs,
+                    ),
                     FormattedConfigLevel.DIRECTORY,
                 );
 
                 let formattedDirFileConfig = this.formatLevel(
                     formattedDirConfig,
-                    directoryFileResult.file,
+                    migratedReviewLayer(
+                        overlay.defaults,
+                        [
+                            ...parentSources,
+                            repoFileResult.file ?? {},
+                            dir.configs ?? {},
+                        ],
+                        directoryFileResult.file,
+                    ),
                     FormattedConfigLevel.DIRECTORY_FILE,
                 );
 
                 // Buscar e adicionar referências externas do nível diretório
-                const dirConfigKey =
-                    this.promptReferenceManager.buildConfigKey(
-                        organizationAndTeamData,
-                        repo.id,
-                        dir.id,
-                    );
+                const dirConfigKey = this.promptReferenceManager.buildConfigKey(
+                    organizationAndTeamData,
+                    repo.id,
+                    dir.id,
+                );
                 formattedDirFileConfig =
                     await this.enrichConfigWithExternalReferences(
                         formattedDirFileConfig,
@@ -657,6 +745,7 @@ export class GetCodeReviewParameterUseCase {
         childDelta: DeepPartial<CodeReviewConfigWithoutLLMProvider> | undefined,
         childLevel: FormattedConfigLevel,
     ): FormattedCodeReviewConfig {
+        childDelta = withoutRetiredSuggestionControl(childDelta);
         if (!childDelta) {
             return formattedParent;
         }
@@ -672,10 +761,10 @@ export class GetCodeReviewParameterUseCase {
                     typeof childValue === 'object' &&
                     childValue !== null &&
                     !Array.isArray(childValue) &&
-                    parentNode
+                    (parentNode || key === 'runtimePolicy')
                 ) {
                     formattedChild[key] = this.formatLevel(
-                        parentNode,
+                        (parentNode ?? {}) as FormattedCodeReviewConfig,
                         childValue,
                         childLevel,
                     );
@@ -844,8 +933,7 @@ export class GetCodeReviewParameterUseCase {
         config: FormattedCodeReviewConfig,
     ): string | undefined {
         const entry = config?.contextReferenceId as
-            | IFormattedConfigProperty<string>
-            | undefined;
+            IFormattedConfigProperty<string> | undefined;
         if (entry && typeof entry.value === 'string') {
             const trimmed = entry.value.trim();
             return trimmed.length ? trimmed : undefined;

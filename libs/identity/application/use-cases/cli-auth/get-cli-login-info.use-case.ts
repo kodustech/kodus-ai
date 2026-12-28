@@ -13,7 +13,6 @@ export interface GetCliLoginInfoInput {
 
 export interface GetCliLoginInfoResult {
     found: boolean;
-    state?: string;
     mode?: 'loopback' | 'device';
     status?: string;
     userAgent?: string | null;
@@ -26,17 +25,16 @@ export interface GetCliLoginInfoResult {
  * token or the redirect URI to avoid leaking those to the browser.
  */
 @Injectable()
-export class GetCliLoginInfoUseCase
-    implements IUseCase<GetCliLoginInfoInput, GetCliLoginInfoResult>
-{
+export class GetCliLoginInfoUseCase implements IUseCase<
+    GetCliLoginInfoInput,
+    GetCliLoginInfoResult
+> {
     constructor(
         @Inject(CLI_AUTH_SESSION_REPOSITORY_TOKEN)
         private readonly sessionRepository: ICliAuthSessionRepository,
     ) {}
 
-    async execute(
-        input: GetCliLoginInfoInput,
-    ): Promise<GetCliLoginInfoResult> {
+    async execute(input: GetCliLoginInfoInput): Promise<GetCliLoginInfoResult> {
         if (!input.state && !input.userCode) {
             return { found: false };
         }
@@ -51,7 +49,6 @@ export class GetCliLoginInfoUseCase
 
         return {
             found: true,
-            state: session.state,
             mode: session.mode,
             status: session.status,
             userAgent: session.userAgent ?? null,

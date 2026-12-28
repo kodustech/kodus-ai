@@ -106,6 +106,12 @@ export const SYSTEM_RUN_NAMES: ReadonlySet<string> = new Set([
 
 const n = (v: unknown): number => (typeof v === 'number' ? v : 0);
 
+export const RISK_RUN_NAMES: ReadonlySet<string> = new Set([
+    'pr-risk-assessment',
+    'approval-risk',
+    'approval-policy-eligibility',
+]);
+
 /**
  * Maps a span's run/agent identifiers onto the fixed {@link TokenUsageArea}
  * set. Driven by `gen_ai.run.name` — the one attribute every usage span
@@ -114,10 +120,7 @@ const n = (v: unknown): number => (typeof v === 'number' ? v : 0);
  * specific name families. Mirrored as an aggregation `$switch` in the Mongo
  * backfill (backfill-tu.ts) — keep the two in sync.
  */
-export function deriveArea(
-    runName: unknown,
-    phase?: unknown,
-): TokenUsageArea {
+export function deriveArea(runName: unknown, phase?: unknown): TokenUsageArea {
     const rn = typeof runName === 'string' ? runName : '';
 
     if (SYSTEM_RUN_NAMES.has(rn)) return 'system';
@@ -130,7 +133,11 @@ export function deriveArea(
     if (/kod(?:y|us).?rules?/i.test(rn) || rn.startsWith('kodyMemory')) {
         return 'kody_rules';
     }
-    if (rn.startsWith('code-review') || rn.startsWith('analyzeCodeWithAI')) {
+    if (
+        rn.startsWith('code-review') ||
+        rn.startsWith('analyzeCodeWithAI') ||
+        RISK_RUN_NAMES.has(rn)
+    ) {
         return 'review';
     }
     if (SUGGESTION_RUN_NAMES.has(rn) || rn.startsWith('safeguard')) {
@@ -168,11 +175,16 @@ export function deriveArea(
  */
 export const ROUTING_TASKS: ReadonlySet<string> = new Set([
     'codeReview',
+    'codeReviewHeavy',
+    'riskAssessment',
     'kodyRulesReview',
     'ruleGeneration',
     'businessValidation',
     'prSummary',
     'conversation',
+    'customAgent',
+    'securityScan',
+    'runtime',
 ]);
 
 export function routeFromArea(area: TokenUsageArea): string {
@@ -189,6 +201,64 @@ export function routeFromArea(area: TokenUsageArea): string {
         default: // 'system' | 'other'
             return '';
     }
+}
+
+/**
+ * Run-name prefix of a custom review agent's model calls (#2172):
+ * `code-review-custom-<slug>` for the finder (plus `-recovery`), and
+ * `…-verify` / `…-convention-verify` for its check. Mirrored in the backfill.
+ */
+export const CUSTOM_AGENT_RUN_PREFIX = 'code-review-custom-';
+
+/**
+ * The routing task a custom agent's call served, read from its run name, or
+ * '' for any other run. Needed because a custom agent on the managed model has
+ * no routed slot, so nothing stamps `route`, and its `code-review*` run name
+ * would otherwise land in `codeReview`. Its verify runs on the same model and
+ * counts in the same task.
+ */
+export function routeFromCustomAgentRun(runName: unknown): string {
+    if (
+        typeof runName !== 'string' ||
+        !runName.startsWith(CUSTOM_AGENT_RUN_PREFIX)
+    ) {
+        return '';
+    }
+    return 'customAgent';
+}
+
+/**
+ * Run names of Kody Rules work outside a review (#2890): learning rules from
+ * PR history and feedback, and the upkeep of a rule when it is created,
+ * synced or remembered. These calls resolve `ruleGeneration`, but on the
+ * managed model there is no routed slot, so nothing stamps `route`, and the
+ * run name would land in Kody Rules Review (the `kody_rules` area) or in no
+ * task. Review-time Kody Rules runs stay out of this list. Mirrored in the
+ * backfill.
+ */
+export const RULE_GENERATION_RUN_NAMES: ReadonlySet<string> = new Set([
+    'commentIrrelevanceFilter',
+    'commentCategorizer',
+    'generateKodyRules.generate',
+    'generateKodyRules.dedupe',
+    'generateKodyRules.quality',
+    'kody-rules.summary-generation',
+    'kody-rules.atom-decomposition',
+    'kody-rules.atom-verify',
+    'kody-rules.atom-detector-compiler',
+    'kody-rules.detector-compiler',
+    'kody-rules.reference-detection',
+    'KodyRulesSyncService::kodyRulesFileToRules',
+    'kodyRulesFileToRulesRaw',
+    'kodyMemoryResolution',
+    'KodyRulesService::kodyRulesRecommendationFromSuggestions',
+]);
+
+/** `ruleGeneration` for a learning or upkeep run name, '' for any other. */
+export function routeFromRuleGenerationRun(runName: unknown): string {
+    return typeof runName === 'string' && RULE_GENERATION_RUN_NAMES.has(runName)
+        ? 'ruleGeneration'
+        : '';
 }
 
 /**
@@ -240,8 +310,13 @@ export function deriveTu(
         // resolveTaskSlot). A VALID task wins; otherwise (absent, or a stale
         // tier string from a pre-realignment span) fall back to the area→task
         // de-para — so old/garbage never shows as a bogus task bucket.
-        route: ROUTING_TASKS.has(attrs['route'])
-            ? attrs['route']
-            : routeFromArea(area),
+        // A custom agent's run name decides first (see routeFromCustomAgentRun);
+        // an unstamped learning or upkeep run is Rule Generation before the
+        // area de-para (see routeFromRuleGenerationRun).
+        route:
+            routeFromCustomAgentRun(runName) ||
+            (ROUTING_TASKS.has(attrs['route'])
+                ? attrs['route']
+                : routeFromRuleGenerationRun(runName) || routeFromArea(area)),
     };
 }

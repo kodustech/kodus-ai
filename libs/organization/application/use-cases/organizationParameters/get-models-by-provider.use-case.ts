@@ -14,11 +14,32 @@ import {
     IOrganizationParametersService,
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
-import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
+import {
+    BadRequestException,
+    Inject,
+    Injectable,
+    Optional,
+} from '@nestjs/common';
 import axios from 'axios';
 
 import { resolveByokSlot } from './byok-credentials.util';
+import {
+    addressRefusal,
+    gatewayLookup,
+    urlPort,
+} from '@libs/llm/gateway-address-guard';
 import { assertSafeOpenAICompatibleUrl } from './test-byok-connection.use-case';
+
+/** The socket's lookup for a listing on a user endpoint: the same policy the
+ *  save-time guard applied to this host and port, judged on what the socket
+ *  resolves now. */
+function listingLookup(url: string) {
+    const parsed = new URL(url);
+    return gatewayLookup(
+        undefined,
+        addressRefusal(parsed.hostname, urlPort(parsed)),
+    );
+}
 
 export interface ModelResponse {
     provider: BYOKProvider;
@@ -80,6 +101,9 @@ export class GetModelsByProviderUseCase {
             awsBearerToken?: string;
             awsRegion?: string;
         },
+        // The saved credential to list with when the provider has several (two
+        // OpenAI-compatible gateways). Omitted → the provider's only one.
+        credentialId?: string,
     ): Promise<ModelResponse> {
         if (!this.providerService.isProviderSupported(provider)) {
             throw new BadRequestException(`Unsupported provider: ${provider}`);
@@ -92,7 +116,8 @@ export class GetModelsByProviderUseCase {
             ))
         ) {
             this.logger.warn({
-                message: 'Refused to list the Kodus catalog: org outside the private alpha',
+                message:
+                    'Refused to list the Kodus catalog: org outside the private alpha',
                 context: GetModelsByProviderUseCase.name,
                 metadata: {
                     organizationId: organizationAndTeamData?.organizationId,
@@ -162,26 +187,59 @@ export class GetModelsByProviderUseCase {
             this.organizationParametersService,
             byokProvider,
             organizationAndTeamData,
+            credentialId,
         );
 
-        // A just-typed connect-form key wins over the saved slot and env keys, so
-        // the picker lists the models THAT key can actually reach before it's saved.
-        const apiKey =
-            candidateKey ??
-            creds?.apiKey ??
-            (listing.apiKeyEnv ? process.env[listing.apiKeyEnv] : undefined);
-        const baseURL =
-            candidateBaseURL ??
-            creds?.baseURL ??
-            (listing.baseURLEnv
-                ? process.env[listing.baseURLEnv] || undefined
-                : undefined) ??
-            listing.defaultBaseURL;
         // Amazon Bedrock authenticates the list call with a bearer token + region
         // (never an apiKey). A just-typed candidate wins over the saved slot, same
         // precedence as apiKey above, so a fresh connect can list live too.
         const awsBearerToken = candidateAwsBearerToken ?? creds?.awsBearerToken;
         const awsRegion = candidateAwsRegion ?? creds?.awsRegion;
+        const envBaseURL = listing.baseURLEnv
+            ? process.env[listing.baseURLEnv] || undefined
+            : undefined;
+        const baseURL =
+            candidateBaseURL ??
+            creds?.baseURL ??
+            envBaseURL ??
+            listing.defaultBaseURL;
+
+        // A key only ever goes to the host it belongs to. The baseURL can come
+        // from the request or from an org-edited setting, so a key from anywhere
+        // else — the org's saved credential for another endpoint, or Kodus' own
+        // env key — is sent only when the listing call would land on that key's
+        // own host. A listing with a fixed URL (native OpenAI) always matches.
+        const listingOrigin = (base: string | undefined) => {
+            try {
+                return new URL(
+                    listing.url({
+                        apiKey: undefined,
+                        baseURL: base,
+                        awsBearerToken,
+                        awsRegion,
+                    }),
+                ).origin;
+            } catch {
+                return undefined;
+            }
+        };
+        const targetOrigin = listingOrigin(baseURL);
+        const goesToOwnHost = (keyBaseURL: string | undefined) =>
+            targetOrigin !== undefined &&
+            listingOrigin(keyBaseURL) === targetOrigin;
+
+        // A just-typed connect-form key wins over the saved slot and env keys, so
+        // the picker lists the models THAT key can actually reach before it's saved.
+        const apiKey =
+            candidateKey ??
+            (creds?.apiKey &&
+            goesToOwnHost(creds.baseURL ?? listing.defaultBaseURL)
+                ? creds.apiKey
+                : undefined) ??
+            (listing.apiKeyEnv &&
+            goesToOwnHost(envBaseURL ?? listing.defaultBaseURL)
+                ? process.env[listing.apiKeyEnv]
+                : undefined);
 
         // The stand-in when the live call can't run: the http listing's own
         // fallbackModels (e.g. Bedrock's curated profiles), if the listing declares
@@ -209,12 +267,20 @@ export class GetModelsByProviderUseCase {
             if (fb) return fb;
         }
 
-        if (listing.requiresBaseURL) {
-            if (!baseURL) {
-                throw new BadRequestException(
-                    `baseURL is required for ${provider}.`,
-                );
-            }
+        if (listing.requiresBaseURL && !baseURL) {
+            throw new BadRequestException(
+                `baseURL is required for ${provider}.`,
+            );
+        }
+        // A listing lands somewhere other than its own default when the base URL
+        // came from the user: a custom endpoint, or a native provider pointed at
+        // the org's proxy (native OpenAI, #2150). A fixed-URL listing that
+        // ignores the stored base URL never does.
+        const targetsUserEndpoint =
+            !!baseURL &&
+            (listing.requiresBaseURL ||
+                targetOrigin !== listingOrigin(listing.defaultBaseURL));
+        if (targetsUserEndpoint) {
             // SSRF guard: a stored baseURL is user-controlled, so reject
             // private/reserved IPs, the cloud metadata endpoint, and non-https
             // before the request — the same guard the connection probe uses.
@@ -222,23 +288,31 @@ export class GetModelsByProviderUseCase {
         }
 
         try {
-            const response = await axios.get(
-                listing.url({ apiKey, baseURL, awsBearerToken, awsRegion }),
-                {
-                    headers: listing.headers({
-                        apiKey,
-                        baseURL,
-                        awsBearerToken,
-                        awsRegion,
-                    }),
-                    // baseURL-driven providers: never follow redirects (a public URL
-                    // could 302 onto a private IP / metadata endpoint past the guard).
-                    ...(listing.requiresBaseURL ? { maxRedirects: 0 } : {}),
-                    ...(listing.timeoutMs
-                        ? { timeout: listing.timeoutMs }
-                        : {}),
-                },
-            );
+            const listingUrl = listing.url({
+                apiKey,
+                baseURL,
+                awsBearerToken,
+                awsRegion,
+            });
+            const response = await axios.get(listingUrl, {
+                headers: listing.headers({
+                    apiKey,
+                    baseURL,
+                    awsBearerToken,
+                    awsRegion,
+                }),
+                // A user-supplied endpoint: never follow redirects (a public URL
+                // could 302 onto a private IP / metadata endpoint past the guard),
+                // and judge the address again when the socket resolves it, since
+                // the guard above saw only what the host answered a moment ago.
+                ...(targetsUserEndpoint
+                    ? {
+                          maxRedirects: 0,
+                          lookup: listingLookup(listingUrl) as any,
+                      }
+                    : {}),
+                ...(listing.timeoutMs ? { timeout: listing.timeoutMs } : {}),
+            });
 
             // The live call authenticated, so this list IS evidence about the key.
             return {
@@ -253,6 +327,15 @@ export class GetModelsByProviderUseCase {
             // credential, so surface the failure (→ the UI's "type the model id"
             // fallback) rather than masking a bad key behind the curated list.
             // Only the keyless/saved path degrades to the curated catalog.
+            const failure = {
+                organizationId: organizationAndTeamData?.organizationId,
+                provider,
+                host: targetOrigin,
+                userEndpoint: targetsUserEndpoint,
+                status: axios.isAxiosError(error)
+                    ? error.response?.status
+                    : undefined,
+            };
             if (!hasCandidateCredential) {
                 const fb = listingFallback();
                 if (fb) {
@@ -265,11 +348,17 @@ export class GetModelsByProviderUseCase {
                         message: `Live model listing for ${provider} failed; served curated fallback`,
                         context: GetModelsByProviderUseCase.name,
                         error: error as Error,
-                        metadata: { provider },
+                        metadata: failure,
                     });
                     return fb;
                 }
             }
+            this.logger.warn({
+                message: `Live model listing for ${provider} failed`,
+                context: GetModelsByProviderUseCase.name,
+                error: error as Error,
+                metadata: failure,
+            });
             throw new BadRequestException(
                 `Error fetching ${provider} models: ${(error as Error).message}`,
             );

@@ -1,0 +1,340 @@
+---
+title: "Inicio rápido local"
+description: "Pon en marcha Kodus en tu máquina local — API, Worker, Webhooks, interfaz web y todas las dependencias con un solo comando."
+icon: "laptop"
+---
+
+<Note>
+  Esta guía es para propósitos de desarrollo local. Para el despliegue en producción,
+  consulta la guía [Desplegar Kodus](/es/how_to_deploy/deploy_kodus/generic_vm).
+</Note>
+
+<Note>
+  `.env.example` es la plantilla compartida con Kodus Cloud, por lo que un `.env` nuevo
+  incluye `API_CLOUD_MODE=true` y `SANDBOX_PROVIDER=e2b`. Para ejecutar como lo hace
+  una instancia self-hosted, define `API_CLOUD_MODE=false` y
+  `SANDBOX_PROVIDER=local` en `.env` antes de iniciar los servicios. Con
+  `API_CLOUD_MODE=false`, el heartbeat anónimo diario a `telemetry.kodus.io`
+  está habilitado por defecto. Si no quieres que tus experimentos locales
+  aparezcan en la flota, define `KODUS_TELEMETRY_DISABLED=true`. Consulta
+  [Telemetría Anónima](/es/how_to_deploy/deploy_kodus/telemetry) para ver qué se
+  envía y cómo inspeccionarlo.
+</Note>
+
+## Requisitos previos
+
+- Node.js (consulta `.nvmrc` para ver la versión fijada)
+- pnpm
+- Docker
+- OpenSSL
+- Una clave de API de LLM
+
+<Note>
+  kodus-ai es un workspace de pnpm — `pnpm-lock.yaml` es el único lockfile del repositorio. npm y yarn
+  no son compatibles para el desarrollo local.
+</Note>
+
+## Ejecutar el proyecto
+
+<Tabs>
+  <Tab title="Configuración automatizada (recomendada)">
+      Para una configuración rápida y automatizada, utiliza nuestro script de configuración:
+
+      ```bash
+      git clone https://github.com/kodustech/kodus-ai.git
+      cd kodus-ai
+      pnpm run setup
+      ```
+
+      <Warning>
+        Usa `pnpm run setup`, no `pnpm setup` — este último es el comando integrado de pnpm para
+        configurar su directorio home y no ejecutará el script del proyecto.
+      </Warning>
+
+      Este script realizará automáticamente:
+      - Verificar todas las dependencias requeridas (Node.js, pnpm, Docker, OpenSSL)
+      - Instalar las dependencias del proyecto
+      - Crear el archivo `.env` a partir de `.env.example`
+      - Generar las claves de seguridad
+      - Crear las redes de Docker `kodus-backend-services` y `shared-network`
+      - Imprimir los próximos pasos
+
+      Luego [conecta un modelo](#conectar-un-modelo) e inicia los servicios:
+
+      ```bash
+      pnpm run docker:start
+      ```
+
+      **Con integraciones externas (webhooks, etc.):**
+      ```bash
+      pnpm run docker:start
+      pnpm run tunnel  # Creates public endpoint for external services
+      ```
+
+      <Info>
+        Las migraciones y los seeds de la base de datos se ejecutan **automáticamente** al
+        arrancar el contenedor — el compose de desarrollo usa `RUN_MIGRATIONS` y `RUN_SEEDS` con
+        valor por defecto `true`. No necesitas un paso aparte.
+
+        Si los defines como `false` para gestionarlos tú mismo, ejecuta `pnpm run migration:run` y
+        `pnpm run seed` desde el host.
+      </Info>
+
+      Una vez que todo esté en funcionamiento, abre **http://localhost:3000** en tu navegador.
+  </Tab>
+  <Tab title="Configuración manual">
+      Si prefieres configurar todo manualmente:
+
+      ### 1. Clonar el repositorio
+
+      ```bash
+      git clone https://github.com/kodustech/kodus-ai.git
+      cd kodus-ai
+      ```
+
+      ### 2. Instalar dependencias
+
+      ```bash
+      pnpm install
+      ```
+
+      ### 3. Configurar las variables de entorno
+
+      ```bash
+      cp .env.example .env
+      ```
+
+      ### 4. Generar claves de seguridad
+
+      Genera valores seguros para los secretos de `.env`:
+
+      ```bash
+      # JWT secrets and the NextAuth secret
+      openssl rand -base64 32
+
+      # Encryption key and code management secret
+      openssl rand -hex 32
+
+      # Webhook token (URL-safe)
+      openssl rand -base64 32 | tr -d '=' | tr '/+' '_-'
+      ```
+
+      Define estas variables:
+      - `API_JWT_SECRET` (usar `openssl rand -base64 32`)
+      - `API_JWT_REFRESH_SECRET` (usar `openssl rand -base64 32`)
+      - `API_CRYPTO_KEY` (usar `openssl rand -hex 32`)
+      - `CODE_MANAGEMENT_SECRET` (usar `openssl rand -hex 32`)
+      - `CODE_MANAGEMENT_WEBHOOK_TOKEN` (usar `openssl rand -base64 32 | tr -d '=' | tr '/+' '_-'`)
+      - `WEB_NEXTAUTH_SECRET` y `NEXTAUTH_SECRET`, con el mismo valor (usar `openssl rand -base64 32`)
+
+      ### 5. Configurar las redes de Docker
+
+      Crea las redes de Docker requeridas:
+
+      ```bash
+      docker network create kodus-backend-services || true
+      docker network create shared-network || true
+      ```
+
+      ### 6. Conectar un modelo
+
+      Sigue [Conectar un modelo](#conectar-un-modelo) más abajo.
+
+      ### 7. Iniciar el entorno de desarrollo
+
+      Lanza los servicios usando Docker:
+
+      ```bash
+      pnpm run docker:start
+      ```
+
+      Este comando inicia:
+
+      - Kodus API
+      - Worker (trabajos asíncronos)
+      - Servicio de Webhooks
+      - Aplicación Web de Kodus
+      - Base de datos PostgreSQL
+      - Base de datos MongoDB
+      - RabbitMQ
+
+      Para crear también un endpoint público para servicios externos:
+      ```bash
+      pnpm run tunnel
+      ```
+
+      ### 8. Configuración inicial
+
+      Nada que hacer — el contenedor de la API ejecuta migraciones y seeds al arrancar, porque
+      `docker-compose.dev.yml` usa `RUN_MIGRATIONS` y `RUN_SEEDS` con valor por defecto `true`.
+
+      <Accordion title="Ejecutar migraciones manualmente">
+        Si defines `RUN_MIGRATIONS=false` / `RUN_SEEDS=false` en tu `.env` (por ejemplo para
+        controlarlas tú mismo), ejecútalas desde el host con:
+
+        ```bash
+        pnpm run migration:run   # OLTP database
+        pnpm run seed            # initial data
+        ```
+
+        Hay comandos separados para los demás datastores:
+
+        ```bash
+        pnpm run analytics:migration:run     # analytics warehouse
+        pnpm run mcp-manager:migration:run   # MCP manager
+        pnpm run mongo:migrate               # MongoDB
+        ```
+      </Accordion>
+
+      ### 9. Endpoints de los servicios
+
+      Accede a los servicios en:
+
+      - Interfaz web: `http://localhost:3000`
+      - API: `http://localhost:3001`
+      - Webhooks: `http://localhost:3332`
+      - Gestión de RabbitMQ: `http://localhost:15672`
+      - PostgreSQL: `localhost:5432`, MongoDB: `localhost:27017`
+      - Puerto de depuración de la API: `9229`
+
+  </Tab>
+</Tabs>
+
+## Conectar un modelo
+
+Kodus necesita un modelo para ejecutar revisiones. Elige una forma antes de iniciar los servicios:
+
+- **En la aplicación.** Después de iniciar sesión, abre **AI providers** en la barra lateral y conecta un proveedor con tu clave. Consulta [BYOK](/es/how_to_use/byok).
+- **En `.env`.** Un modelo para toda la instancia:
+
+  ```env
+  API_LLM_PROVIDER=openai                  # openai, openai_compatible, anthropic, anthropic_compatible, google_gemini or google_vertex
+  API_LLM_PROVIDER_MODEL="your-model-id"
+  API_LLM_API_KEY="your-api-key"
+  # API_LLM_BASE_URL="https://your-provider.example.com/v1"   # required for the *_compatible providers
+  ```
+
+  Consulta [Configuración del proveedor de LLM](/es/how_to_deploy/deploy_kodus/generic_vm#configuración-de-proveedores-de-llm) para ver qué necesita cada proveedor. Un modelo conectado en la página **AI providers** reemplaza al de `.env`.
+
+## Servicios opcionales
+
+`pnpm run docker:start` no inicia el MCP Manager ni el analytics worker. Agrégalos con `KODUS_DEV_EXTRAS`:
+
+```bash
+KODUS_DEV_EXTRAS=mcp pnpm run docker:start          # MCP Manager (also set API_MCP_SERVER_ENABLED=true)
+KODUS_DEV_EXTRAS=analytics pnpm run docker:start    # analytics worker
+KODUS_DEV_EXTRAS=mcp,analytics pnpm run docker:start
+```
+
+## Flujo de trabajo de desarrollo
+
+### Desarrollo local básico
+
+1. **Iniciar servicios**: `pnpm run docker:start` (las migraciones y seeds se ejecutan automáticamente)
+2. **Abrir la aplicación**: Visita `http://localhost:3000`
+3. **Verificación de salud**: `pnpm run dev:health-check`
+
+### Desarrollo con integraciones externas
+
+Si necesitas probar integraciones con servicios externos (como webhooks de Git):
+
+1. **Iniciar servicios**: `pnpm run docker:start`
+2. **Crear túnel**: `pnpm run tunnel` (crea un endpoint público)
+3. **Actualizar URLs de webhook**: El comando tunnel actualiza tu `.env` automáticamente
+4. **Configurar el proveedor Git**: Usa la URL del túnel en la configuración de webhooks de tu proveedor Git
+5. **Probar la integración**: Dispara webhooks y monitorea los logs
+
+<Info>
+  **Ventajas del túnel:**
+  - Probar integraciones de webhook reales localmente
+  - Depurar comunicaciones con servicios externos
+  - Compartir tu entorno de desarrollo con compañeros de equipo
+  - Probar aplicaciones móviles u otros clientes externos
+</Info>
+
+## Solución de problemas
+
+### Verificación rápida de salud
+
+```bash
+pnpm run dev:health-check
+```
+
+Esta verificación de salud valida:
+- **Servicios**: los contenedores de la API, el worker, webhooks, web, PostgreSQL, MongoDB y RabbitMQ
+- **Disponibilidad de puertos**: Web (3000), API (3001), PostgreSQL (5432), MongoDB (27017), RabbitMQ (5672)
+- **Configuración de base de datos**: migraciones y datos iniciales
+- **Endpoints de API**: `/health/simple`, `/health` y conectividad básica
+
+
+### Verificación manual
+
+1. **Verificar la interfaz web**: Visita `http://localhost:3000` en tu navegador
+2. **Verificar la salud de la API**: Visita `http://localhost:3001/health`
+3. **Verificar RabbitMQ**: Visita `http://localhost:15672` (credenciales por defecto: `dev`/`devpass`, de `RABBITMQ_DEFAULT_USER` y `RABBITMQ_DEFAULT_PASS` en `.env`)
+4. **Verificar las conexiones de base de datos**: Revisa los logs para confirmar conexiones exitosas a la base de datos
+5. **Probar los endpoints de webhook**: Los webhooks de tu proveedor Git deben apuntar a `http://localhost:3332/[provider]/webhook` (o al dominio de tu API si un proxy inverso enruta `/.../webhook` al servicio de webhooks)
+
+
+### Problemas con el script de configuración
+
+Si el script de configuración automatizada (`pnpm run setup`) falla:
+
+**Dependencias faltantes:**
+```bash
+# Check if all required tools are installed
+node --version
+pnpm --version
+docker --version
+openssl version
+```
+
+**Problemas de permisos con Docker:**
+```bash
+# Add your user to the docker group (Linux)
+sudo usermod -aG docker $USER
+# Then log out and log back in
+```
+
+**Errores al crear redes:**
+```bash
+# Check if networks already exist
+docker network ls | grep -E "kodus|shared"
+# Remove conflicting networks if needed
+docker network rm kodus-backend-services shared-network
+```
+
+### Problemas comunes
+
+**Conflictos de puertos:**
+- Asegúrate de que los puertos 3000 (Web), 3001 (API), 3332 (Webhooks), 5432 (PostgreSQL), 27017 (MongoDB) y 5672/15672 (RabbitMQ) estén disponibles
+- Detén otros servicios que usen estos puertos antes de iniciar Kodus
+
+**Variables de entorno no se cargan:**
+- Verifica que tu archivo `.env` exista en la raíz del proyecto
+- Comprueba que no haya espacios al final en las asignaciones de variables
+- Asegúrate de que todas las claves de seguridad requeridas se hayan generado correctamente
+
+**Fallos en la verificación de salud:**
+- Ejecuta `pnpm run dev:health-check` para obtener diagnósticos detallados
+- Comprueba si los contenedores están completamente iniciados (espera 1-2 minutos después de `pnpm run docker:start`)
+- Verifica que las migraciones de base de datos y los datos iniciales estén cargados
+- Revisa los logs de la API con `pnpm run docker:logs` para ver errores de inicio
+
+**La API no responde:**
+- La API tarda un tiempo en inicializarse completamente después de que el contenedor arranca
+- Verifica si las migraciones y los datos iniciales están cargados
+- Comprueba que el archivo `.env` tenga todas las variables requeridas
+- Ejecuta la verificación de salud para ver qué componentes específicos están fallando
+
+**Las revisiones no se ejecutan:**
+- No hay ningún modelo conectado. Abre **AI providers**, o define `API_LLM_PROVIDER_MODEL` y una clave en `.env`.
+
+**Las revisiones no tienen contexto entre archivos:**
+- `SANDBOX_PROVIDER=e2b` sin `API_E2B_KEY` ejecuta las revisiones sin sandbox. Define `SANDBOX_PROVIDER=local`.
+
+**Problemas de webhooks con servicios externos:**
+- Usa `pnpm run tunnel` para crear un endpoint público para webhooks externos
+- Actualiza las URLs de webhook de tu proveedor Git para usar la URL del túnel
+- Asegúrate de que el túnel esté activo cuando pruebes integraciones de webhook
+- Revisa los logs del túnel para detectar problemas de conexión

@@ -22,13 +22,21 @@
                 },
                 "behaviourForExistingDescription": {
                     "type": "string",
-                    "enum": ["replace", "concatenate", "complement"],
+                    "enum": [
+                        "replace",
+                        "concatenate",
+                        "complement"
+                    ],
                     "default": "concatenate",
                     "description": "Defines how to handle existing descriptions."
                 },
                 "behaviourForNewCommits": {
                     "type": "string",
-                    "enum": ["none", "replace", "concatenate"],
+                    "enum": [
+                        "none",
+                        "replace",
+                        "concatenate"
+                    ],
                     "default": "none",
                     "description": "Defines how Kody updates the summary when new commits arrive."
                 }
@@ -131,95 +139,42 @@
             ],
             "additionalProperties": false
         },
+        "conversation": {
+            "type": "object",
+            "description": "How Kody takes part in the conversation on a pull request.",
+            "properties": {
+                "implicitReplies": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Answer replies in Kody's own review threads even when they do not mention @kody. Off: only an explicit mention is answered."
+                }
+            },
+            "additionalProperties": false
+        },
         "suggestionControl": {
             "type": "object",
             "properties": {
-                "groupingMode": {
-                    "type": "string",
-                    "enum": ["minimal", "full"],
-                    "default": "full",
-                    "description": "Defines the grouping mode for suggestions."
-                },
-                "limitationType": {
-                    "type": "string",
-                    "enum": ["file", "pr", "severity"],
-                    "default": "pr",
-                    "description": "Defines the limitation type for suggestions."
-                },
-                "maxSuggestions": {
-                    "type": "integer",
-                    "default": 9,
-                    "minimum": 9,
-                    "description": "Maximum number of suggestions to provide."
-                },
                 "severityLevelFilter": {
                     "type": "string",
-                    "enum": ["critical", "high", "medium", "low"],
+                    "enum": [
+                        "critical",
+                        "high",
+                        "medium",
+                        "low"
+                    ],
                     "default": "medium",
                     "description": "Filter for the severity level of suggestions."
                 },
                 "applyFiltersToKodyRules": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Whether to apply all filters (severity and quantity) to Kody Rules. When false, Kody Rules ignore all filters."
-                },
-                "severityLimits": {
-                    "type": "object",
-                    "properties": {
-                        "low": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of low severity suggestions."
-                        },
-                        "medium": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of medium severity suggestions."
-                        },
-                        "high": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of high severity suggestions."
-                        },
-                        "critical": {
-                            "type": "integer",
-                            "default": 0,
-                            "minimum": 0,
-                            "description": "Maximum number of critical severity suggestions."
-                        }
-                    },
-                    "required": ["low", "medium", "high", "critical"],
-                    "additionalProperties": false,
-                    "description": "Limits for suggestions by severity level. Only used when limitationType is 'severity'."
+                    "description": "Whether to apply the severity filter to Kody Rules. When false, Kody Rules ignore it."
                 }
             },
             "required": [
-                "groupingMode",
-                "limitationType",
-                "maxSuggestions",
                 "severityLevelFilter"
             ],
-            "additionalProperties": false,
-            "if": {
-                "properties": {
-                    "limitationType": {
-                        "const": "file"
-                    }
-                }
-            },
-            "then": {
-                "properties": {
-                    "maxSuggestions": {
-                        "maximum": 20
-                    }
-                }
-            },
-            "else": {
-                "properties": {}
-            }
+            "additionalProperties": false
         },
         "ignoredTitleKeywords": {
             "type": "array",
@@ -234,6 +189,16 @@
             "default": true,
             "description": "Indicates whether automated review processes are currently active. A value of true means that automated reviews are enabled, while false means they are disabled."
         },
+        "reviewMode": {
+            "type": "string",
+            "enum": [
+                "balanced",
+                "heavy",
+                "ultra"
+            ],
+            "default": "balanced",
+            "description": "How deep a pull request review goes. balanced runs the main reviewer; heavy adds nine specialist reviewers for higher recall, at the cost of more model calls; ultra runs the heavy review on three of the organization's own models and merges them into one set of comments. A review command can ask for another mode with --heavy, --balanced or --ultra."
+        },
         "showStatusFeedback": {
             "type": "boolean",
             "default": true,
@@ -243,6 +208,45 @@
             "type": "boolean",
             "default": false,
             "description": "Indicates whether pull request approvals are currently active. A value of true means that pull request approvals are enabled, while false means they are disabled."
+        },
+        "approvalLabels": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+                "type": "string",
+                "minLength": 1
+            },
+            "description": "A PR must carry at least one of these labels to be eligible for automatic approval."
+        },
+        "approvalAuthors": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+                "type": "string",
+                "minLength": 1
+            },
+            "description": "A PR must be opened by one of these provider logins to be eligible for automatic approval."
+        },
+        "approvalRiskActive": {
+            "type": "boolean",
+            "default": false,
+            "description": "Only approve after Kody assesses the PR as low risk."
+        },
+        "approvalRiskInstructions": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Team-specific guidance for assessing approval risk."
+        },
+        "humanReviewLabelEnabled": { "type": "boolean" },
+        "humanReviewLabelName": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$" },
+        "approvalSensitivePaths": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+                "type": "string",
+                "minLength": 1
+            },
+            "description": "Glob patterns for paths that require human approval."
         },
         "isRequestChangesActive": {
             "type": "boolean",
@@ -276,8 +280,258 @@
                         "description": "Optional ref pin. When omitted, cascade uses the PR head branch if it exists on the linked repo, otherwise the default branch."
                     }
                 },
-                "required": ["repository"],
+                "required": [
+                    "repository"
+                ],
                 "additionalProperties": false
+            }
+        },
+        "businessLogic": {
+            "type": "object",
+            "description": "How Kody checks each pull request against the task it references.",
+            "properties": {
+                "taskSource": {
+                    "type": "string",
+                    "default": "auto",
+                    "description": "'auto' reads from every connected task tracker; an integration id reads only from that plugin."
+                },
+                "taskSourceTool": {
+                    "type": "string",
+                    "default": "",
+                    "description": "For a custom plugin: the tool that reads one task by its id."
+                },
+                "taskIdPattern": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "default": "",
+                    "description": "A regex for task ids the built-in shapes miss (e.g. sc-(\\d+)). Its first group, when it has one, is the id."
+                },
+                "criteriaLocation": {
+                    "type": "string",
+                    "enum": [
+                        "auto",
+                        "heading",
+                        "field"
+                    ],
+                    "default": "auto",
+                    "description": "Where the task's acceptance criteria live."
+                },
+                "criteriaHeading": {
+                    "type": "string",
+                    "default": "",
+                    "description": "The heading the criteria sit under, when criteriaLocation is 'heading'."
+                },
+                "criteriaField": {
+                    "type": "string",
+                    "default": "",
+                    "description": "The field the criteria live in, when criteriaLocation is 'field'."
+                },
+                "teamGuidance": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": "",
+                    "description": "Added to what Kody follows. It can't change the verdict format or make Kody invent requirements."
+                },
+                "commentWhenMet": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Comment when every requirement is met too; off, Kody posts nothing on a PR that meets its task."
+                },
+                "recheckOn": {
+                    "type": "string",
+                    "enum": [
+                        "failing",
+                        "push",
+                        "request"
+                    ],
+                    "default": "request",
+                    "description": "When a push re-checks a PR already checked: while its last check failed, on every push, or only on @kody -v business-logic. A re-check edits the same comment."
+                },
+                "requireTask": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "A PR that references no existing task fails instead of being skipped."
+                }
+            },
+            "additionalProperties": false
+        },
+        "approvalPolicies": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "name",
+                    "enabled"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                    },
+                    "enabled": {
+                        "type": "boolean"
+                    },
+                    "labels": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                        }
+                    },
+                    "authors": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                        }
+                    },
+                    "authorTeams": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                        }
+                    },
+                    "includedFiles": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                        }
+                    },
+                    "excludedFiles": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                        }
+                    },
+                    "maxChangedLines": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                    },
+                    "lineCountExcludedFiles": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                        }
+                    },
+                    "instruction": {
+                        "type": "string",
+                        "maxLength": 4000
+                    }
+                }
+            }
+        },
+        "riskAssessmentActive": {
+            "type": "boolean",
+            "default": false
+        },
+        "riskCriteria": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "enabled"
+                ],
+                "if": {
+                    "not": {
+                        "properties": {
+                            "id": {
+                                "pattern": "^kodus-"
+                            }
+                        }
+                    }
+                },
+                "then": {
+                    "required": [
+                        "name",
+                        "instructions"
+                    ]
+                },
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                    },
+                    "enabled": {
+                        "type": "boolean"
+                    },
+                    "instructions": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4000
+                    },
+                    "includedFiles": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                        }
+                    },
+                    "excludedFiles": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 500
+                        }
+                    }
+                }
+            }
+        },
+        "riskReviewRouting": {
+            "type": "object",
+            "properties": {
+                "noRisk": {
+                    "type": "string",
+                    "enum": [
+                        "balanced",
+                        "heavy",
+                        "ultra"
+                    ]
+                },
+                "riskFound": {
+                    "type": "string",
+                    "enum": [
+                        "balanced",
+                        "heavy",
+                        "ultra"
+                    ]
+                }
             }
         }
     },

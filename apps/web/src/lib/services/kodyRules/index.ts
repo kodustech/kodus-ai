@@ -8,6 +8,8 @@ export const KODY_RULES_PATHS = {
     FIND_BY_ORGANIZATION_ID_AND_FILTER: pathToApiUrl(
         "/kody-rules/find-rules-in-organization-by-filter",
     ),
+    // Projected listing (id, title, scope) for pickers — no rule bodies.
+    INDEX: pathToApiUrl("/kody-rules/index"),
     DELETE_BY_ORGANIZATION_ID_AND_ROLE_UUID: pathToApiUrl(
         "/kody-rules/delete-rule-in-organization-by-id",
     ),
@@ -22,8 +24,9 @@ export const KODY_RULES_PATHS = {
     ),
     ADD_LIBRARY_KODY_RULES: pathToApiUrl("/kody-rules/add-library-kody-rules"),
     FAST_SYNC_IDE_RULES: pathToApiUrl("/kody-rules/fast-sync-ide-rules"),
-    PENDING_IDE_RULES: pathToApiUrl("/kody-rules/pending-ide-rules"),
-    REVIEW_FAST_IDE_RULES: pathToApiUrl("/kody-rules/review-fast-ide-rules"),
+    AGENT_INSTRUCTION_FILES: pathToApiUrl(
+        "/kody-rules/agent-instruction-files",
+    ),
     CHANGE_STATUS_KODY_RULES: pathToApiUrl(
         "/kody-rules/change-status-kody-rules",
     ),
@@ -45,6 +48,7 @@ export const KODY_RULES_PATHS = {
     MANAGE_IMPORTED_KODY_RULES: pathToApiUrl("/kody-rules/imported/manage"),
     COUNT_IMPORTED_KODY_RULES: pathToApiUrl("/kody-rules/imported/count"),
     COUNTS_BY_REPOSITORY: pathToApiUrl("/kody-rules/counts-by-repository"),
+    AUTO_PAUSE_HISTORY: pathToApiUrl("/kody-rules/auto-pause-history"),
     GLOBAL_SOURCE_REPOSITORIES: pathToApiUrl(
         "/kody-rules/global-source-repositories",
     ),

@@ -50,6 +50,67 @@ export interface IKodyRules {
     updatedAt?: Date;
 }
 
+/**
+ * The few fields a picker needs to list a rule and link to it: no rule body,
+ * no examples, no detector. An org with thousands of rules ships kilobytes
+ * here instead of megabytes (see `findRulesIndex`).
+ */
+export interface IKodyRuleIndexEntry {
+    uuid: string;
+    title: string;
+    repositoryId: string;
+    directoryId?: string;
+    type?: KodyRulesType;
+    status: KodyRulesStatus;
+    /** Read to decide who sees the rule; not returned to callers. */
+    centralizedConfig?: Pick<
+        IKodyRuleCentralizedConfig,
+        'connectionScoped' | 'sourceConnectionId'
+    > | null;
+}
+
+export type KodyRuleAutoPauseState = 'ignored' | 'noisy' | 'unused';
+
+export interface IKodyRuleAutoPause {
+    state: KodyRuleAutoPauseState;
+    pausedAt: Date;
+    /** Usage window the decision was taken on. */
+    windowStart: Date;
+    windowEnd: Date;
+    triggers: number;
+    implemented: number;
+    /** implemented / triggers, 0..1. */
+    rate: number;
+    thumbsUp: number;
+    thumbsDown: number;
+    /** `unused` only: the rule's activity stamps when it was paused. */
+    lastEvaluatedAt?: Date | null;
+    lastFiredAt?: Date | null;
+    /** When the weekly digest listed this pause; `null` until then. */
+    digestedAt: Date | null;
+}
+
+/**
+ * One automatic pause, in the `kodyRuleAutoPauses` history. Kept after the
+ * rule is resumed or deleted; `resumedAt`/`resumedBy` stay `null` while the
+ * pause lasts.
+ */
+export interface IKodyRuleAutoPauseRecord extends Omit<
+    IKodyRuleAutoPause,
+    'digestedAt'
+> {
+    organizationId: string;
+    ruleId: string;
+    /** The rule as it was when paused. */
+    ruleTitle: string;
+    /** `global` for a global rule. */
+    repositoryId: string;
+    directoryId: string | null;
+    origin: KodyRulesOrigin | null;
+    resumedAt: Date | null;
+    resumedBy: { userId: string; userEmail: string } | null;
+}
+
 export interface IKodyRule {
     uuid?: string;
     title: string;
@@ -77,8 +138,7 @@ export interface IKodyRule {
      * Structured validation summary for LONG rules (> 1000 chars), generated
      * once by an LLM ("WHAT TO VALIDATE / HOW TO VALIDATE" bullets) and reused
      * on every review — measured to nearly double occurrence-recall on terse
-     * models without regressing strong ones (docs/plans/
-     * kody-rules-summary-productization.md).
+     * models without regressing strong ones (#1567).
      *
      * Consumed EXCLUSIVELY by the code-review path (the shard prompt swaps
      * `rule` for `summary.content` when `sourceHash` matches the current rule
@@ -94,6 +154,26 @@ export interface IKodyRule {
      * no migration).
      */
     atoms?: IKodyRuleAtoms;
+    /**
+     * Identity of the review-time JUDGMENT UNIT this object is, when it is one
+     * atom of a longer rule: the atom's persisted id (`<uuid>-atom-<n>`), set by
+     * `KodyRuleSummaryService.expandForReview` at review time and never stored.
+     *
+     * `uuid` deliberately stays the PARENT's on an expanded unit (citations,
+     * severity and path/scope routing must resolve to the customer's rule), so
+     * anything keyed per unit (detector hits, candidate lines) has to use this
+     * instead. Keyed by `uuid`, the atoms of one rule merge: a line one atom's
+     * detector flagged becomes a candidate for its siblings, and an atom whose
+     * own detector fired nowhere is judged anyway.
+     */
+    reviewUnitId?: string;
+    /**
+     * The parent rule's own title, kept on an atom unit whose `title` is the
+     * atom's. The atoms of one rule share a `uuid`, so a title lookup keyed by
+     * `uuid` ends up naming an earlier finding after whichever atom happened to
+     * be last; this is the name to fall back to.
+     */
+    parentTitle?: string;
     /**
      * What this rule must SEE to be judged honestly (issue #1826). Absent means
      * `diff-only`, i.e. today's behavior — every rule judged against one file's
@@ -162,17 +242,10 @@ export interface IKodyRule {
     resolvedAt?: Date;
     resolvedBy?: string;
     /**
-     * Set by the IDE-rule sync flow when the source file currently
-     * carries an `@kody-sync` marker — the per-file override that
-     * keeps a rule synchronized even with the repository's
-     * `ideRulesSyncEnabled=false`. Recomputed from file content on
-     * every sync, so flipping the toggle or editing the marker
-     * self-corrects on the next sync of that file.
-     *
-     * Consumed by the web UI to exclude such rules from the
-     * "orphan auto-sync" chip (they're not orphans, the backend
-     * keeps maintaining them) and to render a pin affordance on
-     * the Auto-sync origin badge.
+     * @deprecated Marked rules whose source file carried `@kody-sync`. The
+     * marker no longer does anything (Kody rule files always sync,
+     * coding-agent files never convert), the sync no longer writes it, and the
+     * agent-file freeze migration cleared it. Kept so old documents parse.
      */
     pinnedSync?: boolean;
     /**
@@ -191,11 +264,69 @@ export interface IKodyRule {
      * is false (i.e., the org is on a paid plan). See #1626.
      */
     lockedByPlan?: boolean;
+    /**
+     * Set by the repository sync when this rule's `.kody/rules` file stopped
+     * parsing as a rule template (no frontmatter with a title and a body).
+     * The rule keeps its last text and status; the Kody Rules page asks the
+     * team to fix the file. Cleared (`null`) when the file parses again.
+     */
+    sourceFileIssue?: KodyRuleSourceFileIssue | null;
+    /**
+     * Set when the rule-health cron paused this rule
+     * (`kodyRulesAutoPauseEnabled`): Cockpit labelled it ignored or noisy, or
+     * it flagged nothing for 30 days though reviews still sent it (`unused`).
+     * Carries the numbers shown to admins as the reason. Cleared (`null`) on
+     * resume, when it moves to `lastAutoPause` so the weekly digest can still
+     * list it.
+     */
+    autoPause?: IKodyRuleAutoPause | null;
+    lastAutoPause?: IKodyRuleAutoPause | null;
+    /**
+     * Last transition into ACTIVE from any other status. The auto-pause cron
+     * only judges usage after it, so a resumed rule isn't re-paused on the
+     * same history that paused it.
+     */
+    resumedAt?: Date | null;
+    /**
+     * Stamped by the Kody Rules agent, at most once a day. `lastEvaluatedAt`:
+     * the rule was sent to the model in a review that answered.
+     * `lastFiredAt`: the model reported a violation of it.
+     * `activityTrackedSince`: the first stamp; the unused auto-pause never
+     * counts silence from before it.
+     */
+    lastEvaluatedAt?: Date | null;
+    lastFiredAt?: Date | null;
+    activityTrackedSince?: Date | null;
 }
+
+/** Rule uuids one review sent to the model, and those it found violated. */
+export interface KodyRuleActivity {
+    evaluated: string[];
+    fired: string[];
+}
+
+/**
+ * A rule's activity stamps are rewritten at most this often, so each can trail
+ * the latest review that would have moved it by up to this much.
+ */
+export const RULE_ACTIVITY_STAMP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+export type KodyRuleSourceFileIssue = 'not_a_rule_template';
 
 export interface IKodyRuleCentralizedConfig {
     path: string;
     status: KodyRuleCentralizedStatus;
+    /** The centralized config repository the rule was synced from. */
+    sourceRepositoryId?: string;
+    /** `PLATFORM|host` of the server holding that repository. */
+    sourceServerKey?: string;
+    /** The Git connection whose own config the rule came from. */
+    sourceConnectionId?: string;
+    /**
+     * Synced from a Git connection's own centralized config: a global rule
+     * applies only to that connection's repositories.
+     */
+    connectionScoped?: boolean;
 }
 
 export interface IKodyRuleMemory extends Omit<
@@ -300,6 +431,10 @@ export interface IKodyRuleFileScope {
     model?: string;
 }
 
+export type KodyRuleCompileInput = Partial<
+    Pick<IKodyRule, 'title' | 'rule' | 'examples'>
+>;
+
 /**
  * A record that the compiler RAN, independent of what it concluded.
  *
@@ -321,6 +456,12 @@ export interface IKodyRuleCompileAttempt {
     outcome: 'compiled' | 'declined';
     /** Why, when declined — the same vocabulary `CompileResult` reports. */
     declineReason?: string;
+    /**
+     * Which decision settled the cosmetic question: the local gate, or the
+     * model when asked for an explicit verdict (on a decline or a compile).
+     * Older attempts lack this field.
+     */
+    cosmeticSource?: 'gate' | 'model';
     /** Model marker that ran it ('byok' | 'system'). */
     model?: string;
 }

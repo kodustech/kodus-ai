@@ -17,7 +17,7 @@ jest.mock('exa-js', () => {
 // buildObservabilityMock below stubs. Mock `LLM.run` directly so these tests stay
 // deterministic and never make a real per-query network call (otherwise a valid
 // LLM key in the env turns each query task into a live call and the suite times
-// out). The service unwraps `response.markdown`.
+// out). The formatter answers plain markdown text (no JSON envelope).
 jest.mock('@libs/llm/llm', () => ({
     LLM: { run: jest.fn() },
 }));
@@ -50,7 +50,7 @@ describe('DocumentationSearchExaService', () => {
         jest.clearAllMocks();
         // Default doc-formatter output for every test; a test that asserts on the
         // snippet content overrides this per-case.
-        mockLLMRun.mockResolvedValue({ markdown: DEFAULT_FORMATTED });
+        mockLLMRun.mockResolvedValue(DEFAULT_FORMATTED);
     });
 
     it('should skip search when API key is missing', async () => {
@@ -103,9 +103,9 @@ describe('DocumentationSearchExaService', () => {
         // snippet flowed through" from "fell back to the raw Exa content" (the
         // earlier `Controller` assertion passed either way, since the Exa title is
         // "NestJS Controllers").
-        mockLLMRun.mockResolvedValue({
-            markdown: '## Summary\n- LLM_FORMATTED_SENTINEL: use @Controller decorators.',
-        });
+        mockLLMRun.mockResolvedValue(
+            '## Summary\n- LLM_FORMATTED_SENTINEL: use @Controller decorators.',
+        );
 
         const cacheService = buildCacheServiceMock();
         const service = new DocumentationSearchExaService(
@@ -130,6 +130,9 @@ describe('DocumentationSearchExaService', () => {
         expect(exaQuery).toContain('Package: @nestjs/common');
         expect(exaQuery).toContain('Language context: TypeScript');
         expect(exaQuery.toLowerCase()).toContain('official');
+        // A search that never answers must not hold a limiter slot forever:
+        // exa-js applies no timeout unless one is passed per request.
+        expect(exaSearchMock.mock.calls[0][2]).toEqual({ timeout: 30_000 });
         expect(result['src/a.ts']).toHaveLength(1);
         expect(result['src/a.ts'][0]).toEqual(
             expect.objectContaining({

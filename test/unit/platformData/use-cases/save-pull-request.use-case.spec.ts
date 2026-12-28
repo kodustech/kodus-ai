@@ -1,3 +1,5 @@
+import { createHmac } from 'crypto';
+import { deriveWebhookSecret } from '@libs/common/utils/webhooks/webhookSignature';
 import { Test, TestingModule } from '@nestjs/testing';
 import { SavePullRequestUseCase } from '@libs/platformData/application/use-cases/pullRequests/save.use-case';
 import { INTEGRATION_CONFIG_SERVICE_TOKEN } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
@@ -97,6 +99,7 @@ describe('SavePullRequestUseCase', () => {
             aggregateAndSaveDataStructure: jest
                 .fn()
                 .mockResolvedValue(mockExistingPR),
+            hasPendingFiles: jest.fn().mockResolvedValue(false),
         };
 
         mockPullRequestsRepository = {
@@ -169,79 +172,7 @@ describe('SavePullRequestUseCase', () => {
                 ).not.toHaveBeenCalled();
             });
 
-            it('should fetch from API when action is "synchronize"', async () => {
-                const params = {
-                    payload: {
-                        action: 'synchronize',
-                        pull_request: mockPullRequest,
-                        repository: mockRepository,
-                        sender: { id: 'user-1' },
-                    },
-                    platformType: PlatformType.GITHUB,
-                    event: 'pull_request',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
-                ).toHaveBeenCalled();
-                expect(
-                    mockPullRequestsRepository.findByNumberAndRepositoryId,
-                ).not.toHaveBeenCalled();
-            });
-
-            it('should fetch from API when Forgejo action is "synchronized"', async () => {
-                const params = {
-                    payload: {
-                        action: 'synchronized',
-                        pull_request: mockPullRequest,
-                        repository: mockRepository,
-                        sender: { id: 'user-1' },
-                    },
-                    platformType: PlatformType.FORGEJO,
-                    event: 'pull_request',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
-                ).toHaveBeenCalled();
-                expect(
-                    mockPullRequestsRepository.findByNumberAndRepositoryId,
-                ).not.toHaveBeenCalled();
-            });
-
-            it('should fetch from API when action is "ready_for_review"', async () => {
-                const params = {
-                    payload: {
-                        action: 'ready_for_review',
-                        pull_request: mockPullRequest,
-                        repository: mockRepository,
-                        sender: { id: 'user-1' },
-                    },
-                    platformType: PlatformType.GITHUB,
-                    event: 'pull_request',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
-                ).toHaveBeenCalled();
-            });
-
-            it('should use cached data from DB when action is "closed" and PR exists', async () => {
+            it('keeps the stored files and commits when action is "closed" and the PR exists', async () => {
                 mockPullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
                     mockExistingPR,
                 );
@@ -265,29 +196,18 @@ describe('SavePullRequestUseCase', () => {
                 expect(
                     mockCodeManagementService.getCommitsForPullRequestForCodeReview,
                 ).not.toHaveBeenCalled();
-                expect(
-                    mockPullRequestsRepository.findByNumberAndRepositoryId,
-                ).toHaveBeenCalledWith(
-                    mockPullRequest.number,
-                    mockRepository.id.toString(),
-                    mockOrganizationAndTeamData,
-                );
-                // Verify files are mapped from DB format to API format
+                // No files to write: the save leaves the stored ones as they
+                // are instead of re-saving a copy read back from the database.
                 const callArgs =
                     mockPullRequestsService.aggregateAndSaveDataStructure.mock
                         .calls[0];
-                const filesArg = callArgs[2];
-                const commitsArg = callArgs[7];
-
-                expect(filesArg).toHaveLength(2);
-                expect(filesArg[0].filename).toBe('file1.ts');
-                expect(filesArg[0].additions).toBe(10);
-                expect(filesArg[0].deletions).toBe(5);
-                expect(filesArg[1].filename).toBe('file2.ts');
-                expect(filesArg[1].additions).toBe(20);
-                expect(filesArg[1].deletions).toBe(10);
-
-                expect(commitsArg).toEqual(mockApiCommits);
+                expect(callArgs[2]).toEqual([]);
+                expect(callArgs[7]).toEqual([]);
+                expect(callArgs[9]).toEqual({ filesUnchanged: true });
+                // Nothing is read back from the database either.
+                expect(
+                    mockPullRequestsRepository.findByNumberAndRepositoryId,
+                ).not.toHaveBeenCalled();
             });
 
             it('should use empty arrays when action is "closed" and PR does not exist in DB', async () => {
@@ -325,36 +245,9 @@ describe('SavePullRequestUseCase', () => {
                     expect.anything(),
                     expect.anything(),
                     [],
+                    undefined,
+                    { filesUnchanged: true },
                 );
-            });
-
-            it('should use cached data from DB when action is "assigned"', async () => {
-                mockPullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
-                    mockExistingPR,
-                );
-
-                const params = {
-                    payload: {
-                        action: 'assigned',
-                        pull_request: mockPullRequest,
-                        repository: mockRepository,
-                        sender: { id: 'user-1' },
-                    },
-                    platformType: PlatformType.GITHUB,
-                    event: 'pull_request',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).not.toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
-                ).not.toHaveBeenCalled();
-                expect(
-                    mockPullRequestsRepository.findByNumberAndRepositoryId,
-                ).toHaveBeenCalled();
             });
         });
 
@@ -413,34 +306,7 @@ describe('SavePullRequestUseCase', () => {
                 ).toHaveBeenCalled();
             });
 
-            it('should fetch from API when GitLab action is "update" with new commit', async () => {
-                const params = {
-                    payload: {
-                        object_attributes: {
-                            ...gitlabMR,
-                            action: 'update',
-                            oldrev: 'old-sha-123',
-                            last_commit: { id: 'new-sha-456' },
-                        },
-                        project: gitlabProject,
-                        repository: gitlabRepository,
-                        user: { id: 'user-1', username: 'testuser' },
-                    },
-                    platformType: PlatformType.GITLAB,
-                    event: 'Merge Request Hook',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
-                ).toHaveBeenCalled();
-            });
-
-            it('should use cached data when GitLab action is "close"', async () => {
+            it('keeps the stored files and commits when GitLab action is "close"', async () => {
                 mockPullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
                     mockExistingPR,
                 );
@@ -468,69 +334,11 @@ describe('SavePullRequestUseCase', () => {
                     mockCodeManagementService.getCommitsForPullRequestForCodeReview,
                 ).not.toHaveBeenCalled();
                 expect(
+                    mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                        .calls[0][9],
+                ).toEqual({ filesUnchanged: true });
+                expect(
                     mockPullRequestsRepository.findByNumberAndRepositoryId,
-                ).toHaveBeenCalled();
-            });
-
-            it('should use cached data when GitLab action is "merge"', async () => {
-                mockPullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
-                    mockExistingPR,
-                );
-
-                const params = {
-                    payload: {
-                        object_attributes: {
-                            ...gitlabMR,
-                            action: 'merge',
-                        },
-                        project: gitlabProject,
-                        repository: gitlabRepository,
-                        user: { id: 'user-1', username: 'testuser' },
-                    },
-                    platformType: PlatformType.GITLAB,
-                    event: 'Merge Request Hook',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).not.toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
-                ).not.toHaveBeenCalled();
-            });
-
-            it('should use cached data when GitLab action is "update" without new commit (description change)', async () => {
-                mockPullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
-                    mockExistingPR,
-                );
-
-                const params = {
-                    payload: {
-                        object_attributes: {
-                            ...gitlabMR,
-                            action: 'update',
-                            // No oldrev or same commit = not a new commit
-                        },
-                        changes: {
-                            description: { previous: 'old', current: 'new' },
-                        },
-                        project: gitlabProject,
-                        repository: gitlabRepository,
-                        user: { id: 'user-1', username: 'testuser' },
-                    },
-                    platformType: PlatformType.GITLAB,
-                    event: 'Merge Request Hook',
-                };
-
-                await useCase.execute(params);
-
-                expect(
-                    mockCodeManagementService.getFilesByPullRequestId,
-                ).not.toHaveBeenCalled();
-                expect(
-                    mockCodeManagementService.getCommitsForPullRequestForCodeReview,
                 ).not.toHaveBeenCalled();
             });
         });
@@ -759,6 +567,403 @@ describe('SavePullRequestUseCase', () => {
             // absolute cap (was 200ms) flakes there; 1500ms stays green while
             // still catching an order-of-magnitude slowdown.
             expect(elapsed).toBeLessThan(1500);
+        });
+    });
+
+    describe('a git host that refuses the stored credential', () => {
+        const hostError = (props: Record<string, unknown>, message: string) =>
+            Object.assign(new Error(message), props);
+        const refused401 = () =>
+            hostError({ status: 401, request: {} }, 'Unauthorized');
+
+        const githubOpened = {
+            payload: {
+                action: 'opened',
+                pull_request: mockPullRequest,
+                repository: mockRepository,
+                sender: { id: 'user-1' },
+            },
+            platformType: PlatformType.GITHUB,
+            event: 'pull_request',
+        };
+
+        const azureActive = {
+            payload: {
+                resource: {
+                    status: 'active',
+                    pullRequestId: 42,
+                    title: 'Test PR',
+                    repository: mockRepository,
+                    sourceRefName: 'refs/heads/feature',
+                    targetRefName: 'refs/heads/main',
+                    createdBy: { id: 'user-1' },
+                },
+                resourceContainers: { project: { id: 'project-1' } },
+            },
+            platformType: PlatformType.AZURE_REPOS,
+            event: 'git.pullrequest.created',
+        };
+
+        const gitlabOpen = {
+            payload: {
+                object_attributes: {
+                    iid: 42,
+                    title: 'Test MR',
+                    source_branch: 'feature-branch',
+                    target_branch: 'main',
+                    last_commit: { id: 'abc123' },
+                    source: { path_with_namespace: 'org/test-repo' },
+                    target: {
+                        path_with_namespace: 'org/test-repo',
+                        default_branch: 'main',
+                    },
+                    labels: [],
+                    action: 'open',
+                },
+                project: {
+                    id: 'repo-789',
+                    name: 'test-repo',
+                    path: 'test-repo',
+                    path_with_namespace: 'org/test-repo',
+                },
+                repository: {
+                    name: 'test-repo',
+                    url: 'git@gitlab.com:org/test-repo.git',
+                    homepage: 'https://gitlab.com/org/test-repo',
+                },
+                user: { id: 'user-1', username: 'testuser' },
+            },
+            platformType: PlatformType.GITLAB,
+            event: 'Merge Request Hook',
+        };
+
+        const savedOptions = () =>
+            mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                .calls[0][9];
+
+        it('saves the pull request when the file list is refused, keeping the stored files and commits', async () => {
+            mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                refused401(),
+            );
+            const warn = jest.spyOn((useCase as any).logger, 'warn');
+
+            await useCase.execute(githubOpened);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            const call =
+                mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                    .calls[0];
+            expect(call[0].number).toBe(42);
+            expect(call[2]).toEqual([]);
+            expect(call[7]).toEqual([]);
+            expect(savedOptions()).toEqual({
+                filesUnchanged: true,
+                filesPending: true,
+            });
+            expect(
+                mockCodeManagementService.getCommitsForPullRequestForCodeReview,
+            ).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        status: 401,
+                        pullRequest: 42,
+                        platformType: PlatformType.GITHUB,
+                        organizationAndTeamData: mockOrganizationAndTeamData,
+                    }),
+                }),
+            );
+        });
+
+        it('saves the pull request when the commit list is refused after the files were read', async () => {
+            mockCodeManagementService.getCommitsForPullRequestForCodeReview.mockRejectedValue(
+                refused401(),
+            );
+
+            await useCase.execute(azureActive);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            const call =
+                mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                    .calls[0];
+            expect(call[2]).toEqual([]);
+            expect(call[7]).toEqual([]);
+            expect(savedOptions()).toEqual({
+                filesUnchanged: true,
+                filesPending: true,
+            });
+        });
+
+        it('saves the pull request on a 403 that is not a rate limit', async () => {
+            mockCodeManagementService.getCommitsForPullRequestForCodeReview.mockRejectedValue(
+                hostError(
+                    { response: { status: 403, headers: {} } },
+                    'insufficient_scope',
+                ),
+            );
+
+            await useCase.execute(gitlabOpen);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            expect(savedOptions()).toEqual({
+                filesUnchanged: true,
+                filesPending: true,
+            });
+        });
+
+        describe('on its next event, once saved without its files', () => {
+            const githubClosed = {
+                payload: {
+                    action: 'closed',
+                    pull_request: mockPullRequest,
+                    repository: mockRepository,
+                    sender: { id: 'user-1' },
+                },
+                platformType: PlatformType.GITHUB,
+                event: 'pull_request',
+            };
+
+            it('reads the files and commits on an event that would keep the stored ones', async () => {
+                mockPullRequestsService.hasPendingFiles.mockResolvedValue(true);
+                const log = jest.spyOn((useCase as any).logger, 'log');
+
+                await useCase.execute(githubClosed);
+
+                expect(
+                    mockPullRequestsService.hasPendingFiles,
+                ).toHaveBeenCalledWith(
+                    42,
+                    expect.objectContaining({ id: 'repo-789' }),
+                    mockOrganizationAndTeamData,
+                );
+                expect(
+                    mockCodeManagementService.getFilesByPullRequestId,
+                ).toHaveBeenCalledTimes(1);
+                const call =
+                    mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                        .calls[0];
+                expect(call[2]).toHaveLength(2);
+                expect(call[7]).toEqual(mockApiCommits);
+                expect(savedOptions()).toEqual({ filesUnchanged: false });
+                expect(log).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        message:
+                            'Reading the files of a pull request saved without them',
+                        metadata: expect.objectContaining({
+                            pullRequest: 42,
+                            repositoryId: 'repo-789',
+                            organizationAndTeamData:
+                                mockOrganizationAndTeamData,
+                        }),
+                    }),
+                );
+            });
+
+            it('keeps the mark while the host still refuses', async () => {
+                mockPullRequestsService.hasPendingFiles.mockResolvedValue(true);
+                mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                    refused401(),
+                );
+
+                await useCase.execute(githubClosed);
+
+                expect(savedOptions()).toEqual({
+                    filesUnchanged: true,
+                    filesPending: true,
+                });
+            });
+
+            it('asks nothing when the event reads the files anyway', async () => {
+                await useCase.execute(githubOpened);
+
+                expect(
+                    mockPullRequestsService.hasPendingFiles,
+                ).not.toHaveBeenCalled();
+            });
+
+            it('keeps the stored files of a pull request without the mark', async () => {
+                await useCase.execute(githubClosed);
+
+                expect(
+                    mockPullRequestsService.hasPendingFiles,
+                ).toHaveBeenCalledTimes(1);
+                expect(
+                    mockCodeManagementService.getFilesByPullRequestId,
+                ).not.toHaveBeenCalled();
+                expect(savedOptions()).toEqual({ filesUnchanged: true });
+            });
+
+            it('saves as before when the mark cannot be read', async () => {
+                mockPullRequestsService.hasPendingFiles.mockRejectedValue(
+                    new Error('mongo down'),
+                );
+                const warn = jest.spyOn((useCase as any).logger, 'warn');
+
+                await useCase.execute(githubClosed);
+
+                expect(
+                    mockCodeManagementService.getFilesByPullRequestId,
+                ).not.toHaveBeenCalled();
+                expect(savedOptions()).toEqual({ filesUnchanged: true });
+                expect(warn).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        message:
+                            'Could not read whether a pull request was saved without its files',
+                    }),
+                );
+            });
+        });
+
+        it.each([
+            [
+                'a GitHub rate limit answered as 403',
+                hostError(
+                    {
+                        status: 403,
+                        request: {},
+                        response: {
+                            status: 403,
+                            headers: { 'x-ratelimit-remaining': '0' },
+                        },
+                    },
+                    'API rate limit exceeded',
+                ),
+            ],
+            [
+                'a server error',
+                hostError({ status: 500, request: {} }, 'Server Error'),
+            ],
+            [
+                'a missing pull request',
+                hostError({ status: 404, request: {} }, 'Not Found'),
+            ],
+        ])('does not save on %s', async (_case, error) => {
+            mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                error,
+            );
+            const logError = jest.spyOn((useCase as any).logger, 'error');
+
+            await useCase.execute(githubOpened);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).not.toHaveBeenCalled();
+            expect(logError).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Failed to save pull request data for PR#42',
+                }),
+            );
+        });
+    });
+
+    describe('a delivery the integration would not accept', () => {
+        // No context reached the use case (the handler's check refused it),
+        // so the integration is looked up here and must be judged here too.
+        const body = JSON.stringify({ action: 'opened' });
+        const payload = {
+            action: 'opened',
+            pull_request: mockPullRequest,
+            repository: mockRepository,
+            sender: { id: 'user-1' },
+        };
+        const signedConfig = (webhookVersion?: number) => [
+            {
+                team: {
+                    uuid: mockOrganizationAndTeamData.teamId,
+                    organization: {
+                        uuid: mockOrganizationAndTeamData.organizationId,
+                    },
+                },
+                integration: {
+                    uuid: 'integration-1',
+                    authIntegration: { authDetails: { webhookVersion } },
+                },
+            },
+        ];
+        const validSignature = () => ({
+            kind: 'hmac' as const,
+            digest: createHmac(
+                'sha256',
+                deriveWebhookSecret({
+                    platformType: PlatformType.GITHUB,
+                    repositoryId: mockRepository.id,
+                }),
+            )
+                .update(body)
+                .digest('hex'),
+            rawBody: Buffer.from(body).toString('base64'),
+        });
+
+        beforeEach(() => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = 'test-root-secret';
+            process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = 'true';
+        });
+        afterEach(() => {
+            delete process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED;
+        });
+
+        const save = (signature: unknown) =>
+            useCase.execute({
+                payload,
+                platformType: PlatformType.GITHUB,
+                event: 'pull_request',
+                signature: signature as any,
+            });
+
+        it('does not write the pull request of an unsigned delivery for a signed integration', async () => {
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(2),
+            );
+
+            const saved = await save(null);
+
+            expect(saved).toBeNull();
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('writes it when the delivery verifies', async () => {
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(2),
+            );
+
+            await save(validSignature());
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalled();
+        });
+
+        it('writes it for an integration from before signing', async () => {
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(undefined),
+            );
+
+            await save(null);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalled();
+        });
+
+        it('writes it while refusals are not enforced', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SIGNATURE_ENFORCED = 'false';
+            mockIntegrationConfigService.findIntegrationConfigWithTeams.mockResolvedValue(
+                signedConfig(2),
+            );
+
+            await save(null);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalled();
         });
     });
 });

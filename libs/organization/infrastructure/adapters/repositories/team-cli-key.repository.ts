@@ -28,7 +28,12 @@ export class TeamCliKeyDatabaseRepository implements ITeamCliKeyRepository {
                     team: team ? { uuid: team.uuid } : undefined,
                     createdBy: createdBy ? { uuid: createdBy.uuid } : undefined,
                 },
-                relations: ['team', 'team.organization', 'createdBy'],
+                relations: {
+                    team: {
+                        organization: true,
+                    },
+                    createdBy: true,
+                },
             });
 
             return mapSimpleModelsToEntities(keys, TeamCliKeyEntity);
@@ -49,7 +54,12 @@ export class TeamCliKeyDatabaseRepository implements ITeamCliKeyRepository {
                     team: team ? { uuid: team.uuid } : undefined,
                     createdBy: createdBy ? { uuid: createdBy.uuid } : undefined,
                 },
-                relations: ['team', 'team.organization', 'createdBy'],
+                relations: {
+                    team: {
+                        organization: true,
+                    },
+                    createdBy: true,
+                },
             });
 
             return key

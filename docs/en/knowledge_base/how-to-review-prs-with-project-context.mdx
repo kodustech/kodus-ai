@@ -1,0 +1,56 @@
+---
+title: "How to review PRs with project-specific context"
+description: "Give Kody access to your project docs, handbooks, and architecture guides for more relevant code reviews."
+---
+
+Generic code review catches generic issues. To get feedback that's actually relevant to your project, Kody needs to understand your specific context — architecture decisions, conventions, and business rules.
+
+## Ways to provide context
+
+### Memories
+
+Teach Kody your conventions through conversation:
+
+```
+@kody remember: this project uses hexagonal architecture.
+Domain layer must never depend on infrastructure.
+```
+
+Memories persist and are applied across all future reviews.
+
+### File references in rules
+
+Reference your own documentation directly in rules:
+
+```
+Instructions: Validate that new endpoints follow the patterns
+in @file:docs/api-conventions.md and use the base classes
+defined in @file:src/shared/base-controller.ts.
+```
+
+### Category instructions
+
+Add project-specific instructions that Kody includes in every review:
+
+1. In the sidebar, open **Code review → What to review**
+2. Edit the **Instructions** of the **Bug**, **Performance**, or **Security** category with context like architecture descriptions, team guidelines, or domain knowledge
+3. Kody includes this in every code review analysis
+
+To change how Kody phrases its suggestions (tone, length), use **Kody's personality** in **Code review → What Kody writes**.
+
+### Task trackers
+
+Connect Linear, Jira (**Atlassian Rovo**), Notion or Git Issues in **Plugins**. When a PR references a task, Kody checks the PR against the task's requirements and acceptance criteria. See [Business Logic Validation](/en/how_to_use/code_review/business_logic_validation).
+
+### Plugins
+
+Plugins you install are also tools Kody can use when you mention it in a PR comment, and tools you can turn on for a [custom agent](/en/how_to_use/code_review/custom_agents_knowledge_and_tools#plugins-mcp). Add your own MCP server as a custom plugin to bring in other tools.
+
+## Example workflow
+
+1. Define architecture rules via **Memories**: `@kody remember: we follow CQRS pattern in this service`
+2. Create **Review Rules** that reference your docs: `@file:docs/architecture.md`
+3. Connect your task tracker so Kody validates PRs against task requirements
+4. Add category **Instructions** in **What to review** for domain-specific knowledge
+
+For details, see [Category instructions](/en/how_to_use/code_review/configs/custom_prompts) and [Plugins](/en/how_to_use/code_review/plugins).

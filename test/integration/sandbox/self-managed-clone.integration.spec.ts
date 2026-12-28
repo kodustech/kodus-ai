@@ -17,6 +17,21 @@ import { GitlabService } from '@libs/platform/infrastructure/adapters/services/g
 import { PlatformIntegrationFactory } from '@libs/platform/infrastructure/adapters/services/platformIntegration.factory';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 
+// The servers this suite starts on loopback are its own: allowed the way an
+// operator allows its private hosts (API_ALLOWED_PRIVATE_HOSTS,
+// libs/llm/gateway-address-guard.ts), which cloud mode otherwise refuses.
+const savedAllowedPrivateHosts = process.env.API_ALLOWED_PRIVATE_HOSTS;
+beforeAll(() => {
+    process.env.API_ALLOWED_PRIVATE_HOSTS = '127.0.0.1,localhost';
+});
+afterAll(() => {
+    if (savedAllowedPrivateHosts === undefined) {
+        delete process.env.API_ALLOWED_PRIVATE_HOSTS;
+    } else {
+        process.env.API_ALLOWED_PRIVATE_HOSTS = savedAllowedPrivateHosts;
+    }
+});
+
 jest.mock('@libs/mcp-server/services/mcp-manager.service', () => ({
     MCPManagerService: jest.fn(),
 }));
@@ -89,10 +104,7 @@ describe('CLI sandbox clone against a self-managed git host', () => {
                 const [path, query = ''] = (req.url || '').split('?');
 
                 const cgi = spawn(
-                    join(
-                        process.env.GIT_EXEC_PATH || '',
-                        'git-http-backend',
-                    ),
+                    join(process.env.GIT_EXEC_PATH || '', 'git-http-backend'),
                     [],
                     {
                         env: scrubbedGitEnv({
@@ -156,11 +168,9 @@ describe('CLI sandbox clone against a self-managed git host', () => {
         await execFileAsync('git', ['-C', workDir, 'add', '.'], {
             env: scrubbedGitEnv(),
         });
-        await execFileAsync(
-            'git',
-            ['-C', workDir, 'commit', '-m', 'initial'],
-            { env: scrubbedGitEnv(GIT_ENV) },
-        );
+        await execFileAsync('git', ['-C', workDir, 'commit', '-m', 'initial'], {
+            env: scrubbedGitEnv(GIT_ENV),
+        });
 
         const { stdout: sha } = await execFileAsync(
             'git',
@@ -177,13 +187,7 @@ describe('CLI sandbox clone against a self-managed git host', () => {
         // The CLI path fetches a bare SHA, which upload-pack refuses by default.
         await execFileAsync(
             'git',
-            [
-                '-C',
-                barePath,
-                'config',
-                'uploadpack.allowAnySHA1InWant',
-                'true',
-            ],
+            ['-C', barePath, 'config', 'uploadpack.allowAnySHA1InWant', 'true'],
             { env: scrubbedGitEnv() },
         );
 
@@ -204,6 +208,14 @@ describe('CLI sandbox clone against a self-managed git host', () => {
     const buildResolver = (host: string, connected?: PlatformType) => {
         const integrationService = {
             // What getTypeIntegration reads to resolve the team's platform.
+            // Calls are routed to the team's one Git connection.
+            resolveCodeManagementConnection: jest.fn(async () => ({
+                integration: connected
+                    ? { uuid: 'int-1', platform: connected }
+                    : undefined,
+                platform: connected ?? null,
+                ambiguous: false,
+            })),
             findOne: jest.fn(async (filter: any) =>
                 filter?.integrationCategory ===
                     IntegrationCategory.CODE_MANAGEMENT && connected
@@ -245,6 +257,15 @@ describe('CLI sandbox clone against a self-managed git host', () => {
 
         return new CloneParamsResolverService(
             new CodeManagementService(integrationService as any, factory),
+            {
+                // The workspace selected the repository on its connection.
+                findAllOfTeamByConfigKey: jest.fn(async () => [
+                    {
+                        integration: { uuid: 'int-1' },
+                        configValue: [{ id: '42', name: 'group/repo' }],
+                    },
+                ]),
+            } as any,
         );
     };
 
@@ -253,7 +274,13 @@ describe('CLI sandbox clone against a self-managed git host', () => {
         const resolver = buildResolver(host, PlatformType.GITLAB);
 
         const cloneInfo = await resolver.resolve(
-            { origin: 'cli', organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' } } as any,
+            {
+                origin: 'cli',
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+            } as any,
             {
                 gitContext: {
                     // No inferredPlatform: 127.0.0.1 is not a SaaS host, which
@@ -290,12 +317,67 @@ describe('CLI sandbox clone against a self-managed git host', () => {
         }
     });
 
+    it('never touches the repository GIT_DIR names (a worker started from a git hook)', async () => {
+        // The pre-push hook exports GIT_DIR. The sandbox used to inherit it,
+        // so its `git init` and `config core.hooksPath /dev/null` rewrote
+        // kodus-ai's own config (core.bare=true, hooks off) instead of the
+        // temp clone's.
+        const callerRepo = await mkdtemp(join(tmpdir(), 'kodus-git-caller-'));
+        await execFileAsync('git', ['init', '-q', callerRepo], {
+            env: scrubbedGitEnv(),
+        });
+        const callerGitDir = join(callerRepo, '.git');
+        const readCallerConfig = async (key: string) =>
+            execFileAsync(
+                'git',
+                ['--git-dir', callerGitDir, 'config', '--get', key],
+                {
+                    env: scrubbedGitEnv(),
+                },
+            ).then(
+                ({ stdout }) => stdout.trim(),
+                () => null,
+            );
+        const saved = process.env.GIT_DIR;
+        process.env.GIT_DIR = callerGitDir;
+        try {
+            const sandbox = await sandboxService.createSandboxWithRepo({
+                cloneUrl: `http://127.0.0.1:${port}/group/repo`,
+                branch: 'main',
+                platform: PlatformType.GITLAB,
+                checkoutSha: headSha,
+            } as any);
+            try {
+                const head = await sandbox.run('git rev-parse HEAD');
+                expect(head.stdout.trim()).toBe(headSha);
+                expect((await sandbox.run('cat app.ts')).stdout).toContain(
+                    'export const answer = 42;',
+                );
+            } finally {
+                await sandbox.cleanup?.();
+            }
+
+            expect(await readCallerConfig('core.hooksPath')).toBeNull();
+            expect(await readCallerConfig('core.bare')).toBe('false');
+        } finally {
+            if (saved === undefined) delete process.env.GIT_DIR;
+            else process.env.GIT_DIR = saved;
+            await rm(callerRepo, { recursive: true, force: true });
+        }
+    });
+
     it('fails loudly instead of silently cloning github.com when nothing is connected', async () => {
         const host = `http://127.0.0.1:${port}`;
         const resolver = buildResolver(host, undefined);
 
         const cloneInfo = await resolver.resolve(
-            { origin: 'cli', organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' } } as any,
+            {
+                origin: 'cli',
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+            } as any,
             {
                 gitContext: {
                     remote: `${host}/group/repo.git`,

@@ -167,8 +167,12 @@ export class FinishOnboardingUseCase {
                         });
                     })
                     .finally(() => {
+                        // Only where the team turned learning on: skipping
+                        // the learning step leaves it off (new teams start off).
                         this.generateKodyRulesUseCase
-                            .execute({ teamId, months: 3 }, organizationId)
+                            .execute({ teamId, months: 3 }, organizationId, {
+                                onlyWhereLearningEnabled: true,
+                            })
                             .catch((error) => {
                                 this.logger.error({
                                     message:
@@ -356,6 +360,13 @@ export class FinishOnboardingUseCase {
                     teamId,
                 }),
             );
+
+            if (provisioned) {
+                void this.telemetry.trialStarted({
+                    organizationId,
+                    teamId,
+                });
+            }
 
             if (!provisioned) {
                 this.logger.warn({

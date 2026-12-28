@@ -1,6 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import NextLink from "next/link";
+import { Button } from "@components/ui/button";
+import { Card } from "@components/ui/card";
+import { Heading } from "@components/ui/heading";
+import { SvgKodus } from "@components/ui/icons/SvgKodus";
+import { Input } from "@components/ui/input";
+import { Page } from "@components/ui/page";
+import { Spinner } from "@components/ui/spinner";
+import { useCliLoginInfo, useCompleteCliLogin } from "@services/cli-auth/hooks";
 import {
     AlertTriangleIcon,
     CheckCircle2Icon,
@@ -9,26 +18,9 @@ import {
     TerminalIcon,
     TimerIcon,
 } from "lucide-react";
-import NextLink from "next/link";
 
-import { Button } from "@components/ui/button";
-import { Card } from "@components/ui/card";
-import { Heading } from "@components/ui/heading";
-import { SvgKodus } from "@components/ui/icons/SvgKodus";
-import { Page } from "@components/ui/page";
-import { Spinner } from "@components/ui/spinner";
-import {
-    useCliLoginInfo,
-    useCompleteCliLogin,
-} from "@services/cli-auth/hooks";
-
-export function CliAuthorizeClient({
-    state,
-    userCode,
-}: {
-    state?: string;
-    userCode?: string;
-}) {
+export function CliAuthorizeClient({ state }: { state?: string }) {
+    const [userCode, setUserCode] = useState<string | undefined>();
     const hasIdentifier = Boolean(state || userCode);
     const {
         data: info,
@@ -49,10 +41,7 @@ export function CliAuthorizeClient({
     if (!hasIdentifier) {
         return (
             <Shell>
-                <ErrorBlock
-                    title="Missing authorization code"
-                    description="Open this page from the Kodus CLI by running kodus auth login."
-                />
+                <DeviceCodeEntry onSubmit={setUserCode} />
             </Shell>
         );
     }
@@ -124,6 +113,7 @@ export function CliAuthorizeClient({
                 // the browser URL or referer.
                 const url = new URL(result.redirectUri);
                 url.searchParams.set("state", result.state);
+                if (result.code) url.searchParams.set("code", result.code);
                 window.location.replace(url.toString());
                 return;
             }
@@ -147,7 +137,7 @@ export function CliAuthorizeClient({
                 <Heading variant="h2" className="text-balance">
                     Authorize Kodus CLI
                 </Heading>
-                <p className="text-text-secondary text-pretty text-sm">
+                <p className="text-text-secondary text-sm text-pretty">
                     A device is requesting access to your Kodus account.
                 </p>
             </div>
@@ -215,6 +205,66 @@ export function CliAuthorizeClient({
     );
 }
 
+/**
+ * Device login: the code is typed, never taken from the link, so a link
+ * alone never gets a session approved in one click.
+ */
+function DeviceCodeEntry({ onSubmit }: { onSubmit: (code: string) => void }) {
+    const [value, setValue] = useState("");
+    // The CLI prints ABCD-EFGH; accept it typed with or without the dash.
+    const compact = value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const normalized =
+        compact.length === 8
+            ? `${compact.slice(0, 4)}-${compact.slice(4)}`
+            : "";
+
+    return (
+        <form
+            className="flex flex-col gap-4"
+            onSubmit={(event) => {
+                event.preventDefault();
+                if (normalized) onSubmit(normalized);
+            }}>
+            <div className="flex flex-col items-center gap-3 text-center">
+                <div className="bg-primary-light/10 text-primary-light flex size-12 items-center justify-center rounded-full">
+                    <TerminalIcon aria-hidden className="size-6" />
+                </div>
+                <Heading variant="h2" className="text-balance">
+                    Authorize Kodus CLI
+                </Heading>
+                <p className="text-text-secondary text-sm text-pretty">
+                    Enter the code shown in your terminal after running{" "}
+                    <code className="bg-card-lv2 text-text-secondary rounded px-1.5 py-0.5 font-mono text-[11px]">
+                        kodus auth login
+                    </code>
+                    .
+                </p>
+            </div>
+            <Input
+                aria-label="Device code"
+                autoComplete="off"
+                autoFocus
+                spellCheck={false}
+                placeholder="ABCD-EFGH"
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                className="text-center font-mono tracking-widest uppercase"
+            />
+            <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={!normalized}
+                className="w-full justify-center">
+                Continue
+            </Button>
+            <p className="text-text-tertiary text-center text-xs text-balance">
+                Never enter a code someone else sent you.
+            </p>
+        </form>
+    );
+}
+
 function Shell({ children }: { children: React.ReactNode }) {
     return (
         <Page.Root className="flex h-full w-full flex-col items-center justify-center overflow-auto">
@@ -265,7 +315,7 @@ function ErrorBlock({
             <Heading variant="h2" className="text-balance">
                 {title}
             </Heading>
-            <p className="text-text-secondary text-pretty text-sm">
+            <p className="text-text-secondary text-sm text-pretty">
                 {description}
             </p>
             <NextLink href="/" className="mt-2">
@@ -292,7 +342,7 @@ function SuccessBlock({
             <Heading variant="h2" className="text-balance">
                 {title}
             </Heading>
-            <p className="text-text-secondary text-pretty text-sm">
+            <p className="text-text-secondary text-sm text-pretty">
                 {description}
             </p>
         </div>

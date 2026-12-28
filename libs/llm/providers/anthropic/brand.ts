@@ -77,10 +77,11 @@ export function anthropicBrandModule(spec: AnthropicBrandSpec): ProviderModule {
         // `claude-*` ids, so it would report supportsReasoning=false and the UI
         // would wrongly show "doesn't support reasoning". The brand knows better.
         capabilities(model: string): ModelCapabilities {
-            return {
-                ...anthropicModule.capabilities(model),
-                supportsReasoning: true,
-            };
+            // reasoningAlwaysOn means "no level can be sent", which the brand
+            // contradicts by exposing reasoning, so it does not carry over.
+            const { reasoningAlwaysOn: _alwaysOn, ...caps } =
+                anthropicModule.capabilities(model);
+            return { ...caps, supportsReasoning: true };
         },
         build(
             cfg: ProviderBuildConfig,
@@ -111,6 +112,18 @@ export function anthropicBrandModule(spec: AnthropicBrandSpec): ProviderModule {
         // stays true (they DO cache) — only the explicit breakpoint is dropped.
         systemCacheControl(): Record<string, unknown> | undefined {
             return undefined;
+        },
+        // Intrinsic to the protocol → one source, the anthropic module: these
+        // brands speak the Anthropic wire, which has no response_format — the
+        // schema rides the protocol's own channel ('none').
+        structuredOutputPolicy(
+            cfg: ProviderBuildConfig,
+            opts?: ProviderBuildOptions,
+        ) {
+            return anthropicModule.structuredOutputPolicy(
+                asCompatible(cfg),
+                opts,
+            );
         },
         // The temperature policy is intrinsic to the protocol → one source, the
         // anthropic module (which knows the always-thinking brand ids pin it to 1).

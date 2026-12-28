@@ -8,6 +8,7 @@ import { PromptsModule } from '@libs/code-review/modules/prompts.module';
 import { PullRequestsModule } from '@libs/code-review/modules/pull-requests.module';
 import { GlobalCacheModule } from '@libs/core/cache/cache.module';
 import { KodyRulesRepository } from '@libs/ee/kodyRules/repository/kodyRules.repository';
+import { KodyRuleAutoPausesRepository } from '@libs/ee/kodyRules/repository/kodyRuleAutoPauses.repository';
 import { KodyRulesValidationService } from '@libs/ee/kodyRules/service/kody-rules-validation.service';
 import { KodyRulesService } from '@libs/ee/kodyRules/service/kodyRules.service';
 import { KodyRuleDetectorCompilerService } from '@libs/ee/kodyRules/service/kody-rule-detector-compiler.service';
@@ -26,6 +27,7 @@ import { AddLibraryKodyRulesUseCase } from '../application/use-cases/add-library
 import { ApplyPendingKodyRulesUseCase } from '../application/use-cases/apply-pending-kody-rules.use-case';
 import { ChangeStatusKodyRulesUseCase } from '../application/use-cases/change-status-kody-rules.use-case';
 import { CheckSyncStatusUseCase } from '../application/use-cases/check-sync-status.use-case';
+import { SyncRulesOnPlanChangeUseCase } from '../application/use-cases/sync-rules-on-plan-change.use-case';
 import { ListPastReviewersUseCase } from '../application/use-cases/list-past-reviewers.use-case';
 import { ConvertPendingUpdatesToNewUseCase } from '../application/use-cases/convert-pending-updates-to-new.use-case';
 import { CreateOrUpdateKodyRulesUseCase } from '../application/use-cases/create-or-update.use-case';
@@ -40,13 +42,14 @@ import { FindLibraryKodyRulesUseCase } from '../application/use-cases/find-libra
 import { FindRecommendedKodyRulesUseCase } from '../application/use-cases/find-recommended-kody-rules.use-case'; // Added
 import { CountRulesByRepositoryUseCase } from '../application/use-cases/count-rules-by-repository.use-case';
 import { FindRulesInOrganizationByRuleFilterKodyRulesUseCase } from '../application/use-cases/find-rules-in-organization-by-filter.use-case';
+import { GetKodyRulesIndexUseCase } from '../application/use-cases/get-kody-rules-index.use-case';
 import { GetPendingKodyRulesUseCase } from '../application/use-cases/get-pending-kody-rules.use-case';
 import { FindSuggestionsByRuleUseCase } from '../application/use-cases/find-suggestions-by-rule.use-case';
 import { GenerateKodyRulesUseCase } from '../application/use-cases/generate-kody-rules.use-case';
 import { GenerateInitialKodyRulesUseCase } from '../application/use-cases/generate-initial-kody-rules.use-case';
 import { GetInheritedRulesKodyRulesUseCase } from '../application/use-cases/get-inherited-kody-rules.use-case';
 import { GetRulesLimitStatusUseCase } from '../application/use-cases/get-rules-limit-status.use-case';
-import { ImportFastKodyRulesUseCase } from '../application/use-cases/import-fast-kody-rules.use-case';
+import { ListAgentInstructionFilesUseCase } from '../application/use-cases/list-agent-instruction-files.use-case';
 import { ManageImportedKodyRulesUseCase } from '../application/use-cases/manage-imported-kody-rules.use-case';
 import { ResyncRulesFromIdeUseCase } from '../application/use-cases/resync-rules-from-ide.use-case';
 import { ValidateRuleFileReferencesUseCase } from '../application/use-cases/validate-rule-file-references.use-case';
@@ -59,6 +62,12 @@ import { UpdateGlobalRulesSourceRepositoriesUseCase } from '../application/use-c
 import { ResyncGlobalRulesUseCase } from '../application/use-cases/resync-global-rules.use-case';
 import { GetGlobalRulesImportStatusUseCase } from '../application/use-cases/get-global-rules-import-status.use-case';
 import { KODY_RULES_REPOSITORY_TOKEN } from '../domain/contracts/kodyRules.repository.contract';
+import { KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN } from '../domain/contracts/kodyRuleAutoPauses.repository.contract';
+import { GetAutoPauseHistoryUseCase } from '../application/use-cases/get-auto-pause-history.use-case';
+import {
+    KodyRuleAutoPauseModel,
+    KodyRuleAutoPauseSchema,
+} from '../infrastructure/adapters/repositories/schemas/kodyRuleAutoPause.model';
 import { KODY_RULES_SERVICE_TOKEN } from '../domain/contracts/kodyRules.service.contract';
 import {
     KodyRulesModel,
@@ -70,6 +79,7 @@ import { KodyRuleSummaryService } from '../infrastructure/adapters/services/kody
 import { RuleLikeModule } from './ruleLike.module';
 
 import { PermissionsModule } from '@libs/identity/modules/permissions.module';
+import { TeamModule } from '@libs/organization/modules/team.module';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
 import { KodyRulesSyncListener } from '../infrastructure/adapters/listeners/kody-rules-sync.listener';
 import { CodeReviewConfigurationModule } from '@libs/code-review/modules/code-review-configuration.module';
@@ -83,6 +93,10 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
                 name: KodyRulesModel.name,
                 schema: KodyRulesSchema,
             },
+            {
+                name: KodyRuleAutoPauseModel.name,
+                schema: KodyRuleAutoPauseSchema,
+            },
         ]),
         forwardRef(() => PlatformCoreModule),
         forwardRef(() => CodebaseModule),
@@ -91,6 +105,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
         forwardRef(() => ParametersModule),
         forwardRef(() => UserModule),
         forwardRef(() => OrganizationModule),
+        forwardRef(() => TeamModule),
         forwardRef(() => OrganizationParametersModule),
         forwardRef(() => RuleLikeModule),
         forwardRef(() => LicenseModule),
@@ -115,11 +130,17 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
             provide: KODY_RULES_SERVICE_TOKEN,
             useClass: KodyRulesService,
         },
+        {
+            provide: KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+            useClass: KodyRuleAutoPausesRepository,
+        },
+        GetAutoPauseHistoryUseCase,
         GenerateKodyRulesUseCase,
         GenerateInitialKodyRulesUseCase,
         ApplyPendingKodyRulesUseCase,
         FindByOrganizationIdKodyRulesUseCase,
         FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
+        GetKodyRulesIndexUseCase,
         GetPendingKodyRulesUseCase,
         CountRulesByRepositoryUseCase,
         ChangeStatusKodyRulesUseCase,
@@ -143,6 +164,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
         ExternalReferenceLoaderService,
         AddLibraryKodyRulesUseCase,
         CheckSyncStatusUseCase,
+        SyncRulesOnPlanChangeUseCase,
         ListPastReviewersUseCase,
         DeleteRuleInOrganizationByIdKodyRulesUseCase,
         FastSyncIdeRulesUseCase,
@@ -152,7 +174,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
         FindSuggestionsByRuleUseCase,
         GetInheritedRulesKodyRulesUseCase,
         GetRulesLimitStatusUseCase,
-        ImportFastKodyRulesUseCase,
+        ListAgentInstructionFilesUseCase,
         ResyncRulesFromIdeUseCase,
         ValidateRuleFileReferencesUseCase,
         RemoveRuleLikeUseCase,
@@ -165,11 +187,14 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
     exports: [
         KODY_RULES_REPOSITORY_TOKEN,
         KODY_RULES_SERVICE_TOKEN,
+        KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+        GetAutoPauseHistoryUseCase,
         GenerateKodyRulesUseCase,
         GenerateInitialKodyRulesUseCase,
         ApplyPendingKodyRulesUseCase,
         FindByOrganizationIdKodyRulesUseCase,
         FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
+        GetKodyRulesIndexUseCase,
         GetPendingKodyRulesUseCase,
         CountRulesByRepositoryUseCase,
         ChangeStatusKodyRulesUseCase,
@@ -187,6 +212,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
         GetGlobalRulesImportStatusUseCase,
         AddLibraryKodyRulesUseCase,
         CheckSyncStatusUseCase,
+        SyncRulesOnPlanChangeUseCase,
         ListPastReviewersUseCase,
         DeleteRuleInOrganizationByIdKodyRulesUseCase,
         FastSyncIdeRulesUseCase,
@@ -196,7 +222,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
         FindSuggestionsByRuleUseCase,
         GetInheritedRulesKodyRulesUseCase,
         GetRulesLimitStatusUseCase,
-        ImportFastKodyRulesUseCase,
+        ListAgentInstructionFilesUseCase,
         ResyncRulesFromIdeUseCase,
         ValidateRuleFileReferencesUseCase,
         RemoveRuleLikeUseCase,

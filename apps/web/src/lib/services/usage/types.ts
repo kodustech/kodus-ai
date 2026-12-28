@@ -19,6 +19,18 @@ export interface TierUsage {
 }
 
 export interface BaseUsageContract {
+    /** Actual serving quotes for gateway calls, including fallback. */
+    kodusCost?: CostBreakdown;
+    kodusPricingMissing?: boolean;
+    /** Recorded debit included in the total without a token breakdown. */
+    kodusUnallocatedUsd?: number;
+    kodusRates?: Array<{
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    }>;
+    kodusCacheSavings?: number;
     model: string;
     /** Flat totals across every tier bucket — sum of `byTier`. */
     input: number;
@@ -87,8 +99,7 @@ export interface UsageByTaskModelSpanContract {
     lastAt: string; // ISO
 }
 
-export interface DailyUsageByDeveloperResultContract
-    extends UsageByDeveloperResultContract {
+export interface DailyUsageByDeveloperResultContract extends UsageByDeveloperResultContract {
     date: string; // YYYY-MM-DD
 }
 
@@ -106,10 +117,11 @@ export interface CostBreakdown {
  * and no catalog entry). The UI surfaces a warning and excludes the row from
  * cost totals.
  */
-export type PricingSource = 'manual' | 'catalog' | 'missing';
+export type PricingSource = "manual" | "catalog" | "missing";
 
 /** Per-model row enriched server-side with cost + pricing source. */
 export interface EnrichedModelUsage extends BaseUsageContract {
+    ownKeyCostUsd?: number;
     cost: CostBreakdown;
     /** Cost per bracket, aligned index-for-index with `byTier`. */
     costByTier?: CostBreakdown[];

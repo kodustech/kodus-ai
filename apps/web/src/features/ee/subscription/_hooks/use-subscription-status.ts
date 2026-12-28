@@ -2,7 +2,10 @@
 
 import { differenceInDays } from "date-fns";
 
-import { useSubscriptionContext } from "../_providers/subscription-context";
+import {
+    useOrganizationPlan,
+    useSubscriptionContext,
+} from "../_providers/subscription-context";
 import type {
     OrganizationLicense,
     OrganizationLicenseTrial,
@@ -28,7 +31,11 @@ type InvalidSubscriptionStatus = {
     valid: false;
     numberOfLicenses: number;
     usersWithAssignedLicense: { git_id: string }[];
-    status: "payment-failed" | "canceled" | "expired" | "inactive";
+    /** "no-license": billing answered, but has no license for the org at
+     *  all (the trial was never provisioned) — unlike "inactive", which is
+     *  the layout's stand-in when billing didn't answer. */
+    status:
+        "payment-failed" | "canceled" | "expired" | "inactive" | "no-license";
     planType?: PlanType;
     stripeCustomerId?: string | null;
 };
@@ -93,8 +100,9 @@ const getTrialReviewCredits = (
     };
 };
 
-export const useSubscriptionStatus = (): SubscriptionStatus => {
-    const subscription = useSubscriptionContext();
+const statusOf = (
+    subscription: ReturnType<typeof useSubscriptionContext>,
+): SubscriptionStatus => {
     const license = subscription.license as SubscriptionContextLicense;
 
     if (license.valid) {
@@ -109,8 +117,7 @@ export const useSubscriptionStatus = (): SubscriptionStatus => {
             subscription.license.subscriptionStatus === "licensed-self-hosted"
         ) {
             const expiresAt = (subscription.license as any).expiresAt as
-                | string
-                | undefined;
+                string | undefined;
             const daysRemaining = expiresAt
                 ? differenceInDays(new Date(expiresAt), new Date())
                 : undefined;
@@ -196,7 +203,7 @@ export const useSubscriptionStatus = (): SubscriptionStatus => {
             status:
                 license.subscriptionStatus === "payment_failed"
                     ? "payment-failed"
-                    : license.subscriptionStatus,
+                    : (license.subscriptionStatus ?? "no-license"),
             usersWithAssignedLicense: subscription.usersWithAssignedLicense,
             planType: license.planType,
             stripeCustomerId: license.stripeCustomerId,
@@ -209,4 +216,18 @@ export const useSubscriptionStatus = (): SubscriptionStatus => {
         status: "inactive",
         usersWithAssignedLicense: subscription.usersWithAssignedLicense,
     };
+};
+
+/** The workspace's plan: what reviews and plan-gated review features run on. */
+export const useSubscriptionStatus = (): SubscriptionStatus =>
+    statusOf(useSubscriptionContext());
+
+/**
+ * The organization's best plan, read org-wide: the plan in the sidebar, so it
+ * names the plan the org-level gates (Cockpit, SSO, activity logs) open on.
+ * Its seat holders are `useOrganizationPlan`'s, which can be unknown.
+ */
+export const useOrganizationSubscriptionStatus = (): SubscriptionStatus => {
+    const { license } = useOrganizationPlan();
+    return statusOf({ license, usersWithAssignedLicense: [] });
 };

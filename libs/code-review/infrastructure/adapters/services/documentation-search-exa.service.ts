@@ -4,8 +4,8 @@ export const DOCUMENTATION_SEARCH_EXA_SERVICE_TOKEN = Symbol.for(
 
 import { createLogger } from '@libs/core/log/logger';
 import { LLM } from '@libs/llm/llm';
+import { unwrapMarkdownFence } from '@libs/common/utils/unwrap-markdown-fence';
 import type { NormalizedModel } from '@libs/llm/byok-config';
-import { z } from 'zod';
 import { DocumentationSearchCacheService } from '@libs/code-review/infrastructure/adapters/services/documentation-search-cache.service';
 import {
     DocumentationItem,
@@ -53,12 +53,14 @@ type ResultLike = {
 const EXA_CONCURRENCY = 5;
 const exaCallLimiter = pLimit(EXA_CONCURRENCY);
 
-// Minimal `{ markdown }` envelope for the Exa formatter's single-document
-// structured output. Hoisted to module scope so the strict-wire governance
-// suite can assert it stays OpenAI-strict compatible.
-export const documentationSearchExaFormatSchema = z.object({
-    markdown: z.string(),
-});
+/**
+ * Deadline for one Exa search (exa-js >= 2.26 per-request `timeout`). The
+ * client sets none by default, so a request that never answers held one of the
+ * five limiter slots for good. Typical latency is 1-3s; past this the call
+ * rejects with `ExaTimeoutError` and takes the existing failure path (no
+ * documentation item).
+ */
+const EXA_SEARCH_TIMEOUT_MS = 30_000;
 
 @Injectable()
 export class DocumentationSearchExaService {
@@ -72,7 +74,7 @@ export class DocumentationSearchExaService {
     constructor(
         private readonly configService: ConfigService,
         private readonly documentationSearchCacheService: DocumentationSearchCacheService,
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {
         const apiKey = this.configService.get<string>('API_EXA_KEY');
         this.exaClient = apiKey ? new Exa(apiKey) : null;
@@ -237,9 +239,11 @@ export class DocumentationSearchExaService {
             // landing pages and same-named companies instead of API docs, so
             // the agent got plausible marketing copy in place of the spec.
             const response = await exaCallLimiter(() =>
-                this.exaClient!.search(packageScopedQuery, {
-                    type: 'auto',
-                }),
+                this.exaClient!.search(
+                    packageScopedQuery,
+                    { type: 'auto' },
+                    { timeout: EXA_SEARCH_TIMEOUT_MS },
+                ),
             );
 
             const formattedSnippet = await this.formatDocumentationForPrompt({
@@ -439,16 +443,12 @@ export class DocumentationSearchExaService {
         try {
             const runName = 'documentationSearchExaFormat';
 
-            // The formatter returns a single markdown document. runStructuredReviewCall
-            // is structured-output only (Output.object), so the markdown is carried in a
-            // minimal `{ markdown }` envelope and unwrapped below. Under this call the
-            // BYOK org runs on its own model unchanged; a non-BYOK org consolidates to
-            // the managed default instead of the pinned GEMINI_3_FLASH_PREVIEW (accepted,
-            // RESEARCH Pattern 1). The outer runLLMInSpan wrapper is dropped — the span
-            // is emitted once inside runStructuredReviewCall (Q4).
+            // The answer IS the markdown document, so it is asked for as plain
+            // text: a `{ markdown }` JSON envelope fails on models without
+            // native structured output. A BYOK org runs on its own model;
+            // others on the managed default.
             const response = await LLM.run({
                 byokConfig: params.byokConfig,
-                schema: documentationSearchExaFormatSchema,
                 organizationId: params.organizationAndTeamData?.organizationId,
                 runName: `${DocumentationSearchExaService.name}::${runName}`,
                 attrs: {
@@ -465,7 +465,7 @@ export class DocumentationSearchExaService {
                 }),
             });
 
-            return (response?.markdown ?? '').trim();
+            return unwrapMarkdownFence(response ?? '');
         } catch (error) {
             this.logger.warn({
                 message:

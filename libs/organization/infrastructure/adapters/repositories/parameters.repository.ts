@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
     FindManyOptions,
@@ -28,9 +28,33 @@ export class ParametersRepository implements IParametersRepository {
         private readonly parametersRepository: Repository<ParametersModel>,
     ) {}
 
+    /**
+     * The team is this table's only tenant key, and a where value that is
+     * null or undefined is dropped from the statement. So a filter that names
+     * the team without saying which one would read every team's rows: it
+     * matches none instead.
+     */
+    private namesNoTeam(filter?: Partial<IParameters<ParametersKey>>): boolean {
+        if (!filter || !Object.hasOwn(filter, 'team')) return false;
+
+        const conditions = Object.values(
+            createNestedConditions('team', filter.team),
+        );
+
+        return (
+            conditions.length === 0 ||
+            conditions.some(
+                (value) =>
+                    value === undefined || value === null || value === '',
+            )
+        );
+    }
+
     async find<K extends ParametersKey>(
         filter?: Partial<IParameters<K>>,
     ): Promise<ParametersEntity<K>[]> {
+        if (this.namesNoTeam(filter)) return [];
+
         const { team, ...otherFilterAttributes } = filter || {};
 
         const teamCondition = createNestedConditions('team', team);
@@ -40,7 +64,9 @@ export class ParametersRepository implements IParametersRepository {
                 ...otherFilterAttributes,
                 ...teamCondition,
             },
-            relations: ['team'],
+            relations: {
+                team: true,
+            },
         };
 
         const integrationConfigModel =
@@ -55,6 +81,8 @@ export class ParametersRepository implements IParametersRepository {
     async findOne<K extends ParametersKey>(
         filter?: Partial<IParameters<K>>,
     ): Promise<ParametersEntity<K>> {
+        if (this.namesNoTeam(filter)) return undefined;
+
         const { team, ...otherFilterAttributes } = filter || {};
 
         const teamCondition = createNestedConditions('team', team);
@@ -64,7 +92,9 @@ export class ParametersRepository implements IParametersRepository {
                 ...otherFilterAttributes,
                 ...teamCondition,
             },
-            relations: ['team'],
+            relations: {
+                team: true,
+            },
             order: {
                 createdAt: 'DESC',
             },
@@ -143,10 +173,27 @@ export class ParametersRepository implements IParametersRepository {
         }
     }
 
+    /** Writes `next` only while the row still holds `expected`. */
+    async compareAndSetConfigValue(
+        uuid: string,
+        expected: unknown,
+        next: unknown,
+    ): Promise<boolean> {
+        const [, affected] = (await this.parametersRepository.manager.query(
+            `UPDATE "parameters"
+                SET "configValue" = $3::jsonb, "updatedAt" = now()
+              WHERE "uuid" = $1 AND "configValue" = $2::jsonb`,
+            [uuid, JSON.stringify(expected ?? null), JSON.stringify(next)],
+        )) as [unknown, number];
+        return affected > 0;
+    }
+
     async update<K extends ParametersKey>(
         filter: Partial<IParameters<K>>,
         data: Partial<IParameters<K>>,
     ): Promise<ParametersEntity<K>> {
+        if (this.namesNoTeam(filter)) return undefined;
+
         const queryBuilder: UpdateQueryBuilder<ParametersModel> =
             this.parametersRepository
                 .createQueryBuilder('parameters')
@@ -209,14 +256,65 @@ export class ParametersRepository implements IParametersRepository {
         return mapSimpleModelToEntity(parametersSelected, ParametersEntity);
     }
 
+    async findActiveByKeyInOrganization<K extends ParametersKey>(
+        configKey: K,
+        organizationId: string,
+    ): Promise<ParametersEntity<K>[]> {
+        const parameters = await this.parametersRepository
+            .createQueryBuilder('parameters')
+            .innerJoinAndSelect('parameters.team', 'team')
+            .where('parameters.configKey = :configKey', { configKey })
+            .andWhere('parameters.active = :active', { active: true })
+            .andWhere('team.organization_id = :organizationId', {
+                organizationId,
+            })
+            .getMany();
+
+        return mapSimpleModelsToEntities(parameters, ParametersEntity);
+    }
+
     async createNewActiveVersion<K extends ParametersKey>(
         configKey: K,
         teamId: string,
         configValue: IParameters<K>['configValue'],
         nextVersion: number,
+        expectedConfigId?: string,
     ): Promise<ParametersEntity<K> | undefined> {
         return this.parametersRepository.manager.transaction(
             async (manager) => {
+                // Serialize concurrent writers for this exact (teamId,
+                // configKey) pair. Without this, two concurrent callers (the
+                // settings UI + a background sync, or two rapid UI saves)
+                // both deactivate the old active row and then both try to
+                // INSERT their own new active row — the second collides with
+                // the partial unique index
+                // UQ_parameters_one_active_per_team_key and 500s the caller
+                // (prod, BetterStack: 170+ occurrences over ~2 months via
+                // ParametersController.updateOrCreateCodeReviewParameter).
+                // `pg_advisory_xact_lock` is transaction-scoped — it releases
+                // automatically on commit or rollback, no manual unlock — so
+                // the second writer just waits for the first to finish
+                // instead of racing it into the unique index.
+                await manager.query(
+                    'SELECT pg_advisory_xact_lock(hashtext($1))',
+                    [`${teamId}:${configKey}`],
+                );
+
+                if (expectedConfigId !== undefined) {
+                    const current = await manager.findOne(ParametersModel, {
+                        where: {
+                            configKey,
+                            team: { uuid: teamId },
+                            active: true,
+                        },
+                    });
+                    if (current?.uuid !== expectedConfigId) {
+                        throw new ConflictException(
+                            'Code review settings changed. Reload them and try again.',
+                        );
+                    }
+                }
+
                 // Bulk-deactivate every currently-active row for this
                 // (teamId, configKey) — not just the single row the caller
                 // read. If a previous race left an orphan active row behind,
@@ -288,7 +386,9 @@ export class ParametersRepository implements IParametersRepository {
                 configKey,
                 active: true,
             } as FindOneOptions<ParametersModel>['where'],
-            relations: ['team'],
+            relations: {
+                team: true,
+            },
         });
 
         return active

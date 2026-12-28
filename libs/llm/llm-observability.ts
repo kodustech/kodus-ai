@@ -1,3 +1,4 @@
+import type { AiSdkUsageInput } from '@libs/llm/ai-sdk-usage';
 /**
  * Narrow observability PORT for the LLM primitive (dependency inversion).
  *
@@ -36,8 +37,19 @@ export interface LlmObservability {
         route?: string;
         /** True when a fallback model served instead of the primary. */
         usedFallback?: boolean;
+        /** The call has model telemetry on: it runs inside a Langfuse
+         *  observation whose trace id the usage row keeps. */
+        traced?: boolean;
         attrs?: Record<string, any>;
         exec: () => Promise<T>;
+        signal?: AbortSignal;
+        /** On a throw, the usage the caller measured itself (an agent loop's
+         *  finished steps), recorded when it covers more than the error's own. */
+        usageOnError?: () => AiSdkUsageInput;
+        /** On a throw, attributes to stamp on the span besides usage — e.g.
+         *  that the call was aborted while a request was in flight, with that
+         *  request's estimated input tokens (#2389). Never billed. */
+        attrsOnError?: (err: unknown) => Record<string, unknown> | undefined;
     }): Promise<T>;
 }
 

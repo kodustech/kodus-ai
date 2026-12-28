@@ -12,6 +12,7 @@ import {
     KODY_RULES_SERVICE_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -66,6 +67,13 @@ describe('ChangeStatusKodyRulesUseCase', () => {
 
         const module: TestingModule = await Test.createTestingModule({
             providers: [
+                {
+                    provide: TelemetryService,
+                    useValue: {
+                        kodyRuleChanged: jest.fn(),
+                        kodyRulesImported: jest.fn(),
+                    },
+                },
                 ChangeStatusKodyRulesUseCase,
                 {
                     provide: KODY_RULES_SERVICE_TOKEN,
@@ -378,5 +386,27 @@ describe('ChangeStatusKodyRulesUseCase', () => {
                 status: KodyRulesStatus.DELETED,
             },
         ]);
+    });
+
+    it('checks a rule stored without a repository as a workspace rule', async () => {
+        findRulesUseCaseMock.execute.mockResolvedValue([
+            { uuid: 'rule-1', title: 'Rule 1', rule: 'Do X' },
+            { uuid: 'rule-2', repositoryId: 'repo-1', title: 'Rule 2' },
+        ]);
+        authorizationServiceMock.ensure.mockRejectedValueOnce(
+            new Error('refused'),
+        );
+
+        await expect(
+            useCase.execute({
+                ruleIds: ['rule-1', 'rule-2'],
+                status: KodyRulesStatus.ACTIVE,
+            }),
+        ).rejects.toThrow();
+
+        expect(authorizationServiceMock.ensure).toHaveBeenCalledWith(
+            expect.objectContaining({ repoIds: ['global', 'repo-1'] }),
+        );
+        expect(createOrUpdateUseCaseMock.execute).not.toHaveBeenCalled();
     });
 });

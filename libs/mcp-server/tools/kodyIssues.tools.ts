@@ -15,10 +15,22 @@ import {
     IIssuesService,
     ISSUES_SERVICE_TOKEN,
 } from '@libs/issues/domain/contracts/issues.service.contract';
-import { IIssue } from '@libs/issues/domain/interfaces/issues.interface';
+import {
+    IIssue,
+    IssueSource,
+} from '@libs/issues/domain/interfaces/issues.interface';
 
-import { McpToolDefinition } from '../types/mcp-tool.interface';
+import {
+    McpToolDefinition,
+    PROACTIVE_HINT_META_KEY,
+} from '../types/mcp-tool.interface';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
+import { repositoryReach } from '../auth/mcp-repository-reach';
+import { McpRepositoryReach } from '../auth/mcp-repository-scope';
+
+// A repository id is stored as the code host sent it: text, or a number.
+const storedIds = (ids: readonly string[]): Array<string | number> =>
+    ids.flatMap((id) => (/^\d{1,15}$/.test(id) ? [id, Number(id)] : [id]));
 
 @Injectable()
 export class KodyIssuesTools {
@@ -78,7 +90,9 @@ export class KodyIssuesTools {
             annotations: {
                 readOnlyHint: false,
                 destructiveHint: false,
-                proactiveHint:
+            },
+            _meta: {
+                [PROACTIVE_HINT_META_KEY]:
                     'the developer agrees the finding is real but out of scope for this PR — track it instead of losing it',
             },
             description: 'Create a new Kody Issue manually via MCP',
@@ -234,6 +248,13 @@ export class KodyIssuesTools {
             repositoryName: z.string().optional(),
             severity: z.enum(SeverityLevel).optional(),
             label: z.enum(LabelType).optional(),
+            source: z
+                .enum(IssueSource)
+                .optional()
+                .describe(
+                    'security_scan: only what a deep scan found; code_review: only what PR reviews found.',
+                ),
+            status: z.enum(IssueStatus).optional(),
         });
 
         type InputType = z.infer<typeof inputSchema>;
@@ -243,15 +264,45 @@ export class KodyIssuesTools {
             annotations: {
                 readOnlyHint: true,
             },
-            description: 'List Kody Issues with optional filters',
+            description:
+                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
             inputSchema,
             outputSchema: z.object({
                 success: z.boolean(),
                 count: z.number(),
                 data: z.array(z.looseObject({})),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
-                const issues = await this.issuesService.findByFilters(args);
+            execute: wrapToolHandler(async (args: InputType, extra) => {
+                // Build the filter from the fields this tool declares. The
+                // input says `repositoryName` where documents store
+                // `repository.name`; the authorizer pins `teamId` onto
+                // team-key calls and no issue document carries it, so a spread
+                // filter returned nothing (#2388).
+                const {
+                    organizationId,
+                    repositoryName,
+                    severity,
+                    label,
+                    source,
+                    status,
+                } = args;
+                // A credential bound to some repositories lists their
+                // issues, whether or not the call names one: a name alone
+                // does not tell two repositories of the same name apart.
+                const reach = await repositoryReach(args, extra);
+                const issues = await this.issuesService.findByFilters({
+                    organizationId,
+                    ...(severity && { severity }),
+                    ...(label && { label }),
+                    ...(source && { source }),
+                    ...(status && { status }),
+                    ...(repositoryName && {
+                        'repository.name': repositoryName,
+                    }),
+                    ...(reach.ids && {
+                        'repository.id': { $in: storedIds(reach.ids) },
+                    }),
+                } as Partial<IIssue>);
                 return {
                     success: true,
                     count: issues.length,
@@ -263,6 +314,7 @@ export class KodyIssuesTools {
 
     getKodyIssueDetails(): McpToolDefinition {
         const inputSchema = z.object({
+            // Filled from the caller's credential by McpToolAuthorizer.
             organizationId: z.string().optional(),
             issueId: z.string(),
         });
@@ -278,11 +330,14 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
-                const issue = await this.issuesService.findOne({
-                    uuid: args.issueId,
-                    organizationId: args.organizationId,
-                });
+            execute: wrapToolHandler(async (args: InputType, extra) => {
+                const issue = args.organizationId
+                    ? await this.findOwnIssue(
+                          args.issueId,
+                          args.organizationId,
+                          await repositoryReach(args, extra),
+                      )
+                    : null;
                 return {
                     success: !!issue,
                     data: issue,
@@ -293,6 +348,8 @@ export class KodyIssuesTools {
 
     updateKodyIssueStatus(): McpToolDefinition {
         const inputSchema = z.object({
+            // Filled from the caller's credential by McpToolAuthorizer.
+            organizationId: z.string().optional(),
             issueId: z.string(),
             status: z.enum(IssueStatus),
         });
@@ -302,7 +359,9 @@ export class KodyIssuesTools {
             annotations: {
                 readOnlyHint: false,
                 destructiveHint: false,
-                proactiveHint:
+            },
+            _meta: {
+                [PROACTIVE_HINT_META_KEY]:
                     'the developer says a tracked issue is already fixed or no longer relevant',
             },
             description: 'Update issue status',
@@ -311,7 +370,17 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
+                if (
+                    !args.organizationId ||
+                    !(await this.ownsIssue(
+                        args.issueId,
+                        args.organizationId,
+                        await repositoryReach(args, extra),
+                    ))
+                ) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateStatus(
                     args.issueId,
                     args.status,
@@ -326,6 +395,8 @@ export class KodyIssuesTools {
 
     updateKodyIssueCategory(): McpToolDefinition {
         const inputSchema = z.object({
+            // Filled from the caller's credential by McpToolAuthorizer.
+            organizationId: z.string().optional(),
             issueId: z.string(),
             label: z.enum(LabelType),
         });
@@ -335,7 +406,9 @@ export class KodyIssuesTools {
             annotations: {
                 readOnlyHint: false,
                 destructiveHint: false,
-                proactiveHint:
+            },
+            _meta: {
+                [PROACTIVE_HINT_META_KEY]:
                     'the developer says a finding is filed under the wrong category',
             },
             description: 'Update issue category/label',
@@ -344,7 +417,17 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
+                if (
+                    !args.organizationId ||
+                    !(await this.ownsIssue(
+                        args.issueId,
+                        args.organizationId,
+                        await repositoryReach(args, extra),
+                    ))
+                ) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateLabel(
                     args.issueId,
                     args.label,
@@ -358,7 +441,11 @@ export class KodyIssuesTools {
     }
 
     deleteKodyIssue(): McpToolDefinition {
-        const inputSchema = z.object({ issueId: z.string() });
+        const inputSchema = z.object({
+            // Filled from the caller's credential by McpToolAuthorizer.
+            organizationId: z.string().optional(),
+            issueId: z.string(),
+        });
         type InputType = z.infer<typeof inputSchema>;
         return {
             name: 'KODUS_DELETE_KODY_ISSUE',
@@ -372,7 +459,17 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
+                if (
+                    !args.organizationId ||
+                    !(await this.ownsIssue(
+                        args.issueId,
+                        args.organizationId,
+                        await repositoryReach(args, extra),
+                    ))
+                ) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateStatus(
                     args.issueId,
                     IssueStatus.DISMISSED,
@@ -383,6 +480,39 @@ export class KodyIssuesTools {
                 };
             }),
         };
+    }
+
+    // Issues are addressed by their Mongo _id (the update methods use
+    // findByIdAndUpdate), and an issue of another organization answers like a
+    // missing one. Do not filter with findOne({ uuid }): the schema has no
+    // uuid field, so that lookup never matches. An absent organizationId never
+    // reaches here (McpToolAuthorizer sets it); callers narrow it first, and
+    // the check below keeps an empty value from widening the lookup. An issue
+    // of a repository the credential does not reach answers the same way.
+    private async findOwnIssue(
+        issueId: string,
+        organizationId: string,
+        reach: McpRepositoryReach,
+    ): Promise<IIssue | null> {
+        if (!organizationId) return null;
+        let issue: IIssue | null;
+        try {
+            issue = await this.issuesService.findById(issueId);
+        } catch {
+            return null; // malformed id
+        }
+        return issue?.organizationId === organizationId &&
+            reach.holds(issue.repository?.id)
+            ? issue
+            : null;
+    }
+
+    private async ownsIssue(
+        issueId: string,
+        organizationId: string,
+        reach: McpRepositoryReach,
+    ): Promise<boolean> {
+        return !!(await this.findOwnIssue(issueId, organizationId, reach));
     }
 
     getAllTools(): McpToolDefinition[] {

@@ -14,8 +14,12 @@ import {
     checkPermissions,
     checkRepoPermissions,
     checkRole,
+    checkWorkspacePermissions,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import { ParametersKey } from '@libs/core/domain/enums';
+
+import { checkTeamParameterPermissions } from '../parameters.policy';
 
 /**
  * Shared RBAC matrix extraction + evaluation.
@@ -52,6 +56,8 @@ const HTTP_DECORATORS = new Set([
 export type HandlerSpec =
     | { kind: 'permissions'; action: string; resource: string }
     | { kind: 'repoPermissions'; action: string; resource: string }
+    | { kind: 'workspacePermissions'; action: string; resource: string }
+    | { kind: 'teamParameter' }
     | { kind: 'role'; role: string }
     | {
           kind: 'anyPermission';
@@ -150,6 +156,21 @@ function specFromCall(
             resource: o.resource,
         };
     }
+    if (
+        name === 'checkWorkspacePermissions' &&
+        arg0 &&
+        ts.isObjectLiteralExpression(arg0)
+    ) {
+        const o = parseObjectArg(arg0, source);
+        return {
+            kind: 'workspacePermissions',
+            action: o.action,
+            resource: o.resource,
+        };
+    }
+    if (name === 'checkTeamParameterPermissions' && !arg0) {
+        return { kind: 'teamParameter' };
+    }
     if (name === 'checkRole' && arg0 && ts.isObjectLiteralExpression(arg0)) {
         const o = parseObjectArg(arg0, source);
         return { kind: 'role', role: o.role };
@@ -245,7 +266,10 @@ function joinPath(base: string, sub: string): string {
     return '/' + parts.join('/');
 }
 
-function collectEndpoints(file: string): Endpoint[] {
+/** Every handler in a controller file, gated or not (`specs` null when ungated). */
+function collectHandlers(
+    file: string,
+): Array<Omit<Endpoint, 'specs'> & { specs: HandlerSpec[] | null }> {
     const text = fs.readFileSync(file, 'utf8');
     const source = ts.createSourceFile(
         file,
@@ -255,7 +279,9 @@ function collectEndpoints(file: string): Endpoint[] {
     );
     const consts = localConstSpecs(source);
     const relFile = path.basename(file);
-    const endpoints: Endpoint[] = [];
+    const handlers: Array<
+        Omit<Endpoint, 'specs'> & { specs: HandlerSpec[] | null }
+    > = [];
 
     const visit = (node: ts.Node) => {
         if (ts.isClassDeclaration(node)) {
@@ -290,24 +316,31 @@ function collectEndpoints(file: string): Endpoint[] {
                         source,
                         consts,
                     ) ?? classSpecs;
-                if (!specs) continue; // ungated
 
-                endpoints.push({
+                handlers.push({
                     key: `${relFile}#${member.name.getText(source)}`,
                     httpMethod,
                     urlPath: joinPath(base, sub),
-                    specs,
+                    specs: specs ?? null,
                 });
             }
         }
         ts.forEachChild(node, visit);
     };
     visit(source);
-    return endpoints;
+    return handlers;
+}
+
+export function collectAllRoutes(): Array<Omit<Endpoint, 'specs'>> {
+    return listControllerFiles(CONTROLLERS_DIR)
+        .flatMap(collectHandlers)
+        .map(({ key, httpMethod, urlPath }) => ({ key, httpMethod, urlPath }));
 }
 
 export function collectAllEndpoints(): Endpoint[] {
-    return listControllerFiles(CONTROLLERS_DIR).flatMap(collectEndpoints);
+    return listControllerFiles(CONTROLLERS_DIR)
+        .flatMap(collectHandlers)
+        .filter((h): h is Endpoint => h.specs !== null); // ungated dropped
 }
 
 const fakeReq = (role: Role) => ({
@@ -340,6 +373,19 @@ async function evaluate(
                 resource: (ResourceType as any)[spec.resource],
                 repo: { custom: ASSIGNED_REPO },
             })(ability, req as any) as boolean;
+        case 'workspacePermissions':
+            return checkWorkspacePermissions({
+                action: (Action as any)[spec.action],
+                resource: (ResourceType as any)[spec.resource],
+            })(ability, req as any) as boolean;
+        case 'teamParameter':
+            // The verdict depends on the key: the grid holds the one of a
+            // workspace setting, the strictest. The others are in
+            // parameters.controller.authorization.spec.ts.
+            return checkTeamParameterPermissions()(ability, {
+                ...req,
+                body: { key: ParametersKey.LANGUAGE_CONFIG },
+            } as any) as boolean;
         case 'role':
             return checkRole({ role: (Role as any)[spec.role] })(
                 ability,

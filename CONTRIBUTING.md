@@ -16,7 +16,7 @@ Thank you for your interest in contributing to Kodus! This document provides gui
 ## Prerequisites
 
 Before you begin, ensure you have the following installed:
-- Node.js 22.x
+- Node.js 24.x (see `.nvmrc`)
 - Docker
 - Yarn or NPM
 - Git
@@ -105,7 +105,7 @@ The repository is organized as a monorepo:
 ## Code Conventions
 
 - Follow TypeScript best practices
-- Use ESLint and Prettier for code formatting
+- Use oxlint (`pnpm run lint`) and Prettier for code formatting
 - Write meaningful comments and documentation
 - Follow SOLID principles
 - Use dependency injection where appropriate
@@ -126,6 +126,10 @@ The repository is organized as a monorepo:
 - Ensure all tests pass
 - Update documentation as needed
 - Follow the commit message convention
+
+### Licensing
+
+Code outside the Enterprise Code is licensed under AGPL-3.0. Files with `.ee.` in the filename or inside an `ee/` directory are Enterprise Code, covered by the [Kodus Enterprise Code License](./license_ee.md). That license lets you fork the repository and modify Enterprise Code to submit a pull request, and by submitting a change to Enterprise Code you agree to its contribution terms. See [license.md](./license.md) for the summary.
 
 ## Testing
 

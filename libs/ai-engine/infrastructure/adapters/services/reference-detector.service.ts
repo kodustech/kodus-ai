@@ -2,6 +2,7 @@ import { ContextDependency } from '@libs/ai-engine/infrastructure/adapters/servi
 import { createLogger } from '@libs/core/log/logger';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { Injectable } from '@nestjs/common';
+import { createHash } from 'crypto';
 
 import {
     IDetectedReference,
@@ -17,7 +18,11 @@ import {
     prompt_kodyrules_detect_references_system,
     prompt_kodyrules_detect_references_user,
 } from '@libs/common/utils/prompts/kodyRulesExternalReferences';
-import { extractJsonFromResponse } from '@libs/common/utils/prompt-parser.utils';
+import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
+import {
+    extractLastJsonAnswer,
+    normalizeEnvelope,
+} from '@libs/llm/structured-output-repair';
 import { getModelName, trialDefaultModel } from '@libs/llm/byok-to-vercel';
 import { LLM } from '@libs/llm/llm';
 
@@ -54,6 +59,103 @@ export function stripControlMarkers(text: string): string {
             acc.replace(new RegExp(escapeRegExp(marker), 'gi'), ''),
         text,
     );
+}
+
+/** A reference carrying a control marker under any key, in any case. */
+function hasControlMarker(ref: IDetectedReference): boolean {
+    return Object.values(ref).some(isControlMarker);
+}
+
+/** The text inside a reply that is itself one JSON string ("\"[...]\""). */
+function unquoteJsonString(raw: unknown): unknown {
+    if (typeof raw !== 'string' || !raw.trim().startsWith('"')) return raw;
+    try {
+        const inner = JSON.parse(raw);
+        return typeof inner === 'string' ? inner : raw;
+    } catch {
+        return raw;
+    }
+}
+
+/**
+ * The reference list in the detector's text reply: a bare array, or one
+ * fenced, wrapped in prose, under a wrapper key, or a single reference sent
+ * without the array. Only items naming a file are kept. Null when the reply
+ * holds no list.
+ */
+const LIST_KEYS = ['references', 'refs', 'files'];
+
+/** The file name both detector prompts use in their output example. */
+const EXAMPLE_FILE_NAME = 'file-name.ext';
+
+function parseReferenceReply(
+    raw: unknown,
+    onRecover: (reason: string) => void,
+): IDetectedReference[] | null {
+    const opts = { liftEmptyArray: true, onRecover };
+    // The LAST list in the reply (a bare array or an object carrying it),
+    // after any `<think>` block. A host that ends the reasoning channel at a
+    // `</think>` the model quotes (Together, DeepSeek V4.1 Flash) returns the
+    // rest of the reasoning ahead of the answer, and what it quotes on the way
+    // made the reply unreadable (#2409).
+    const unquoted = unquoteJsonString(raw);
+    const last =
+        typeof unquoted === 'string'
+            ? extractLastJsonAnswer(unquoted, [...LIST_KEYS, 'items'])
+            : null;
+    let value = normalizeEnvelope(last ?? unquoted, 'items', LIST_KEYS, opts);
+    // A provider response body written out as the text: read its content.
+    const content = (
+        value as { choices?: { message?: { content?: unknown } }[] }
+    )?.choices?.[0]?.message?.content;
+    if (typeof content === 'string') {
+        onRecover('unwrapped-provider-envelope');
+        value = normalizeEnvelope(
+            unquoteJsonString(content),
+            'items',
+            LIST_KEYS,
+            opts,
+        );
+    }
+    const isObject = (v: unknown): v is Record<string, unknown> =>
+        !!v && typeof v === 'object' && !Array.isArray(v);
+    let items: unknown;
+    if (isObject(value) && Array.isArray(value.items)) {
+        items = value.items;
+    } else if (
+        isObject(value) &&
+        (typeof value.fileName === 'string' ||
+            typeof value.filePath === 'string')
+    ) {
+        onRecover('lifted-single-reference');
+        items = [value];
+    } else {
+        return null;
+    }
+    // Consumers read `fileName`; a reference that named its file only under
+    // `filePath` carries it over.
+    const refs = (items as unknown[])
+        .map((item) =>
+            isObject(item) &&
+            typeof item.fileName !== 'string' &&
+            typeof item.filePath === 'string'
+                ? { ...item, fileName: item.filePath }
+                : item,
+        )
+        .filter(
+            (item): item is IDetectedReference =>
+                isObject(item) && typeof item.fileName === 'string',
+        );
+    // The prompt's own example names no file of the rule's. When it is the
+    // last list in the reply, what came before may be a list the reasoning
+    // quoted, so the answer is unreliable (retried on the next save) rather
+    // than an earlier list cached as the rule's references.
+    const real = refs.filter((ref) => ref.fileName !== EXAMPLE_FILE_NAME);
+    if (real.length < refs.length) {
+        onRecover('dropped-prompt-example');
+        if (real.length === 0) return null;
+    }
+    return real;
 }
 
 function isControlMarker(value: unknown): boolean {
@@ -99,12 +201,52 @@ export class ReferenceDetectorService {
         return patterns.some((pattern) => pattern.test(promptText));
     }
 
+    /**
+     * What a detection's answer depends on: the system prompt of its mode, the
+     * context, and the text the model sees. Two calls with the same fingerprint
+     * would send the model the same request, so the first answer can stand in
+     * for the second. The prompt itself is part of it, so editing a detection
+     * prompt invalidates every stored answer without a version to bump.
+     */
+    detectionFingerprint(
+        params: Pick<
+            DetectReferencesParams,
+            'promptText' | 'detectionMode' | 'context'
+        >,
+    ): string {
+        const isRuleMode = params.detectionMode === 'rule';
+        const systemPrompt = isRuleMode
+            ? prompt_kodyrules_detect_references_system()
+            : prompt_detect_external_references_system();
+        return createHash('sha256')
+            .update(
+                [
+                    systemPrompt,
+                    params.detectionMode ?? '',
+                    params.context ?? '',
+                    stripControlMarkers(params.promptText),
+                ].join('\n\u0000\n'),
+            )
+            .digest('hex');
+    }
+
     async detectReferences(
         params: DetectReferencesParams,
     ): Promise<IDetectedReference[]> {
+        return (await this.detectReferencesWithStatus(params)).references;
+    }
+
+    /**
+     * `reliable` is false when the model gave no usable answer (empty, or not a
+     * JSON array). That `[]` means "could not tell", not "no references", and
+     * must not be reused as if it were an answer.
+     */
+    async detectReferencesWithStatus(
+        params: DetectReferencesParams,
+    ): Promise<{ references: IDetectedReference[]; reliable: boolean }> {
         const { organizationAndTeamData } = params;
 
-        // Trial-only override: on the 14-day trial with no BYOK key, route
+        // Trial-only override: on the subscription trial with no BYOK key, route
         // reference detection through the Kodus-funded default so we don't burn
         // the production model on Kodus's dime. Off-trial → undefined (resolver
         // uses the production/env default). Any BYOK config still wins.
@@ -160,7 +302,11 @@ export class ReferenceDetectorService {
             byokConfig: byokSlot,
             system: systemPrompt,
             user: userPrompt,
-            runName: 'detectExternalReferences',
+            // A rule's references are rule upkeep: its own run name counts it
+            // as Rule Generation on the managed model, where no route is set.
+            runName: isRuleMode
+                ? 'kody-rules.reference-detection'
+                : 'detectExternalReferences',
             defaultModelOverride,
             organizationId: organizationAndTeamData.organizationId,
             telemetryMetadata: {
@@ -168,20 +314,33 @@ export class ReferenceDetectorService {
                 teamId: organizationAndTeamData.teamId,
             },
         });
-        if (!raw) {
-            return [];
+        const recoveries: string[] = [];
+        const refs = parseReferenceReply(raw, (r) => recoveries.push(r));
+        if (!refs) {
+            this.logger.warn({
+                message: `${LLM_ENVELOPE_TAG} reference detector reply has no reference list; nothing detected and the result is not cached`,
+                context: ReferenceDetectorService.name,
+                metadata: {
+                    replyType: typeof raw,
+                    replyLength: typeof raw === 'string' ? raw.length : 0,
+                    organizationAndTeamData,
+                    requirementId: params.requirementId,
+                },
+            });
+            return { references: [], reliable: false };
         }
-
-        const parsedRaw = extractJsonFromResponse(raw);
-        if (!parsedRaw || !Array.isArray(parsedRaw)) {
-            return [];
+        if (recoveries.length > 0) {
+            this.logger.warn({
+                message: `${LLM_ENVELOPE_TAG} recovered an off-shape reference detector reply (${recoveries.join('+')})`,
+                context: ReferenceDetectorService.name,
+                metadata: {
+                    reasons: recoveries,
+                    organizationAndTeamData,
+                    requirementId: params.requirementId,
+                },
+            });
         }
-        const parsed = parsedRaw.filter(
-            (ref: any) =>
-                !isControlMarker(ref?.filePath) &&
-                !isControlMarker(ref?.fileName) &&
-                !isControlMarker(ref?.originalText),
-        );
+        const parsed = refs.filter((ref) => !hasControlMarker(ref));
 
         this.logger.debug({
             message: 'Detected external references',
@@ -193,7 +352,7 @@ export class ReferenceDetectorService {
             },
         });
 
-        return parsed as IDetectedReference[];
+        return { references: parsed, reliable: true };
     }
 
     extractMarkers(promptText: string, references: IFileReference[]): string[] {

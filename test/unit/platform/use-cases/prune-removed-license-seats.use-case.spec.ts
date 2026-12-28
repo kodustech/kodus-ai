@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 
 import { LICENSE_SERVICE_TOKEN } from '@libs/ee/license/interfaces/license.interface';
 import { OrganizationMemberListService } from '@libs/platform/application/services/organization-member-list.service';
+import { ConnectionBillingService } from '@libs/platform/application/services/billing/connection-billing.service';
 import { PruneRemovedLicenseSeatsUseCase } from '@libs/platform/application/use-cases/codeManagement/prune-removed-license-seats.use-case';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { ORGANIZATION_PARAMETERS_SERVICE_TOKEN } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
@@ -43,10 +44,12 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
         };
 
         mockLicenseService = {
-            getAllUsersWithLicense: jest.fn().mockResolvedValue([
-                { git_id: 'still-here' },
-                { git_id: 'left-the-company' },
-            ]),
+            getAllUsersWithLicense: jest
+                .fn()
+                .mockResolvedValue([
+                    { git_id: 'still-here' },
+                    { git_id: 'left-the-company' },
+                ]),
             unassignLicenses: jest
                 .fn()
                 .mockImplementation((_org, gitIds) =>
@@ -81,6 +84,13 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
                     provide: ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
                     useValue: mockOrganizationParametersService,
                 },
+                {
+                    provide: ConnectionBillingService,
+                    useValue: {
+                        workspaceConnections: jest.fn().mockResolvedValue([]),
+                        planReservation: jest.fn().mockResolvedValue(null),
+                    },
+                },
             ],
         }).compile();
 
@@ -103,6 +113,19 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
                 failed: [],
             });
             expect(mockLicenseService.unassignLicenses).not.toHaveBeenCalled();
+        });
+
+        it('asks for a fresh list that must include pull request authors, checked against the seats it revokes from', async () => {
+            await useCase.execute({ organizationAndTeamData });
+
+            expect(mockMemberListService.fetch).toHaveBeenCalledWith(
+                organizationAndTeamData,
+                expect.objectContaining({
+                    requireAuthors: true,
+                    skipCache: true,
+                    seatHolderIds: ['still-here', 'left-the-company'],
+                }),
+            );
         });
     });
 
@@ -146,7 +169,9 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
                 revoked: ['left-the-company'],
                 failed: [],
             });
-            expect(mockLicenseService.unassignLicenses).toHaveBeenCalledTimes(1);
+            expect(mockLicenseService.unassignLicenses).toHaveBeenCalledTimes(
+                1,
+            );
             // The provider must reach the billing service, which 400s a user
             // entry without a gitTool.
             expect(mockLicenseService.unassignLicenses).toHaveBeenCalledWith(
@@ -167,7 +192,9 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
 
             await useCase.execute({ organizationAndTeamData });
 
-            expect(mockLicenseService.unassignLicenses).toHaveBeenCalledTimes(1);
+            expect(mockLicenseService.unassignLicenses).toHaveBeenCalledTimes(
+                1,
+            );
             expect(mockLicenseService.unassignLicenses).toHaveBeenCalledWith(
                 organizationAndTeamData,
                 ['gone-a', 'gone-b', 'gone-c'],
@@ -215,7 +242,9 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
             });
 
             expect(result.revoked).toEqual(['gone-b']);
-            expect(mockLicenseService.unassignLicenses).toHaveBeenCalledTimes(1);
+            expect(mockLicenseService.unassignLicenses).toHaveBeenCalledTimes(
+                1,
+            );
         });
 
         it('ignores requested git ids that are still org members', async () => {

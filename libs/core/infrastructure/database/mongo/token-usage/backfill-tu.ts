@@ -1,3 +1,8 @@
+import {
+    ROUTING_TASKS,
+    RISK_RUN_NAMES,
+    RULE_GENERATION_RUN_NAMES,
+} from '@libs/core/log/token-usage-tu';
 /**
  * Backfills the indexable `attributes.tu` sub-doc onto historical
  * `observability_telemetry` spans so the Token Usage screen's covered
@@ -41,15 +46,17 @@ export const BACKFILL_SUGGESTION_RUN_NAMES = [
     'repeatedCodeReviewSuggestionClustering',
 ];
 
-// Valid routing tasks — mirror of ROUTING_TASKS in token-usage-tu.ts (LlmTask).
+// Share the write path’s routing task allowlist.
 // Guards `tu.route`: a value outside this set is not trusted (→ area de-para).
-export const BACKFILL_ROUTING_TASKS = [
-    'codeReview',
-    'kodyRulesReview',
-    'ruleGeneration',
-    'businessValidation',
-    'prSummary',
-    'conversation',
+export const BACKFILL_ROUTING_TASKS = [...ROUTING_TASKS];
+
+// Mirror of CUSTOM_AGENT_RUN_PREFIX in token-usage-tu.ts (asserted equal by
+// token-usage-tu.spec.ts).
+export const BACKFILL_CUSTOM_AGENT_RUN_PREFIX = 'code-review-custom-';
+
+// Share the write path's learning and rule-upkeep run names.
+export const BACKFILL_RULE_GENERATION_RUN_NAMES = [
+    ...RULE_GENERATION_RUN_NAMES,
 ];
 
 const gf = (f: string) => ({ $getField: { field: f, input: '$attributes' } });
@@ -92,10 +99,17 @@ const areaExpr = {
             },
             {
                 case: {
-                    $regexMatch: {
-                        input: rn,
-                        regex: '^(code-review|analyzeCodeWithAI)',
-                    },
+                    $or: [
+                        {
+                            $regexMatch: {
+                                input: rn,
+                                regex: '^(code-review|analyzeCodeWithAI)',
+                            },
+                        },
+                        {
+                            $in: [rn, [...RISK_RUN_NAMES]],
+                        },
+                    ],
                 },
                 then: 'review',
             },
@@ -133,6 +147,45 @@ const areaExpr = {
     },
 };
 
+// Area → task de-para for a span with no stamped route (mirror of
+// routeFromArea in token-usage-tu.ts).
+const areaRouteExpr = {
+    $let: {
+        vars: { a: areaExpr },
+        in: {
+            $switch: {
+                branches: [
+                    {
+                        case: {
+                            $in: ['$$a', ['review', 'suggestions']],
+                        },
+                        then: 'codeReview',
+                    },
+                    {
+                        case: {
+                            $eq: ['$$a', 'kody_rules'],
+                        },
+                        then: 'kodyRulesReview',
+                    },
+                    {
+                        case: {
+                            $eq: ['$$a', 'summary'],
+                        },
+                        then: 'prSummary',
+                    },
+                    {
+                        case: {
+                            $eq: ['$$a', 'conversation'],
+                        },
+                        then: 'conversation',
+                    },
+                ],
+                default: '',
+            },
+        },
+    },
+};
+
 // Aggregation-pipeline $set that derives `tu` from the flat dotted-key attrs —
 // the exact same fields deriveTu reads on the write path. No `tier` (derived at
 // read from the catalog).
@@ -163,42 +216,34 @@ const SET_TU = {
             // non-task value never leaks in. Keep in sync with token-usage-tu.ts.
             route: {
                 $cond: [
-                    { $in: [gf('route'), BACKFILL_ROUTING_TASKS] },
-                    gf('route'),
+                    // A custom agent's run name decides first (mirror of
+                    // routeFromCustomAgentRun).
                     {
-                        $let: {
-                            vars: { a: areaExpr },
-                            in: {
-                                $switch: {
-                                    branches: [
-                                        {
-                                            case: {
-                                                $in: [
-                                                    '$$a',
-                                                    ['review', 'suggestions'],
-                                                ],
-                                            },
-                                            then: 'codeReview',
-                                        },
-                                        {
-                                            case: { $eq: ['$$a', 'kody_rules'] },
-                                            then: 'kodyRulesReview',
-                                        },
-                                        {
-                                            case: { $eq: ['$$a', 'summary'] },
-                                            then: 'prSummary',
-                                        },
-                                        {
-                                            case: {
-                                                $eq: ['$$a', 'conversation'],
-                                            },
-                                            then: 'conversation',
-                                        },
-                                    ],
-                                    default: '',
-                                },
-                            },
+                        $regexMatch: {
+                            input: rn,
+                            regex: `^${BACKFILL_CUSTOM_AGENT_RUN_PREFIX}`,
                         },
+                    },
+                    'customAgent',
+                    {
+                        $cond: [
+                            { $in: [gf('route'), BACKFILL_ROUTING_TASKS] },
+                            gf('route'),
+                            {
+                                // An unstamped learning or upkeep run (mirror
+                                // of routeFromRuleGenerationRun).
+                                $cond: [
+                                    {
+                                        $in: [
+                                            rn,
+                                            BACKFILL_RULE_GENERATION_RUN_NAMES,
+                                        ],
+                                    },
+                                    'ruleGeneration',
+                                    areaRouteExpr,
+                                ],
+                            },
+                        ],
                     },
                 ],
             },

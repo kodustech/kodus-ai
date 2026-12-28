@@ -1,18 +1,31 @@
 # Kodus Code Management MCP Server
 
-Este módulo expõe funcionalidades do `CodeManagementService` através do protocolo MCP (Model Context Protocol), permitindo que aplicações externas consumam as operações de gerenciamento de código do Kodus.
+Este módulo expõe funcionalidades do `CodeManagementService` através do protocolo MCP (Model Context Protocol), permitindo que aplicações externas consumam as operações de gerenciamento de código da Kodus.
 
 ## Modelo de transporte HTTP
 
-O endpoint HTTP MCP do Kodus roda em modo `Streamable HTTP` stateless.
+O endpoint HTTP MCP da Kodus roda em modo `Streamable HTTP` stateless.
 
 ## Contrato atual
 
-- `initialize`, `ping`, `tools/list` e demais chamadas de descoberta podem ser feitas diretamente no endpoint MCP.
-- O endpoint HTTP em si não mantém sessão entre requests e não aplica autenticação própria neste momento.
-- A execução real continua dependendo das validações de domínio já existentes nos serviços e tools, incluindo contexto de organização, time e integrações ativas.
+- `initialize`, `notifications/initialized`, `ping` e `tools/list` funcionam sem credencial: devolvem o mesmo catálogo estático para qualquer um (o mcp-manager lista as tools de `/mcp/issues` assim).
+- Todo o resto (`tools/call` acima de tudo) exige credencial, validada pelo `McpAuthGuard` (`guards/mcp-auth.guard.ts`). Uma credencial enviada é sempre validada, mesmo em descoberta.
+- Credenciais aceitas: o token de serviço que o `MCPManagerService` assina para a integração first-party (JWT `iss`/`aud` `kodus-mcp-server`), ou uma Team API key (`x-team-key: kodus_…` ou `Authorization: Bearer kodus_…`) para clientes externos.
+- A organização vem da credencial, não dos argumentos: o `McpToolAuthorizer` substitui `organizationId`, rejeita `teamId` de outra organização (uma team key só alcança o próprio time) e exige a capability `kodyRules:manage` para criar, editar e apagar regras ou memórias.
+- O endpoint HTTP não mantém sessão entre requests.
 - `GET` e `DELETE` não fazem parte do contrato exposto neste deployment; o endpoint é `POST`-only.
 - O objetivo atual é previsibilidade operacional atrás de load balancer, sem reintroduzir estado local por instância.
+
+## `/mcp/env` (Kody Runtime)
+
+- Tools `env_up`, `env_exec`, `env_upload`, `env_validate`, `env_step`, `env_status`, `env_blockers`, `env_fix`, `env_recipe_check`, `env_recipe_guide`, `env_recipe_submit`, `env_down` (`tools/env.tools.ts`), sobre `RuntimeEnvToolsService` (`libs/runtime/api/application/env-tools.service.ts`).
+- `env_recipe_guide`: as regras de escrita da receita (as mesmas do autor do Kody, `recipe-authoring-rules.ts`) mais o que o sandbox faz e o repositório não mostra; texto estático, `env:exec` ou `env:fix`, não lê o repositório. O agente do dev lê antes de escrever (`kodus env recipe guide`).
+- `env_recipe_check` / `env_recipe_submit`: a receita que o agente do dev escreve com o modelo dele (`kodus env recipe`, skill `kodus-runtime-setup`). Check lê o repositório no head do branch default (os mesmos checks das submissões do Kody: `errors` o que o boot recusa, `warnings` conselho; `readAt` o commit lido; pula com aviso se o repositório não pode ser lido ou o ambiente tem vários) e não guarda nada; submit (`env:fix`, auditado) guarda a receita no ambiente e pede um setup que a sobe com os arquivos `.kodus/`, enquanto o branch default não tem receita commitada. Devolve o `setupKey`, que o `env_status` passa a responder. O alvo aceita também `repository` (`owner/name`, o que o CLI manda pelo `git remote`): um repositório conectado, no time e na lista da key, que ainda não tem ambiente é checado sem criar nada, e o primeiro submit cria o ambiente (como o Set up: linha, membership primário, modo On request) e pede um único setup, o da receita enviada, sem o Kody escrever outra antes.
+- Só aceita Team API key, inclusive na descoberta (`guards/mcp-env-team-key.guard.ts`); o token de serviço (chat da Kody) recebe 403.
+- Capability exata: `env:exec` para up/exec/step/down, `env:fix` para fix e recipe_submit, qualquer das duas para status e blockers; o repo do objeto precisa estar em `config.repositoryIds` da chave. Fora disso: 404, e nada chega à célula (S-46).
+- `env_status` devolve o `EnvironmentHealth` (docs §5: estado, boots de setup dos últimos 7 dias, taxa, p50 até ready, imagem, célula, blockers por assinatura) calculado na API por `environmentHealthOf` sobre o registro de setup que o Runtime guarda (`runtime_environment_setups`, lido só-leitura por `kodus_runtime_reader` e filtrado pela org da chave). Não chama a célula; registro de outra org lê `not_set_up`.
+- `env_exec` não espera o comando: devolve o `stepId`, lido depois com `env_step`. Cota por chave e por org e auditoria de cada chamada (`GET /runtime/audit?kind=env_exec`).
+- Responde JSON (não SSE). As tools chamam o listener `env-session` do runtime-worker (`API_RUNTIME_ENV_SESSION_URL`), assinado com chave derivada de `API_RUNTIME_SECRET_SEAL_KEY`.
 
 ## Observabilidade e performance
 
@@ -24,10 +37,10 @@ O endpoint HTTP MCP do Kodus roda em modo `Streamable HTTP` stateless.
 - Cada `POST /mcp` cria um `McpServer` e um `StreamableHTTPServerTransport` novos, válidos apenas durante aquela requisição.
 - O servidor não mantém `Mcp-Session-Id` em memória entre requests.
 - `GET /mcp` e `DELETE /mcp` retornam `405 Method Not Allowed`.
-- Todas as operações MCP neste endpoint seguem públicas no nível HTTP. Validações de tenant e integração continuam no fluxo de domínio e nos próprios tools.
+- As rotas são `@Public()` em relação ao guard de sessão de usuário; a autenticação delas é o `McpAuthGuard`.
 - Esse desenho evita afinidade de sessão no load balancer e funciona corretamente com múltiplas instâncias ECS/EC2 atrás de ALB.
 
-Esse comportamento é intencional. No fluxo interno do Kodus, contexto de tenant, autenticação e autorização já trafegam no request e nos argumentos dos tools. Não há dependência funcional de sessão MCP para executar `initialize`, `tools/list`, `tool/call` e `ping`.
+Esse comportamento é intencional. No fluxo interno da Kodus, contexto de tenant e autenticação trafegam na credencial do request. Não há dependência funcional de sessão MCP para executar `initialize`, `tools/list`, `tool/call` e `ping`.
 
 ## Funcionalidades Disponíveis
 
@@ -72,11 +85,14 @@ const mcpAdapter = createMCPAdapter({
     {
       name: 'kodus-code-management',
       type: 'http',
-      url: 'https://api.kodus.io/mcp'
+      url: 'https://<your-api-host>/mcp',
+      headers: { 'x-team-key': 'kodus_...' }
     }
   ]
 });
 ```
+
+Clientes externos (Cursor, Claude Desktop etc.) usam o mesmo header com uma Team API key gerada em *Organization → CLI keys*. Para as tools que escrevem Kody Rules, a key precisa da capability `kodyRules:manage`. Sem credencial, `tools/call` responde `401`.
 
 O client `StreamableHTTPClientTransport` do SDK funciona com esse modelo porque:
 
@@ -85,6 +101,8 @@ O client `StreamableHTTPClientTransport` do SDK funciona com esse modelo porque:
 - em modo stateless, como o servidor não devolve `Mcp-Session-Id`, não há afinidade entre requests.
 
 ### Exemplos de Uso dos Tools
+
+`organizationId` nos exemplos é opcional: o servidor usa o da credencial e rejeita um valor diferente.
 
 #### 1. Listar Repositórios
 
@@ -286,7 +304,7 @@ This sets the issue status to `dismissed`.
 
 ## Quando não usar esse modelo
 
-Se no futuro o Kodus precisar de:
+Se no futuro a Kodus precisar de:
 
 - SSE iniciado por `GET`,
 - resumability com `Last-Event-ID`,
@@ -299,7 +317,7 @@ o endpoint HTTP terá que voltar a um modo stateful com storage ou roteamento di
 
 - **`@modelcontextprotocol/sdk`** - SDK oficial do MCP v1.13.2
 - **`@nestjs/common`** - Framework NestJS
-- **`CodeManagementService`** - Serviço interno do Kodus
+- **`CodeManagementService`** - Serviço interno da Kodus
 - **TypeScript** - Type safety completo
 
 ## Características
@@ -374,7 +392,7 @@ private async handleNewTool(args: any): Promise<CallToolResult> {
 
 ## Suporte a Plataformas
 
-O MCP Server funciona com todas as plataformas suportadas pelo Kodus:
+O MCP Server funciona com todas as plataformas suportadas pela Kodus:
 - ✅ **GitHub** 
 - ✅ **GitLab**
 - ✅ **Azure Repos**

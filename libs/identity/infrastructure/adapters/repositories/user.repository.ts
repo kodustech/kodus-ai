@@ -4,7 +4,6 @@ import {
     DataSource,
     FindManyOptions,
     FindOneOptions,
-    FindOptionsWhere,
     In,
     Repository,
 } from 'typeorm';
@@ -17,6 +16,11 @@ import { IUserRepository } from '@libs/identity/domain/user/contracts/user.repos
 import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('UserDatabaseRepository');
 
 @Injectable()
 export class UserDatabaseRepository implements IUserRepository {
@@ -64,13 +68,14 @@ export class UserDatabaseRepository implements IUserRepository {
 
         const findOptions: FindManyOptions<UserModel> = {
             where: whereCondition,
-            relations: [
-                'organization',
-                'teamMember',
-                'teamMember.organization',
-                'teamMember.team',
-                'permissions',
-            ],
+            relations: {
+                organization: true,
+                teamMember: {
+                    organization: true,
+                    team: true,
+                },
+                permissions: true,
+            },
         };
 
         const userModel = await this.userRepository.find(findOptions);
@@ -115,13 +120,14 @@ export class UserDatabaseRepository implements IUserRepository {
 
         const findOneOptions: FindOneOptions<UserModel> = {
             where: whereCondition,
-            relations: [
-                'organization',
-                'teamMember',
-                'teamMember.organization',
-                'teamMember.team',
-                'permissions',
-            ],
+            relations: {
+                organization: true,
+                teamMember: {
+                    organization: true,
+                    team: true,
+                },
+                permissions: true,
+            },
         };
 
         const userSelected = await this.userRepository.findOne(findOneOptions);
@@ -137,9 +143,13 @@ export class UserDatabaseRepository implements IUserRepository {
         emails: string[],
         organizationId: string,
     ): Promise<UserEntity[]> {
+        // Letter case does not make another address: "Bob@x" is the
+        // account "bob@x" already has.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
-            .where('user.email IN (:...emails)', { emails })
+            .where('LOWER(user.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
             .andWhere('user.organization.uuid != :organizationId', {
                 organizationId,
             });
@@ -161,7 +171,11 @@ export class UserDatabaseRepository implements IUserRepository {
                         ? (filter.teamMember as any)
                         : undefined,
                 },
-                relations: ['organization', 'profile', 'permissions'],
+                relations: {
+                    organization: true,
+                    profile: true,
+                    permissions: true,
+                },
             };
 
             if (organization) {
@@ -186,7 +200,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return this.userRepository.count(findOneOptions);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'count failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -195,12 +213,32 @@ export class UserDatabaseRepository implements IUserRepository {
             const queryBuilder =
                 this.userRepository.createQueryBuilder('users');
 
-            // Join with the 'organization' relation and select only the 'uuid'
-            queryBuilder
+            // Exact match first. This is the ONLY lookup on the hot path (the
+            // JWT strategy resolves the user by email on every authenticated
+            // request, and normal logins pass the stored casing), and it uses
+            // the btree index IDX_users_email — `LOWER(email)` would not, so a
+            // case-folding predicate here would force a seq scan on every call.
+            let userSelected = await queryBuilder
                 .leftJoinAndSelect('users.organization', 'organization')
-                .where('users.email = :email', { email });
+                .where('users.email = :email', { email })
+                .getOne();
 
-            const userSelected = await queryBuilder.getOne();
+            // Only when the exact lookup misses, fall back to a case-insensitive
+            // match: historical rows were stored with mixed case, so a user
+            // typing a different case (or an OAuth provider returning one)
+            // would otherwise miss their account — and OAuth would then sign
+            // them up a second, empty one. Sign-up runs this for every new
+            // address; IDX_users_email_lower serves it. Oldest row wins so the
+            // result is deterministic if variants coexist.
+            if (!userSelected) {
+                userSelected = await this.userRepository
+                    .createQueryBuilder('users')
+                    .leftJoin('users.organization', 'organization')
+                    .addSelect('organization.uuid')
+                    .where('LOWER(users.email) = LOWER(:email)', { email })
+                    .orderBy('users.createdAt', 'ASC')
+                    .getOne();
+            }
 
             if (userSelected) {
                 userSelected.organization = {
@@ -212,8 +250,41 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'getLoginData failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
+    }
+
+    async existsByEmailIgnoringCase(email: string): Promise<boolean> {
+        // No try/catch: a failed lookup must stop sign-up, not let it create
+        // a second account. The exact match uses IDX_users_email, the
+        // case-folded one IDX_users_email_lower.
+        return this.userRepository
+            .createQueryBuilder('users')
+            .where('users.email = :email', { email })
+            .orWhere('LOWER(users.email) = LOWER(:email)', { email })
+            .getExists();
+    }
+
+    async findInOrganizationByEmailsIgnoringCase(
+        emails: string[],
+        organizationId: string,
+    ): Promise<UserEntity[]> {
+        if (emails.length === 0) return [];
+        const users = await this.userRepository
+            .createQueryBuilder('users')
+            .where('users.organization_id = :organizationId', {
+                organizationId,
+            })
+            .andWhere('LOWER(users.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
+            .orderBy('users.createdAt', 'ASC')
+            .getMany();
+        return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
     }
 
     async getCryptedPassword(email: string): Promise<string | undefined> {
@@ -251,7 +322,9 @@ export class UserDatabaseRepository implements IUserRepository {
                 where: {
                     uuid: user.identifiers[0].uuid,
                 },
-                relations: ['organization'],
+                relations: {
+                    organization: true,
+                },
             };
 
             const insertedUser =
@@ -273,25 +346,26 @@ export class UserDatabaseRepository implements IUserRepository {
                 .createQueryBuilder('user')
                 .update(UserModel)
                 .set(data)
-                .where(filter);
+                .where(filter)
+                .returning(['uuid']);
 
             const result = await queryBuilder.execute();
 
-            if (result.affected && result.affected > 0) {
-                const findOneOptions: FindOptionsWhere<UserModel> = {
-                    ...(filter as unknown as FindOptionsWhere<UserModel>),
-                };
-
-                const updatedUser = await this.userRepository.findOne({
-                    where: findOneOptions,
-                });
-
-                if (updatedUser) {
-                    return mapSimpleModelToEntity(updatedUser, UserEntity);
-                }
+            // Re-read by the key the UPDATE returned, not by `filter`: a
+            // filter on a column the update changes (e.g. `status: PENDING`
+            // while setting ACTIVE) no longer matches the row it just wrote.
+            const updatedUuid: string | undefined = result.raw[0]?.uuid;
+            if (!updatedUuid) {
+                return undefined;
             }
 
-            return undefined;
+            const updatedUser = await this.userRepository.findOne({
+                where: { uuid: updatedUuid },
+            });
+
+            return updatedUser
+                ? mapSimpleModelToEntity(updatedUser, UserEntity)
+                : undefined;
         } catch (error) {
             // Logging the error and throwing an exception
             console.error('Error updating user:', error);
@@ -306,25 +380,19 @@ export class UserDatabaseRepository implements IUserRepository {
                 `DELETE FROM profile_configs WHERE profile_id IN (SELECT uuid FROM profiles WHERE user_id = $1)`,
                 [uuid],
             );
-            await manager.query(
-                `DELETE FROM permissions WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM profiles WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM auth WHERE "userUuid" = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM team_member WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(`DELETE FROM users WHERE uuid = $1`, [
+            await manager.query(`DELETE FROM permissions WHERE user_id = $1`, [
                 uuid,
             ]);
+            await manager.query(`DELETE FROM profiles WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM auth WHERE "userUuid" = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM team_member WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM users WHERE uuid = $1`, [uuid]);
         });
     }
 
@@ -347,7 +415,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return users?.map((user: any) => user.profile.uuid) || [];
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findProfileIdsByOrganizationAndRole failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 }

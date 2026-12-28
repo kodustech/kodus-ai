@@ -1,0 +1,30 @@
+---
+title: "Sugerencias de Kody"
+description: "Mide cuántas de las sugerencias de Kody implementa tu equipo"
+---
+
+## Qué es la implementation rate
+
+La implementation rate es la proporción de las sugerencias que envió Kody que tu equipo implementó. Muestra qué parte del feedback de Kody se convierte en cambios de código.
+
+En el Cockpit, está en la pestaña **Kodus Review**, como las tarjetas **Implementation rate** y **Suggestions sent** y los gráficos debajo de ellas. Consulta [Kodus Review](/es/how_to_use/cockpit/kodus_review).
+
+## Cómo la Calculamos
+
+```
+Implementation Rate = (Implemented Suggestions) ÷ (Suggestions Sent) × 100
+```
+
+- Solo cuentan las sugerencias entregadas como comentarios de PR.
+- Una sugerencia cuenta como implementada cuando su estado es **Implemented** o **Partially implemented** en el momento en que se cierra su PR.
+- Cuentan las sugerencias en PRs cerrados dentro del rango de fechas seleccionado, agrupadas por la semana en que se cerró el PR.
+- Las sugerencias que la verificación de implementación no pudo decidir quedan fuera de la tasa, no se cuentan como ignoradas.
+
+Por ejemplo, si Kody envió 20 sugerencias y se implementaron 16, tu implementation rate es del 80%.
+
+## Cómo Mejorar
+
+- Configura Kody Rules específicas para los estándares de tu equipo
+- Revisa la tabla **Kody Rules — health** para encontrar reglas ruidosas o ignoradas, y luego reescríbelas o acota su alcance
+- Mira **Implementation rate by category** para ver los temas que más se ignoran
+- Lee las reacciones 👎 en **Negative feedback** para ver dónde el equipo está en desacuerdo (las reacciones se registran como feedback y no cambian por sí solas las revisiones posteriores; consulta [Comentarios sobre sugerencias](/es/how_to_use/code_review/learning/kody_learning))

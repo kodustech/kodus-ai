@@ -40,7 +40,7 @@ export class HeavyStageEventHandler {
     constructor(
         @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
         private readonly jobRepository: IWorkflowJobRepository,
-        private readonly stateManager: PipelineStateManager,
+        stateManager: PipelineStateManager,
         private readonly eventBuffer: EventBufferService,
         private readonly observability: ObservabilityService,
         @Inject(MESSAGE_BROKER_SERVICE_TOKEN)
@@ -55,23 +55,6 @@ export class HeavyStageEventHandler {
      */
     @RabbitSubscribe({
         exchange: 'workflow.events',
-        routingKey: 'stage.completed.*',
-        queue: 'workflow.events.stage.completed',
-        allowNonJsonMessages: false,
-        errorBehavior: MessageHandlerErrorBehavior.ACK,
-        errorHandler: createRabbitMQErrorHandlerWithFallback(
-            'workflow.events.dlq',
-        ),
-        queueOptions: {
-            arguments: {
-                'x-queue-type': 'quorum',
-                'x-dead-letter-exchange': 'workflow.events.dlx',
-                'x-dead-letter-routing-key': 'workflow.events.dlq',
-            },
-        },
-    })
-    @RabbitSubscribe({
-        exchange: 'workflow.events.delayed',
         routingKey: 'stage.completed.*',
         queue: 'workflow.events.stage.completed',
         allowNonJsonMessages: false,

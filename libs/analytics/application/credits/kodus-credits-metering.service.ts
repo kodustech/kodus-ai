@@ -13,8 +13,8 @@
  * as they finish, so billing "per correlationId once" would either wait for a
  * run to end (which the sweep cannot know) or miss the tail. Per span, every
  * record is final the moment it exists; completeness is then a matter of
- * re-reading an overlapping window, and the unique span index makes the
- * overlap free.
+ * re-reading an overlapping window. The journal lookup excludes previously
+ * recorded spans before applying the page limit.
  *
  * Why a sweep, not an inline debit at the end of the review: conversation,
  * kody-rules generation and summaries also spend on the provider outside the
@@ -22,15 +22,18 @@
  * costs a retry on the next tick, never a lost charge.
  */
 import { Inject, Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
+import { AGENT_TIMEOUT_MS } from '@libs/llm/llm-call';
 import { isByokConfig } from '@libs/llm/byok-config';
 import { isPlatformFundedProvider } from '@libs/llm/platform-funded-provider';
 import { KODUS_CATALOG_PRICES_AS_OF } from '@libs/llm/providers/kodus/catalog';
-import { kodusModelUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
+import { readReceipt } from '@libs/llm/providers/kodus/receipt';
+import {
+    kodusUsageCostUsd,
+    kodusModelUsageCostUsd,
+} from '@libs/llm/providers/kodus/usage-cost';
 import {
     ILicenseService,
     LICENSE_SERVICE_TOKEN,
@@ -40,16 +43,21 @@ import {
     IOrganizationParametersService,
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
-import { ObservabilityTelemetryModel } from '@libs/analytics/infrastructure/adapters/repositories/schemas/observabilityTelemetry.model';
 import {
-    KodusCreditChargeModel,
-    KodusCreditSweepStateModel,
-} from '@libs/analytics/infrastructure/adapters/repositories/schemas/kodusCreditCharge.model';
+    IKodusCreditsLedgerRepository,
+    KODUS_CREDITS_LEDGER_REPOSITORY_TOKEN,
+    KodusCreditCharge,
+    KodusCreditChargeEntry,
+} from '@libs/analytics/domain/credits/contracts/kodus-credits-ledger.repository.contract';
 
 /** A span is considered settled this long after its timestamp (flush lag). */
 export const SWEEP_SETTLE_MS = 2 * 60 * 1000;
-/** Re-read this far behind the cursor so late-flushed spans are still caught. */
-export const SWEEP_OVERLAP_MS = 15 * 60 * 1000;
+/** Usage is stamped at agent start and published at completion. Cover the
+ *  full loop and ten minutes of flush lag even when earlier sweeps ran. */
+export const SWEEP_OVERLAP_MS = AGENT_TIMEOUT_MS + 10 * 60 * 1000;
+// Recheck recent publications for delayed inserts without joining every
+// previously settled short run in the wider event-time range.
+const PUBLICATION_OVERLAP_MS = 15 * 60 * 1000;
 /** First sweep for an org looks back this far (older usage is never billed). */
 export const SWEEP_INITIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 /** Max spans journaled per org per tick, and max entries per debit call. */
@@ -63,18 +71,6 @@ export const DEBIT_BATCH_SIZE = 500;
  * and matches nothing), so the filter reads it with `$getField` under `$expr`.
  * Verified live on 2026-09-09: the dot path matched 0 of 10 Kodus spans.
  */
-const KODUS_ROUTED_SPAN_EXPR = {
-    $regexMatch: {
-        input: {
-            $ifNull: [
-                { $getField: { field: 'gen_ai.response.model', input: '$attributes' } },
-                '',
-            ],
-        },
-        regex: '^kodus:',
-    },
-};
-
 export interface SweepSummary {
     organizationId: string;
     spansSeen: number;
@@ -85,13 +81,6 @@ export interface SweepSummary {
     failed: number;
     balanceUsd?: number;
 }
-
-type TelemetrySpan = {
-    _id: unknown;
-    correlationId?: string;
-    timestamp?: Date;
-    attributes?: Record<string, any>;
-};
 
 /** `before` arrives as the validated ISO string from the query DTO (or a
  *  Date from internal callers); the controller stays a transport adapter. */
@@ -111,12 +100,8 @@ export class KodusCreditsMeteringService {
     private readonly logger = createLogger(KodusCreditsMeteringService.name);
 
     constructor(
-        @InjectModel(ObservabilityTelemetryModel.name)
-        private readonly telemetryModel: Model<ObservabilityTelemetryModel>,
-        @InjectModel(KodusCreditChargeModel.name)
-        private readonly chargeModel: Model<KodusCreditChargeModel>,
-        @InjectModel(KodusCreditSweepStateModel.name)
-        private readonly sweepStateModel: Model<KodusCreditSweepStateModel>,
+        @Inject(KODUS_CREDITS_LEDGER_REPOSITORY_TOKEN)
+        private readonly ledger: IKodusCreditsLedgerRepository,
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
         private readonly organizationParametersService: IOrganizationParametersService,
         @Inject(LICENSE_SERVICE_TOKEN)
@@ -157,12 +142,9 @@ export class KodusCreditsMeteringService {
         };
 
         const upper = new Date(now.getTime() - SWEEP_SETTLE_MS);
-        const state = await this.sweepStateModel
-            .findOne({ organizationId })
-            .lean<{ cursor?: Date }>()
-            .exec();
-        const cursor = state?.cursor
-            ? new Date(new Date(state.cursor).getTime() - SWEEP_OVERLAP_MS)
+        const stoppedAt = await this.ledger.getSweepCursor(organizationId);
+        const cursor = stoppedAt
+            ? new Date(stoppedAt.getTime() - SWEEP_OVERLAP_MS)
             : new Date(now.getTime() - SWEEP_INITIAL_LOOKBACK_MS);
 
         if (cursor >= upper) {
@@ -170,52 +152,39 @@ export class KodusCreditsMeteringService {
             return summary;
         }
 
-        // An aggregation, not `find()`: the pipeline is handed to the driver
-        // untouched (no schema casting of `$expr` / the undeclared `timestamp`
-        // path), which is also how every other telemetry read in libs/analytics
-        // is written.
-        const spans = (await this.telemetryModel
-            .aggregate([
-                {
-                    $match: {
-                        'attributes.organizationId': organizationId,
-                        'timestamp': { $gt: cursor, $lte: upper },
-                        'attributes.tu.total': { $gt: 0 },
-                        '$expr': KODUS_ROUTED_SPAN_EXPR,
-                    },
-                },
-                { $sort: { timestamp: 1 } },
-                { $limit: SWEEP_SPAN_CAP },
-                {
-                    $project: {
-                        '_id': 1,
-                        'correlationId': 1,
-                        'timestamp': 1,
-                        'attributes.teamId': 1,
-                        'attributes.prNumber': 1,
-                        'attributes.tu': 1,
-                    },
-                },
-            ])
-            .exec()) as TelemetrySpan[];
+        const spans = await this.ledger.findKodusRoutedSpans({
+            organizationId,
+            after: cursor,
+            publishedAfter: stoppedAt
+                ? new Date(stoppedAt.getTime() - PUBLICATION_OVERLAP_MS)
+                : undefined,
+            upTo: upper,
+            limit: SWEEP_SPAN_CAP,
+        });
 
         summary.spansSeen = spans.length;
         if (spans.length > 0) {
             this.logger.log({
                 message: 'Kodus credits sweep: spans found',
                 context: KodusCreditsMeteringService.name,
-                metadata: { organizationId, spans: spans.length, cursor, upper },
+                metadata: {
+                    organizationId,
+                    spans: spans.length,
+                    cursor,
+                    upper,
+                },
             });
         }
-        let maxTimestamp = cursor;
+        // A full page can consist entirely of late publications. The journal
+        // excludes them on the next tick, so keep the previous high-water mark.
+        let maxTimestamp = stoppedAt ?? cursor;
 
-        // One bulkWrite per org per tick (unordered, upsert per span) instead
-        // of a round-trip per span: the journal is idempotent on spanId, so
-        // a re-read of the overlap window inserts nothing and costs one call.
+        // One journal write per org per tick instead of a round-trip per
+        // span: it is idempotent on spanId, so a re-read of the overlap
+        // window inserts nothing and costs one call.
         const ops: Array<{
-            spanId: string;
             unpriced: boolean;
-            op: Record<string, unknown>;
+            entry: KodusCreditChargeEntry;
         }> = [];
         for (const span of spans) {
             const tu = span.attributes?.tu;
@@ -231,51 +200,45 @@ export class KodusCreditsMeteringService {
                 cacheRead: Number(tu.cacheRead ?? 0),
                 cacheWrite: Number(tu.cacheWrite ?? 0),
             };
-            const amountUsd = kodusModelUsageCostUsd(model, tokens);
+            // Only legacy, upstream-prefixed spans may use the previous catalog.
+            // A logical id without its serving quote must never default to the primary.
+            const receipt = readReceipt(span.attributes?.kodusReceipt, model);
+            const amountUsd = receipt
+                ? kodusUsageCostUsd(tokens, receipt.pricing)
+                : model.includes('/') && span.attributes?.kodusReceipt == null
+                  ? kodusModelUsageCostUsd(model, tokens)
+                  : null;
             const spanId = String(span._id);
             ops.push({
-                spanId,
                 unpriced: amountUsd === null,
-                op: {
-                    updateOne: {
-                        filter: { spanId },
-                        update: {
-                            $setOnInsert: {
-                                spanId,
-                                organizationId,
-                                teamId: span.attributes?.teamId ?? undefined,
-                                correlationId: span.correlationId,
-                                prNumber:
-                                    typeof span.attributes?.prNumber === 'number'
-                                        ? span.attributes.prNumber
-                                        : undefined,
-                                modelId: model,
-                                area: tu.area,
-                                route: tu.route,
-                                tokens,
-                                amountUsd: amountUsd ?? 0,
-                                pricingAsOf: KODUS_CATALOG_PRICES_AS_OF,
-                                status: amountUsd === null ? 'unpriced' : 'pending',
-                                spanAt: ts,
-                            },
-                        },
-                        upsert: true,
-                    },
+                entry: {
+                    spanId,
+                    organizationId,
+                    teamId: span.attributes?.teamId ?? undefined,
+                    correlationId: span.correlationId,
+                    prNumber:
+                        typeof span.attributes?.prNumber === 'number'
+                            ? span.attributes.prNumber
+                            : undefined,
+                    modelId: model,
+                    area: tu.area,
+                    route: tu.route,
+                    tokens,
+                    amountUsd: amountUsd ?? 0,
+                    receipt,
+                    pricingAsOf:
+                        receipt?.verifiedAt ?? KODUS_CATALOG_PRICES_AS_OF,
+                    status: amountUsd === null ? 'unpriced' : 'pending',
+                    spanAt: ts,
                 },
             });
         }
 
         if (ops.length > 0) {
             try {
-                const res = (await this.chargeModel.bulkWrite(
-                    ops.map((o) => o.op) as Parameters<
-                        typeof this.chargeModel.bulkWrite
-                    >[0],
-                    { ordered: false },
-                )) as {
-                    upsertedCount?: number;
-                    upsertedIds?: Record<string, unknown>;
-                };
+                const res = await this.ledger.journalCharges(
+                    ops.map((o) => o.entry),
+                );
                 // `upsertedIds` is keyed by the op index, so the unpriced
                 // count covers only rows this tick actually inserted.
                 const inserted = new Set(
@@ -288,7 +251,10 @@ export class KodusCreditsMeteringService {
             } catch (error) {
                 // An unordered bulk write applies what it can; count the rest.
                 const writeErrors = (
-                    error as { writeErrors?: unknown[]; result?: { upsertedCount?: number } }
+                    error as {
+                        writeErrors?: unknown[];
+                        result?: { upsertedCount?: number };
+                    }
                 )?.writeErrors;
                 const applied =
                     (error as { result?: { upsertedCount?: number } })?.result
@@ -307,6 +273,10 @@ export class KodusCreditsMeteringService {
                         failed: summary.failed,
                     },
                 });
+                // Keep this window for retry, but settle already journaled
+                // charges. The pending read verifies index readiness again.
+                await this.debitPending(organizationId, summary);
+                return summary;
             }
         }
 
@@ -323,11 +293,7 @@ export class KodusCreditsMeteringService {
         // stops at the last span seen so the next tick resumes from there.
         const nextCursor =
             spans.length >= SWEEP_SPAN_CAP ? maxTimestamp : upper;
-        await this.sweepStateModel.updateOne(
-            { organizationId },
-            { $set: { cursor: nextCursor, lastSweepAt: now } },
-            { upsert: true },
-        );
+        await this.ledger.saveSweepCursor(organizationId, nextCursor, now);
 
         await this.debitPending(organizationId, summary);
         return summary;
@@ -339,12 +305,10 @@ export class KodusCreditsMeteringService {
         organizationId: string,
         summary: SweepSummary,
     ): Promise<void> {
-        const pending = (await this.chargeModel
-            .find({ organizationId, status: 'pending' })
-            .sort({ spanAt: 1 })
-            .limit(DEBIT_BATCH_SIZE * 4)
-            .lean()
-            .exec()) as Array<KodusCreditChargeModel & { _id: unknown }>;
+        const pending = await this.ledger.findPendingCharges(
+            organizationId,
+            DEBIT_BATCH_SIZE * 4,
+        );
         if (pending.length === 0) return;
 
         const byTeam = new Map<string, typeof pending>();
@@ -363,6 +327,10 @@ export class KodusCreditsMeteringService {
                     amountUsd: c.amountUsd,
                     metadata: {
                         model: c.modelId,
+                        ...(c.receipt && {
+                            upstream: c.receipt.upstream,
+                            upstreamModel: c.receipt.model,
+                        }),
                         correlationId: c.correlationId,
                         prNumber: c.prNumber,
                         area: c.area,
@@ -379,9 +347,10 @@ export class KodusCreditsMeteringService {
                         entries,
                     );
                     const debitedAt = new Date();
-                    await this.chargeModel.updateMany(
-                        { spanId: { $in: batch.map((c) => c.spanId) } },
-                        { $set: { status: 'debited', debitedAt } },
+                    await this.ledger.markChargesDebited(
+                        organizationId,
+                        batch.map((c) => c.spanId),
+                        debitedAt,
                     );
                     summary.debited += batch.length;
                     summary.debitedUsd += batch.reduce(
@@ -393,9 +362,10 @@ export class KodusCreditsMeteringService {
                     summary.failed += batch.length;
                     const message =
                         error instanceof Error ? error.message : String(error);
-                    await this.chargeModel.updateMany(
-                        { spanId: { $in: batch.map((c) => c.spanId) } },
-                        { $set: { lastError: message } },
+                    await this.ledger.recordChargeError(
+                        organizationId,
+                        batch.map((c) => c.spanId),
+                        message,
                     );
                     this.logger.error({
                         message:
@@ -416,18 +386,19 @@ export class KodusCreditsMeteringService {
     /** Journal read for the UI: recent charges, newest first. */
     async listCharges(
         organizationId: string,
-        options: { limit?: number; before?: Date | string; prNumber?: number } = {},
-    ): Promise<KodusCreditChargeModel[]> {
-        const limit = Math.min(Math.max(options.limit ?? 100, 1), 500);
-        const filter: Record<string, unknown> = { organizationId };
-        if (normalizeBefore(options.before)) filter.spanAt = { $lt: normalizeBefore(options.before) };
-        if (typeof options.prNumber === 'number')
-            filter.prNumber = options.prNumber;
-        return (await this.chargeModel
-            .find(filter)
-            .sort({ spanAt: -1 })
-            .limit(limit)
-            .lean()
-            .exec()) as KodusCreditChargeModel[];
+        options: {
+            limit?: number;
+            before?: Date | string;
+            prNumber?: number;
+        } = {},
+    ): Promise<KodusCreditCharge[]> {
+        return this.ledger.listCharges(organizationId, {
+            limit: Math.min(Math.max(options.limit ?? 100, 1), 500),
+            before: normalizeBefore(options.before),
+            prNumber:
+                typeof options.prNumber === 'number'
+                    ? options.prNumber
+                    : undefined,
+        });
     }
 }

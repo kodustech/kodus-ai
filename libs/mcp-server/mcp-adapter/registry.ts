@@ -70,6 +70,7 @@ export class MCPRegistry {
                         type: transportType,
                         url: config.url, // obrigatório para http/sse/ws
                         headers: config.headers,
+                        trusted: config.trusted === true,
                         timeout: config.timeout ?? this.options.defaultTimeout,
                         retries: config.retries ?? this.options.maxRetries,
                     },
@@ -83,7 +84,13 @@ export class MCPRegistry {
 
                 // ─── 3. Criar & conectar cliente ───────────────────────────────────
                 const client = new SpecCompliantMCPClient(clientConfig);
-                await client.connect();
+                try {
+                    await client.connect();
+                } catch (error) {
+                    // Not kept in the registry, so nothing else will release it.
+                    await client.disconnect().catch(() => undefined);
+                    throw error;
+                }
                 this.clients.set(config.name, client);
 
                 this.markToolsDirty(config.name);
@@ -104,7 +111,21 @@ export class MCPRegistry {
                         ? (error.cause as any).message || String(error.cause)
                         : undefined;
 
-                this.logger.error({
+                // A refused credential is the user's to fix (reconnect), and
+                // whoever issued it is told so it stops being sent; only a
+                // refusal nobody handles stays an error.
+                const handled =
+                    isCredentialRejection(error) &&
+                    !!config.onCredentialRejected;
+                if (handled) {
+                    try {
+                        config.onCredentialRejected!();
+                    } catch {
+                        /* the report never breaks registration */
+                    }
+                }
+
+                this.logger[handled ? 'warn' : 'error']({
                     message: `Failed to register MCP server: ${errorMessage}`,
                     context: this.constructor.name,
                     error: error instanceof Error ? error : undefined,
@@ -293,6 +314,7 @@ export class MCPRegistry {
                             hasDescription: !!tool.description,
                             hasOutputSchema: !!tool.outputSchema,
                             hasAnnotations: !!tool.annotations,
+                            hasMeta: !!tool._meta,
                         },
                     });
 
@@ -387,6 +409,10 @@ export class MCPRegistry {
             candidateServers = this.toolIndex.get(toolName);
         }
 
+        // The last server that has the tool but failed to run it: reported
+        // instead of "not found", which reads as a wrong tool name.
+        let failure: { server: string; message: string } | undefined;
+
         if (candidateServers && candidateServers.size > 0) {
             for (const candidate of candidateServers) {
                 const client = this.clients.get(candidate);
@@ -398,6 +424,7 @@ export class MCPRegistry {
                 } catch (error) {
                     const execErrMsg =
                         error instanceof Error ? error.message : String(error);
+                    failure = { server: candidate, message: execErrMsg };
                     this.logger.warn({
                         message: `Failed to execute tool on server: ${execErrMsg}`,
                         context: this.constructor.name,
@@ -430,6 +457,11 @@ export class MCPRegistry {
             } catch {
                 /* ignora */
             }
+        }
+        if (failure) {
+            throw new Error(
+                `MCP server ${failure.server} is unavailable (${failure.message})`,
+            );
         }
         throw new Error(
             `Tool ${toolName} not found in any registered MCP server`,
@@ -513,4 +545,14 @@ export class MCPRegistry {
             ? normalized.slice(0, -3)
             : normalized;
     }
+}
+
+/**
+ * The server refused the credential: HTTP 401 from the transport, or the
+ * OAuth `invalid_token` error code in the body (RFC 6750 §3.1).
+ */
+export function isCredentialRejection(error: unknown): boolean {
+    if ((error as { code?: unknown })?.code === 401) return true;
+    const message = error instanceof Error ? error.message : String(error);
+    return /"error"\s*:\s*"invalid_token"/.test(message);
 }
