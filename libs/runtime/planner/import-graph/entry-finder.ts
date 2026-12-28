@@ -102,8 +102,8 @@ export interface Facts {
     uses: { on?: string; prefix: string; ref: string }[];
     /** `METHOD /path` of each route call or decorated method to the names its handler mentions. */
     routes: Map<string, Set<string>>;
-    /** The same route calls apart by the router they are declared on: one file may hold several, each mounted elsewhere. */
-    routers: Map<string, Map<string, Set<string>>>;
+    /** The same route calls apart by the router they are declared on (undefined: not a plain name): one file may hold several, each mounted elsewhere. */
+    routers: Map<string, Map<string | undefined, Set<string>>>;
     httpExports: { name: string; region?: string; refs: Set<string> }[];
     /** Objects and classes that hold named members (`const U = { a() {} }`, `class U { a() {} }`, `export default { a() {} }`): container to its member names. */
     containers: Map<string, Container>;
@@ -285,15 +285,13 @@ export function parseFacts(path: string, text: string): Facts {
             const on = ts.isIdentifier(n.expression.expression) ? n.expression.expression.text : undefined;
             if (HTTP_METHODS.has(method) && first?.startsWith('/')) {
                 const key = `${method.toUpperCase()} ${first}`;
+                const byRouter = facts.routers.get(key) ?? new Map<string | undefined, Set<string>>();
+                const own = byRouter.get(on) ?? new Set<string>();
+                n.arguments.slice(1).forEach((a) => refsOf(a, own));
+                facts.routers.set(key, byRouter.set(on, own));
                 const refs = facts.routes.get(key) ?? new Set<string>();
-                n.arguments.slice(1).forEach((a) => refsOf(a, refs));
+                own.forEach((name) => refs.add(name));
                 facts.routes.set(key, refs);
-                if (on) {
-                    const byRouter = facts.routers.get(key) ?? new Map<string, Set<string>>();
-                    const own = byRouter.get(on) ?? new Set<string>();
-                    n.arguments.slice(1).forEach((a) => refsOf(a, own));
-                    facts.routers.set(key, byRouter.set(on, own));
-                }
             } else if (method === 'use' && n.arguments.length) {
                 const last = n.arguments[n.arguments.length - 1];
                 if (ts.isIdentifier(last)) facts.uses.push({ ...(on ? { on } : {}), prefix: first ?? '', ref: last.text });

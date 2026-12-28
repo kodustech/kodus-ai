@@ -126,6 +126,17 @@ describe('entries reaching a changed function', () => {
             ]);
         });
 
+        it('keeps the handler of a route declared on no named router beside a named one', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', "router.get('/orders', listOrders);", "Router().get('/orders', createOrder);", 'export default router;'),
+            };
+            expect((await reached(files)).map(([route, calls]) => [route, calls])).toEqual([
+                ['GET /v1/orders', 'yes'],
+                ['GET /v1/orders', 'no'],
+            ]);
+        });
+
         it('names no prefix for a router the file above does not import, rather than its neighbour\'s', async () => {
             const files = {
                 ...SHOP,
