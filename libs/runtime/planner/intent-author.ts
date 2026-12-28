@@ -621,11 +621,15 @@ function statedStatus(a: IntentAssertion, quoted: string, request: { method: str
  * refuses in its own way (a real app answered 422 there, and Kody said the PR did not do what it describes).
  */
 function statusOfAnotherRoute(status: number, quoted: string, request: { method: string; path: string }): boolean {
-    const named = new RegExp(`(?<!\\d)${status}\\W{1,6}(?:invalid|missing|unknown|malformed)\\W{1,3}([a-z_]\\w*)`, 'i').exec(quoted)?.[1].toLowerCase();
-    if (!named) return false;
-    const takes = (quoted.match(ROUTE_IN_TEXT) ?? []).filter((r) => r.split('/').some((s) => s.replace(/^:|^\{|\}$/g, '').toLowerCase() === named && /^[:{]/.test(s)));
+    // Every mention of the number has to be another route's: a bare one, or one whose message names no path parameter, may be this route's.
+    const mentions = [...quoted.matchAll(new RegExp(`(?<![\\w.])${status}(?![\\w])(?:\\W{1,6}(?:invalid|missing|unknown|malformed)\\W{1,3}([a-z_]\\w*))?`, 'gi'))];
+    const routes = quoted.match(ROUTE_IN_TEXT) ?? [];
     const route = request.path.split('?')[0];
-    return takes.length > 0 && !takes.some((r) => requestMatchesEntryPoint(`${request.method.toUpperCase()} ${r}`, { method: request.method, route }));
+    return mentions.length > 0 && mentions.every(([, param]) => {
+        if (!param) return false;
+        const takes = routes.filter((r) => r.split('/').some((s) => /^[:{]/.test(s) && s.replace(/^:|^\{|\}$/g, '').toLowerCase() === param.toLowerCase()));
+        return takes.length > 0 && !takes.some((r) => requestMatchesEntryPoint(`${request.method.toUpperCase()} ${r}`, { method: request.method, route }));
+    });
 }
 const ROUTE_IN_TEXT = /\/[\w:{}./-]*[\w}]/g;
 

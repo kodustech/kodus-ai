@@ -836,6 +836,12 @@ describe('where a probe goes, and the status it asserts', () => {
             ).probes[0].intentAssertions;
         expect(statusOf('POST', '/order/payment')).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);
         expect(statusOf('GET', '/cart/X%2Fsub%2FY')).toEqual([{ kind: 'status', status: 400 }]);
+        // The same number said of this route too, before or after the other route's message, stays exact.
+        for (const both of [
+            '`GET /cart/:cartId` → 400 `Invalid cartId`; `POST /order/payment` → 400 `Invalid orderId`.',
+            '`POST /order/payment` → 400 `Invalid orderId`; `GET /cart/:cartId` → 400 `Invalid cartId`.',
+            '`POST /order/payment` answers 400; `GET /cart/:cartId` → 400 `Invalid cartId`.',
+        ]) expect(statusOf('POST', '/order/payment', both)).toEqual([{ kind: 'status', status: 400 }]);
         // The message names a field, not a path parameter: every route of the sentence is held to it.
         expect(statusOf('POST', '/order/payment', '`POST /order/payment` and `GET /cart/:cartId` → 400 `Invalid orderId`.')).toEqual([{ kind: 'status', status: 400 }]);
     });
