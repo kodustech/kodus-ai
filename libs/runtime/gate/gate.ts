@@ -7,6 +7,7 @@ import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { parsedJson } from '@libs/runtime/contracts/json-text';
 
 import type { IntendedChange } from './intended-change';
+import { movedWithTheBoot } from './seeded-clock';
 
 export type { ProbeSide };
 /** @deprecated use ProbeSide (the environment's Side also has 'setup'). */
@@ -466,10 +467,14 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     if (maskedDecisive.length > 0) {
         return verdict('inconclusive', `the base itself varies on ${maskedDecisive.join(', ')}, which the verdict rests on`, { maskedFields: masked });
     }
+    // Times the environment seeded at boot, restored on every reset: each side repeats its own, the two never match.
+    const repeated = [...fields].filter((f) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f]);
+    const seeded = movedWithTheBoot(repeated, base[0].fields, pr[0].fields);
+    masked.push(...seeded);
     const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
     // The ceiling guards a verdict read off a body that is mostly noise. A status main repeats and the PR changes on every round
     // is read off no body: a create route answers new ids, dates and tokens each time, and its 201 turned 400 is still a change.
-    if (masked.length - timing.length > maxMasked && !stablyDiffers('status')) {
+    if (masked.length - timing.length - seeded.length > maxMasked && !stablyDiffers('status')) {
         return verdict('inconclusive', `more than ${maxMasked} fields vary between base rounds`, { maskedFields: masked });
     }
     // Fields only the PR's answers carry and that vary between its rounds (a
