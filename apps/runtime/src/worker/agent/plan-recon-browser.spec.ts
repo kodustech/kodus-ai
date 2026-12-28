@@ -1,0 +1,83 @@
+import type { PlannedProbe } from '@libs/runtime/contracts/run-plan';
+
+import { reconOnBase } from './plan-recon';
+import { BROWSER_REHEARSAL_LIMITS, BrowserRehearsal } from './plan-recon-browser';
+
+type Step = Record<string, string | string[]>;
+const planned = (id: string, steps: Step[]): PlannedProbe =>
+    ({ entryPoint: 'GET /results', probe: { id, purpose: 'p', expected: 'e', origin: 'agent', compare: ['pixels'], spec: { kind: 'browser', steps, viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 } } }) as unknown as PlannedProbe;
+
+/** A screen that has `there`, and whose main region reads `text`. */
+function screen(there: string[], text: string) {
+    const sent: Step[][] = [];
+    const probe = jest.fn(async (_claim: string, p: { spec: { steps: Step[] } }, stepId: string) => {
+        sent.push(p.spec.steps);
+        let failed = false;
+        const steps = p.spec.steps.map((step, index) => {
+            const [kind, v] = Object.entries(step)[0];
+            const base = { index, kind, startMs: 0, endMs: 0 };
+            if (failed) return { ...base, ok: false, error: 'skipped' };
+            if (kind === 'waitFor' && !there.includes(v as string)) return (failed = true), { ...base, ok: false, error: 'not_found' };
+            if (kind === 'expectText' && !text.includes(v[1])) return (failed = true), { ...base, ok: false, error: 'mismatch', value: text };
+            return { ...base, ok: true, ...(kind === 'expectText' ? { value: text } : {}) };
+        });
+        return { stepId, transport: 'ok', browser: { steps, network: [], console: [] } };
+    });
+    return { env: { probe, exec: jest.fn() }, sent };
+}
+
+const play = (env: unknown, probes: PlannedProbe[], browser?: BrowserRehearsal, added = false) =>
+    reconOnBase({ env: env as never, baseClaimId: 'c', probes, entryPoints: [{ id: 'GET /results', added } as never], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [], ...(browser ? { browser } : {}) }).then((r) => r.answers);
+
+describe('the rehearsal of browser probes on base', () => {
+    const EMPTY = 'Retorno do tráfego pago\n\nSem dados no período';
+
+    // Behavior (2026-12-28): five probes waited for a card the screen draws only for an account with data, on every round of both sides.
+    it('a step that never comes is told with what the screen shows instead, and is waited for once for all the probes that share it', async () => {
+        const s = screen([], EMPTY);
+        const answers = await play(s.env, [planned('a', [{ goto: '/results' }, { waitFor: '#numbers button' }, { click: '#numbers button' }]), planned('b', [{ goto: '/results' }, { waitFor: '#numbers button' }, { screenshot: 'x' }])], new BrowserRehearsal());
+        expect(answers.map((a) => [a.probeId, a.bodyStart])).toEqual([
+            ['a', 'Retorno do tráfego pago Sem dados no período'],
+            ['b', 'Retorno do tráfego pago Sem dados no período'],
+        ]);
+        for (const a of answers) expect(a.doubts).toEqual([expect.stringContaining('step 2 (waitFor "#numbers button") never came')]);
+        expect(s.sent).toHaveLength(2);
+        expect(s.sent[1]).toEqual([{ goto: '/results' }, { expectText: [expect.stringContaining('main'), expect.any(String)] }]);
+    });
+
+    it('a text base does not show is told with the text it shows, in one play', async () => {
+        const s = screen([], EMPTY);
+        const [a] = await play(s.env, [planned('a', [{ goto: '/results' }, { expectText: ['main', 'R$ 10'] }])], new BrowserRehearsal());
+        expect(a.doubts).toEqual([expect.stringContaining('expect text base shows')]);
+        expect(a.bodyStart).toContain('Sem dados');
+        expect(s.sent).toHaveLength(1);
+    });
+
+    it('a probe that passed, or that the planner kept after its doubt, is not played or doubted again', async () => {
+        const s = screen(['#ok'], EMPTY);
+        const browser = new BrowserRehearsal();
+        const plan = [planned('good', [{ goto: '/results' }, { waitFor: '#ok' }]), planned('kept', [{ goto: '/results' }, { waitFor: '#new' }])];
+        expect((await play(s.env, plan, browser)).map((a) => a.doubts.length)).toEqual([0, 1]);
+        const before = s.sent.length;
+        expect((await play(s.env, plan, browser)).map((a) => a.doubts.length)).toEqual([0, 0]);
+        expect(s.sent).toHaveLength(before);
+    });
+
+    it('doubts nothing on a page the PR adds, when the machine gives no browser result, or past its plays', async () => {
+        const missing = (i: number) => planned(`p${i}`, [{ goto: '/results' }, { waitFor: `#n${i}` }]);
+        const s = screen([], EMPTY);
+        expect((await play(s.env, [missing(0)], new BrowserRehearsal(), true))[0].doubts).toEqual([]);
+        expect(s.sent).toEqual([]);
+        const lost = { probe: jest.fn(async (_c: string, _p: unknown, stepId: string) => ({ code: 'timeout', stepId })), exec: jest.fn() };
+        expect((await play(lost, [missing(0)], new BrowserRehearsal()))[0].doubts).toEqual([]);
+        const many = await play(s.env, Array.from({ length: 10 }, (_, i) => missing(i)), new BrowserRehearsal());
+        expect(s.sent).toHaveLength(BROWSER_REHEARSAL_LIMITS.plays);
+        expect(many.at(-1)!.doubts).toEqual([]);
+    });
+
+    it('plays no browser probe where the plan is not made beside the machine', async () => {
+        const s = screen([], EMPTY);
+        expect(await play(s.env, [planned('a', [{ goto: '/results' }, { waitFor: '#x' }])])).toEqual([]);
+        expect(s.sent).toEqual([]);
+    });
+});

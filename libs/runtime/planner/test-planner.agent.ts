@@ -46,7 +46,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-28.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-28.2';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -116,10 +116,12 @@ export interface LivePlanner {
     /** Commands and the browser are off: the app has, or may have, the credential of an account the cell holds. True from the start on a machine an earlier planning used. */
     closed?(): boolean;
     /**
-     * Plays each http probe of a submission on base once, its given requests first, and says what base answered.
+     * Plays each http probe of a submission on base once (and each browser probe, when `rehearsesBrowser`), its given requests first, and says what base answered.
      * `routeWords`: the words a path of a kept sign-in may hold (known-access.ts routeWordsOf); absent, only the common ones.
      */
     rehearse(probes: PlannedProbe[], routeWords?: () => Promise<ReadonlySet<string>>): Promise<ReconAnswer[]>;
+    /** `rehearse` plays browser probes too, signed in as the replay signs them in. */
+    rehearsesBrowser?: boolean;
     /** Plays an exploration in a fresh browser on base and answers what the page showed; undefined: withheld, a credential was in it. */
     browse?(request: BrowserExploreRequest): Promise<BrowserExploreResult | undefined>;
     /** What the Run may spend, when an operator set a limit (livePlanTokens); absent, no limit. */
@@ -163,7 +165,7 @@ const WORK_SECRET = `${WORK_TRIES}
 const SAME_MACHINE = 'Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit.';
 const BEFORE_SECRET = `- cannotProve is for what no http request shows, never for "the route was hard to find". ${SAME_MACHINE}`;
 /** Closed from the start (LivePlanner.closed): only submissions reach the machine, and every kind of probe and test may still be planned. */
-const EXEC_CLOSED = `- There is no ${EXEC_ON_BASE_TOOL} and no browser to explore with in this run: an account of the environment may be in use on the base machine. Skip whatever a rule below says about commands on the base machine. Kody plays each http probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${LIVE_PLAYS}. A browser probe or a repository test may be in the plan too: it runs later, in the replay, so write it from the code.`;
+const EXEC_CLOSED = `- There is no ${EXEC_ON_BASE_TOOL} and no browser to explore with in this run: an account of the environment may be in use on the base machine. Skip whatever a rule below says about commands on the base machine. Kody plays each http and browser probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${LIVE_PLAYS}. A repository test may be in the plan too: it runs later, in the replay, so write it from the code.`;
 const BEFORE_CLOSED = `- cannotProve is for what no request reaches, never for "the route was hard to find". ${SAME_MACHINE}`;
 
 /** How a tester looks for the bug, in no language or framework: the questions a change raises, asked before the probes are chosen. */
@@ -958,7 +960,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     const screens = (state.screens ?? []).filter((s) => !has.has(s.probe.id));
                     return stand === checked.probes && !screens.length ? checked : keeping(checked, [...stand, ...screens]);
                 };
-                if (!problems.length && live && state.rehearsals < TEST_PLANNER_LIMITS.liveRehearsals && checked.probes.some((p) => p.probe.spec.kind === 'http')) {
+                if (!problems.length && live && state.rehearsals < TEST_PLANNER_LIMITS.liveRehearsals && checked.probes.some((p) => p.probe.spec.kind === 'http' || (p.probe.spec.kind === 'browser' && live.rehearsesBrowser))) {
                     state.rehearsals++;
                     answers = await live.rehearse(checked.probes);
                     played = true;

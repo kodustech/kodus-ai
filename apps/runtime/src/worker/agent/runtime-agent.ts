@@ -28,6 +28,7 @@ import { stableStepId } from '../run/step-id';
 import type { SecurityViolation } from '../run/security-violation';
 import type { RunPlanClient } from './http-run-plan';
 import { keepFirstStatuses, notSentAnswer, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
+import { BrowserRehearsal } from './plan-recon-browser';
 import { LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
 
 // The agent explores the base machine and writes probes (docs §4). It never
@@ -458,7 +459,9 @@ export class RuntimeAgent {
                 running.delete(work);
             }
         };
+        const browser = input.holdsAppSecret ? undefined : new BrowserRehearsal();
         const planner: LivePlanner = {
+            ...(browser ? { rehearsesBrowser: true } : {}),
             ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
             closed: () => closed,
@@ -513,6 +516,7 @@ export class RuntimeAgent {
                     entryPoints: input.entryPoints,
                     stepIdOf: (i, k) => stableStepId(input.runId, input.attempt, `agent:plan:rehearse:${planning}:${n}:${i}:${k}`),
                     canaries,
+                    ...(browser ? { browser } : {}),
                     ...(input.roles ? { roles: input.roles } : {}),
                 });
                 if (r.securityViolation) {
@@ -523,7 +527,7 @@ export class RuntimeAgent {
                 seen.answers = probes.flatMap((p) => {
                     const why = refused.get(p);
                     if (why !== undefined) return [notSentAnswer(p, why, (text) => input.roles!.redactText(text))];
-                    // reconOnBase answers in order, and leaves out what is not http.
+                    // reconOnBase answers in order, and leaves out what it does not play.
                     return played[0]?.probeId === p.probe.id ? played.splice(0, 1) : [];
                 });
                 // Kept now, not with the plan: a Run that ends later (its budget, its time) still leaves the way in to the next one.

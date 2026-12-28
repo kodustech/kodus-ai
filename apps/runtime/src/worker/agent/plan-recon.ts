@@ -13,6 +13,7 @@ import { type Canary, CanaryLeakError, containsCanary, redactCanaries } from '..
 import { playGiven } from '../run/given';
 import { prepareRole, type RunRoles } from '../run/probe-roles';
 import { isSecurityViolation } from '../run/security-violation';
+import type { BrowserRehearsal } from './plan-recon-browser';
 
 // The reconnaissance pass (planner-eval.md fix 2, P2 and P8): before the
 // replay, each http probe of the plan goes once to the base machine, and what
@@ -123,7 +124,8 @@ export interface ReconResult {
 }
 
 /**
- * Sends each http probe of the plan to the base claim once (a GET twice),
+ * Sends each http probe of the plan to the base claim once (a GET twice; with
+ * `browser`, each browser probe too),
  * cleans what came back (token patterns and the Run's canaries; a canary in
  * an answer stops the Run as on a replay) and reads its doubts.
  */
@@ -136,6 +138,8 @@ export async function reconOnBase(args: {
     canaries: Canary[];
     /** The Run's probe roles: a probe or a given request that names one goes with its header, read from the base machine. */
     roles?: RunRoles;
+    /** Plays the browser probes too (a live planning); absent, only the http ones are sent. */
+    browser?: BrowserRehearsal;
     /** The wait between tries of a given request; tests pass an instant one. */
     sleep?: (ms: number) => Promise<void>;
 }): Promise<ReconResult> {
@@ -143,9 +147,9 @@ export async function reconOnBase(args: {
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries);
     for (const [index, p] of args.probes.entries()) {
         const spec = p.probe.spec;
-        if (spec.kind !== 'http') continue;
-        let probe: Probe = { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } };
-        const times = spec.method === 'GET' || spec.method === 'HEAD' ? 2 : 1;
+        if (spec.kind !== 'http' && !(spec.kind === 'browser' && args.browser)) continue;
+        let probe: Probe = spec.kind === 'http' ? { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } } : p.probe;
+        const times = spec.kind === 'http' && (spec.method === 'GET' || spec.method === 'HEAD') ? 2 : 1;
         let hold: ProbeHold | undefined;
         const bodies: Array<{ headers: Record<string, string>; body: string }> = [];
         let answer: ReadAnswer = { probeId: p.probe.id, request: clean(requestOf(p)) };
@@ -186,6 +190,23 @@ export async function reconOnBase(args: {
             continue;
         }
         probe = roleRead.probe;
+        if (spec.kind === 'browser') {
+            let violation: string | undefined;
+            const shown = await args.browser!.answerOf(p, probe, {
+                added: args.entryPoints.some((e) => e.id === p.entryPoint && e.added),
+                clean,
+                play: async (sending, n) => {
+                    const sent = await args.env.probe(args.baseClaimId, sending, args.stepIdOf(index, n), undefined, hold);
+                    const r = args.roles ? args.roles.redact(sent) : sent;
+                    if (isSecurityViolation(r)) violation = r.signature;
+                    if (containsCanary(JSON.stringify(r), args.canaries)) throw new CanaryLeakError('probe_output');
+                    return isEnvError(r) || r.transport !== 'ok' ? undefined : r.browser;
+                },
+            });
+            if (violation) return { answers, securityViolation: violation };
+            answers.push(shown);
+            continue;
+        }
         for (let n = 0; n < times; n++) {
             const sent = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n), undefined, hold);
             const r = args.roles ? args.roles.redact(sent) : sent;
