@@ -218,6 +218,11 @@ export function maskSecretAssignments(path: string, text: string): string {
 export const redactForModel = (path: string, text: string, opts: { keepLines?: boolean } = {}): string =>
     redactPatterns(maskSecretAssignments(path, text), undefined, opts).text;
 
+/** The last line of a text that is not the whole file. */
+export const cutMark = (bytes: number) => `[cut at ${bytes} bytes]`;
+/** Whether a text a reader returned ends in cutMark: what it lacks may be past the cut. */
+export const isCut = (text: string) => /\n\[cut at \d+ bytes\]$/.test(text);
+
 /**
  * What the model sees of a file: the text with secret-named config values
  * masked and every known secret pattern redacted, cut at the limit. An
@@ -236,5 +241,5 @@ export function modelView(path: string, text: string, maxBytes: number = READ_LI
     const cut = Buffer.byteLength(text) > maxBytes;
     const body = cut ? Buffer.from(text).subarray(0, maxBytes).toString('utf8') : text;
     const redacted = redactForModel(path, body);
-    return cut ? `${redacted}\n[cut at ${maxBytes} bytes]` : redacted;
+    return cut ? `${redacted}\n${cutMark(maxBytes)}` : redacted;
 }

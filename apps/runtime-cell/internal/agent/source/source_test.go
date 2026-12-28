@@ -142,7 +142,7 @@ func TestGrepSaysWhenItStopped(t *testing.T) {
 func TestFilesFitTheFrame(t *testing.T) {
 	dir := checkoutOf(t, map[string]string{"a.ts": strings.Repeat("\x01", 300_000), "b.ts": strings.Repeat("é", 200_000), "c.ts": "c"})
 	first, err := Files(dir, []string{"a.ts", "b.ts", "c.ts"}, 384*1024, same)
-	if err != nil || len(first.Files) != 1 || len(*first.Files[0].Text) >= 300_000 || jsonBytes(first) > protocol.MaxClaimSourceAnswerBytes+1024 {
+	if err != nil || len(first.Files) != 1 || len(*first.Files[0].Text) >= 300_000 || jsonBytes(first) > protocol.MaxClaimSourceAnswerBytes+1024 || first.Files[0].Cut == nil {
 		t.Fatalf("%d files, %d bytes, %v", len(first.Files), jsonBytes(first), err)
 	}
 	rest, err := Files(dir, []string{"b.ts", "c.ts"}, 100_001, same)
@@ -170,7 +170,37 @@ func TestGrepSaysWhenADirectoryCouldNotBeRead(t *testing.T) {
 	if err != nil || got.Truncated == nil || !*got.Truncated {
 		t.Fatalf("grep %+v, %v", got, err)
 	}
+	if tree, err := Tree(t.Context(), dir, 0); err != nil || tree.Truncated == nil || !*tree.Truncated {
+		t.Fatalf("tree %+v, %v", tree, err)
+	}
 	if none, err := Grep(t.Context(), dir, "absent", "needle", false, time.Second); err != nil || none.Truncated != nil || none.Scanned == nil {
 		t.Fatalf("grep of no directory %+v, %v", none, err)
+	}
+}
+
+// A file that is there and cannot be read is not one the repository lacks, and a text that was cut is not the file.
+func TestAFileNotReadWholeSaysSo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	dir := checkoutOf(t, map[string]string{"closed.ts": "needle", "long.ts": "0123456789", "whole.ts": "01234"})
+	if err := os.Chmod(filepath.Join(dir, "closed.ts"), 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Files(dir, []string{"closed.ts", "long.ts", "whole.ts", "gone.ts"}, 5, same)
+	if err != nil || len(got.Files) != 4 {
+		t.Fatalf("files %+v, %v", got, err)
+	}
+	if f := got.Files[0]; f.Text != nil || f.Cut == nil {
+		t.Fatalf("a closed file %+v", f)
+	}
+	if f := got.Files[1]; f.Text == nil || *f.Text != "01234" || f.Cut == nil {
+		t.Fatalf("a long file %+v", f)
+	}
+	if got.Files[2].Cut != nil || got.Files[3].Cut != nil || got.Files[3].Text != nil {
+		t.Fatalf("a whole file and an absent one %+v", got.Files[2:])
+	}
+	if found := grep(t, dir, "", "needle", false); found.Truncated == nil {
+		t.Fatalf("grep %+v", found)
 	}
 }

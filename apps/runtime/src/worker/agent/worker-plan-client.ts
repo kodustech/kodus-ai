@@ -355,7 +355,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
             return out.text;
         };
         // The machine first, when it can read its checkout; the head, a file's history and what the machine does not answer are the platform's.
-        const machine = call.baseSource && machineSource((request) => orStop(call.baseSource!(request)), platform, call.runId);
+        const machine = call.baseSource && machineSource((request) => untilAborted(() => orStop(call.baseSource!(request)), signal), platform, call.runId);
         const basePaths = async (): Promise<string[] | null> => (machine ? machine.paths().catch((e: unknown) => {
             if (e instanceof RepoPathError) return null;
             throw e;
@@ -488,4 +488,14 @@ export class WorkerRunPlanClient implements RunPlanClient {
             throw new LlmUnavailableError('Runtime worker planning failed');
         return answer;
     }
+}
+
+/** The work, or the signal's reason as soon as it aborts: a read of the base machine may take 40 s, and the planning's time does not wait for it. */
+function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    return new Promise<T>((resolve, reject) => {
+        const stop = () => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once: true });
+        void work().then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+    });
 }

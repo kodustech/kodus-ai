@@ -73,6 +73,22 @@ describe('the repository read on the base machine', () => {
         expect(platform.asked).toEqual([]);
     });
 
+    it('takes a listing that is not whole to the platform, once, and goes on searching the machine', async () => {
+        const platform = platformOf({ 'a.ts': '' });
+        const ops: string[] = [];
+        const machine = machineSource(async (r) => (ops.push(r.op), r.op === 'tree' ? { truncated: true } : { scanned: 3 }), platform.reader, RUN);
+        for (let i = 0; i < 4; i++) expect(await machine.paths()).toEqual(['a.ts']);
+        expect(await machine.grep('createOrder', {})).toEqual({ paths: [], scanned: 3, truncated: false });
+        expect(ops).toEqual(['tree', 'grep']);
+    });
+
+    it('marks a text the machine cut, and asks the platform for a file it could not read', async () => {
+        const platform = platformOf({ 'closed.ts': 'from the platform' });
+        const machine = machineSource(async () => ({ files: [{ path: 'long.ts', text: 'abc', cut: true }, { path: 'closed.ts', cut: true }, { path: 'none.ts' }] }), platform.reader, RUN);
+        expect(await machine.readMany(['long.ts', 'closed.ts', 'none.ts'], 100)).toEqual(new Map([['long.ts', 'abc\n[cut at 3 bytes]'], ['none.ts', null], ['closed.ts', 'from the platform']]));
+        expect(platform.asked).toEqual(['closed.ts']);
+    });
+
     it('keeps two calls in flight: a claim takes four steps, the planner runs commands beside them', async () => {
         let now = 0;
         let most = 0;

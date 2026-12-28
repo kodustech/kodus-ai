@@ -196,9 +196,17 @@ describe('search with a batched reader', () => {
         expect(r.matches).toEqual(['zz/far/caller.rb:1: Topic.invite_group(user)']);
         // A secret file is not shown, whoever found it.
         expect(read).toEqual(['zz/far/caller.rb']);
-        expect(searchTail(r)).toContain('searched all 45000 files');
-        expect(searchTail({ ...r, skipped: 3 })).toContain('3 more hold the text');
-        expect(searchTail({ ...r, wholeTree: { truncated: true } })).toContain('not all of them');
+        expect(searchTail(r)).toBe('[searched all 45000 files, built and vendored directories and files over 1 MiB apart]');
+        expect(searchTail({ ...r, skipped: 3 })).toBe('[searched all 45000 files; 3 more hold the text: narrow with path]');
+        expect(searchTail({ ...r, wholeTree: { truncated: true } })).toBe('[searched 45000 files, not all of them: narrow with path]');
+    });
+
+    it('says how many files hold the text where it cannot show the line', async () => {
+        const files: Record<string, string | null> = { 'a.rb': 'needle', 'long.rb': 'x\n[cut at 262144 bytes]', 'gone.rb': null };
+        const reader = batched({}, { readMany: async (paths) => new Map(paths.map((p) => [p, files[p]])), grep: async () => ({ paths: Object.keys(files), scanned: 9, truncated: false }) });
+        const r = await searchCode(reader, { text: 'needle' }, [], new Map());
+        expect(r).toEqual({ matches: ['a.rb:1: needle'], scanned: 9, skipped: 0, wholeTree: { truncated: false, unshown: 2 } });
+        expect(searchTail(r)).toBe('[searched all 9 files, built and vendored directories and files over 1 MiB apart; 2 hold the text past their first 256 KiB or could not be read, and are not shown]');
     });
 
     it('searches the files it can read when that search does not answer', async () => {

@@ -5202,6 +5202,9 @@
                   "text": {
                     "type": "string",
                     "maxLength": 393216
+                  },
+                  "cut": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

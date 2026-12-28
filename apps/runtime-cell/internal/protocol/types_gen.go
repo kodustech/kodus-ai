@@ -1533,6 +1533,7 @@ type StepResultBodyExercised struct {
 type StepResultBodySourceFilesItem struct {
 	Path string  `json:"path"`
 	Text *string `json:"text,omitempty"`
+	Cut  *bool   `json:"cut,omitempty"`
 }
 
 type StepResultBodySource struct {

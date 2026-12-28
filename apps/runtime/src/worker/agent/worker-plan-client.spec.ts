@@ -1113,9 +1113,8 @@ describe('a planner that works on the running base machine', () => {
             const out = await agentOf(h, withSource(asked)).plan({ ...agentInput(h), ...v1 } as any);
             expect(out.probes).toHaveLength(1);
             expect(asked).toContain('base grep');
-            const seen = JSON.stringify(calls[1]);
-            expect(seen).toContain('zz/other/caller.ts:1: const token = createOrder(user);');
-            expect(seen).toContain('searched all 45002 files');
+            const results = calls[1].prompt.filter((m: any) => m.role === 'tool').flatMap((m: any) => m.content.map((c: any) => c.output.value));
+            expect(results).toEqual(['zz/other/caller.ts:1: const token = createOrder(user);\n[searched all 45002 files, built and vendored directories and files over 1 MiB apart]']);
             expect(opsAsked(h).filter((op) => ['tree', 'files', 'read:base', 'list:base', 'exists:base'].includes(op))).toEqual([]);
         });
 
@@ -1134,6 +1133,15 @@ describe('a planner that works on the running base machine', () => {
             await agentOf(h, withSource([], (r) => (r.op === 'files' ? { files: r.paths.map((path: string) => ({ path, text: decoy })) } : { paths: ['src/routes.ts'], scanned: 1 }))).plan({ ...agentInput(h), ...v1 } as any);
             expect(JSON.stringify(calls)).not.toContain(decoy);
             expect(opsAsked(h)).toContain('files');
+        });
+
+        it('does not hold a stopped planning for a read the machine has not answered', async () => {
+            const h = await fixture();
+            script(turns('proof-23@example.com'));
+            accounts.clear();
+            const stop = new AbortController();
+            const planning = agentOf(h, withSource([], () => (setTimeout(() => stop.abort(new Error('the Run stopped')), 5), new Promise(() => undefined)))).plan({ ...agentInput(h), ...v1, signal: stop.signal } as any);
+            await expect(planning).rejects.toThrow('the Run stopped');
         });
 
         it('is not asked when its cell cannot, or its app holds a secret', async () => {

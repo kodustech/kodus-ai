@@ -1,6 +1,6 @@
 import { posix } from 'path';
 
-import { isSecretFile, READ_MANY_MAX, redactForModel, type RepoReader, repoPath } from './repo-reader';
+import { isCut, isSecretFile, READ_MANY_MAX, redactForModel, type RepoReader, repoPath } from './repo-reader';
 
 // search_code of the test planner (ADR-069): a bounded, literal grep over the
 // repository at one commit, read through the RepoReader (the Git API in
@@ -53,16 +53,18 @@ export interface SearchOutcome {
     skipped: number;
     /**
      * Set when the whole tree was searched where it is kept (RepoReader.grep): `scanned` counts every file, `skipped` the ones
-     * that hold the text and are not shown, and `truncated` says it did not read them all.
+     * that hold the text and are not shown, `truncated` says it did not read them all, and `unshown` counts the files read here
+     * whose line could not be shown: it is past SEARCH_LIMITS.fileBytes, or the file could not be read.
      */
-    wholeTree?: { truncated: boolean };
+    wholeTree?: { truncated: boolean; unshown?: number };
 }
 
 /** What a search did not cover, in the words the model reads after its lines. */
 export function searchTail(r: SearchOutcome): string {
     if (!r.wholeTree) return r.skipped > 0 ? `[searched ${r.scanned} files; ${r.skipped} more were left out: narrow with path]` : `[searched ${r.scanned} files]`;
-    if (r.wholeTree.truncated) return `[searched ${r.scanned} files, not all of them: narrow with path]`;
-    return r.skipped > 0 ? `[searched all ${r.scanned} files; ${r.skipped} more hold the text: narrow with path]` : `[searched all ${r.scanned} files, built and vendored directories and files over 1 MiB apart]`;
+    const unshown = r.wholeTree.unshown ? `; ${r.wholeTree.unshown} hold the text past their first ${SEARCH_LIMITS.fileBytes / 1024} KiB or could not be read, and are not shown` : '';
+    if (r.wholeTree.truncated) return `[searched ${r.scanned} files, not all of them: narrow with path${unshown}]`;
+    return r.skipped > 0 ? `[searched all ${r.scanned} files; ${r.skipped} more hold the text: narrow with path${unshown}]` : `[searched all ${r.scanned} files, built and vendored directories and files over 1 MiB apart${unshown}]`;
 }
 
 /**
@@ -163,6 +165,7 @@ export async function searchCode(reader: RepoReader, query: SearchQuery, changed
     let limit: number = batched ? SEARCH_LIMITS.filesPerBatchedSearch : SEARCH_LIMITS.filesPerSearch;
     let scanned = 0;
     let chars = 0;
+    let unshown = 0;
     while (scanned < Math.min(limit, candidates.length) && matches.length < SEARCH_LIMITS.matches && chars < SEARCH_LIMITS.batchedChars) {
         // The first batch goes alone: it shows whether the platform reads a batch in one call or a call per file.
         const step = !batched ? SEARCH_LIMITS.parallel : scanned === 0 ? READ_MANY_MAX : READ_MANY_MAX * SEARCH_LIMITS.batches;
@@ -181,9 +184,15 @@ export async function searchCode(reader: RepoReader, query: SearchQuery, changed
             if (matches.length >= SEARCH_LIMITS.matches) break;
             scanned++;
             const text = cache.get(file) ?? null;
-            if (text === null) continue;
+            if (text === null) {
+                unshown++;
+                continue;
+            }
             chars += text.length;
-            if (!fold(text).includes(needle)) continue;
+            if (!fold(text).includes(needle)) {
+                if (isCut(text)) unshown++;
+                continue;
+            }
             // The file is redacted whole before its lines are matched, like a read (S-51): a secret that spans
             // lines (a PEM key) is never matched or shown line by line. Its line count is kept.
             const lines = redactForModel(file, text, { keepLines: true }).split('\n');
@@ -193,6 +202,6 @@ export async function searchCode(reader: RepoReader, query: SearchQuery, changed
             }
         }
     }
-    if (found) return { matches, scanned: found.scanned, skipped: candidates.length - scanned, wholeTree: { truncated: found.truncated } };
+    if (found) return { matches, scanned: found.scanned, skipped: candidates.length - scanned, wholeTree: { truncated: found.truncated, ...(unshown ? { unshown } : {}) } };
     return { matches, scanned, skipped: candidates.length - scanned };
 }

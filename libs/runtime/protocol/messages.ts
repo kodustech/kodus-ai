@@ -691,9 +691,9 @@ export const ClaimSourceResultSchema = z.strictObject({
     // tree: where the next page starts; absent on the last one.
     next: z.number().int().min(1).max(CLAIM_SOURCE_LIMITS.treePaths).optional(),
     // files: each path settled, in the order asked; text absent when there is no such
-    // regular text file.
-    files: z.array(z.strictObject({ path: sourcePath, text: z.string().max(CLAIM_SOURCE_LIMITS.readBytes).optional() })).max(CLAIM_SOURCE_LIMITS.paths).optional(),
-    // grep: how many files were read, and whether it stopped at a bound before the last one.
+    // regular text file. `cut`: the text is not whole, or, with no text, the file is there and could not be read.
+    files: z.array(z.strictObject({ path: sourcePath, text: z.string().max(CLAIM_SOURCE_LIMITS.readBytes).optional(), cut: z.boolean().optional() })).max(CLAIM_SOURCE_LIMITS.paths).optional(),
+    // grep: how many files were read. tree and grep: `truncated` says the answer is not whole (a bound, or something that could not be read).
     scanned: z.number().int().min(0).optional(),
     truncated: z.boolean().optional(),
 });

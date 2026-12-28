@@ -1,4 +1,4 @@
-import { modelView, READ_MANY_MAX, repoPath, RepoPathError, type RepoReader } from '@libs/runtime/planner';
+import { cutMark, isSecretFile, modelView, READ_MANY_MAX, repoPath, RepoPathError, type RepoReader } from '@libs/runtime/planner';
 import { CLAIM_SOURCE_LIMITS, type ClaimSourceRequest, ClaimSourceRequestSchema, type ClaimSourceResult } from '@libs/runtime/protocol';
 
 import { degrade } from '../../shared/observability/degrade';
@@ -47,14 +47,21 @@ export function machineSource(source: BaseSource, platform: BatchedReader & Pick
         });
     };
     let tree: Promise<string[] | undefined> | undefined;
+    let partial = false;
     const listed = (): Promise<string[] | undefined> => {
         tree ??= (async () => {
             const all: string[] = [];
             for (let offset: number | undefined = 0; offset !== undefined; ) {
                 const at: number = offset;
-                const page: ClaimSourceResult | undefined = await ask({ op: 'tree', offset: at }, (r) => !!r.paths && (r.next === undefined || r.next > at));
+                const page: ClaimSourceResult | undefined = await ask({ op: 'tree', offset: at }, (r) => (!!r.paths || r.truncated === true) && (r.next === undefined || r.next > at));
                 if (!page) return undefined;
-                all.push(...page.paths!);
+                if (page.truncated) {
+                    // A file it does not name would read as absent: the platform lists instead, and the machine is not walked again.
+                    partial = true;
+                    degrade('planner_machine_source', new Error('the base machine could not list every file'), { runId });
+                    return undefined;
+                }
+                all.push(...(page.paths ?? []));
                 offset = page.next;
             }
             // A checkout with no file is one the machine no longer has.
@@ -64,7 +71,7 @@ export function machineSource(source: BaseSource, platform: BatchedReader & Pick
         const forget = () => {
             if (tree === asked) tree = undefined;
         };
-        asked.then((all) => all ?? forget(), forget);
+        asked.then((all) => all ?? (partial || forget()), forget);
         return asked;
     };
     const readMany: MachineReader['readMany'] = async (paths, maxBytes) => {
@@ -77,14 +84,19 @@ export function machineSource(source: BaseSource, platform: BatchedReader & Pick
             else got.set(path, null);
         }
         const texts = new Map<string, string | null>();
+        // There and not read by the machine: the platform says what it holds.
+        const unreadable = new Set<string>();
         const limit = Math.min(maxBytes, CLAIM_SOURCE_LIMITS.readBytes);
         // An answer carries what fits; the rest is asked for again, and each answer settles at least one path.
         for (let left = [...new Set(asked.values())]; left.length; ) {
             const wanted = new Set(left);
             const out = await ask({ op: 'files', paths: left, maxBytes: limit }, (r) => !!r.files?.some((f) => wanted.has(f.path)));
             if (!out) break;
-            for (const f of out.files!) texts.set(f.path, f.text === undefined ? null : modelView(f.path, f.text, limit));
-            left = left.filter((p) => !texts.has(p));
+            for (const f of out.files!) {
+                if (f.text === undefined && f.cut) unreadable.add(f.path);
+                else texts.set(f.path, f.text === undefined ? null : shown(f.path, f.text, limit, f.cut));
+            }
+            left = left.filter((p) => !texts.has(p) && !unreadable.has(p));
         }
         const rest: string[] = [];
         for (const [path, name] of asked) {
@@ -108,6 +120,12 @@ export function machineSource(source: BaseSource, platform: BatchedReader & Pick
             return out ? { paths: out.paths ?? [], scanned: out.scanned!, truncated: out.truncated === true } : null;
         },
     };
+}
+
+/** The text as the product's reader shows it. The machine cuts before it answers, so the mark that says so is put here. */
+function shown(path: string, text: string, limit: number, cut?: boolean): string {
+    const view = modelView(path, text, limit);
+    return cut && !isSecretFile(path) ? `${view}\n${cutMark(Buffer.byteLength(text))}` : view;
 }
 
 /** The path as the repository names it; undefined for one no reader takes. */
