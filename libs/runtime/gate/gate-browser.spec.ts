@@ -170,6 +170,12 @@ describe('decideProbe with a browser round that never reached the page', () => {
         ]);
         expect(d).toMatchObject({ verdict: 'pre_existing' });
     });
+
+    it.each(['not_found', 'timeout'])('an element that never came on either side (%s) says nothing of the PR', (error) => {
+        const steps = `ok,ok,fail:${error},fail:skipped`;
+        const d = decide([failed(step('base', 1, { steps })), failed(step('base', 2, { steps })), failed(step('pr', 1, { steps }))]);
+        expect(d).toMatchObject({ verdict: 'inconclusive', reason: 'the page never showed what the probe looks for, on either side (step 3)' });
+    });
 });
 
 describe('what a page does beside its steps (console, network)', () => {

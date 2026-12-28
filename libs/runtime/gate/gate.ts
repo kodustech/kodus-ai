@@ -170,6 +170,8 @@ export const handlerNotReachedStatus = (reason: string): string | undefined =>
     reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
+/** The start of the reason of a browser probe every round stopped at the same step for an element that never came. */
+export const BROWSER_STOPPED_ON_THE_WAY = 'the page never showed what the probe looks for, on either side';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 /**
  * The start of the reason of a probe both sides answered with an empty JSON result on every round (report.ts can read it
@@ -225,6 +227,13 @@ export const REQUEST_FAILED_BOTH_SIDES = 'the request errored the same way on bo
 const requestFailedStatus = (status: string | undefined) => status !== undefined && (/^5\d\d$/.test(status) || status === '400' || status === '422');
 /** A browser round's `steps` field (`ok` or `fail:<why>` per step, probe-fields.ts) whose first step failed. */
 const firstBrowserStepFailed = (steps: string | undefined) => typeof steps === 'string' && steps.startsWith('fail:');
+
+/** The step a round stopped at without reading a text (1-based): its element never came. A text read and not the expected one (`mismatch`) is an answer. */
+function stoppedAtStep(steps: string | undefined): number | undefined {
+    const outcomes = (steps ?? '').split(',');
+    const at = outcomes.findIndex((o) => o.startsWith('fail:'));
+    return at < 0 || outcomes[at] === 'fail:mismatch' ? undefined : at + 1;
+}
 
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
 
@@ -504,6 +513,11 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         // login that did not hold, a page that never loaded): an equal failure on both sides exercised nothing of the app.
         if (rounds.every((s) => firstBrowserStepFailed(s.fields.steps))) {
             return verdict('inconclusive', BROWSER_NOT_REACHED, { maskedFields: masked });
+        }
+        // An element absent on both sides is a wrong selector, a slow screen or data the page lacks: never that main already fails.
+        const stopped = stoppedAtStep(base[0].fields.steps);
+        if (stopped !== undefined && rounds.every((s) => stoppedAtStep(s.fields.steps) === stopped)) {
+            return verdict('inconclusive', `${BROWSER_STOPPED_ON_THE_WAY} (step ${stopped})`, { maskedFields: masked });
         }
         if (rounds.some((s) => typeof s.expectedHolds !== 'boolean')) {
             return verdict('inconclusive', 'the expected behavior could not be evaluated on every round', { maskedFields: masked });

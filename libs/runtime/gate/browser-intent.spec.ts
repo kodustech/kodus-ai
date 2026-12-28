@@ -134,4 +134,30 @@ describe('browser intent checks', () => {
         expect(browserIntentChecksFor(ordersProbe, [{ ...statusIntent(), page: '/orders' }])).toEqual([]);
         expect(browserIntentChecksFor(ordersProbe, [{ ...statusIntent(), page: '/?tab=all' }])).toHaveLength(1);
     });
+
+    describe('a label the page does not show as text', () => {
+        const label = (value: string): BrowserIntent => ({ ...statusIntent(), assertions: [{ kind: 'textIncludes', selector: '#orders', value }] });
+        const read = (list: string, files: { patch: string }[]) => {
+            const steps = sides(page(list));
+            const checks = browserIntentChecksFor(ordersProbe, [label('Orders by status')]);
+            const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, checks, { pinnedImageId: IMAGE, files }).statedIntents;
+            return { failures: r.failures.length, inconclusive: r.inconclusive };
+        };
+
+        it.each([
+            ['+    label="Orders by status"', { failures: 0, inconclusive: 1 }],
+            ["+  <ul aria-label={'Orders by status'}>", { failures: 0, inconclusive: 1 }],
+            ['+  <h2>Orders by status</h2>', { failures: 1, inconclusive: 0 }],
+            ["+  const title = 'Orders by status';", { failures: 1, inconclusive: 0 }],
+            ['+    label="Orders by status"\n+  <h2>Orders by status</h2>', { failures: 1, inconclusive: 0 }],
+            ['-    label="Orders by status"', { failures: 1, inconclusive: 0 }],
+        ])('the diff has %j', (patch, expected) => {
+            expect(read(PR_LIST, [{ patch }])).toEqual(expected);
+        });
+
+        it('may come after the point where the cell cut the text', () => {
+            expect(read('ã'.repeat(256), [])).toEqual({ failures: 0, inconclusive: 1 });
+            expect(read('ã'.repeat(200), [])).toEqual({ failures: 1, inconclusive: 0 });
+        });
+    });
 });

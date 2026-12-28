@@ -110,14 +110,35 @@ function coversEveryDifference(differing: string[], spec: BrowserSpec, selectors
     });
 }
 
-function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[]): StatedIntentResult {
+/** A quoted value right after `name=`, as markup writes an attribute (`label="…"`, `title={'…'}`); an assignment has spaces around its `=`. */
+const ATTRIBUTE_BEFORE = /(?:^|\s)[\w:@.-]+=\{?["'`]$/;
+
+/**
+ * Whether the diff adds this text only as whole values of markup attributes. An attribute may be read aloud
+ * (`aria-label`, a component's `label`) and never painted, so a page that does not show it is not a page that lacks it.
+ */
+export function addedOnlyInAttributes(text: string, files: readonly { patch?: string }[]): boolean {
+    let found = false;
+    for (const line of files.flatMap((f) => (f.patch ?? '').split('\n'))) {
+        if (!line.startsWith('+')) continue;
+        const code = line.slice(1);
+        for (let i = code.indexOf(text); i >= 0; i = code.indexOf(text, i + text.length)) {
+            if (!ATTRIBUTE_BEFORE.test(code.slice(0, i)) || !/^["'`]/.test(code.slice(i + text.length))) return false;
+            found = true;
+        }
+    }
+    return found;
+}
+
+function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[]): StatedIntentResult {
     const failures: StatedIntentResult['failures'] = [];
     let held = 0;
     let inconclusive = 0;
     for (const a of check.assertions) {
         const outcomes = rounds.map((r) => evaluateBrowserIntentAssertion(a, textOf(a, spec, r)));
         const failed = outcomes.find((o) => o.outcome === 'failed');
-        if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
+        if (failed && a.kind === 'textIncludes' && addedOnlyInAttributes(a.value, files)) inconclusive++;
+        else if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
         else if (!outcomes.length || outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
         else held++;
     }
@@ -139,20 +160,21 @@ function textOf(a: BrowserIntentAssertion, spec: BrowserSpec, round: GateStep): 
  * PR does not do what it says, and the difference stays a finding). A
  * `behavior_change` becomes a `described_change` only when every assertion of
  * every check held on every PR round, no check is from Kody's summary, and
- * the checks cover every differing field.
+ * the checks cover every differing field. `files` is the PR's diff without its
+ * tests: a label it adds only as an attribute is not one the page fails to show.
  */
 export function decideBrowserIntent<D extends VerdictLike>(
     decision: D,
     steps: GateStep[],
     probe: Probe,
     checks: readonly BrowserIntent[],
-    opts: { pinnedImageId: string },
+    opts: { pinnedImageId: string; files?: readonly { patch?: string }[] },
 ): { decision: D; statedIntents: StatedIntentResult[] } {
     if (probe.spec.kind !== 'browser' || !checks.length) return { decision, statedIntents: [] };
     const spec = probe.spec;
     const rounds = prRounds(steps, opts.pinnedImageId);
     if (!rounds.length) return { decision, statedIntents: [] };
-    const statedIntents = checks.map((c) => evaluate(c, spec, rounds));
+    const statedIntents = checks.map((c) => evaluate(c, spec, rounds, opts.files ?? []));
     if (statedIntents.some((r) => r.failures.length || r.inconclusive)) return { decision, statedIntents };
     if (checks.some((c) => c.intent.source === KODY_SUMMARY_SOURCE)) return { decision, statedIntents };
     if (decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return { decision, statedIntents };

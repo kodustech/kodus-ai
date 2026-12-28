@@ -1,4 +1,5 @@
 import { coveredEntryPoint, diffRefOf } from '@libs/runtime/entry-points';
+import { isTestFile } from '@libs/runtime/entry-points/no-effect';
 import { exercisedOf } from '@libs/runtime/probe/exercised';
 import {
     baseUnstableFields,
@@ -514,7 +515,7 @@ function readBrowserIntents(run: RunScope, ready: ReadySides, t: TestedRun, inde
     if (!checks.length || !v) return;
     const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
     const steps = t.allSteps.filter((s) => ids.has(s.stepId));
-    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId });
+    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId, files: run.req.diff.filter((f) => !isTestFile(f.path)) });
     if (!statedIntents.length) return;
     const explained = decision.verdict === 'described_change';
     const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;

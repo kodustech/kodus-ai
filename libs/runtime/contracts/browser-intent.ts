@@ -50,7 +50,10 @@ export function browserIntentAssertionText(a: BrowserIntentAssertion): string {
     return a.kind === 'textIncludes' ? `${a.selector} includes ${JSON.stringify(a.value)}` : `each line of ${a.selector} includes one of ${JSON.stringify(a.anyOf)}`;
 }
 
-/** One assertion on the text its selector held; inconclusive when there is no text or it was clipped (rows may be cut). */
+/** The cell cut this text: what it does not hold may come after the cut. The cell counts bytes and never splits a character. */
+const clipped = (text: string) => Buffer.byteLength(text) > BROWSER_INTENT_LIMITS.stepValueMax - 4;
+
+/** One assertion on the text its selector held; inconclusive when there is no text or what it lacks may have been clipped. */
 export function evaluateBrowserIntentAssertion(
     a: BrowserIntentAssertion,
     text: string | undefined,
@@ -59,10 +62,10 @@ export function evaluateBrowserIntentAssertion(
     if (a.kind === 'textIncludes') {
         const expected = `contains ${JSON.stringify(a.value)}`;
         if (text === undefined) return { outcome: 'inconclusive', expected, received };
-        return { outcome: text.includes(a.value) ? 'held' : 'failed', expected, received };
+        return { outcome: text.includes(a.value) ? 'held' : clipped(text) ? 'inconclusive' : 'failed', expected, received };
     }
     const expected = `every line contains one of ${JSON.stringify(a.anyOf)}`;
-    if (text === undefined || text.length >= BROWSER_INTENT_LIMITS.stepValueMax) return { outcome: 'inconclusive', expected, received };
+    if (text === undefined || clipped(text)) return { outcome: 'inconclusive', expected, received };
     const lines = text
         .split(/\r?\n/)
         .map((l) => l.trim())
