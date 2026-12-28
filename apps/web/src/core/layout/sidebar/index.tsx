@@ -55,7 +55,6 @@ import {
     ChevronRightIcon,
     ChevronsUpDownIcon,
     CogIcon,
-    ContactIcon,
     ContainerIcon,
     CreditCardIcon,
     FlaskConicalIcon,
@@ -1105,12 +1104,6 @@ const OrganizationGroup = () => {
             href: "/organization/notifications",
             label: "Notifications",
             icon: BellIcon,
-            visible: canEditOrg,
-        },
-        {
-            href: "/organization/people",
-            label: "People",
-            icon: ContactIcon,
             visible: canEditOrg,
         },
         {

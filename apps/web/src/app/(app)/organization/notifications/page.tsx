@@ -506,7 +506,7 @@ function ChatNote({
                 <p className="text-text-secondary mt-4 text-sm text-pretty">
                     A direct message only reaches those Kody knows there. See
                     who is who in{" "}
-                    <Link href="/organization/people">People</Link>.
+                    <Link href="/settings/plugins?tab=chat">Plugins</Link>.
                 </p>
             )}
         </>

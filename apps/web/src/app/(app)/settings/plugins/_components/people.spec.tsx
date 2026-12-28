@@ -7,9 +7,15 @@ import {
     useChooseAccount,
     usePeople,
 } from "@services/chat-connections/people";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+    cleanup,
+    fireEvent,
+    render,
+    screen,
+    within,
+} from "@testing-library/react";
 
-import PeoplePage from "./page";
+import { People } from "./people";
 
 jest.mock("@services/chat-connections/people");
 let mayChange = true;
@@ -74,7 +80,7 @@ beforeEach(() => {
             ],
         },
     } as any);
-    render(<PeoplePage />);
+    render(<People />);
 });
 
 it("shows who each member is and how that is known", () => {
@@ -128,4 +134,18 @@ it("chooses someone else, or undoes the choice", () => {
     open();
     fireEvent.click(screen.getByRole("option", { name: "Undo this choice" }));
     expect(choose.mock.lastCall![0].accountId).toBeNull();
+});
+
+it("shows nothing until a chat is connected, or to who may not see it", () => {
+    cleanup();
+    mayChange = false;
+    const { container, rerender } = render(<People />);
+    expect(container).toBeEmptyDOMElement();
+
+    mayChange = true;
+    jest.mocked(usePeople).mockReturnValue({
+        data: { sources: [{ source: "git", unavailable: false }], people: [] },
+    } as any);
+    rerender(<People />);
+    expect(container).toBeEmptyDOMElement();
 });

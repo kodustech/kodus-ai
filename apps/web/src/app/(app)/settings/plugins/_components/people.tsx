@@ -1,7 +1,12 @@
 "use client";
 
-import { Page } from "@components/ui/page";
-import { Skeleton } from "@components/ui/skeleton";
+import {
+    Card,
+    CardContent,
+    CardDescription,
+    CardHeader,
+    CardTitle,
+} from "@components/ui/card";
 import {
     Table,
     TableBody,
@@ -11,43 +16,60 @@ import {
     TableHeader,
     TableRow,
 } from "@components/ui/table";
-import { usePeople, type People } from "@services/chat-connections/people";
+import {
+    usePeople,
+    type People as PeopleData,
+} from "@services/chat-connections/people";
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
-import { AccountCell, SOURCE_NAMES } from "./_components/account-cell";
+import { AccountCell, SOURCE_NAMES } from "./account-cell";
 
-export default function PeoplePage() {
+/** Who each member is in Git and in the chats connected above. */
+export function People() {
+    const mayRead = usePermission(
+        Action.Read,
+        ResourceType.OrganizationSettings,
+    );
+    return mayRead ? <PeopleCard /> : null;
+}
+
+function PeopleCard() {
     const { teamId } = useSelectedTeamId();
     const { data, isError } = usePeople(teamId);
 
+    // Nobody to find until a chat is connected.
+    if (!isError && !data?.sources.some(({ source }) => source !== "git")) {
+        return null;
+    }
     return (
-        <Page.Root>
-            <Page.Header>
-                <Page.TitleContainer>
-                    <Page.Title>People</Page.Title>
-                    <Page.Description>
-                        Who each member is in Git and in your chat, so a
-                        notification reaches the right person. Most are found
-                        automatically; choose the others here.
-                    </Page.Description>
-                </Page.TitleContainer>
-            </Page.Header>
-            <Page.Content>
-                {isError ? (
+        <Card color="lv1">
+            <CardHeader>
+                <CardTitle>Who is who</CardTitle>
+                <CardDescription>
+                    So a notification reaches the right person. Most are found
+                    automatically; choose the others here.
+                </CardDescription>
+            </CardHeader>
+            <CardContent>
+                {data ? (
+                    <PeopleTable {...data} teamId={teamId} />
+                ) : (
                     <p role="alert" className="text-danger text-sm">
                         Could not load the members. Try again in a moment.
                     </p>
-                ) : data ? (
-                    <PeopleTable {...data} teamId={teamId} />
-                ) : (
-                    <Skeleton className="h-64 w-full" />
                 )}
-            </Page.Content>
-        </Page.Root>
+            </CardContent>
+        </Card>
     );
 }
 
-function PeopleTable({ sources, people, teamId }: People & { teamId: string }) {
+function PeopleTable({
+    sources,
+    people,
+    teamId,
+}: PeopleData & { teamId: string }) {
     const unavailable = sources
         .filter((one) => one.unavailable)
         .map(({ source }) => SOURCE_NAMES[source]);

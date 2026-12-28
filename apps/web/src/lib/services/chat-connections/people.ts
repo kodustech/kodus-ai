@@ -38,11 +38,11 @@ export interface People {
 }
 
 const url = (path = "") => pathToApiUrl(`/notifications/people${path}`);
-const key = (teamId: string) => ["people", teamId];
+export const peopleKey = (teamId: string) => ["people", teamId];
 
 export const usePeople = (teamId: string) =>
     useQuery<People, Error>({
-        queryKey: key(teamId),
+        queryKey: peopleKey(teamId),
         enabled: Boolean(teamId),
         queryFn: async () => {
             const { data } = await axiosAuthorized.fetcher<{ data: People }>(
@@ -92,6 +92,6 @@ export const useChooseAccount = (teamId: string) => {
         },
         // Waited for, so the cell never shows the old one again.
         onSettled: () =>
-            queryClient.invalidateQueries({ queryKey: key(teamId) }),
+            queryClient.invalidateQueries({ queryKey: peopleKey(teamId) }),
     });
 };

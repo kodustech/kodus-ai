@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { Blocks, MessageSquare } from "lucide-react";
 
 import { ChatSettings } from "./chat-settings";
+import { People } from "./people";
 
 export function PluginTabs({ children }: { children: ReactNode }) {
     const tab = useSearchParams().get("tab") === "chat" ? "chat" : "tools";
@@ -40,6 +41,7 @@ export function PluginTabs({ children }: { children: ReactNode }) {
                 </p>
                 <ChatSettings platform="slack" />
                 <ChatSettings platform="discord" />
+                <People />
             </TabsContent>
         </Tabs>
     );

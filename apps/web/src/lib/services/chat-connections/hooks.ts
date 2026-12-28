@@ -1,7 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+    useMutation,
+    useQuery,
+    useQueryClient,
+    type QueryClient,
+} from "@tanstack/react-query";
 import { axiosAuthorized } from "src/core/utils/axios";
 import { pathToApiUrl } from "src/core/utils/helpers";
 
+import { peopleKey } from "./people";
 import type { ChatPlatform } from "./platforms";
 
 export interface ChatConnection {
@@ -28,6 +34,17 @@ const key = (platform: ChatPlatform, teamId?: string) => [
     platform,
     teamId,
 ];
+
+/** Who is who also comes from what is connected. */
+const refresh = (
+    queryClient: QueryClient,
+    platform: ChatPlatform,
+    teamId: string,
+) =>
+    Promise.all([
+        queryClient.invalidateQueries({ queryKey: key(platform, teamId) }),
+        queryClient.invalidateQueries({ queryKey: peopleKey(teamId) }),
+    ]);
 
 // Each of these works once: read again, it would fail.
 const ONCE = {
@@ -72,11 +89,7 @@ export const useConnectChat = (platform: ChatPlatform, teamId: string) => {
                 { teamId },
             );
             if (url) window.location.assign(url);
-            else {
-                await queryClient.invalidateQueries({
-                    queryKey: key(platform, teamId),
-                });
-            }
+            else await refresh(queryClient, platform, teamId);
             return Boolean(url);
         },
     });
@@ -91,8 +104,7 @@ export const useDisconnectChat = (platform: ChatPlatform, teamId: string) => {
                 { params: what === "workspace" ? { teamId } : {} },
             );
         },
-        onSettled: () =>
-            queryClient.invalidateQueries({ queryKey: key(platform, teamId) }),
+        onSettled: () => refresh(queryClient, platform, teamId),
     });
 };
 

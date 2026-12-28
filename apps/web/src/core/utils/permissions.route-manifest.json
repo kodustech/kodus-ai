@@ -168,14 +168,6 @@
     }
   },
   {
-    "route": "/organization/people",
-    "expected": {
-      "billing_manager": "deny",
-      "repo_admin": "deny",
-      "contributor": "deny"
-    }
-  },
-  {
     "route": "/organization/runtime",
     "expected": {
       "billing_manager": "deny",
