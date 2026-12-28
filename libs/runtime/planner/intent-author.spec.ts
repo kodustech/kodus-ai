@@ -782,11 +782,18 @@ describe('where a probe goes, and the status it asserts', () => {
     it('two planned requests that reached the route in two places say nothing', () => {
         const two = servedRoutesOf([planned('/a/v1/orders'), planned('/b/v1/orders')]);
         expect(ask({ severalTargets: true, servedRoutes: two }).probes).toEqual([]);
+        expect(ask({ servedRoutes: two }).probes).toEqual([]);
     });
 
     // Behavior: "is refused" does not say 400; an app that answers 422 does what the text says.
     it('a status number the text never gives holds for any status of its class; one it gives stays exact', () => {
         expect(ask().probes[0].intentAssertions).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);
+        const other = '`POST /v1/orders` with quantity 0 answers 403.';
+        const named = checkIntentProbes(
+            answer([{ quote: other, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),
+            input({ description: other, entryPoints: [{ id: 'POST /v1/orders' }] }),
+        );
+        expect(named.probes[0].intentAssertions).toEqual([{ kind: 'status', status: 403 }]);
         const exact = '`POST /v1/orders` with quantity 0 answers 400.';
         const out = checkIntentProbes(
             answer([{ quote: exact, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),

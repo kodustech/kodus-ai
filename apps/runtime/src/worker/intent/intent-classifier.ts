@@ -105,10 +105,10 @@ function afterThinking(text: string): string | undefined {
 }
 
 function parseIntent(answer: string): Answer {
-    const m = /\{[\s\S]*\}/.exec(afterThinking(answer) ?? '');
-    if (!m) return {};
+    const said = afterThinking(answer) ?? '';
+    const json = said.slice(Math.max(0, said.indexOf('{')), said.lastIndexOf('}') + 1);
     try {
-        const o = JSON.parse(m[0]);
+        const o = JSON.parse(json);
         const intent = ['unintended', 'uncertain', 'intended'].includes(o?.intent) ? (o.intent as Intent) : undefined;
         const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
         return { intent, testId: text(o?.testId), quote: text(o?.quote), source: text(o?.source) };

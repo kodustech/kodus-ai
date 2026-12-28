@@ -37,6 +37,7 @@ import { CanaryGuardedRunPlanClient } from './http-run-plan';
 import { RuntimeAgent } from './runtime-agent';
 import { runRolesOf } from '../run/probe-roles';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
+import { answerFailure } from './product-call';
 
 const plan = {
     probes: [
@@ -331,7 +332,7 @@ describe('worker-hosted planner through production gateway', () => {
             toolset: 'runtime-planner-v1',
             call: { tools: [], prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
         };
-        await expect(client.complete({ ...h.call, request })).rejects.toThrow('400');
+        await expect(client.complete({ ...h.call, request })).rejects.toEqual(new LlmUnavailableError(answerFailure('the Runtime model gateway', 400, {})));
         expect(aborted).toEqual([false, false]);
     });
     it('refuses oversized streamed responses and never follows a redirect with authorization', async () => {

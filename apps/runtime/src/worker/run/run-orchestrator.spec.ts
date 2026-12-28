@@ -1628,7 +1628,7 @@ describe("a difference the PR's own text asks for (three intended refusals faile
         expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 1 intended change' });
         const [, ctx] = classify.mock.calls[0];
         expect(ctx.sources).toEqual([{ source: 'title', text: 'Validate orders' }, { source: 'description', text: QUOTE }]);
-        expect(ctx.requests!.get('orders-empty-cart')).toMatchObject({ method: 'POST', path: '/orders' });
+        expect(JSON.parse(ctx.requests!.get('orders-empty-cart') as string)).toEqual({ method: 'POST', path: '/orders', body: '{"items":[]}' });
         const comment = finalOnly(published).find((p) => p.kind === 'comment')!;
         expect(comment.report!.paths[0]).toMatchObject({ intent: 'intended', intendedBy: 'text', intendedQuote: { source: 'description', quote: QUOTE } });
     });

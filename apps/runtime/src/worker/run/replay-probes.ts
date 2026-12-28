@@ -489,7 +489,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     }
 }
 
-const ROUTE_NOT_ALL_CHECKED = "the PR's text says this message changes, but the Run's time ended before its other sentences about this route were checked";
+const ROUTE_NOT_ALL_CHECKED = "the PR's text says this message changes, but the Run stopped before its other sentences about this route were checked";
 
 /** A finding its own sentence explains (a described change, or inconclusive when the Run could not check the rest), with nothing of the finding left on it. */
 function withoutFinding(v: TestedRun['verdicts'][number], verdict: 'described_change' | 'inconclusive', reason: string, statedIntents: TestedRun['verdicts'][number]['statedIntents']): TestedRun['verdicts'][number] {

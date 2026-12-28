@@ -184,6 +184,16 @@ describe('what a page does beside its steps (console, network)', () => {
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
     });
 
+    // Behavior: the page looks the same, but a call it makes answers 500 on every round of the PR and never on main.
+    it('a request main always answers and the PR always fails is a finding, however much the rest varies', () => {
+        const base = [step('base', 1, { ...OKS, network: '["GET /a 200","GET /poll 200"]' }), step('base', 2, { ...OKS, network: '["GET /a 200"]' })];
+        const pr = (...lines: string[]) => lines.map((network, i) => step('pr', i + 1, { ...OKS, network }));
+        expect(decide([...base, ...pr('["GET /a 500","GET /poll 200"]', '["GET /a 502"]')])).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });
+        expect(decide([...base, ...pr('["GET /a 500"]', '["GET /a 200"]')])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        // Main made it on one round only: nothing steady to compare with.
+        expect(decide([...base, ...pr('["GET /a 200","GET /poll 500"]', '["GET /a 200","GET /poll 500"]')])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+    });
+
     it('a page that broke is a finding, whatever the console says', () => {
         const d = decide([
             step('base', 1, { steps: OK, console: '95' }),

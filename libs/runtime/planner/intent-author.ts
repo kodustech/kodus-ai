@@ -188,14 +188,14 @@ const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.
 /**
  * The author's request sent where the app answers its route: the service and the mount a planned request to that route
  * used, else the one every planned request shares. Unchanged, to the first HTTP service, when no planned request says;
- * undefined when several services are exposed and none is known to answer it.
+ * undefined when several services are exposed and none is known to answer it, or planned requests reached it in two places.
  */
 function addressed<R extends { method: string; path: string }>(request: R, input: IntentAuthorInput): { request: R; target: HttpTarget } | undefined {
     const served = input.servedRoutes ?? [];
     const [path] = request.path.split('?');
     const own = served.filter((r) => requestMatchesEntryPoint(r.entryPoint, { method: request.method, route: path }));
     const at = oneAddress(own) ?? (own.length ? undefined : oneAddress(served));
-    if (!at) return input.severalTargets ? undefined : { request, target: input.target };
+    if (!at) return input.severalTargets || own.length ? undefined : { request, target: input.target };
     const mounted = at.prefix === '' || path === at.prefix || path.startsWith(`${at.prefix}/`);
     return { request: mounted ? request : { ...request, path: `${at.prefix}${request.path}` }, target: at.target };
 }
@@ -555,12 +555,19 @@ export interface CheckedIntentProbes {
 
 /**
  * A status whose number its source never gives is the model's guess ("is refused" as 400, where the app answers 422):
- * the text states how the request ends, so any status of that class holds. A number the source gives stays exact.
+ * the text states how the request ends, so any status of that class holds. A number the source gives stays exact, and
+ * the one its own sentence gives takes the place of another guess.
  */
-function statedStatus(a: IntentAssertion, sourceText: string): IntentAssertion {
+function statedStatus(a: IntentAssertion, sourceText: string, quoted: string): IntentAssertion {
     if (a.kind !== 'status') return a;
-    return hasToken(sourceText, String(a.status)) ? { kind: 'status', status: a.status } : { kind: 'status', status: a.status, anyOfClass: true };
+    if (hasToken(sourceText, String(a.status))) return { kind: 'status', status: a.status };
+    const named = REFUSALS.filter((s) => hasToken(quoted, String(s)));
+    if (a.status >= 400 && a.status < 500 && named.length === 1) return { kind: 'status', status: named[0] };
+    return { kind: 'status', status: a.status, anyOfClass: true };
 }
+
+/** The refusals a text names by number; any other number in a sentence is a quantity or a price. */
+const REFUSALS = [400, 401, 403, 404, 405, 406, 409, 410, 412, 413, 415, 422, 423, 428, 429] as const;
 
 /**
  * The author's answer, checked: each probe's quote must be a substring of the
@@ -614,7 +621,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         for (const a of item.data.assertions.slice(0, INTENT_AUTHOR_LIMITS.maxAssertionsPerProbe)) {
             const parsed = IntentAssertionSchema.safeParse(a);
             if (parsed.success && namesNoText(parsed.data, sourceText)) dropped.push({ reason: `${at}: an includes of a word its source never quotes was dropped` });
-            else if (parsed.success) assertions.push(statedStatus(parsed.data, sourceText));
+            else if (parsed.success) assertions.push(statedStatus(parsed.data, sourceText, quoted));
             else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, every, includes, sorted, computed) was dropped` });
         }
         if (!assertions.length) {

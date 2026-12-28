@@ -1990,6 +1990,9 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
 const sentBy = ({ spec }: Probe): unknown =>
     spec.kind === 'http' ? { method: spec.method, path: spec.path, ...(spec.body ? { body: clipChars(spec.body, 2_000) } : {}) } : spec.kind === 'browser' ? { browserSteps: spec.steps } : undefined;
 
+/** As text, credential patterns redacted before it reaches the model. A canary stays: the gateway meets it and stops the Run. */
+const redactedText = (value: unknown) => (value === undefined ? undefined : redactPatterns(JSON.stringify(value)).text);
+
 /** The classifier held to its part of the Run's reserve: a turn that has not answered by then leaves the finding `uncertain`, and the Run still publishes. */
 function withinReserve({ deps, deadlineAt }: RunScope): RunDeps['intent'] {
     if (deadlineAt === undefined) return deps.intent;
@@ -2049,7 +2052,7 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
                     runToken: req.runToken,
                     diff: req.diff.map((d) => ({ path: d.path, patch: d.patch })),
                     sources: intentSourcesOf(req.pullRequest),
-                    requests: new Map([...t.plan.probes, ...t.intentProbes].map((p) => [p.probe.id, sentBy(p.probe)])),
+                    requests: new Map([...t.plan.probes, ...t.intentProbes].map((p) => [p.probe.id, redactedText(sentBy(p.probe))])),
                     serverErrors: new Set(t.allSteps.filter((s) => s.side === 'pr' && Number(s.fields.status) >= 500).map((s) => s.probeId)),
                     tests: t.testRuns,
                 },
