@@ -309,7 +309,7 @@ describe('Runtime previews (API), phase 2', () => {
             expect(previews.opened).toHaveLength(0);
         });
 
-        it('a newer Run of the pull request closes both sides of the older one, never opened or stopped by hand included', async () => {
+        it('a newer Run of the pull request keeps both sides of the older one from opening, and its card says so', async () => {
             const older = run({ requestedAt: '2026-10-29T10:00:00.000Z' });
             const newer = run({ requestedAt: '2026-10-29T11:00:00.000Z' });
             const elsewhere = [run({ prNumber: 8, requestedAt: '2026-10-29T12:00:00.000Z' }), run({ environmentId: 'env-2', requestedAt: '2026-10-29T12:00:00.000Z' })];
@@ -330,6 +330,32 @@ describe('Runtime previews (API), phase 2', () => {
                 expect((await service.forRun(owner, tested.runId)).offer).toMatchObject({ available: true });
                 await service.open(owner, tested.runId, 'pr');
                 expect(previews.opened).toHaveLength(1);
+            }
+        });
+
+        it('a newer Run counts however many later requests ended before testing anything', async () => {
+            const minute = (n: number) => new Date(Date.parse('2026-10-29T10:00:00.000Z') + n * 60_000).toISOString();
+            const older = run({ requestedAt: minute(0) });
+            const later = Array.from({ length: 60 }, (_, i) => run({ state: 'superseded', requestedAt: minute(i + 2) }));
+            const { service, previews } = await setup({ runs: [older, run({ requestedAt: minute(1) }), ...later], fork: false, settings, pull: { state: 'open' } });
+            await expect(service.open(owner, older.runId, 'pr')).rejects.toMatchObject({ status: 409, response: { message: PREVIEW_REASONS.newerRun } });
+            expect(previews.opened).toHaveLength(0);
+        });
+
+        it('stops what it just started when the pull request can no longer be read', async () => {
+            const failing = () => {
+                throw new Error('connection terminated unexpectedly');
+            };
+            for (const second of [failing, () => undefined]) {
+                let reads = 0;
+                const pull = {
+                    get state() {
+                        return reads++ ? second() : ('open' as const);
+                    },
+                };
+                const { service, previews, runs } = await setup({ fork: false, settings, pull });
+                await expect(service.open(owner, runs[0].runId, 'pr')).rejects.toBeInstanceOf(ServiceUnavailableException);
+                expect(previews.stopped).toEqual([expect.objectContaining({ organizationId: ORG, previewId: previewIdFor(ORG, runs[0].runId, 'pr') })]);
             }
         });
 

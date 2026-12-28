@@ -282,9 +282,10 @@ export class RuntimePreviewsService {
                 return null;
             });
             const over = await this.overReason(run, now);
-            if (over) {
+            // Unread is not open: nothing keeps running on a pull request that may have closed.
+            if (over || !now?.state) {
                 await this.previews.stopPreview({ organizationId: run.organizationId, previewId, actor: user.uuid! }).catch(fromPort);
-                throw new ConflictException({ code: 'preview_expired', message: over });
+                throw over ? new ConflictException({ code: 'preview_expired', message: over }) : new ServiceUnavailableException(PULL_REQUEST_UNREAD);
             }
         }
         return view;

@@ -515,6 +515,9 @@ export const PreviewSettingsSchema = z.strictObject({
     whilePullRequestOpen: z.boolean(),
 });
 export type PreviewSettings = z.infer<typeof PreviewSettingsSchema>;
+/** What a client writes: one from before whilePullRequestOpen leaves it out, and the stored value stays. */
+export const PreviewSettingsUpdateSchema = PreviewSettingsSchema.partial({ whilePullRequestOpen: true });
+export type PreviewSettingsUpdate = z.infer<typeof PreviewSettingsUpdateSchema>;
 /** On by default where the deployment has a preview domain (§8.4); forks off (decision 6); decision 3's times; no cap. */
 export const DEFAULT_PREVIEW_SETTINGS: PreviewSettings = {
     enabled: true,

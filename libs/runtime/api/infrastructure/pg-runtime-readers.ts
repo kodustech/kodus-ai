@@ -97,6 +97,7 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
         if (filter.environmentId) where.push(`environment_id = ${param(filter.environmentId)}`);
         if (filter.requestedSince) where.push(`requested_at >= ${param(filter.requestedSince)}::timestamptz`);
         if (filter.trigger) where.push(`trigger = ${param(filter.trigger)}`);
+        if (filter.exceptStates) where.push(`state <> ALL(${param(filter.exceptStates)}::text[])`);
         const fields = param([...reportFields]);
         const limit = param(Math.min(filter.limit ?? 50, MAX_RUN_LIST_LIMIT));
         const columns = RUN_COLUMNS.specs.map(([, c]) => c).join(', ');

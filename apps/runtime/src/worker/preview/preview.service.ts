@@ -264,9 +264,8 @@ export class PreviewService {
      */
     async expirePullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; environmentId?: string; keepRunId?: string; why: 'newer_run' | 'pr_closed' }): Promise<number> {
         let n = 0;
-        for (const row of await this.deps.store.openPreviewsOfPullRequest(input.organizationId, input.repositoryId, input.prNumber)) {
+        for (const row of await this.deps.store.openPreviewsOfPullRequest(input.organizationId, input.repositoryId, input.prNumber, input.environmentId)) {
             if (input.keepRunId && row.runId === input.keepRunId) continue;
-            if (input.environmentId && row.environmentId !== input.environmentId) continue;
             if (await this.end(row, 'expired', input.why === 'pr_closed' ? PREVIEW_REASONS.prClosed : PREVIEW_REASONS.newerRun, { cause: input.why })) n++;
         }
         return n;
@@ -284,7 +283,8 @@ export class PreviewService {
     async status(ref: PreviewRef): Promise<PreviewView> {
         const row = await this.deps.store.getPreview(ref.organizationId, ref.previewId);
         if (!row) throw notFound();
-        return previewView(await this.expireIfDue(row));
+        // The row may be old by now: an open that renewed it since wins, and is what the caller sees.
+        return previewView(await this.expireIfDue(row, { expiresBy: this.now().toISOString() }));
     }
 
     /** POST /preview/stop: the opener or an owner (checked by the API). Ends its claim and its sessions. */
@@ -355,9 +355,9 @@ export class PreviewService {
         return out;
     }
 
-    private async expireIfDue(row: PreviewRow): Promise<PreviewRow> {
+    private async expireIfDue(row: PreviewRow, still?: PreviewStill): Promise<PreviewRow> {
         if (!isOpenPreviewState(row.state) || Date.parse(row.expiresAt) > this.now().getTime()) return row;
-        await this.endByAge(row);
+        if (!(await this.endByAge(row, still)) && still) return (await this.deps.store.getPreview(row.organizationId, row.previewId)) ?? row;
         return { ...row, state: 'expired', reason: PREVIEW_REASONS.record };
     }
 

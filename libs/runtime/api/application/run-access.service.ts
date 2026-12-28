@@ -26,14 +26,14 @@ export type RuntimeAuthorization = Pick<AuthorizationService, 'ensure' | 'getRep
 export const principalOrganizationId = (p: RuntimePrincipal): string | undefined =>
     p.kind === 'user' ? p.user?.organization?.uuid : p.organizationId;
 
+/** A request refused, withdrawn or overtaken before a result: the Run before it is still the one tested. */
+const REPLACES_NOTHING: readonly RuntimeRunProjection['state'][] = ['skipped', 'cancelled', 'superseded'];
+
 /**
  * Object-level check of every Run route (§7): load the Run, then org, team and
  * repo of the caller. A Run of another org (or another team, for a team key)
  * answers 404, never 403, so ids cannot be probed across tenants.
  */
-/** A request refused, withdrawn or overtaken before a result: the Run before it is still the one tested. */
-const REPLACES_NOTHING: ReadonlySet<RuntimeRunProjection['state']> = new Set(['skipped', 'cancelled', 'superseded']);
-
 @Injectable()
 export class RuntimeRunAccessService {
     constructor(
@@ -58,8 +58,9 @@ export class RuntimeRunAccessService {
     /** Whether a later Run of the pull request and environment replaced this one (a Run the caller already loaded). */
     async hasNewerRun(run: Pick<RuntimeRunProjection, 'organizationId' | 'repositoryId' | 'prNumber' | 'environmentId' | 'requestedAt'>): Promise<boolean> {
         const { organizationId, repositoryId, prNumber, environmentId, requestedAt } = run;
-        const later = await listRunSummaries(this.runs, { organizationId, repositoryId, prNumber, environmentId, requestedSince: requestedAt }, []);
-        return later.some((r) => r.requestedAt > requestedAt && !REPLACES_NOTHING.has(r.state));
+        // The newest one answers it (lists are newest first).
+        const [newest] = await listRunSummaries(this.runs, { organizationId, repositoryId, prNumber, environmentId, requestedSince: requestedAt, exceptStates: REPLACES_NOTHING, limit: 1 }, []);
+        return !!newest && newest.requestedAt > requestedAt;
     }
 
     /**

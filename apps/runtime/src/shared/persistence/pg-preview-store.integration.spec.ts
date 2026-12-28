@@ -107,12 +107,20 @@ const row = (org = 'org-a', run = 'run-1', host = `p-${'a'.repeat(26)}-pr.previe
         const s = await make();
         const id = row().previewId;
         await s.insertPreview(row());
+        const theirs = row('org-b', 'run-1', `p-${'b'.repeat(26)}-pr.preview.example`);
+        await s.insertPreview(theirs);
+        const before = await s.getPreview('org-b', theirs.previewId);
         await s.updatePreview('org-a', id, { state: 'sleeping', expiresAt: '2026-11-13T12:00:00.000Z', tokenSealedAt: T });
         const from = ['sleeping'] as const;
         expect(await s.updatePreview('org-a', id, { state: 'expired' }, from, { expiresBy: '2026-11-13T11:59:59.000Z' })).toBe(false);
         expect(await s.updatePreview('org-a', id, { sealedRepoToken: undefined }, from, { tokenSealedBefore: T })).toBe(false);
+        expect(await s.getPreview('org-a', id)).toMatchObject({ state: 'sleeping', sealedRepoToken: row().sealedRepoToken });
         expect(await s.updatePreview('org-a', id, { sealedRepoToken: undefined }, from, { tokenSealedBefore: '2026-11-13T11:00:00.000Z' })).toBe(true);
         expect(await s.updatePreview('org-a', id, { state: 'expired' }, from, { expiresBy: '2026-11-13T12:00:00.000Z' })).toBe(true);
+        const after = (await s.getPreview('org-a', id))!;
+        expect(after.state).toBe('expired');
+        expect(after.sealedRepoToken).toBeUndefined();
+        expect(await s.getPreview('org-b', theirs.previewId)).toEqual(before);
     });
 
     it.each(both())('%s: a wake is recorded only on a sleeping or blocked preview; activity only moves forward', async (_n, make) => {
@@ -164,6 +172,8 @@ const row = (org = 'org-a', run = 'run-1', host = `p-${'a'.repeat(26)}-pr.previe
         await s.insertPreview(env);
         expect((await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7)).map((p) => p.organizationId)).toEqual(['org-a']);
         expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 8)).toEqual([]);
+        expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-1')).toHaveLength(1);
+        expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-2')).toEqual([]);
         const envs = await s.openEnvironmentPreviews('org-a', 'env-1');
         expect(envs.map((p) => p.previewId)).toEqual([env.previewId]);
         expect(envs[0].runId).toBeUndefined();

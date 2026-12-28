@@ -202,6 +202,26 @@ describe('PreviewService', () => {
         await expect(other.service.open(open())).rejects.toMatchObject({ code: 'preview_expired' });
     });
 
+    it('a status read just before an open renewed the record does not end it', async () => {
+        const h = harness();
+        await h.service.open(open());
+        await h.service.settle();
+        h.advance(86_400_000);
+        const read = h.store.getPreview.bind(h.store);
+        let raced = false;
+        h.store.getPreview = async (org, id) => {
+            const row = await read(org, id);
+            if (!raced) {
+                raced = true;
+                h.store.previews.set(id, { ...row!, expiresAt: new Date(Date.parse(row!.expiresAt) + 30 * 86_400_000).toISOString() });
+            }
+            return row;
+        };
+        expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
+        expect(h.store.previews.get(PREVIEW)!.state).toBe('ready');
+        expect(h.released).toEqual([]);
+    });
+
     it('a record that ends at its day while it still holds a machine gives the machine back, once', async () => {
         const h = harness();
         await h.service.open(open());
