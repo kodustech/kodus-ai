@@ -1,6 +1,7 @@
 import type {
     ChatAuthorizationResult,
     ChatNotice,
+    ChatPerson,
     ChatPlace,
     ChatPosition,
     ChatWorkspace,
@@ -8,10 +9,13 @@ import type {
 import { cut } from '../chat-text';
 
 const TIMEOUT_MS = 10_000;
-/** Pages of 200 channels: more than any team invites Kody to. */
+/** Pages of 200: more channels than any team invites Kody to. */
 const MAX_PAGES = 10;
 /** Slack refuses a block above 3000 characters, escapes included. */
 const NOTICE_BODY = 1_500;
+
+/** Slack does not say it is a bot. */
+const SLACKBOT = 'USLACKBOT';
 
 /** What Kody asks for in a workspace: read where it is, write, know people. */
 const BOT_SCOPES = [
@@ -26,13 +30,6 @@ const BOT_SCOPES = [
     'users:read',
     'users:read.email',
 ];
-
-export interface SlackPerson {
-    id: string;
-    name: string;
-    /** Only when Slack vouches for it, and they belong to the workspace. */
-    email?: string;
-}
 
 interface SlackUser {
     id: string;
@@ -66,12 +63,35 @@ export class SlackApi {
         token: string,
         workspaceId: string,
         by: { user: string } | { email: string },
-    ): Promise<SlackPerson | undefined> {
+    ): Promise<ChatPerson | undefined> {
         const { user } = await this.call<{ user: SlackUser }>(
             'user' in by ? 'users.info' : 'users.lookupByEmail',
             { token, ...by },
         );
         return personOf(user, workspaceId);
+    }
+
+    /** Everybody in the workspace, up to 10,000. */
+    async everyone(token: string, workspaceId: string): Promise<ChatPerson[]> {
+        const found: ChatPerson[] = [];
+        let cursor = '';
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const answer = await this.call<{
+                members: SlackUser[];
+                response_metadata?: { next_cursor?: string };
+            }>('users.list', {
+                token,
+                limit: '1000',
+                ...(cursor ? { cursor } : {}),
+            });
+            for (const user of answer.members) {
+                const person = personOf(user, workspaceId);
+                if (person) found.push(person);
+            }
+            cursor = answer.response_metadata?.next_cursor ?? '';
+            if (!cursor) break;
+        }
+        return found;
     }
 
     /** The channels Kody was invited to: elsewhere it cannot write. */
@@ -286,11 +306,17 @@ export class SlackRefusal extends Error {
 function personOf(
     user: SlackUser,
     workspaceId: string,
-): SlackPerson | undefined {
+): ChatPerson | undefined {
     const belongs =
         user.team_id === workspaceId ||
         user.enterprise_user?.teams?.includes(workspaceId);
-    if (!belongs || user.is_stranger || user.deleted || user.is_bot) {
+    if (
+        !belongs ||
+        user.is_stranger ||
+        user.deleted ||
+        user.is_bot ||
+        user.id === SLACKBOT
+    ) {
         return undefined;
     }
     const { profile } = user;
@@ -298,6 +324,7 @@ function personOf(
         id: user.id,
         name:
             profile?.display_name || profile?.real_name || user.name || user.id,
+        ...(user.name ? { handle: user.name } : {}),
         ...(profile?.email && user.is_email_confirmed !== false
             ? { email: profile.email }
             : {}),

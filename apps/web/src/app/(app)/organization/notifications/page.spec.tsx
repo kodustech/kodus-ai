@@ -48,7 +48,10 @@ const event = (name: string, label: string) => ({
 const config = {
     events: [
         { ...event("review.failed", "Review failed"), defaultRoles: ["owner"] },
-        event("review.skipped", "Review skipped"),
+        {
+            ...event("review.skipped", "Review skipped"),
+            involved: "the pull request's author",
+        },
     ],
     channels: [{ value: "email", label: "Email" }],
     roles: [
@@ -143,16 +146,14 @@ describe("NotificationsConfigPage", () => {
                 key: "Enter",
             });
         open("Slack for Review failed");
-        expect(
-            screen.getByText("In private, to owners and anyone involved"),
-        ).toBeInTheDocument();
+        expect(screen.getByText("In private, to owners")).toBeInTheDocument();
         fireEvent.keyDown(
             screen.getByRole("option", { name: "Direct message" }),
             { key: "Enter" },
         );
         open("Slack for Review skipped");
         expect(
-            screen.getByText("In private, to the people involved"),
+            screen.getByText("In private, to the pull request's author"),
         ).toBeInTheDocument();
     });
 

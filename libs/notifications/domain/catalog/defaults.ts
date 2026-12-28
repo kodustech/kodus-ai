@@ -52,6 +52,11 @@ export interface EventDefaults {
      */
     readonly defaultRoles?: readonly Role[];
     /**
+     * Who the emitter names besides `defaultRoles`, as the settings UI says
+     * it: "the pull request's author". Absent: nobody.
+     */
+    readonly involved?: string;
+    /**
      * Where it goes in the Slack or Discord the organization connected, until
      * someone there chooses otherwise. Absent: nowhere, unless they ask for
      * it. SYSTEM events never go to a chat.
@@ -87,6 +92,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.INFORMATIONAL,
         category: 'kody_rules',
         label: 'Kody Rules Generated',
+        involved: 'members who can see their repository',
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,
@@ -104,6 +110,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.INFORMATIONAL,
         category: 'cockpit',
         label: 'Repo Report',
+        involved: 'whoever receives the report',
         defaultChannels: new Set([NotificationChannel.EMAIL]),
         icon: 'info',
     },
@@ -111,6 +118,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.INFORMATIONAL,
         category: 'cockpit',
         label: 'Org Report',
+        involved: 'whoever receives the report',
         defaultChannels: new Set([NotificationChannel.EMAIL]),
         icon: 'info',
     },
@@ -121,6 +129,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'team',
         label: 'Member Removed',
+        involved: 'owners',
         // Default channels cover both audiences; per-recipient channel
         // overrides (set by the call site) restrict the removed user to
         // email and the surviving owners to in-app.
@@ -150,6 +159,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.INFORMATIONAL,
         category: 'kody_rules',
         label: 'IDE Rules Synced',
+        involved: 'whoever synced them',
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,
@@ -160,6 +170,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'kody_rules',
         label: 'IDE Rule Sync Failed',
+        involved: 'whoever was syncing them',
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,
@@ -177,6 +188,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.INFORMATIONAL,
         category: 'review',
         label: 'Pull Request Auto-Approved',
+        involved: "the pull request's author",
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,
@@ -187,6 +199,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'review',
         label: 'Code Review Failed',
+        involved: "the pull request's author",
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,
@@ -201,6 +214,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.INFORMATIONAL,
         category: 'review',
         label: 'Review Skipped (No License)',
+        involved: "the pull request's author",
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,
@@ -217,6 +231,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'review',
         label: 'Review Found Critical Problems',
+        involved: "the pull request's author",
         defaultChannels: new Set(),
         icon: 'shield-alert',
         defaultRoles: [Role.OWNER],
@@ -226,6 +241,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'review',
         label: 'Proof Found a Regression',
+        involved: "the pull request's author",
         defaultChannels: new Set(),
         icon: 'shield-alert',
         defaultRoles: [Role.OWNER],
@@ -235,6 +251,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'review',
         label: 'Deep Scan Found Serious Problems',
+        involved: 'whoever asked for the scan',
         defaultChannels: new Set(),
         icon: 'shield-alert',
         defaultRoles: [Role.OWNER],
@@ -397,6 +414,7 @@ export const EVENT_DEFAULTS: Readonly<
         criticality: Criticality.TRANSACTIONAL,
         category: 'kody_rules',
         label: 'Rule File References Invalid',
+        involved: 'whoever wrote the rule',
         defaultChannels: new Set([
             NotificationChannel.EMAIL,
             NotificationChannel.IN_APP,

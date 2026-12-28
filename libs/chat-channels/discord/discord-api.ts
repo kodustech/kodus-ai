@@ -1,6 +1,7 @@
 import type {
     ChatAuthorizationResult,
     ChatNotice,
+    ChatPerson,
     ChatPlace,
     ChatPosition,
 } from '../chat-app';
@@ -20,6 +21,16 @@ const NO_PREVIEWS = 1 << 2;
  * write in threads, read their history, react, and post cards and files.
  */
 const BOT_PERMISSIONS = '309237763136';
+
+interface DiscordMember {
+    nick?: string | null;
+    user: {
+        id: string;
+        username: string;
+        global_name?: string | null;
+        bot?: boolean;
+    };
+}
 
 /** The part of Discord's API the chat SDK does not cover. */
 export class DiscordApi {
@@ -104,6 +115,38 @@ export class DiscordApi {
             .map(({ id, name }) => ({ id, name }));
     }
 
+    /**
+     * Those whose username or nickname begins like this. Listing everybody
+     * takes a permission Discord grants one application at a time.
+     */
+    async search(serverId: string, name: string): Promise<ChatPerson[]> {
+        if (!name) return [];
+        const query = new URLSearchParams({ query: name, limit: '20' });
+        const members = await this.asBot<DiscordMember[]>(
+            `/guilds/${serverId}/members/search?${query}`,
+        );
+        return members.filter(({ user }) => !user.bot).map(personOf);
+    }
+
+    async person(
+        serverId: string,
+        userId: string,
+    ): Promise<ChatPerson | undefined> {
+        // Only an id: nothing else gets in the address.
+        if (!/^\d+$/.test(userId)) return undefined;
+        try {
+            const member = await this.asBot<DiscordMember>(
+                `/guilds/${serverId}/members/${userId}`,
+            );
+            return member.user.bot ? undefined : personOf(member);
+        } catch (error) {
+            if (error instanceof DiscordRefusal && error.status === 404) {
+                return undefined;
+            }
+            throw error;
+        }
+    }
+
     async directChannel(userId: string): Promise<string> {
         const { id } = await this.asBot<{ id: string }>('/users/@me/channels', {
             recipient_id: userId,
@@ -168,13 +211,27 @@ export class DiscordApi {
             // Discord's reason ("invalid_client", "Unknown Guild"), never a
             // credential: those only travel in the request.
             const reason = (await response.text()).slice(0, 200);
-            throw new Error(
-                `Discord answered ${response.status} to ${path}: ${reason}`,
-            );
+            throw new DiscordRefusal(response.status, path, reason);
         }
         return (await response.json()) as T;
     }
 }
+
+export class DiscordRefusal extends Error {
+    constructor(
+        readonly status: number,
+        path: string,
+        reason: string,
+    ) {
+        super(`Discord answered ${status} to ${path}: ${reason}`);
+    }
+}
+
+const personOf = ({ nick, user }: DiscordMember): ChatPerson => ({
+    id: user.id,
+    name: nick || user.global_name || user.username,
+    handle: user.username,
+});
 
 /** Read as text: Discord draws all of these. */
 const escaped = (text: string) => text.replace(/[\\*_~`|>#[\]<]/g, '\\$&');

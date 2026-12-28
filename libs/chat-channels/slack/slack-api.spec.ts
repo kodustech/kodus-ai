@@ -87,3 +87,23 @@ it('fills in the application, with the redirect only when Slack takes it', () =>
         manifestFor('https://kodus.test/chat/slack').oauth_config.redirect_urls,
     ).toEqual(['https://kodus.test/chat/slack']);
 });
+
+it('lists the people of the workspace, page by page', async () => {
+    const pages = [
+        {
+            members: [
+                { id: 'USLACKBOT', team_id: 'T1', name: 'slackbot' },
+                { id: 'U1', team_id: 'T1', name: 'ana', profile: {} },
+            ],
+            response_metadata: { next_cursor: 'next' },
+        },
+        { members: [{ id: 'U2', team_id: 'T2', name: 'guest' }] },
+    ];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        Response.json({ ok: true, ...pages.shift() }),
+    );
+    expect(await api.everyone('xoxb', 'T1')).toEqual([
+        { id: 'U1', name: 'ana', handle: 'ana' },
+    ]);
+    expect(pages).toEqual([]);
+});

@@ -50,3 +50,26 @@ it('knows the message another one quotes', async () => {
     discordAnswers({});
     expect(await api.quotedBy(at)).toBeUndefined();
 });
+
+it('finds people by name, without the bots', async () => {
+    const sent = discordAnswers([
+        {
+            nick: null,
+            user: { id: '1', username: 'ana_s', global_name: 'Ana' },
+        },
+        { user: { id: '2', username: 'anabot', bot: true } },
+    ]);
+    expect(await api.search('s1', 'an&limit=1')).toEqual([
+        { id: '1', name: 'Ana', handle: 'ana_s' },
+    ]);
+    expect(String(sent.mock.calls[0][0])).toContain('query=an%26limit%3D1&');
+});
+
+it('says nobody has an id Discord does not know, or that is none', async () => {
+    const sent = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response('{}', { status: 404 }));
+    expect(await api.person('s1', '5')).toBeUndefined();
+    expect(await api.person('s1', '../../users/@me')).toBeUndefined();
+    expect(sent).toHaveBeenCalledTimes(1);
+});

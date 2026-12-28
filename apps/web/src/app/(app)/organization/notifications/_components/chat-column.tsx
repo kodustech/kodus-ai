@@ -112,7 +112,7 @@ export function ChatDestination({
 }: {
     column: ChatColumn;
     event: ChatNoticeEvent;
-    /** The roles it is for, as people read them. */
+    /** Who it is for, in words. */
     audience: string[];
     value: string;
     onChange: (destination: string) => void;
@@ -139,12 +139,7 @@ export function ChatDestination({
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem
                     value="direct"
-                    description={`In private, to ${listOf([
-                        ...audience.map((role) => `${role.toLowerCase()}s`),
-                        audience.length
-                            ? "anyone involved"
-                            : "the people involved",
-                    ])}`}>
+                    description={`In private, to ${listOf(audience)}`}>
                     Direct message
                 </SelectItem>
                 <SelectSeparator />

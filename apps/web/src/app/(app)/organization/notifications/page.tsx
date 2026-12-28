@@ -502,6 +502,13 @@ function ChatNote({
                     <Link href="/settings/plugins?tab=chat">Plugins</Link>.
                 </p>
             )}
+            {columns.length > 0 && (
+                <p className="text-text-secondary mt-4 text-sm text-pretty">
+                    A direct message only reaches those Kody knows there. See
+                    who is who in{" "}
+                    <Link href="/organization/people">People</Link>.
+                </p>
+            )}
         </>
     );
 }
@@ -751,11 +758,16 @@ function ChatCell({ column, event }: { column: ChatColumn; event: EventDef }) {
                 <ChatDestination
                     column={column}
                     event={notice}
-                    audience={(event.defaultRoles ?? []).map(
-                        (role) =>
-                            config?.roles.find(({ value }) => value === role)
-                                ?.label ?? role,
-                    )}
+                    audience={[
+                        ...(event.defaultRoles ?? []).map((role) => {
+                            const label =
+                                config?.roles.find(
+                                    ({ value }) => value === role,
+                                )?.label ?? role;
+                            return `${label.toLowerCase()}s`;
+                        }),
+                        ...(event.involved ? [event.involved] : []),
+                    ]}
                     value={
                         (field.value as unknown as string | undefined) ??
                         destinationOf(notice)

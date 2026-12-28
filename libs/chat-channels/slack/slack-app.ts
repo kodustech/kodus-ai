@@ -89,6 +89,10 @@ export class SlackApp implements ChatApp {
         }
     }
 
+    everyone(workspace: ChatWorkspace) {
+        return this.api.everyone(this.tokenOf(workspace), workspace.id);
+    }
+
     channels(workspace: ChatWorkspace) {
         return this.api.channels(this.tokenOf(workspace));
     }

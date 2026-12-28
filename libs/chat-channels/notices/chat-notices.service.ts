@@ -146,7 +146,7 @@ export class ChatNoticesService implements ChatNotices {
         { userId, email }: ChatNoticePerson,
         connection: ChatConnection,
     ): Promise<string | undefined> {
-        const { platform, organizationId } = connection;
+        const { platform, organizationId, workspaceId } = connection;
         try {
             const account = await this.repository.findAccount(
                 platform,
@@ -154,6 +154,13 @@ export class ChatNoticesService implements ChatNotices {
                 userId,
             );
             if (account) return account.chatUserId;
+            const chosen = await this.repository.findChosenByMember({
+                organizationId,
+                source: platform,
+                workspaceId,
+                userId,
+            });
+            if (chosen) return chosen.accountId;
             const person = await this.apps
                 .get(platform)
                 .personWith?.(email, workspaceOf(connection));

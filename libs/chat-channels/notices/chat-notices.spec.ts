@@ -1,5 +1,9 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 
+import {
+    CHAT_EVENTS,
+    EVENT_DEFAULTS,
+} from '@libs/notifications/domain/catalog/defaults';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 
 import { ChatNoticeSettingsService } from './chat-notice-settings.service';
@@ -37,6 +41,12 @@ function setup(connections = [connectionOf('slack')]) {
         // Ana connected her account; Bob is only known by email.
         findAccount: async (_p: string, _o: string, userId: string) =>
             userId === 'ana' ? { chatUserId: 'U-ana' } : null,
+        findChosenByMember: async ({ userId, source, workspaceId }: any) =>
+            userId === 'cleo' &&
+            source === 'discord' &&
+            workspaceId === 'discord-1'
+                ? { accountId: 'D-cleo' }
+                : null,
         setNoticeChannel: async (connection: any, channel: any) => {
             connection.noticeChannel = channel;
         },
@@ -71,6 +81,8 @@ function setup(connections = [connectionOf('slack')]) {
         ),
     };
 }
+
+const cleo = { userId: 'cleo', email: 'cleo@acme.test' };
 
 const query = (event: NotificationEvent, people = [ana, bob]) => ({
     event,
@@ -131,6 +143,30 @@ describe('where a notice goes', () => {
             ['slack', { chatUserId: 'U-bob' }],
         ]);
     });
+});
+
+it('reaches who an owner said a member is', async () => {
+    const { notices } = setup([
+        connectionOf('discord', {
+            noticeRoutes: [
+                { event: NotificationEvent.REVIEW_FAILED, to: 'direct' },
+            ],
+        }),
+    ]);
+    const targets = await notices.targetsOf(
+        query(NotificationEvent.REVIEW_FAILED, [cleo, bob]),
+    );
+    expect(targets.map(({ to }) => to)).toEqual([{ chatUserId: 'D-cleo' }]);
+});
+
+it('says who every notice is for', () => {
+    for (const event of CHAT_EVENTS) {
+        const { defaultRoles, involved } = EVENT_DEFAULTS[event];
+        expect([event, Boolean(defaultRoles || involved)]).toEqual([
+            event,
+            true,
+        ]);
+    }
 });
 
 describe('posting a notice', () => {

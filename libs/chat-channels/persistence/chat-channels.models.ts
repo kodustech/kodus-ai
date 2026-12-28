@@ -107,6 +107,53 @@ ChatMemberSchema.index(
     { name: 'uniq_member', unique: true },
 );
 
+/** Where an owner can say who a member is. */
+export type AccountSource = 'git' | ChatPlatform;
+
+/**
+ * Who an owner says a member is, to send them what is theirs. It never lets
+ * anyone act as the member: for that they connect the account themselves.
+ */
+@Schema({
+    collection: 'kodus_chosen_accounts',
+    timestamps: true,
+    autoIndex: true,
+})
+export class ChosenAccountModel extends CoreDocument {
+    @Prop({ type: String, required: true })
+    organizationId: string;
+
+    @Prop({ type: String, required: true })
+    userId: string;
+
+    @Prop({ type: String, required: true })
+    source: AccountSource;
+
+    /** The chat workspace it is in. Empty for Git. */
+    @Prop({ type: String, default: '' })
+    workspaceId: string;
+
+    @Prop({ type: String, required: true })
+    accountId: string;
+
+    @Prop({ type: String, required: true })
+    accountName: string;
+
+    @Prop({ type: String, required: true })
+    chosenBy: string;
+}
+
+export const ChosenAccountSchema =
+    SchemaFactory.createForClass(ChosenAccountModel);
+ChosenAccountSchema.index(
+    { organizationId: 1, source: 1, workspaceId: 1, accountId: 1 },
+    { name: 'uniq_account', unique: true },
+);
+ChosenAccountSchema.index(
+    { organizationId: 1, source: 1, workspaceId: 1, userId: 1 },
+    { name: 'uniq_member', unique: true },
+);
+
 /**
  * A member who left Kodus to authorize us in the chat platform and has not
  * come back yet. Only they can finish it, once: an authorization started by one person
@@ -203,6 +250,7 @@ ChatNoticeSchema.index(
 export const CHAT_CHANNELS_MODELS = [
     { name: ChatConnectionModel.name, schema: ChatConnectionSchema },
     { name: ChatMemberModel.name, schema: ChatMemberSchema },
+    { name: ChosenAccountModel.name, schema: ChosenAccountSchema },
     { name: ChatAuthorizationModel.name, schema: ChatAuthorizationSchema },
     { name: ChatNoticeModel.name, schema: ChatNoticeSchema },
 ];

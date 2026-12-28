@@ -45,6 +45,14 @@ export class DiscordApp implements ChatApp {
         return this.api.channels(server.id);
     }
 
+    search(server: ChatWorkspace, name: string) {
+        return this.api.search(server.id, name);
+    }
+
+    person(server: ChatWorkspace, id: string) {
+        return this.api.person(server.id, id);
+    }
+
     async notify(
         _: ChatWorkspace,
         to: Parameters<ChatApp['notify']>[1],

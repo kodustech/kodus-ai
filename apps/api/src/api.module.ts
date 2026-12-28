@@ -109,6 +109,7 @@ import { LangfuseShutdownProvider } from '@libs/core/log/langfuse-shutdown.provi
 import { ChatChannelsModule } from '@libs/chat-channels/chat-channels.module';
 import { ChatConnectionsController } from './controllers/chat-connections.controller';
 import { ChatNoticesController } from './controllers/chat-notices.controller';
+import { PeopleController } from './controllers/people.controller';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { NotificationController } from './controllers/notification.controller';
 import { SelfHostedDoctorModule } from './doctor/self-hosted-doctor.module';
@@ -229,6 +230,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         AgentController,
         ChatConnectionsController,
         ChatNoticesController,
+        PeopleController,
         AuthController,
         TokenUsageController,
         SpendLimitController,

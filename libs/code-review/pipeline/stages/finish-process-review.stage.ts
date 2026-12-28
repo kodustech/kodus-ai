@@ -1110,14 +1110,26 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         pullRequest,
         organizationAndTeamData,
     }: CodeReviewPipelineContext): Promise<NotificationRecipient[]> {
-        const author = pullRequest?.user as
-            { email?: string; username?: string } | undefined;
+        const author = pullRequest?.user as PullRequestAuthor | undefined;
         const recipient = await this.prAuthorRecipientResolver.resolve(
-            { email: author?.email, login: author?.username },
+            {
+                id: author?.id ?? author?.uuid,
+                email: author?.email,
+                login: author?.login ?? author?.username,
+            },
             organizationAndTeamData.organizationId,
         );
         return recipient ? [recipient] : [];
     }
+}
+
+/** As each provider sends it. */
+interface PullRequestAuthor {
+    id?: string | number;
+    uuid?: string;
+    email?: string;
+    login?: string;
+    username?: string;
 }
 
 /** Critical findings that reached the pull request. */

@@ -20,6 +20,16 @@ export interface ChatPlace {
     name: string;
 }
 
+/** Somebody in a chat workspace. */
+export interface ChatPerson {
+    id: string;
+    name: string;
+    /** The name they are mentioned by, when it is another one. */
+    handle?: string;
+    /** Only when the platform vouches for it. */
+    email?: string;
+}
+
 /** A message of a conversation, by the platform's own ids. */
 export interface ChatPosition {
     channelId: string;
@@ -113,6 +123,14 @@ export interface ChatApp {
         email: string,
         workspace: ChatWorkspace,
     ): Promise<{ id: string; name: string } | undefined>;
+    /** Everybody there. Absent when the platform only lets us search. */
+    everyone?(workspace: ChatWorkspace): Promise<ChatPerson[]>;
+    /** Those whose name begins like this. */
+    search?(workspace: ChatWorkspace, name: string): Promise<ChatPerson[]>;
+    person?(
+        workspace: ChatWorkspace,
+        id: string,
+    ): Promise<ChatPerson | undefined>;
     /** The channels Kody can post in. */
     channels(workspace: ChatWorkspace): Promise<ChatPlace[]>;
     /**

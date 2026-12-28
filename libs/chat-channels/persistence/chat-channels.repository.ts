@@ -9,6 +9,8 @@ import {
     ChatConnectionModel,
     ChatMemberModel,
     ChatNoticeModel,
+    ChosenAccountModel,
+    type AccountSource,
     type ChatNoticeRoute,
 } from './chat-channels.models';
 
@@ -43,6 +45,18 @@ export type ChatMember = Pick<
     'platform' | 'chatUserId' | 'chatUserName' | 'organizationId' | 'userId'
 >;
 
+/** Where an account is: a chat workspace, or the organization's Git. */
+export interface AccountPlace {
+    organizationId: string;
+    source: AccountSource;
+    workspaceId?: string;
+}
+
+export type ChosenAccount = Pick<
+    ChosenAccountModel,
+    'userId' | 'accountId' | 'accountName' | 'chosenBy'
+>;
+
 export type ChatAuthorization = Pick<
     ChatAuthorizationModel,
     | 'stateHash'
@@ -65,6 +79,8 @@ export class ChatChannelsRepository {
         private readonly authorizations: Model<ChatAuthorizationModel>,
         @InjectModel(ChatNoticeModel.name)
         private readonly notices: Model<ChatNoticeModel>,
+        @InjectModel(ChosenAccountModel.name)
+        private readonly chosen: Model<ChosenAccountModel>,
     ) {}
 
     async findConnection(
@@ -156,6 +172,61 @@ export class ChatChannelsRepository {
             .findOne({ platform, organizationId, userId })
             .lean<ChatMember>()
             .exec();
+    }
+
+    async findAccounts(
+        platform: ChatPlatform,
+        organizationId: string,
+    ): Promise<ChatMember[]> {
+        return this.members
+            .find({ platform, organizationId })
+            .lean<ChatMember[]>()
+            .exec();
+    }
+
+    async findChosen(place: AccountPlace): Promise<ChosenAccount[]> {
+        return this.chosen
+            .find(placeFilter(place))
+            .lean<ChosenAccount[]>()
+            .exec();
+    }
+
+    async findChosenByAccount({
+        accountId,
+        ...place
+    }: AccountPlace & { accountId: string }): Promise<ChosenAccount | null> {
+        return this.chosen
+            .findOne({ ...placeFilter(place), accountId })
+            .lean<ChosenAccount>()
+            .exec();
+    }
+
+    async findChosenByMember({
+        userId,
+        ...place
+    }: AccountPlace & { userId: string }): Promise<ChosenAccount | null> {
+        return this.chosen
+            .findOne({ ...placeFilter(place), userId })
+            .lean<ChosenAccount>()
+            .exec();
+    }
+
+    /** In place of any other chosen for this member there. */
+    async choose(
+        place: AccountPlace,
+        { userId, ...account }: ChosenAccount,
+    ): Promise<void> {
+        await this.chosen
+            .updateOne(
+                { ...placeFilter(place), userId },
+                { $set: account },
+                { upsert: true },
+            )
+            .exec();
+    }
+
+    async forgetChosen(place: AccountPlace, userId: string): Promise<void> {
+        await this.chosen.deleteOne({ ...placeFilter(place), userId }).exec();
     }
 
     /** Links the account, in place of any other this member had there. */
@@ -274,3 +345,9 @@ export class ChatChannelsRepository {
             .exec();
     }
 }
+
+const placeFilter = ({
+    organizationId,
+    source,
+    workspaceId = '',
+}: AccountPlace) => ({ organizationId, source, workspaceId });

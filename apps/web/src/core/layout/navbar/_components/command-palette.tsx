@@ -27,6 +27,7 @@ import {
     BookOpenIcon,
     Building2Icon,
     ChartColumnIcon,
+    ContactIcon,
     ContainerIcon,
     CreditCardIcon,
     FolderGit2Icon,
@@ -267,6 +268,12 @@ const PAGES: Array<{
         href: "/organization/notifications",
         icon: BellIcon,
         keywords: "email alerts",
+    },
+    {
+        label: "Organization · People",
+        href: "/organization/people",
+        icon: ContactIcon,
+        keywords: "members accounts git slack discord who",
     },
 ];
 

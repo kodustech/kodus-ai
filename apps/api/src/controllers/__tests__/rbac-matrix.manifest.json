@@ -1914,6 +1914,50 @@
     }
   },
   {
+    "key": "people.controller.ts#accounts",
+    "httpMethod": "GET",
+    "urlPath": "/notifications/people/accounts",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "people.controller.ts#choose",
+    "httpMethod": "PUT",
+    "urlPath": "/notifications/people/:userId/accounts/:source",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "people.controller.ts#forget",
+    "httpMethod": "DELETE",
+    "urlPath": "/notifications/people/:userId/accounts/:source",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "people.controller.ts#view",
+    "httpMethod": "GET",
+    "urlPath": "/notifications/people",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "permissions.controller.ts#assignRepos",
     "httpMethod": "POST",
     "urlPath": "/permissions/assign-repos",

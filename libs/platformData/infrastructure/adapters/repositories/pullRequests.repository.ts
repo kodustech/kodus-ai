@@ -23,6 +23,7 @@ import {
 } from '@libs/core/infrastructure/repositories/mappers';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { Repository } from '@libs/core/infrastructure/config/types/general/codeReview.type';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestState } from '@libs/core/domain/enums';
 import {
     BulkApplyError,
@@ -69,6 +70,8 @@ import {
 // aggregation itself, instead of fetching a whole PR's suggestion history and
 // discarding most of it in JS.
 const PER_FILE_HISTORY_LIMIT = 5;
+/** Of each kind, open and merged. */
+const RECENT_PULL_REQUESTS_FOR_ACCOUNTS = 150;
 
 /**
  * mongod's answer to a `hint` naming an index the collection does not have
@@ -1403,6 +1406,59 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             id: String(r._id),
             name: r.name ?? '',
             username: r.username ?? '',
+        }));
+    }
+
+    async findRecentGitAccounts(
+        organizationId: string,
+    ): Promise<Array<{ id: string; name: string; emails: string[] }>> {
+        // Each read is one range of OPEN_PULL_REQUESTS_INDEX, newest first.
+        const recent = await Promise.all(
+            [
+                { status: PullRequestState.OPENED, merged: false },
+                { status: PullRequestState.CLOSED, merged: true },
+            ].map((state) =>
+                this.pullRequestsModel
+                    .find(
+                        { organizationId, ...state },
+                        { 'provider': 1, 'user': 1, 'commits.author': 1 },
+                    )
+                    .sort({ openedAt: -1 })
+                    .limit(RECENT_PULL_REQUESTS_FOR_ACCOUNTS)
+                    .maxTimeMS(MONGO_QUERY_MAX_TIME_MS)
+                    .lean()
+                    .exec(),
+            ),
+        );
+
+        const accounts = new Map<
+            string,
+            { name: string; emails: Set<string> }
+        >();
+        const add = (rawId?: string, name?: string, email?: string) => {
+            // Bitbucket writes the same id with and without braces.
+            const id = String(rawId ?? '').replace(/[{}]/g, '');
+            if (!id) return;
+            const account = accounts.get(id) ?? {
+                name: name || id,
+                emails: new Set<string>(),
+            };
+            if (email) account.emails.add(email.toLowerCase());
+            accounts.set(id, account);
+        };
+        for (const { provider, user, commits } of recent.flat()) {
+            add(user?.id, user?.username || user?.name, user?.email);
+            // Anyone can write any email in a commit. Only GitHub says whose
+            // it is: a commit has an account when the account confirmed it.
+            if (provider?.toUpperCase() !== PlatformType.GITHUB) continue;
+            for (const { author } of commits ?? []) {
+                add(author?.id, author?.username, author?.email);
+            }
+        }
+        return [...accounts].map(([id, { name, emails }]) => ({
+            id,
+            name,
+            emails: [...emails],
         }));
     }
 

@@ -24,7 +24,7 @@ export class RegressionNotifier implements RegressionNoticePort {
         const { organizationId, teamId } = organizationAndTeamData;
         try {
             const pullRequest = await this.pullRequests.findByNumberAndRepositoryId(prNumber, repository.id, organizationAndTeamData, { title: 1, url: 1, user: 1 });
-            const author = await this.authors.resolve({ email: pullRequest?.user?.email, login: pullRequest?.user?.username }, organizationId);
+            const author = await this.authors.resolve({ id: pullRequest?.user?.id, email: pullRequest?.user?.email, login: pullRequest?.user?.username }, organizationId);
             await this.notifications.emit({
                 event: NotificationEvent.PROOF_REGRESSION,
                 payload: {

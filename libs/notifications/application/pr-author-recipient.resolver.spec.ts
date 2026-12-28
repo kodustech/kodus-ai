@@ -67,4 +67,36 @@ describe('PrAuthorRecipientResolver', () => {
 
         expect(result).toEqual({ kind: 'user', userId: 'user-99' });
     });
+
+    describe('with the Git accounts of members', () => {
+        const memberWith = jest.fn();
+        beforeEach(() => {
+            memberWith.mockReset();
+            resolver = new PrAuthorRecipientResolver(
+                usersService as unknown as IUsersService,
+                { memberWith },
+            );
+        });
+
+        it('knows an author who shows no email', async () => {
+            memberWith.mockResolvedValue('user-7');
+            usersService.find.mockResolvedValue([{ uuid: 'user-7' } as any]);
+            await expect(
+                resolver.resolve({ id: 42, login: 'alex' }, 'org-1'),
+            ).resolves.toEqual({ kind: 'user', userId: 'user-7' });
+            expect(memberWith).toHaveBeenCalledWith('org-1', '42');
+            expect(usersService.find).toHaveBeenCalledWith(
+                { uuid: 'user-7', organization: { uuid: 'org-1' } },
+                [STATUS.ACTIVE],
+            );
+        });
+
+        it('falls back to the email when they cannot be read', async () => {
+            memberWith.mockRejectedValue(new Error('down'));
+            usersService.find.mockResolvedValue([{ uuid: 'user-9' } as any]);
+            await expect(
+                resolver.resolve({ id: 42, email: 'alex@kodus.io' }, 'org-1'),
+            ).resolves.toEqual({ kind: 'user', userId: 'user-9' });
+        });
+    });
 });

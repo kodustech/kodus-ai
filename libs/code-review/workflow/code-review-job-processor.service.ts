@@ -448,13 +448,15 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
             // Owners are the config-driven audience (defaultRoles in the
             // catalog); only the PR author is passed as a directed recipient.
             const recipients: NotificationRecipient[] = [];
-            if (authorEmail) {
-                const prAuthor = await this.prAuthorRecipientResolver.resolve(
-                    { email: authorEmail, login: authorLogin },
-                    organizationId,
-                );
-                if (prAuthor) recipients.push(prAuthor);
-            }
+            const prAuthor = await this.prAuthorRecipientResolver.resolve(
+                {
+                    id: author?.id ?? author?.uuid,
+                    email: authorEmail,
+                    login: authorLogin,
+                },
+                organizationId,
+            );
+            if (prAuthor) recipients.push(prAuthor);
 
             const isAIEmptyBodyError =
                 error?.message?.includes('Last error: <none>');
