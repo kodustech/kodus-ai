@@ -3,6 +3,7 @@ import { PlatformType } from '@libs/core/domain/enums';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
+    commitIdObjectFormat,
     objectFormatInitArgs,
     refusedObjectFormat,
     type GitObjectFormat,
@@ -345,7 +346,8 @@ export class LazyLinkedRepoAccess implements LinkedRepoAccess {
             const cmd = [
                 `rm -rf ${safeRoot}`,
                 `mkdir -p ${safeRoot}`,
-                `git init ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${safeRoot}`,
+                // -q: without init.defaultBranch, git's hint would fill the error kept below.
+                `git init -q ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${safeRoot}`,
                 `cd ${safeRoot}`,
                 fetchCmd,
                 checkoutCmd,
@@ -402,12 +404,15 @@ export class LazyLinkedRepoAccess implements LinkedRepoAccess {
 
         // The clone starts in git's default object format; a remote in the
         // other one (SHA-256 vs SHA-1) is refused, so it starts over once in
-        // the format the server named. Any other failure is not retried.
-        const first = await attempt();
+        // the format the server named. A pinned full SHA-256 id needs its own
+        // format from the start (commitIdObjectFormat). Any other failure is
+        // not retried.
+        const startedIn = commitIdObjectFormat(ref);
+        const first = await attempt(startedIn);
         if (first.ok === true) return first;
         const format = await refusedObjectFormat(
             first.output,
-            undefined,
+            startedIn,
             async () =>
                 (
                     await sandbox.run(

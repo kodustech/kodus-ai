@@ -13,7 +13,10 @@ import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.pro
 import type { ResolvedLinkedRepository } from '../domain/linked-repository.types';
 import { LazyLinkedRepoAccess } from './linked-repo-access';
 
-const IDENTITY = {
+/** Git as a sandbox has it: no user or system configuration. */
+const GIT_ENV = {
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 't',
     GIT_AUTHOR_EMAIL: 't@example.invalid',
     GIT_COMMITTER_NAME: 't',
@@ -30,6 +33,7 @@ describe.each([
     (clientFormat, remoteFormat, clones) => {
         let root: string;
         let remote: string;
+        let head: string;
 
         beforeAll(() => {
             root = mkdtempSync(join(tmpdir(), 'kodus-linked-fmt-'));
@@ -37,7 +41,7 @@ describe.each([
             const git = (...args: string[]) =>
                 execFileSync('git', args, {
                     cwd: root,
-                    env: { ...process.env, ...IDENTITY },
+                    env: { ...process.env, ...GIT_ENV },
                 });
             git(
                 'init',
@@ -50,6 +54,7 @@ describe.each([
             writeFileSync(join(remote, 'a.txt'), 'hello\n');
             git('-C', remote, 'add', '.');
             git('-C', remote, 'commit', '-q', '-m', 'one');
+            head = git('-C', remote, 'rev-parse', 'HEAD').toString().trim();
         });
         afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -68,6 +73,7 @@ describe.each([
                                 {
                                     env: {
                                         ...process.env,
+                                        ...GIT_ENV,
                                         GIT_DEFAULT_HASH: clientFormat,
                                     },
                                 },
@@ -124,6 +130,17 @@ describe.each([
                 expect(inits(ran)).toHaveLength(clones);
             },
         );
+
+        // Read as a ref name in a repository of the other format, which git reports as a ref that is not there.
+        if (remoteFormat === 'sha256') {
+            it('clones a full commit id in its own format from the first attempt', async () => {
+                const ran: string[] = [];
+                const { rootPath, result } = clone(ran, head);
+                expect(await result).toEqual({ ok: true });
+                expect(existsSync(join(rootPath, 'a.txt'))).toBe(true);
+                expect(inits(ran)).toHaveLength(1);
+            });
+        }
 
         it('does not start over for a ref that is not there', async () => {
             const ran: string[] = [];
