@@ -235,6 +235,24 @@ function stoppedAtStep(steps: string | undefined): number | undefined {
     return at < 0 || outcomes[at] === 'fail:mismatch' ? undefined : at + 1;
 }
 
+/** What kind of value a JSON field holds, whatever its values: `[{"id":"a1"}]` and `[{"id":"b2"},{"id":"c3"}]` are one shape, `[null]` is another. Undefined for text that is no JSON. */
+function shapeOf(field: string | undefined): string | undefined {
+    const parsed = parsedJson(field);
+    const of = (v: unknown): unknown => {
+        if (Array.isArray(v)) return [...new Set(v.map((x) => JSON.stringify(of(x))))].sort();
+        if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, of(x)]));
+        return v === null ? 'null' : typeof v;
+    };
+    return parsed.ok ? JSON.stringify(of(parsed.value)) : undefined;
+}
+
+/** Whether main failed this request with a 5xx on every round and the PR never did: main was already broken here, so the PR regressed nothing. */
+export function clearsServerError(steps: readonly GateStep[]): boolean {
+    const statuses = (side: ProbeSide) => steps.filter((s) => s.executor === 'observer' && s.side === side).map((s) => Number(s.fields.status));
+    const [base, pr] = [statuses('base'), statuses('pr')];
+    return base.length > 0 && pr.length > 0 && base.every((s) => s >= 500) && pr.every((s) => s >= 100 && s < 500);
+}
+
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
 
 const verdict = (
@@ -530,6 +548,21 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
             return verdict('inconclusive', 'the expected behavior holds in some rounds and not in others', { maskedFields: masked });
         }
         if (onBase !== onPr) {
+            // The values of a field main varies (an id, a date) are masked, its shape is not: main lists a record on every round
+            // where the PR answers `[null]`. Read only here, where the probe's own expectation already holds on main alone.
+            const shapes = (side: GateStep[], f: string) => new Set(side.map((s) => shapeOf(s.fields[f])));
+            const reshaped = masked.filter((f) => {
+                const [onMain, onIt] = [shapes(base, f), shapes(pr, f)];
+                return onMain.size === 1 && onIt.size === 1 && !onMain.has(undefined) && !onIt.has(undefined) && [...onMain][0] !== [...onIt][0];
+            });
+            if (onBase === 'holds' && reshaped.length) {
+                if (pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers another shape than the base; repeat it before deciding' };
+                return verdict('finding', 'main answers the same shape on every round, and the PR another one', {
+                    findingKind: 'behavior_change',
+                    differingFields: reshaped,
+                    maskedFields: masked.filter((f) => !reshaped.includes(f)),
+                });
+            }
             return verdict('inconclusive', 'the expected behavior differs between base and PR, but no compared field shows it', { maskedFields: masked });
         }
         if (onBase === 'fails' && rounds.every((s) => requestFailedStatus(s.fields.status) && s.fields.status === refused)) {

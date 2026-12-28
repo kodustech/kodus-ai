@@ -5,7 +5,7 @@ import type { Finding } from "@services/runtime/model/findings";
 /**
  * Why an intended finding is not a regression: the values this PR's diff
  * swaps (main's and the PR's, with the added line), the sentence of the PR's text
- * that asks for the change, or the test that already existed on main and expects it.
+ * that asks for the change, a server error of main that is gone, or the test that already existed on main and expects it.
  */
 export const IntendedNote = ({
     finding,
@@ -29,6 +29,15 @@ export const IntendedNote = ({
                     </blockquote>
                 )}
             </div>
+        );
+    }
+    if (finding.intendedBy === "recovered") {
+        return (
+            <p className="text-text-secondary text-sm" role="note">
+                Main fails this request with a server error and this PR does
+                not, so it is not counted as a regression. Confirm the new
+                answer is the right one.
+            </p>
         );
     }
     if (finding.intendedBy !== "diff" || !changes.length) {

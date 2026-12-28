@@ -566,6 +566,13 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).not.toContain('A test that already existed on main expects it.');
     });
 
+    it('says main was the side that failed when its server error is gone', () => {
+        const intended = { ...report().paths[0], intent: 'intended' as const, intendedBy: 'recovered' as const, suggestionId: undefined };
+        const r = RuntimeRunReportSchema.parse(report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] }));
+        expect(renderReportComment(r, links)).toContain('Main fails this request with a server error and this PR does not, so nothing that worked broke. Confirm the new answer is the right one.');
+        expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
+    });
+
     it("quotes the sentence of the PR an intended change rests on, and asks the author to confirm it", () => {
         const intended = { ...report().paths[0], intent: 'intended' as const, intendedBy: 'text' as const, intendedQuote: { quote: 'An empty cart is refused.', source: 'description' }, suggestionId: undefined };
         const r = RuntimeRunReportSchema.parse(report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] }));

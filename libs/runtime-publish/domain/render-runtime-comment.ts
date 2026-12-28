@@ -608,6 +608,7 @@ const isIntended = (p: ReportPath) =>
 const INTENDED_BY_TEXT: Record<Exclude<NonNullable<ReportPath['intendedBy']>, 'text'>, string> = {
     diff: "What differs is what this PR's diff changes: main shows what a changed line removes, this PR what it adds.",
     test: 'A test that already existed on main expects it.',
+    recovered: 'Main fails this request with a server error and this PR does not, so nothing that worked broke. Confirm the new answer is the right one.',
 };
 /** One sentence on what an intended change rests on. A quote is the PR author's, so the reader is asked to confirm it. */
 const intendedByText = (p: ReportPath): string => {

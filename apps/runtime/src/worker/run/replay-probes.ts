@@ -12,6 +12,7 @@ import {
     decideDescribedAdditions,
     decideDescribedRefusal,
     browserIntentChecksFor,
+    clearsServerError,
     decideBrowserIntent,
     decideStatedIntent,
     leavesOfFinding,
@@ -204,8 +205,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via, ...(planned.alsoVia?.length ? { alsoVia: planned.alsoVia } : {}) } : {}),
             verdict: decision.verdict,
             findingKind: decision.findingKind,
-            // Every finding starts unintended; only the diff (above) or the intent classifier below can downgrade it.
-            intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
+            // Every finding starts unintended; only the diff (above), a server error of main that is gone, or the intent classifier below can downgrade it.
+            intent: decision.verdict === 'finding' ? (intendedChange || clearsServerError(steps) ? 'intended' : 'unintended') : undefined,
             reason: reasonNamingExit(intendedChange ? redactPatterns(decision.reason).text : decision.reason, decision.verdict, steps, (text) => redactCanaries(redactPatterns(text).text, canaries)),
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,

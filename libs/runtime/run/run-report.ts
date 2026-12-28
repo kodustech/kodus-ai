@@ -71,7 +71,7 @@ export const ReportBrowserStepSchema = z.strictObject({
 });
 export type ReportBrowserStep = z.infer<typeof ReportBrowserStepSchema>;
 
-export const INTENDED_BY = ['diff', 'test', 'text'] as const;
+export const INTENDED_BY = ['diff', 'test', 'text', 'recovered'] as const;
 
 /** The verdict source of a probe the intent author wrote (ProbeVerdict.source). */
 export const INTENT_PROBE_SOURCE = 'intent' as const;

@@ -1607,9 +1607,9 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
 describe("a difference the PR's own text asks for (three intended refusals failed the check, 2026-12-28)", () => {
     const http = (status: number, body: string) => ({ http: { status, headers: {}, body } });
     const QUOTE = 'An order with no items is refused before the database is read.';
-    const run = async (pr: ReturnType<typeof http>, from: { fork?: boolean } = {}) => {
+    const run = async (pr: ReturnType<typeof http>, from: { fork?: boolean } = {}, main = http(200, '{"id":1}')) => {
         const fake = new FakeEnvironmentRuntime({
-            shop: { ...SCENARIOS.shop, probes: { 'orders-empty-cart': { base: () => http(200, '{"id":1}'), pr: () => pr } } },
+            shop: { ...SCENARIOS.shop, probes: { 'orders-empty-cart': { base: () => main, pr: () => pr } } },
         });
         const h = inMemoryRunDeps({ env: fake });
         const base = shopRunRequest();
@@ -1622,6 +1622,14 @@ describe("a difference the PR's own text asks for (three intended refusals faile
         await seed(h.projection, req);
         return { ...h, result: await runRuntimeRun(req, h.deps, { forkApproved: true }), classify };
     };
+
+    it('a server error of main that the PR no longer answers is no regression, even from a fork', async () => {
+        const { result, published, classify } = await run(http(200, '{"flavors":[null]}'), { fork: true }, http(500, '{"message":"Internal error"}'));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 1 intended change' });
+        expect(classify).not.toHaveBeenCalled();
+        const comment = finalOnly(published).find((p) => p.kind === 'comment')!;
+        expect(comment.report!.paths[0]).toMatchObject({ intent: 'intended', intendedBy: 'recovered' });
+    });
 
     it('waits for a person, with the sentence beside it, instead of failing the check', async () => {
         const { result, published, classify } = await run(http(422, '{"message":"no items"}'));

@@ -24,8 +24,12 @@ import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 // entry points, probe ids, HTTP status or exit code per side. Never the body
 // of a response, the agent's prose or a test's output.
 
-/** What an intended change rests on: the diff's own lines, a sentence of the PR's text, else a test that existed on main. */
-const intendedByOf = (p: Pick<ProbeVerdict, 'intendedChange' | 'intendedQuote'>) => (p.intendedChange?.length ? ('diff' as const) : p.intendedQuote ? ('text' as const) : ('test' as const));
+/** What an intended change rests on: the diff's own lines, a sentence of the PR's text, a server error of main that is gone, else a test that existed on main. */
+const intendedByOf = (p: Pick<ProbeVerdict, 'intendedChange' | 'intendedQuote' | 'statusChange'>) => {
+    if (p.intendedChange?.length) return 'diff' as const;
+    if (p.intendedQuote) return 'text' as const;
+    return (p.statusChange?.base ?? 0) >= 500 ? ('recovered' as const) : ('test' as const);
+};
 
 /** What one side answered on its first round: the normalized status, the exit code, or a browser probe's steps passed. */
 /** A finding's leaves as the report keeps them: at most 5 undescribed, the rest counted (ReportLeafChangesSchema). */

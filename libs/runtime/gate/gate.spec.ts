@@ -1,4 +1,4 @@
-import { checkClaims, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, clearsServerError, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -21,6 +21,45 @@ const step = (side: 'base' | 'pr', round: number, fields: Record<string, string>
 
 const opts = { pinnedImageId: IMAGE };
 const decide = (steps: GateStep[], over: Partial<Parameters<typeof decideProbe>[1]> = {}) => decideProbe(steps, { ...opts, ...over });
+
+describe('a field main varies on every round (an id, a date)', () => {
+    // Seen live: main answered another store's record, with a new id each round, and the PR answers null for it.
+    const main = (round: number, id: string) => step('base', round, { status: '200', 'json.data': `[{"id":"${id}","path":"stores/2/${id}"}]` });
+    const pr = (round: number, data: string, over: Partial<GateStep> = {}) => step('pr', round, { status: '200', 'json.data': data }, { expectedHolds: false, ...over });
+    const base = () => [main(1, 'a1'), main(2, 'b2')];
+
+    it('still shows a PR that answers another shape, once it repeats', () => {
+        expect(decide([...base(), pr(1, '[null]')])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        expect(decide([...base(), pr(1, '[null]'), pr(2, '[null]')])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['json.data'], maskedFields: [] });
+    });
+
+    it.each([
+        ['other values of the same shape', '[{"id":"c3","path":"stores/2/c3"}]', false],
+        ['more records of the same shape', '[{"id":"c3","path":"x"},{"id":"d4","path":"y"}]', false],
+        ['another shape the probe expected on both sides', '[null]', true],
+        ['text that is no JSON', 'gone', false],
+    ])('is no difference with %s', (_, data, expectedHolds) => {
+        expect(decide([...base(), pr(1, data, { expectedHolds }), pr(2, data, { expectedHolds })])).not.toMatchObject({ verdict: 'finding' });
+    });
+});
+
+describe('clearsServerError', () => {
+    const side = (name: 'base' | 'pr', statuses: string[]) => statuses.map((status, i) => step(name, i + 1, { status }));
+    it.each([
+        [['500', '503'], ['200', '200'], true],
+        [['500', '500'], ['422', '422'], true],
+        [['500', '200'], ['200', '200'], false],
+        [['500', '500'], ['200', '500'], false],
+        [['404', '404'], ['200', '200'], false],
+        [['500', '500'], [], false],
+    ])('main %j, the PR %j: %s', (base, pr, expected) => {
+        expect(clearsServerError([...side('base', base), ...side('pr', pr)])).toBe(expected);
+    });
+
+    it('a browser probe answers no status', () => {
+        expect(clearsServerError([step('base', 1, { steps: 'fail:error' }), step('pr', 1, { steps: 'ok' })])).toBe(false);
+    });
+});
 
 describe('decideProbe (ADR-050)', () => {
     it('preserves stable pixel-only evidence without calling it a regression (ADR-017)', () => {
