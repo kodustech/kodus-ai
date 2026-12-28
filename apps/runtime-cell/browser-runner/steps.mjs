@@ -118,8 +118,9 @@ export function checkJob(job) {
     return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}), ...(storageState ? { storageState } : {}), ...(privacyMask.length ? { privacyMask } : {}) };
 }
 
-// What Playwright says when another element is over the one to click.
-const COVERED = /intercepts pointer events/;
+// What Playwright's call log says, at the end of a line of its own, when another element is over the one to click. Its error has no
+// field for it; the error's name already said it is a timeout, and this only picks the words of the report.
+const COVERED = /^\s*- .* intercepts pointer events$/m;
 
 /** The path of the page the browser is on, when it is the app's: a single-page app changes it without a request. */
 function pathOf(page, origin) {
