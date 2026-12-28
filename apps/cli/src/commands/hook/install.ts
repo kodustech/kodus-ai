@@ -41,6 +41,17 @@ export function extractTraceBlock(content: string | null): string | null {
     return lines.slice(start, end === -1 ? undefined : end + 1).join('\n');
 }
 
+/** Whether an installed hook differs from the script this version installs with the same settings, the Trace block apart. */
+export function isHookOutdated(
+    content: string,
+    failOn: string,
+    fast: boolean,
+): boolean {
+    const traceBlock = extractTraceBlock(content);
+    const own = traceBlock ? content.replace(traceBlock, '') : content;
+    return own.trimEnd() !== generateHookScript(failOn, fast).trimEnd();
+}
+
 function generateHookScript(failOn: string, fast: boolean): string {
     const flags: string[] = [];
     if (fast) {
@@ -72,15 +83,19 @@ remote="$1"
 current_branch="$(git symbolic-ref --short HEAD 2>/dev/null)"
 
 while read local_ref local_sha remote_ref remote_sha; do
+  # Git writes an all-zero id for "no commit": 40 zeros in a SHA-1
+  # repository, 64 in a SHA-256 one.
   # Skip branch deletions
-  if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
-    continue
-  fi
+  case "$local_sha" in
+    ''|*[!0]*) ;;
+    *) continue ;;
+  esac
 
   # New branch — no remote state to compare, skip review
-  if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-    continue
-  fi
+  case "$remote_sha" in
+    ''|*[!0]*) ;;
+    *) continue ;;
+  esac
 
   # Extract branch name from ref (refs/heads/my-branch → my-branch)
   branch_name="\${local_ref#refs/heads/}"
