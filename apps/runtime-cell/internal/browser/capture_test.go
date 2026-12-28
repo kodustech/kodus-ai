@@ -492,3 +492,27 @@ func TestCaptureStillRejectsAnIncompleteNetworkOfARunnerThatDidNotFail(t *testin
 		t.Fatal("an incomplete network without a runner failure was accepted")
 	}
 }
+
+func TestAFileTheAppServedCountsForCoverageAndNotForTheNetwork(t *testing.T) {
+	var rr map[string]any
+	_ = json.Unmarshal(resultJSON(t, "x"), &rr)
+	rr["network"] = []map[string]any{{"method": "GET", "url": "http://app.localhost:3000/orders/42", "at": 12, "complete": true, "status": 200, "ms": 4}}
+	rr["networkComplete"], rr["networkTruncated"] = true, false
+	rr["servedFiles"] = []map[string]any{
+		{"method": "GET", "url": "http://app.localhost:3000/api/avatar/1", "at": 20, "status": 200},
+		{"method": "GET", "url": "http://app.localhost:4000/api/other/1", "at": 21, "status": 200},
+		{"method": "GET", "url": "http://app.localhost:3000/api/bad", "at": 22, "status": 0},
+	}
+	raw, _ := json.Marshal(rr)
+	r := &fakeRunner{stream: tarOf(t, entry{"result.json", raw}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
+	out, err := newCapture(r, nil).Run(context.Background(), Request{Evidence: ptr(protocol.EvidenceLevelLean), Probe: ordersProbe(), Spec: RunSpec{Port: 3000}, T0: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Browser.Network) != 1 {
+		t.Fatalf("network %+v", out.Browser.Network)
+	}
+	if len(out.Requests) != 2 || out.Requests[0].Route != "/orders/:id" || out.Requests[1].Route != "/api/avatar/:id" || out.Requests[1].Status != 200 || out.Requests[1].At == nil {
+		t.Fatalf("coverage %+v", out.Requests)
+	}
+}

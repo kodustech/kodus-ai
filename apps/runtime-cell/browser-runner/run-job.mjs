@@ -13,9 +13,17 @@ import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,DRAI
 const MAX_NETWORK = 200;
 /** The most requests held at once, files included: a file is let go as soon as it loads, so only a page with this many pending or failed reaches it. */
 const MAX_TRACKED = 2_000;
-/** The page's static files: one that loaded is not part of the round's network (observeNetwork). */
+/** The most distinct paths of loaded files remembered, and the most reported (the cell keeps 200 requests, maxEntries). */
+const MAX_FILES = 2_000;
+const MAX_SERVED_FILES = 200;
+/** The page's static files: one that loaded is not part of the round's network (observeNetwork), only of its coverage. */
 const STATIC_TYPES = new Set(['script', 'stylesheet', 'image', 'font', 'media']);
 const isStatic = (request) => { try { return STATIC_TYPES.has(request.resourceType?.()); } catch { return false; } };
+/**
+ * Which loaded files are reported first when there are more than fit: a path without an extension (`/api/avatar/1`) is a
+ * route of the app, an image or media file may be one it generates (`/charts/7.png`), the rest are the build's chunks.
+ */
+const fileRank = ({ type, url }) => (!/\.[^/]*$/.test(new URL(url).pathname) ? 0 : type === 'image' || type === 'media' ? 1 : 2);
 const MAX_LINES = 500;
 const MAX_TEXT = 2_048;
 /** Stopping the trace of a run that already failed must not hold the round. */
@@ -45,10 +53,12 @@ const failureText = (e) => `runner failed: ${String(e?.message ?? e).slice(0, MA
  * A script, stylesheet, image, font or media file the app served (status under 400) is not measured: a built app of
  * hundreds of chunks passed MAX_NETWORK on its first page and every round of it was dropped as incomplete, and the chunk
  * names carry the build's hash, so they differ between base and PR in every round. One that fails is measured as before.
+ * The ones the app itself served are returned apart (servedFiles), for coverage alone: a route of the app may answer an image.
  */
 function observeNetwork(context, now, origin, unmeasured = () => false) {
     const app = new URL(origin);
     const kept = new Set();
+    const files = new Map();
     const requests = new WeakMap();
     let measured = 0;
     let truncated = false;
@@ -56,6 +66,13 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
     let activityAt = now();
     let pending = 0;
     let endingAt = Infinity;
+    /** A loaded file of the app's own origin, once per path, without its query. */
+    const served = ({ record, status, request }) => {
+        let url; try { url = new URL(record.url); } catch { return; }
+        const key = `${record.method} ${url.pathname}`;
+        if (url.origin !== app.origin || files.has(key) || files.size >= MAX_FILES) return;
+        files.set(key, { type: request.resourceType(), method: record.method, url: url.origin + url.pathname, status, at: record.at });
+    };
     const onRequest = (request) => {
         if (stopped) return;
         const method = request.method();
@@ -83,7 +100,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (!tracked || tracked.settled) return;
         tracked.settled = true; pending--; activityAt = now();
         if (tracked.status === undefined) return;
-        if (tracked.file && tracked.status < 400) { kept.delete(tracked); return; }
+        if (tracked.file && tracked.status < 400) { kept.delete(tracked); served(tracked); return; }
         Object.assign(tracked.record, { complete: true, status: tracked.status, ms: Math.max(0, now() - tracked.record.at) });
     };
     // Explicitly retain failure as unknown, even if response headers arrived first.
@@ -112,7 +129,8 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         const over = (tracked) => { try { return late(tracked) || unmeasured(tracked.request); } catch { return false; } };
         const network = [...kept].filter((tracked) => !over(tracked)).map(({ record }) => record);
         if (network.length > MAX_NETWORK) { network.length = MAX_NETWORK; truncated = true; }
-        return { network, networkComplete: !truncated && network.every((r) => r.complete), networkTruncated: truncated };
+        const servedFiles = [...files.values()].sort((a, b) => fileRank(a) - fileRank(b)).slice(0, MAX_SERVED_FILES).map(({ type: _, ...file }) => file);
+        return { network, networkComplete: !truncated && network.every((r) => r.complete), networkTruncated: truncated, ...(servedFiles.length ? { servedFiles } : {}) };
     };
     return { finish, async drain(deadline, sleep) {
         // A short quiet window lets already queued body-completion events arrive.
@@ -242,7 +260,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (job.login) throw new LoginError('still_on_login');
             throw new NetworkPolicyError('login_redirect');
         }
-        await observed.drain(deadline, sleep);
+        // It ends short of the deadline: steps that were all played are a result, not a runner that ran out of time.
+        await observed.drain(deadline - 250, sleep);
         active();
         network = finishNetwork(); finishNetwork = undefined;
     };

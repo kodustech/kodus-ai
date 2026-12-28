@@ -348,3 +348,19 @@ test('more than 200 calls or 200 broken files still leave the round truncated', 
         assert.equal(result.networkTruncated, true); assert.equal(result.networkComplete, false); assert.equal(result.network.length, 200);
     }
 });
+
+test('files the app served are returned apart for coverage: once per path, routes before chunks, no query, no other host', async () => {
+    const chunks = Array.from({ length: 300 }, (_, i) => ({ type: 'script', url: `http://app.localhost:3000/assets/${i}.js` }));
+    const { result } = await execute(fakePlaywright({ requests: [
+        ...chunks,
+        { type: 'image', url: 'http://app.localhost:3000/charts/7.png' },
+        { type: 'image', url: 'http://app.localhost:3000/api/avatar/1?token=x' }, { type: 'image', url: 'http://app.localhost:3000/api/avatar/1?token=y' },
+        { type: 'image', url: 'http://localhost:4000/api/avatar/2' }, { type: 'image', url: 'data:image/png;base64,AAAA' },
+        { type: 'image', url: 'http://app.localhost:3000/api/avatar/404', status: 404 },
+    ] }));
+    assert.equal(result.networkComplete, true);
+    assert.deepEqual(result.network.map((n) => n.status), [404]);
+    assert.equal(result.servedFiles.length, 200);
+    assert.deepEqual(result.servedFiles.slice(0, 3).map((f) => f.url), ['http://app.localhost:3000/api/avatar/1', 'http://app.localhost:3000/charts/7.png', 'http://app.localhost:3000/assets/0.js']);
+    assert.deepEqual(Object.keys(result.servedFiles[0]).sort(), ['at', 'method', 'status', 'url']);
+});

@@ -80,3 +80,20 @@ test('a learned sign-in returns the session of an app that keeps calling its API
     const { storageState } = await runLogin({ origin, script, secretFills: [{ step: 1, field: 'email' }, { step: 2, field: 'password' }], viewport, timeoutMs: 30_000 }, { chromium });
     assert.deepEqual(storageState.origins.map((o) => [o.origin, o.localStorage]), [[origin, [{ name: 'token', value: TOKEN }]]]);
 });
+
+test('a text that changed is a mismatch with its value and screenshot, and an image the app answers is reported for coverage', async (t) => {
+    const chromium = await chromiumOrSkip(t);
+    if (!chromium) return;
+    const port = await listen(t, (req, res) => {
+        if (req.url === '/api/avatar/1') { res.setHeader('content-type', 'image/svg+xml'); return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'); }
+        res.setHeader('content-type', 'text/html');
+        return res.end('<!doctype html><link rel=icon href="data:,"><h1>orders</h1><img src="/api/avatar/1">');
+    });
+    const origin = `http://${APP_HOST}:${port}`;
+    const { result } = await runJob({ steps: [{ goto: '/' }, { expectText: ['h1', 'invoices'] }, { screenshot: 'end' }], viewport, origin, timeoutMs: 12_000, evidence: 'lean' }, { chromium });
+    assert.equal(result.failure, undefined);
+    assert.deepEqual([result.steps[1].error, result.steps[1].value, result.steps[1].screenshot], ['mismatch', 'orders', 0]);
+    assert.equal(result.networkComplete, true);
+    assert.deepEqual(result.network.map((n) => n.url), [`${origin}/`]);
+    assert.deepEqual(result.servedFiles.map((f) => [f.url, f.status]), [[`${origin}/api/avatar/1`, 200]]);
+});

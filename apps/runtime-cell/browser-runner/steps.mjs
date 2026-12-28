@@ -18,6 +18,12 @@ export const MAX_SCREENSHOTS = 10;
  * dashboard took 6 to 15 s to show its first element, so a wait near that read "not found" on one side only.
  */
 export const STEP_TIMEOUT_MS = 30_000;
+/**
+ * What a step leaves of the round for what comes after it: the last read of its text, the screenshot of the failure and the
+ * wait for requests in flight (DRAIN_TIMEOUT_MS, network-guard.mjs). A step that ran into the round's deadline was reported
+ * as the runner's timeout, without the value read or the screenshot, so a changed text no longer read as a mismatch.
+ */
+export const ROUND_END_MS = 5_000;
 /** A navigation waits at most this long for the load event. */
 export const GOTO_TIMEOUT_MS = 15_000;
 /**
@@ -134,6 +140,8 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
     // `out` is the caller's, so a run cut short still has the steps played so far.
     let failed = false;
     const left = () => Math.max(0, deadline - now());
+    // Near the end of the round a step still gets half of what is left.
+    const forStep = () => { const ms = left(); return Math.ceil(Math.max(ms - ROUND_END_MS, ms / 2)); };
     for (let index = 0; index < steps.length; index++) {
         checkActive();
         const step = steps[index];
@@ -144,7 +152,9 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
             out.push({ index, kind, ok: false, startMs, endMs: startMs, error: 'skipped' });
             continue;
         }
-        const timeout = Math.max(1, Math.min(kind === 'goto' ? GOTO_TIMEOUT_MS : STEP_TIMEOUT_MS, left()));
+        const timeout = Math.max(1, Math.min(kind === 'goto' ? GOTO_TIMEOUT_MS : STEP_TIMEOUT_MS, forStep()));
+        // One bound for the whole step: what finding the element took is not given again to reading it.
+        const until = startMs + timeout;
         const res = { index, kind, ok: true, startMs, endMs: startMs };
         try {
             const sel = Array.isArray(v) ? v[0] : v;
@@ -178,7 +188,6 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
                     }
                     // The text may still be arriving: read it until it holds or the step's time is up.
                     // A read cut short by that time keeps the last text read: it is a mismatch, not a timeout.
-                    const until = now() + timeout;
                     let text;
                     for (;;) {
                         try {
@@ -204,7 +213,7 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
                         res.error = errorCode(e) === 'timeout' ? 'not_found' : errorCode(e);
                         throw e;
                     }
-                    const value = await loc().getAttribute(v[1], { timeout });
+                    const value = await loc().getAttribute(v[1], { timeout: Math.max(100, until - now()) });
                     if (value !== null) res.value = clip(value);
                     break;
                 }
