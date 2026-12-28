@@ -5,6 +5,7 @@ import { McpController } from './mcp.controller';
 import { ProvidersModule } from '../providers/providers.module';
 import { MCPConnectionEntity } from './entities/mcp-connection.entity';
 import { IntegrationsModule } from '../integrations/integrations.module';
+import { SessionUserReader } from '../../common/auth/session-user.reader';
 
 @Module({
     imports: [
@@ -13,7 +14,7 @@ import { IntegrationsModule } from '../integrations/integrations.module';
         IntegrationsModule,
     ],
     controllers: [McpController],
-    providers: [McpService],
+    providers: [McpService, SessionUserReader],
     exports: [],
 })
 export class McpModule {}

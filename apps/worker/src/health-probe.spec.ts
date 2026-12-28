@@ -1,59 +1,13 @@
 import * as http from 'http';
-import { startHealthProbe } from './health-probe';
-
-/**
- * Fetches GET /health from the probe HTTP server and parses the response.
- * Uses port 0 so each test gets a free OS-assigned port.
- */
-function getHealth(server: http.Server): Promise<{
-    statusCode: number;
-    body: Record<string, unknown>;
-}> {
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-        throw new Error('Probe server has no inet address');
-    }
-    const port = address.port;
-    return new Promise((resolve, reject) => {
-        const req = http.get(
-            `http://127.0.0.1:${port}/health`,
-            { timeout: 1000 },
-            (res) => {
-                const chunks: Buffer[] = [];
-                res.on('data', (c) => chunks.push(c));
-                res.on('end', () => {
-                    try {
-                        resolve({
-                            statusCode: res.statusCode ?? 0,
-                            body: JSON.parse(
-                                Buffer.concat(chunks).toString('utf-8'),
-                            ),
-                        });
-                    } catch (err) {
-                        reject(err);
-                    }
-                });
-                res.on('error', reject);
-            },
-        );
-        req.on('error', reject);
-        req.on('timeout', () => {
-            req.destroy(new Error('probe request timed out'));
-        });
-    });
-}
+import { getLastHealthProbe, startHealthProbe } from './health-probe';
+import {
+    closeServer,
+    getHealth,
+    waitListening,
+} from './testing/health-probe-client';
 
 function makeAppContext(amqp: unknown): any {
     return { get: () => amqp };
-}
-
-function closeServer(server: http.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
-
-async function waitListening(server: http.Server): Promise<void> {
-    if (server.listening) return;
-    return new Promise((resolve) => server.once('listening', () => resolve()));
 }
 
 describe('startHealthProbe', () => {
@@ -137,6 +91,85 @@ describe('startHealthProbe', () => {
 
         expect(res.statusCode).toBe(200);
         expect(res.body.status).toBe('ok_starting');
+    });
+
+    it('returns ok when consumers are kept in the 9.2+ layout (Map of Maps)', async () => {
+        // @golevelup 9.2 changed AmqpConnection._consumers from a Record to
+        // Map<consumerTag, Map<channel, registration>>. Read as a Record it is
+        // empty, which made a healthy worker report consumer_missing.
+        const registration = (tag: string, channel: string) => ({
+            consumerTag: tag,
+            msgOptions: { queueOptions: { channel } },
+        });
+        const amqp = {
+            managedConnection: { isConnected: () => true },
+            managedChannels: {
+                'channel-webhook': {},
+                'channel-code-review': {},
+            },
+            _consumers: new Map([
+                [
+                    'tag-wh',
+                    new Map([[{}, registration('tag-wh', 'channel-webhook')]]),
+                ],
+                [
+                    'tag-cr',
+                    new Map([
+                        [{}, registration('tag-cr', 'channel-code-review')],
+                    ]),
+                ],
+            ]),
+        };
+        server = startHealthProbe({
+            port: 0,
+            appContext: makeAppContext(amqp),
+            requireAmqp: true,
+            requiredChannels: ['channel-webhook', 'channel-code-review'],
+            startupGraceMs: 0,
+        });
+        await waitListening(server);
+
+        const res = await getHealth(server);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.status).toBe('ok');
+    });
+
+    it('returns 503 consumer_missing when the 9.2+ Map has no consumer for a required channel', async () => {
+        const amqp = {
+            managedConnection: { isConnected: () => true },
+            managedChannels: { 'channel-webhook': {}, 'channel-feedback': {} },
+            _consumers: new Map([
+                [
+                    'tag-wh',
+                    new Map([
+                        [
+                            {},
+                            {
+                                consumerTag: 'tag-wh',
+                                msgOptions: {
+                                    queueOptions: { channel: 'channel-webhook' },
+                                },
+                            },
+                        ],
+                    ]),
+                ],
+            ]),
+        };
+        server = startHealthProbe({
+            port: 0,
+            appContext: makeAppContext(amqp),
+            requireAmqp: true,
+            requiredChannels: ['channel-webhook', 'channel-feedback'],
+            startupGraceMs: 0,
+        });
+        await waitListening(server);
+
+        const res = await getHealth(server);
+
+        expect(res.statusCode).toBe(503);
+        expect(res.body.status).toBe('consumer_missing');
+        expect(res.body.noConsumer).toEqual(['channel-feedback']);
     });
 
     it('returns ok when all required channels have consumers in v9 layout', async () => {
@@ -343,5 +376,86 @@ describe('startHealthProbe', () => {
         });
 
         expect(statusCode).toBe(404);
+    });
+
+    describe('failure logging', () => {
+        it('logs every failing probe with its status and details', async () => {
+            const logger = { warn: jest.fn() };
+            server = startHealthProbe({
+                port: 0,
+                appContext: makeAppContext({ managedConnection: { isConnected: () => true }, _consumers: {}, managedChannels: {} }),
+                requireAmqp: true,
+                requiredChannels: ['channel-code-review'],
+                startupGraceMs: 0,
+                logger,
+            });
+            await waitListening(server);
+
+            const res = await getHealth(server);
+
+            expect(res.statusCode).toBe(503);
+            expect(logger.warn).toHaveBeenCalledTimes(1);
+            expect(logger.warn.mock.calls[0][0]).toMatchObject({
+                message: 'Health probe failing: consumer_missing',
+                metadata: {
+                    status: 'consumer_missing',
+                    missing: ['channel-code-review'],
+                },
+            });
+        });
+
+        it('still answers the probe when the logger throws', async () => {
+            const logger = {
+                warn: jest.fn(() => {
+                    throw new Error('logger down');
+                }),
+            };
+            server = startHealthProbe({
+                port: 0,
+                appContext: makeAppContext({ managedConnection: { isConnected: () => false } }),
+                requireAmqp: true,
+                logger,
+            });
+            await waitListening(server);
+
+            const res = await getHealth(server);
+
+            expect(res.statusCode).toBe(503);
+            expect(logger.warn).toHaveBeenCalled();
+        });
+
+        it('does not log a healthy probe', async () => {
+            const logger = { warn: jest.fn() };
+            server = startHealthProbe({
+                port: 0,
+                appContext: makeAppContext(undefined),
+                requireAmqp: false,
+                logger,
+            });
+            await waitListening(server);
+
+            await getHealth(server);
+
+            expect(logger.warn).not.toHaveBeenCalled();
+        });
+
+        it('records when the probe last answered and with what status', async () => {
+            server = startHealthProbe({
+                port: 0,
+                appContext: makeAppContext({ managedConnection: { isConnected: () => false } }),
+                requireAmqp: true,
+                logger: { warn: jest.fn() },
+            });
+            await waitListening(server);
+            const before = Date.now();
+
+            await getHealth(server);
+
+            expect(getLastHealthProbe()).toMatchObject({
+                ok: false,
+                status: 'amqp_disconnected',
+            });
+            expect(getLastHealthProbe()!.at).toBeGreaterThanOrEqual(before);
+        });
     });
 });

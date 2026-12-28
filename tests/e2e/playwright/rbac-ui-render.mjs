@@ -43,7 +43,8 @@ const isAllowed = (entry, role) =>
 
 // The "Token Usage" user-menu item mirrors the /token-usage route verdict
 // (#1229 regression: menu shown ⇔ page reachable).
-const tokenUsageEntry = ROUTE_CHECKS.find((r) => r.path === "/token-usage");
+const USAGE_NAV_HREF = "/token-usage";
+const tokenUsageEntry = ROUTE_CHECKS.find((r) => r.path === USAGE_NAV_HREF);
 
 const log = (m) => console.log(`[rbac-ui] ${m}`);
 const failures = [];
@@ -108,7 +109,7 @@ for (const { role, email } of ROLES) {
         await ctx.addCookies(cookies);
         const page = await ctx.newPage();
 
-        // ---- 1) Nav render: the Token usage entry in the sidebar ----
+        // ---- 1) Nav render: the Usage (/token-usage) entry in the sidebar ----
         // It lives in the sidebar's Organization group, folded by default,
         // so unfold it before looking.
         await page.goto(`${WEB}/settings`, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -130,14 +131,16 @@ for (const { role, email } of ROLES) {
         await page.screenshot({ path: `${OUT_DIR}/${role}-menu.png`, fullPage: true });
         const wantItem = tokenUsageEntry ? isAllowed(tokenUsageEntry, role) : false;
         if (navReady && tokenUsageEntry) {
+            // Found by its link target, not its label: the label changed from
+            // "Token usage" to "Usage" while the route stayed /token-usage.
             const itemVisible =
-                (await nav.getByRole("link", { name: /Token usage/i }).count()) > 0;
+                (await nav.locator(`a[href^="${USAGE_NAV_HREF}"]`).count()) > 0;
             if (itemVisible !== wantItem) {
                 failures.push(
-                    `${role}: Token usage nav entry visible=${itemVisible}, expected ${wantItem}`,
+                    `${role}: Usage nav entry (${USAGE_NAV_HREF}) visible=${itemVisible}, expected ${wantItem}`,
                 );
             } else {
-                log(`OK  ${role} nav: Token usage entry ${itemVisible ? "shown" : "hidden"}`);
+                log(`OK  ${role} nav: Usage entry ${itemVisible ? "shown" : "hidden"}`);
             }
         } else {
             log(`WARN ${role}: sidebar did not render — nav-entry check skipped`);

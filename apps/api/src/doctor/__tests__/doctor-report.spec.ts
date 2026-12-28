@@ -26,6 +26,13 @@ describe('doctor report', () => {
         );
     });
 
+    it('verdict: a ? that could hide a ✘ is UNVERIFIED, above DEGRADED and below NOT_RUNNING', () => {
+        const hiding: DoctorResult = { ...r('unknown'), blocking: true };
+        expect(verdictOf([r('ok'), hiding])).toBe('UNVERIFIED');
+        expect(verdictOf([r('warn'), hiding])).toBe('UNVERIFIED');
+        expect(verdictOf([r('fail'), hiding])).toBe('NOT_RUNNING');
+    });
+
     it('orders worst first and keeps check order within a status', () => {
         const sorted = sortResults([
             r('ok', 'ok1'),
@@ -94,6 +101,26 @@ describe('doctor report', () => {
             expect(out).not.toContain('sk-svcac');
             expect(out).not.toContain('VeAA');
             expect(out).toContain('gitlab.example.com');
+        });
+
+        // GitHub App installation tokens in the stateless format: ghs_ + a
+        // JWT. The old pattern stopped at the first dot.
+        it('scrubs a whole stateless GitHub installation token', () => {
+            const payload = 'eyJpc3MiOiIxMjM0NSIsImV4cCI6MTc2NTMxMjAwMH0';
+            const signature = 'aB-c_dEfGhIjKlMnOpQrStUvWxYz0123456789';
+            const token = [
+                'gh',
+                's_',
+                'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+                `.${payload}`,
+                `.${signature}`,
+            ].join('');
+
+            const out = redact(`ls-remote failed: ${token}.`, []);
+
+            expect(out).not.toContain(payload);
+            expect(out).not.toContain(signature);
+            expect(out).toBe('ls-remote failed: <redacted>.');
         });
 
         it('buildReport redacts every text field and serializes no secret', () => {

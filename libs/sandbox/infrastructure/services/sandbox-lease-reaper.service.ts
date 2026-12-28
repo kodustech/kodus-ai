@@ -1,5 +1,6 @@
+import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Injectable } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '@libs/core/log/logger';
 import { Sandbox } from 'e2b';
@@ -13,9 +14,9 @@ import {
     e2bDeploymentTag,
 } from '@libs/sandbox/infrastructure/providers/e2b-sandbox.service';
 import {
-    isLocalSandboxPath,
-    deleteLocalSandbox,
-} from './local-sandbox-cleanup.service';
+    isImmediateCleanupSandbox,
+    deleteImmediateSandbox,
+} from './immediate-sandbox-cleanup';
 
 const CLEANUP_CONCURRENCY = 5;
 
@@ -97,7 +98,7 @@ export class SandboxLeaseReaperService {
         private readonly configService: ConfigService,
     ) {}
 
-    @Cron(CronExpression.EVERY_5_MINUTES)
+    @GatedCron(CronExpression.EVERY_5_MINUTES)
     async reapExpiredLeases(): Promise<void> {
         const lock = await this.acquireCronLock(
             'CRON:SANDBOX:LEASE_REAPER',
@@ -115,7 +116,7 @@ export class SandboxLeaseReaperService {
                 expired,
                 CLEANUP_CONCURRENCY,
                 async (lease) => {
-                    if (isLocalSandboxPath(lease.sandboxId)) {
+                    if (isImmediateCleanupSandbox(lease.sandboxId)) {
                         await this.cleanupLocalLease(lease, false);
                         return;
                     }
@@ -259,7 +260,7 @@ export class SandboxLeaseReaperService {
      * sweep, and Sandbox.kill / Mongo delete are individually idempotent
      * so even an unhandled worker crash mid-loop just gets retried next tick.
      */
-    @Cron('*/30 * * * * *')
+    @GatedCron('*/30 * * * * *')
     async killIdleSandboxes(): Promise<void> {
         const lock = await this.acquireCronLock(
             'CRON:SANDBOX:IDLE_KILL',
@@ -268,9 +269,8 @@ export class SandboxLeaseReaperService {
         if (!lock) return;
 
         try {
-            const ready = await this.leaseRepository.findReadyToKill(
-                new Date(),
-            );
+            const now = new Date();
+            const ready = await this.leaseRepository.findReadyToKill(now);
             if (ready.length === 0) return;
 
             const apiKey = this.configService.get<string>('API_E2B_KEY');
@@ -279,7 +279,7 @@ export class SandboxLeaseReaperService {
                 ready,
                 CLEANUP_CONCURRENCY,
                 async (lease) => {
-                    if (isLocalSandboxPath(lease.sandboxId)) {
+                    if (isImmediateCleanupSandbox(lease.sandboxId)) {
                         await this.cleanupLocalLease(lease, true);
                         return;
                     }
@@ -290,8 +290,31 @@ export class SandboxLeaseReaperService {
                     // the next 30s tick retries instead of orphaning the E2B
                     // sandbox with no lease left to reconcile against.
                     let sandboxGone = true;
+                    let docId = lease._id;
 
                     if (lease.sandboxId && apiKey) {
+                        // A holder may have joined since the read above: take
+                        // the lease off its prKey only if it is still idle.
+                        const detachedId =
+                            await this.leaseRepository.detachIdle(
+                                lease._id,
+                                lease.sandboxId,
+                                now,
+                            );
+                        if (!detachedId) {
+                            this.logger.log({
+                                message:
+                                    '[SANDBOX-IDLE-KILL] A holder joined before the kill — leaving the sandbox running',
+                                context: SandboxLeaseReaperService.name,
+                                metadata: {
+                                    prKey: lease._id,
+                                    sandboxId: lease.sandboxId,
+                                },
+                            });
+                            return;
+                        }
+                        docId = detachedId;
+
                         try {
                             await Sandbox.kill(lease.sandboxId, { apiKey });
                         } catch (err) {
@@ -327,7 +350,7 @@ export class SandboxLeaseReaperService {
                                 } else {
                                     sandboxGone = false;
                                     await this.leaseRepository.bumpKillRetry(
-                                        lease._id,
+                                        docId,
                                     );
 
                                     if (attempts === MAX_KILL_RETRIES) {
@@ -366,7 +389,7 @@ export class SandboxLeaseReaperService {
                         return;
                     }
 
-                    await this.leaseRepository.delete(lease._id);
+                    await this.leaseRepository.delete(docId);
 
                     this.logger.log({
                         message: '[SANDBOX-IDLE-KILL] Killed idle sandbox',
@@ -394,7 +417,7 @@ export class SandboxLeaseReaperService {
      * left. Another deployment's sandboxes are never listed: its leases live
      * in a Mongo this one cannot see.
      */
-    @Cron(CronExpression.EVERY_HOUR)
+    @GatedCron(CronExpression.EVERY_HOUR)
     async sweepOrphanedSandboxes(): Promise<void> {
         const apiKey = this.configService.get<string>('API_E2B_KEY');
         if (!apiKey) return;
@@ -520,7 +543,7 @@ export class SandboxLeaseReaperService {
         },
         requireLeaseCountZero: boolean,
     ): Promise<void> {
-        if (!lease.sandboxId || !isLocalSandboxPath(lease.sandboxId)) return;
+        if (!lease.sandboxId || !isImmediateCleanupSandbox(lease.sandboxId)) return;
 
         // Re-check: a concurrent acquire may have bumped leaseCount
         const current = await this.leaseRepository.findByPrKey(lease._id);
@@ -542,7 +565,7 @@ export class SandboxLeaseReaperService {
         if (!claimed) return;
 
         try {
-            await deleteLocalSandbox(lease.sandboxId);
+            await deleteImmediateSandbox(lease.sandboxId);
             await this.leaseRepository.completeCleanup(
                 lease._id,
                 lease.sandboxId,

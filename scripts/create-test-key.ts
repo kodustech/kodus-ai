@@ -22,7 +22,9 @@ async function main() {
         // 1. Get a team
         const team = await dataSourceInstance.getRepository(TeamModel).findOne({
             where: {},
-            relations: ['organization'],
+            relations: {
+                organization: true,
+            },
         });
 
         if (!team) {

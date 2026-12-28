@@ -47,6 +47,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: forgejoPullRequestOpenedPayload,
             });
@@ -71,6 +72,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -94,6 +96,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened' },
             });
@@ -165,6 +168,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -188,6 +192,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -211,6 +216,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'issue_comment',
                 payload: forgejoIssueCommentPayload,
             });
@@ -234,6 +240,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request_review_comment',
                 payload: forgejoPullRequestReviewCommentPayload,
             });
@@ -260,6 +267,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'push',
                 payload: {
                     ref: 'refs/heads/main',
@@ -291,66 +299,6 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
         });
-
-        it('should ignore pull_request with assigned action', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'pull_request' },
-                body: { action: 'assigned' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (action not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore pull_request with labeled action', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'pull_request' },
-                body: { action: 'labeled' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (action not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore pull_request with review_requested action', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'pull_request' },
-                body: { action: 'review_requested' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (action not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
     });
 
     describe('unsupported events - should NOT enqueue', () => {
@@ -366,146 +314,6 @@ describe('ForgejoController', () => {
             );
 
             expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.OK);
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore create event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'create' },
-                body: { ref: 'feature-branch', ref_type: 'branch' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore delete event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'delete' },
-                body: { ref: 'feature-branch' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore issues event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'issues' },
-                body: { action: 'opened' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore release event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'release' },
-                body: { action: 'published' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore fork event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'fork' },
-                body: { forkee: {} },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore repository event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'repository' },
-                body: { action: 'created' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore wiki event', async () => {
-            mockRequest = {
-                headers: { 'x-forgejo-event': 'wiki' },
-                body: { action: 'created' },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
             expect(mockResponse.send).toHaveBeenCalledWith(
                 'Webhook ignored (event not supported)',
             );

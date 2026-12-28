@@ -1,27 +1,17 @@
 /**
- * The Kodus provider's model catalog — curated AND a price list.
- *
- * Every entry here is a model Kodus routes on its own upstream account —
- * Fireworks, for now: a curated set of open models (DeepSeek, Kimi, GLM), none
- * of the frontier closed ones — priced at the upstream's public list rate
- * (USD per 1M tokens). The org is billed for
- * exactly these numbers from its Kodus credits, so the catalog is the billing
- * price list, not a hint: a price change is a code change (reviewed, versioned),
- * never a runtime catalog fetch. `models.dev` is the source the numbers were
- * copied from; the `asOf` date says when.
- *
- * Model ids are `<upstream>/<model>`: the prefix picks the upstream account
- * (`fireworks`), the remainder is the upstream's own model id, passed through
- * verbatim (Fireworks ids carry their own slashes). See `splitKodusModelId`.
+ * Fireworks IDs remain valid for existing selections. New opt-in models use
+ * stable IDs and verified route rates (routes.ts). The picker shows the
+ * primary price. Metering uses the receipt from the actual request.
  */
+import { enabledOffering, offerings, type Vendor } from './routes';
 import type { CatalogModel, ModelListing } from '../kernel/types';
 import { catalogWithReasoning } from '../kernel/listing-helpers';
 import { canonicalKodusModelId, type KodusUpstream } from './model-id';
 
 export { KODUS_UPSTREAMS, type KodusUpstream } from './model-id';
 
-/** Date the list prices below were copied from models.dev. */
-export const KODUS_CATALOG_PRICES_AS_OF = '2026-09-09';
+/** Date the list prices below were copied from the Fireworks pricing page. */
+export const KODUS_CATALOG_PRICES_AS_OF = '2026-11-03';
 
 type KodusCatalogEntry = {
     id: `${KodusUpstream}/${string}`;
@@ -39,40 +29,19 @@ const ENTRIES: KodusCatalogEntry[] = [
             'Fast, cheap, 1M context. The model Kodus runs trials on — our default pick.',
         recommended: true,
         pricing: {
-            inputPerMillion: 0.22,
-            outputPerMillion: 0.66,
-            cacheReadPerMillion: 0.007,
+            inputPerMillion: 0.3,
+            outputPerMillion: 1.2,
+            cacheReadPerMillion: 0.006,
         },
     },
     {
-        id: 'fireworks/accounts/fireworks/models/deepseek-v4-pro-0813',
-        name: 'DeepSeek V4 Pro',
-        description: 'Deeper reasoning for large or tricky PRs, still 1M context.',
-        recommended: true,
-        pricing: {
-            inputPerMillion: 1.32,
-            outputPerMillion: 3.96,
-            cacheReadPerMillion: 0.044,
-        },
-    },
-    {
-        id: 'fireworks/accounts/fireworks/models/kimi-k2p7-code',
-        name: 'Kimi K2.7 Code',
-        description: 'Code-tuned, always thinks. Strong on refactors; 262K context.',
-        pricing: {
-            inputPerMillion: 0.95,
-            outputPerMillion: 4,
-            cacheReadPerMillion: 0.19,
-        },
-    },
-    {
-        id: 'fireworks/accounts/fireworks/models/glm-5p2',
-        name: 'GLM 5.2',
-        description: 'Solid all-rounder with 1M context.',
+        id: 'fireworks/accounts/fireworks/models/glm-5p3',
+        name: 'GLM 5.3',
+        description: 'Solid all-rounder for larger PRs, 1M context.',
         pricing: {
             inputPerMillion: 1.4,
             outputPerMillion: 4.4,
-            cacheReadPerMillion: 0.14,
+            cacheReadPerMillion: 0.26,
         },
     },
     {
@@ -103,17 +72,34 @@ const BY_ID = new Map(KODUS_CATALOG.map((m) => [m.id, m]));
 export function kodusModelPricing(
     modelId: string,
 ): CatalogModel['pricing'] | undefined {
-    return BY_ID.get(canonicalKodusModelId(modelId))?.pricing;
+    return (
+        enabledOffering(modelId)?.routes[0].pricing ??
+        BY_ID.get(canonicalKodusModelId(modelId))?.pricing
+    );
 }
 
 /** Whether the id is one Kodus offers (the catalog is closed — an unlisted id
  *  has no price and therefore cannot be billed, so it must not run). */
 export function isKodusCatalogModel(modelId: string): boolean {
-    return BY_ID.has(canonicalKodusModelId(modelId));
+    return (
+        !!enabledOffering(modelId) || BY_ID.has(canonicalKodusModelId(modelId))
+    );
 }
 
-const STATIC_LISTING: ModelListing = { kind: 'static', models: KODUS_CATALOG };
-
-export function kodusModelListing(providerId: string): ModelListing | null {
-    return providerId === 'kodus' ? STATIC_LISTING : null;
+export function kodusModelListing(
+    providerId: string,
+    configured: (vendor: Vendor) => boolean,
+): ModelListing | null {
+    if (providerId !== 'kodus') return null;
+    const active = offerings
+        .filter((o) => enabledOffering(o.id))
+        .map((o) => ({
+            ...catalogWithReasoning(o.id, o.name),
+            description:
+                o.routes.filter((r) => configured(r.upstream)).length > 1
+                    ? 'Pay per token at the serving provider’s rate. Same-model fallback available.'
+                    : 'Pay per token.',
+            pricing: o.routes[0].pricing,
+        }));
+    return { kind: 'static', models: [...active, ...KODUS_CATALOG] };
 }

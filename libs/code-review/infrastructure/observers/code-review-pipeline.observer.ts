@@ -1,3 +1,4 @@
+import { humanReviewCandidate } from '@libs/code-review/domain/approval/ready-for-human-review';
 import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
@@ -5,8 +6,9 @@ import {
     IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
+import { CheckRunRecord } from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import { CodeReviewPipelineContext } from '@libs/code-review/pipeline/context/code-review-pipeline.context';
-import { SUMMARY_GENERATION_FAILED_REASON } from '@libs/code-review/pipeline/stages/finish-comments.stage';
+import { SUMMARY_GENERATION_FAILED_REASON } from '@libs/code-review/pipeline/constants/error-reasons';
 import { describePipelineError } from '@libs/code-review/utils/describe-pipeline-error';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
 import {
@@ -22,7 +24,13 @@ import {
     PipelineObserverContext,
 } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-observer.interface';
 import { CheckStageNames } from '@libs/core/infrastructure/pipeline/services/pipeline-checks.service';
+import { LlmErrorCategory } from '@libs/llm/error-classifier';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { Inject, Injectable } from '@nestjs/common';
+import {
+    BUSINESS_LOGIC_SETTLE_STAGE,
+    BUSINESS_LOGIC_STAGE,
+} from '@libs/code-review/pipeline/stages/business-logic-pending-validations';
 
 @Injectable()
 export class CodeReviewPipelineObserver implements IPipelineObserver {
@@ -49,56 +57,104 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
     }
 
     /**
-     * Persist the platform check-run reference into the execution's
-     * dataExecution while the review is running. The checkRunId otherwise
-     * lives only in the in-memory observer context, so if the process dies
-     * mid-review nothing can finalize the check — the stale-review watchdog
-     * cron reads this to complete orphaned checks. The completion path
-     * overwrites dataExecution, so this key is only reliable (and only
-     * needed) while status is IN_PROGRESS.
+     * Store the platform check on the execution's row as soon as it exists.
+     * The stale-review watchdog reads it to conclude a check the run could
+     * not: a process that died mid-review, or a conclusion the platform
+     * refused (#1849).
      */
     private async persistCheckRunInfo(
         context: CodeReviewPipelineContext,
         observerContext: PipelineObserverContext,
     ): Promise<void> {
         const checkRunId = observerContext.checkRunId;
-        const executionUuid = context.pipelineMetadata?.lastExecution?.uuid;
 
-        if (!checkRunId || !executionUuid) {
+        if (!checkRunId) {
             return;
         }
 
-        const headSha = context.pullRequest?.head?.sha;
-        const [owner, repo] = context.repository?.fullName?.split('/') || [];
+        await this.recordCheckRun(context, checkRunId);
+    }
+
+    /**
+     * Post the conclusion and record it on the row, concluded or not: a
+     * conclusion the platform refused is posted again by the watchdog.
+     */
+    private async concludeCheck(
+        ...args: Parameters<IPipelineChecksService['finalizeCheck']>
+    ): Promise<void> {
+        const context = args[1];
+        const finalized = await this.pipelineChecksService.finalizeCheck(
+            ...args,
+        );
+
+        if (!finalized) {
+            return;
+        }
+
+        if (!finalized.written) {
+            this.logger.warn({
+                message: 'Check conclusion left for the stale-review watchdog',
+                context: CodeReviewPipelineObserver.name,
+                metadata: {
+                    executionUuid:
+                        context.pipelineMetadata?.lastExecution?.uuid,
+                    checkRunId: finalized.checkRunId,
+                    platformType: context.platformType,
+                    conclusion: finalized.conclusion,
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                },
+            });
+        }
+
+        await this.recordCheckRun(context, finalized.checkRunId, {
+            conclusion: finalized.conclusion,
+            output: finalized.output,
+            ...(finalized.written
+                ? {
+                      concludedAt: new Date().toISOString(),
+                      concludedBy: 'pipeline' as const,
+                  }
+                : {}),
+        });
+    }
+
+    private async recordCheckRun(
+        context: CodeReviewPipelineContext,
+        checkRunId: string | number,
+        outcome?: Pick<
+            CheckRunRecord,
+            'conclusion' | 'output' | 'concludedAt' | 'concludedBy'
+        >,
+    ): Promise<void> {
+        const executionUuid = context.pipelineMetadata?.lastExecution?.uuid;
+
+        if (!executionUuid) {
+            return;
+        }
+
+        const [owner, name] = context.repository?.fullName?.split('/') || [];
 
         try {
-            const execution =
-                await this.automationExecutionService.findById(executionUuid);
-
-            if (!execution) {
-                return;
-            }
-
-            await this.automationExecutionService.update(
-                { uuid: executionUuid },
-                {
-                    dataExecution: {
-                        ...(execution.dataExecution || {}),
-                        checkRun: {
-                            id: checkRunId,
-                            headSha,
-                            repository: { owner, name: repo },
-                        },
-                    },
-                },
-            );
+            await this.automationExecutionService.mergeCheckRun(executionUuid, {
+                id: checkRunId,
+                headSha: context.pullRequest?.head?.sha,
+                repository: { owner, name },
+                ...outcome,
+            });
         } catch (error) {
             this.logger.warn({
                 message:
-                    'Failed to persist check run info for stale-review recovery',
+                    'Failed to record the review check for stale-review recovery',
                 context: CodeReviewPipelineObserver.name,
                 error,
-                metadata: { executionUuid, checkRunId },
+                metadata: {
+                    executionUuid,
+                    checkRunId,
+                    conclusion: outcome?.conclusion,
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                },
             });
         }
     }
@@ -107,7 +163,8 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         context: CodeReviewPipelineContext,
         observerContext: PipelineObserverContext,
     ): Promise<void> {
-        // Clean up sandbox to prevent disk space leaks
+        // AgentReviewStage releases the sandbox after its last read (#2628).
+        // This covers a review that never got there; otherwise a no-op.
         if (context.sandboxHandle?.cleanup) {
             try {
                 await context.sandboxHandle.cleanup();
@@ -123,7 +180,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         if (context.statusInfo.status === AutomationStatus.SKIPPED) {
             const reason = context.statusInfo.message;
 
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.SKIPPED,
@@ -174,9 +231,63 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             context.statusInfo.status === AutomationStatus.PARTIAL_ERROR ||
             errors.some((e) => e.severity === 'partial');
 
+        // A review that could not run because the org's own API key is out of
+        // credits did not fail: only the org can fix it, and a red check would
+        // block merges meanwhile. Concluded like a review skipped for lack of
+        // a license (#2191). Any other critical error keeps the failure, and so
+        // does an exhausted Kodus-managed key, which the org cannot fix.
+        const criticalErrors = errors.filter(
+            (e) => (e.severity ?? 'critical') === 'critical',
+        );
+        if (
+            criticalErrors.length > 0 &&
+            criticalErrors.every(
+                (e) =>
+                    e.metadata?.errorCategory ===
+                        LlmErrorCategory.QUOTA_EXCEEDED &&
+                    e.metadata?.orgOwnedKey === true,
+            )
+        ) {
+            // An auxiliary agent can still publish a finding when every
+            // primary agent runs out of credits. The posting stages record delivery.
+            // That same auxiliary agent dying on the exhausted org key is the
+            // outage, not a partial review: a Kody Rule on the same 402 must
+            // not turn a skipped check into "completed with warnings".
+            const partialReview =
+                context.statusInfo.status === AutomationStatus.PARTIAL_ERROR ||
+                errors.some(
+                    (e) =>
+                        e.severity === 'partial' &&
+                        !(
+                            e.metadata?.errorCategory ===
+                                LlmErrorCategory.QUOTA_EXCEEDED &&
+                            e.metadata?.orgOwnedKey === true
+                        ),
+                ) ||
+                [context.lineComments, context.prLevelCommentResults].some(
+                    (comments) =>
+                        comments?.some(
+                            (comment) =>
+                                comment?.deliveryStatus === DeliveryStatus.SENT,
+                        ),
+                );
+            await this.concludeCheck(
+                observerContext,
+                context,
+                partialReview
+                    ? CheckConclusion.NEUTRAL
+                    : CheckConclusion.SKIPPED,
+                partialReview
+                    ? CheckStageNames._pipelineEndPartial
+                    : CheckStageNames._pipelineEndSkipped,
+                this.buildPipelineFailureReason(context),
+            );
+            return;
+        }
+
         if (hasCriticalError) {
             const failureReason = this.buildPipelineFailureReason(context);
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.FAILURE,
@@ -188,7 +299,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
 
         if (hasPartialError) {
             const partialReason = this.buildPipelineFailureReason(context);
-            await this.pipelineChecksService.finalizeCheck(
+            await this.concludeCheck(
                 observerContext,
                 context,
                 CheckConclusion.NEUTRAL,
@@ -198,7 +309,19 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             return;
         }
 
-        await this.pipelineChecksService.finalizeCheck(
+        const humanReview =
+            context.noPendingReviewFindings && humanReviewCandidate(context);
+        if (humanReview) {
+            await this.concludeCheck(
+                observerContext,
+                context,
+                CheckConclusion.SUCCESS,
+                CheckStageNames._humanApprovalRequired,
+                humanReview.reason,
+            );
+            return;
+        }
+        await this.concludeCheck(
             observerContext,
             context,
             CheckConclusion.SUCCESS,
@@ -268,6 +391,10 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         observerContext: PipelineObserverContext,
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
+        // Its row has been running since the validation started.
+        if (stageName === BUSINESS_LOGIC_SETTLE_STAGE) {
+            return;
+        }
         await this.pipelineChecksService.updateCheck(
             observerContext,
             context,
@@ -289,6 +416,15 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         observerContext: PipelineObserverContext,
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
+        if (stageName === BUSINESS_LOGIC_SETTLE_STAGE) {
+            stageName = BUSINESS_LOGIC_STAGE;
+        } else if (
+            stageName === BUSINESS_LOGIC_STAGE &&
+            context.businessLogicOutcome?.kind === 'pending'
+        ) {
+            // Started beside the review: its row stays running until it ends.
+            return;
+        }
         const errors =
             context.errors?.filter((e) => e.stage === stageName) || [];
         let additionalMetadata: Record<string, any> | undefined;
@@ -349,6 +485,18 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             additionalMetadata.dedupTrace = context.dedupTrace;
         }
 
+        // When the review got, last used and gave back its sandbox (#2628).
+        // With the stage logs' pipeline end, it measures how long the
+        // checkout stays held after its last read.
+        const sandboxUsage =
+            stageName === 'AgentReviewStage'
+                ? context.sandboxHandle?.usage?.()
+                : undefined;
+        if (sandboxUsage) {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.sandboxUsage = sandboxUsage;
+        }
+
         // Stage status respects error severity (matches deriveFinalStatus
         // in automationCodeReview.ts so the per-stage badge and the
         // automation rollup agree). Before this, a critical agent failure
@@ -373,7 +521,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         // (it cannot use statusInfo without aborting the whole pipeline). Map it to the
         // per-stage log status here so the UI shows the correct badge.
         if (
-            stageName === 'BusinessLogicValidationStage' &&
+            stageName === BUSINESS_LOGIC_STAGE &&
             context.businessLogicOutcome
         ) {
             const outcome = context.businessLogicOutcome;
@@ -404,6 +552,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         }
 
         if (stageName === 'CreatePrLevelCommentsStage') {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.suggestionsSaved =
+                context.prLevelSuggestionsSaved === true;
             const count = context.validSuggestionsByPR?.length || 0;
             label =
                 count > 0
@@ -412,6 +563,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         }
 
         if (stageName === 'CreateFileCommentsStage') {
+            additionalMetadata = additionalMetadata || {};
+            additionalMetadata.suggestionsSaved =
+                context.fileSuggestionsSaved === true;
             const count = context.validSuggestions?.length || 0;
             label =
                 count > 0
@@ -443,7 +597,7 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         // PR logs UI shows WHY (skipped reason, gap detected, alignment ok).
         if (
             !message &&
-            stageName === 'BusinessLogicValidationStage' &&
+            stageName === BUSINESS_LOGIC_STAGE &&
             context.businessLogicOutcome?.message
         ) {
             message = context.businessLogicOutcome.message;
@@ -464,7 +618,9 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
         options?: { visibility?: StageVisibility; label?: string },
     ): Promise<void> {
         await this.logStage(
-            stageName,
+            stageName === BUSINESS_LOGIC_SETTLE_STAGE
+                ? BUSINESS_LOGIC_STAGE
+                : stageName,
             AutomationStatus.ERROR,
             error.message,
             context,

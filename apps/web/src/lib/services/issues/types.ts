@@ -16,11 +16,73 @@ export type IssueCategory =
     | "deterministic"
     | "repo_instruction";
 
+/** Where an issue was born. The API omits it for code review issues. */
+export type IssueSource = "code_review" | "security_scan";
+
+export type IssueOwner = {
+    gitId: string;
+    username: string;
+    email?: string;
+    origin?: "pr_author" | "codeowners" | "last_author";
+};
+
+export type SecurityVulnerabilityClass =
+    | "authz"
+    | "injection"
+    | "ssrf"
+    | "data_exposure"
+    | "secret_identity"
+    | "misconfiguration"
+    | "resource_exhaustion";
+
+export type IssueSecurityDetails = {
+    cwe?: string;
+    vulnerabilityClass?: SecurityVulnerabilityClass;
+    symbol?: string;
+    startLine?: number;
+    endLine?: number;
+    lastSeenAt?: string;
+    evidence?: {
+        attackPath: { file: string; line: number; note: string }[];
+        reproduction?: {
+            path: string;
+            content: string;
+            command: string;
+            executed: boolean;
+            exitCode?: number;
+            reproduced?: boolean;
+            /** It ran but could not exercise the code (missing dependency or runner). */
+            inconclusive?: boolean;
+            output?: string;
+        };
+        /** The deployment or configuration fact the finding depends on. */
+        assumption?: string;
+    };
+    /** Other places of the same root cause, folded into this issue. */
+    occurrences?: {
+        fingerprint: string;
+        title: string;
+        cwe?: string;
+        filePath: string;
+        startLine: number;
+        endLine: number;
+        symbol?: string;
+    }[];
+    /** Set when this issue was folded into another as a duplicate. */
+    duplicateOf?: string;
+};
+
 export type IssueListItem = {
     createdAt: string;
     filePath: string;
     label: IssueCategory;
-    repository: { name: string; id: string };
+    repository: {
+        name: string;
+        id: string;
+        platform?: string;
+        /** The Git instance; set on deep scan findings. */
+        host?: string;
+    };
     severity: SeverityLevel;
     status: IssueStatus;
     title: string;
@@ -30,6 +92,9 @@ export type IssueListItem = {
         number?: string;
         title?: string;
     } | null;
+    source?: IssueSource;
+    cwe?: string;
+    owner?: IssueOwner;
 };
 
 export type IssueItem = {
@@ -53,6 +118,9 @@ export type IssueItem = {
         number?: string;
         title?: string;
     } | null;
+    source?: IssueSource;
+    owner?: IssueOwner;
+    security?: IssueSecurityDetails;
 };
 
 export type IssueCreationConfigResponse = {

@@ -110,9 +110,12 @@ describe('FinishOnboardingUseCase', () => {
             teamId: 'team-1',
             organizationId: 'org-1',
         });
+        // Only repositories whose learning setting is on: a team that skipped
+        // the learning step, or left it off, gets no rules from past reviews.
         expect(generateKodyRulesUseCase.execute).toHaveBeenCalledWith(
             { teamId: 'team-1', months: 3 },
             'org-1',
+            { onlyWhereLearningEnabled: true },
         );
     });
 

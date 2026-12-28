@@ -17,6 +17,10 @@ on:
                 required: true
                 type: string
 
+# Least privilege by default; each job declares what it needs.
+permissions:
+    contents: read
+
 jobs:
     publish:
         runs-on: ubuntu-latest
@@ -40,7 +44,7 @@ jobs:
             - uses: pnpm/action-setup@v4
             - uses: actions/setup-node@v6.4.0
               with:
-                  node-version: "24"
+                  node-version-file: .nvmrc
                   cache: pnpm
                   cache-dependency-path: apps/cli/pnpm-lock.yaml
             - run: npm --version

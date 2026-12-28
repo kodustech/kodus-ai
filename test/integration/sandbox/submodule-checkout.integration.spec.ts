@@ -8,9 +8,25 @@ import { promisify } from 'node:util';
 import { ConfigService } from '@nestjs/config';
 
 import { PlatformType } from '@libs/core/domain/enums';
+import { graphCheckoutFiles } from '@libs/code-review/workflow/graph-checkout';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { buildAgentTools } from '@libs/code-review/infrastructure/agents/engine/agent-tools.factory';
 import { UNINITIALIZED_SUBMODULE_MARKER } from '@libs/code-review/infrastructure/agents/engine/uninitialized-submodules';
+
+// The servers this suite starts on loopback are its own: allowed the way an
+// operator allows its private hosts (API_ALLOWED_PRIVATE_HOSTS,
+// libs/llm/gateway-address-guard.ts), which cloud mode otherwise refuses.
+const savedAllowedPrivateHosts = process.env.API_ALLOWED_PRIVATE_HOSTS;
+beforeAll(() => {
+    process.env.API_ALLOWED_PRIVATE_HOSTS = '127.0.0.1,localhost';
+});
+afterAll(() => {
+    if (savedAllowedPrivateHosts === undefined) {
+        delete process.env.API_ALLOWED_PRIVATE_HOSTS;
+    } else {
+        process.env.API_ALLOWED_PRIVATE_HOSTS = savedAllowedPrivateHosts;
+    }
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -64,6 +80,7 @@ describe('sandbox checkout of a repository with submodules', () => {
     let server: Server;
     let port: number;
     let serverRoot: string;
+    let expectedParent: string;
     let scratch: string;
     let sandboxService: LocalSandboxService;
     /** Every Authorization header the foreign host was offered. */
@@ -101,6 +118,14 @@ describe('sandbox checkout of a repository with submodules', () => {
                             QUERY_STRING: query,
                             REQUEST_METHOD: req.method || 'GET',
                             CONTENT_TYPE: req.headers['content-type'] || '',
+                            // Without it the server answers protocol v0 to a v2 client.
+                            ...(req.headers['git-protocol']
+                                ? {
+                                      HTTP_GIT_PROTOCOL: String(
+                                          req.headers['git-protocol'],
+                                      ),
+                                  }
+                                : {}),
                         }),
                     },
                 );
@@ -239,11 +264,6 @@ describe('sandbox checkout of a repository with submodules', () => {
             await publish(dir, name);
         };
 
-        await buildSuper('super', `http://127.0.0.1:${port}/commons.git`);
-        await buildSuper(
-            'super-foreign',
-            `http://127.0.0.1:${foreignPort}/commons.git`,
-        );
         /**
          * A crafted `.gitmodules`: git's config parser accepts a variable on
          * the same line as the section header, so this declares TWO
@@ -276,7 +296,6 @@ describe('sandbox checkout of a repository with submodules', () => {
             await git(['-C', dir, 'commit', '-m', 'super-crafted']);
             await publish(dir, 'super-crafted');
         };
-        await buildSuperCrafted();
 
         /**
          * A pull request that ADDS a submodule: the base branch (`clean`) has
@@ -295,6 +314,9 @@ describe('sandbox checkout of a repository with submodules', () => {
             );
             await git(['-C', dir, 'add', 'app.ts']);
             await git(['-C', dir, 'commit', '-m', 'base with no submodule']);
+            expectedParent = (
+                await git(['-C', dir, 'rev-parse', 'HEAD'])
+            ).stdout.trim();
             await git(['-C', dir, 'checkout', '-q', '-b', 'main']);
             await writeFile(
                 join(dir, '.gitmodules'),
@@ -313,18 +335,6 @@ describe('sandbox checkout of a repository with submodules', () => {
             await git(['-C', dir, 'commit', '-m', 'add the submodule']);
             await publish(dir, 'super-adds');
         };
-        await buildSuperAdds();
-
-        // The idiomatic form, and the one this fix stopped resolving itself:
-        // origin is `<host>/super-relative.git`, so git resolves `../` to
-        // `<host>/commons.git`.
-        await buildSuper('super-relative', '../commons.git');
-        // An over-deep chain: git turns this into the scp-like `.:…`, NOT into
-        // an http url on the repo host the way WHATWG resolution would.
-        await buildSuper(
-            'super-escape',
-            '../../../../../../evil.example/commons.git',
-        );
 
         /** A superproject declaring two submodules at two paths. */
         const buildSuperTwo = async (
@@ -360,27 +370,12 @@ describe('sandbox checkout of a repository with submodules', () => {
             await publish(dir, name);
         };
 
-        // A legitimate submodule NEXT TO one whose relative url git cannot
-        // resolve — `git submodule init` is all-or-nothing.
-        await buildSuperTwo('super-mixed', {
-            path: 'packages/broken',
-            url: '../../../../../../evil.example/x.git',
-            sha: subSha.trim(),
-        });
-        // Two reachable submodules; the test denies one to model an
-        // installation that covers `brain` but not `commons`.
-        await buildSuperTwo('super-two', {
-            path: 'packages/brain',
-            url: `http://127.0.0.1:${port}/brain.git`,
-            sha: sub2Sha.trim(),
-        });
-
         // A submodule pinned to a commit that is NOT the branch tip, on a
         // server that does not serve unadvertised objects — the ordinary state
         // of a pinned submodule. This provider's recovery differs from E2B's:
         // it removes the leftover shallow gitdir with fs.rm, not a shell
         // `rm -rf`, so it needs its own end-to-end proof.
-        {
+        const buildPinned = async () => {
             const pinned = join(scratch, 'pinned-sub');
             await git(['init', '-b', 'main', pinned]);
             await writeFile(
@@ -425,7 +420,46 @@ describe('sandbox checkout of a repository with submodules', () => {
             ]);
             await git(['-C', dir, 'commit', '-m', 'pinned']);
             await publish(dir, 'super-pinned');
-        }
+        };
+
+        // Every fixture repository below is independent of the others, so
+        // they are built concurrently: sequential git spawns were most of this
+        // suite's wall time.
+        await Promise.all([
+            buildSuper('super', `http://127.0.0.1:${port}/commons.git`),
+            buildSuper(
+                'super-foreign',
+                `http://127.0.0.1:${foreignPort}/commons.git`,
+            ),
+            buildSuperCrafted(),
+            buildSuperAdds(),
+            // The idiomatic form, and the one this fix stopped resolving
+            // itself: origin is `<host>/super-relative.git`, so git resolves
+            // `../` to `<host>/commons.git`.
+            buildSuper('super-relative', '../commons.git'),
+            // An over-deep chain: git turns this into the scp-like `.:…`, NOT
+            // into an http url on the repo host the way WHATWG resolution
+            // would.
+            buildSuper(
+                'super-escape',
+                '../../../../../../evil.example/commons.git',
+            ),
+            // A legitimate submodule NEXT TO one whose relative url git cannot
+            // resolve — `git submodule init` is all-or-nothing.
+            buildSuperTwo('super-mixed', {
+                path: 'packages/broken',
+                url: '../../../../../../evil.example/x.git',
+                sha: subSha.trim(),
+            }),
+            // Two reachable submodules; the test denies one to model an
+            // installation that covers `brain` but not `commons`.
+            buildSuperTwo('super-two', {
+                path: 'packages/brain',
+                url: `http://127.0.0.1:${port}/brain.git`,
+                sha: sub2Sha.trim(),
+            }),
+            buildPinned(),
+        ]);
 
         sandboxService = new LocalSandboxService({
             get: jest.fn(),
@@ -460,23 +494,28 @@ describe('sandbox checkout of a repository with submodules', () => {
             platform: PlatformType.GITHUB,
         } as any);
 
-    it('populates a submodule hosted on the repository’s own server', async () => {
-        const sandbox = await checkout('super');
+    it('compares the checked-out parent and requests a snapshot for an unavailable baseline', async () => {
+        const sandbox = await sandboxService.createSandboxWithRepo({
+            cloneUrl: `http://127.0.0.1:${port}/super-adds.git`,
+            authToken: 'test-token',
+            branch: 'main',
+            platform: PlatformType.GITHUB,
+            includeParentCommit: true,
+        });
         try {
-            // The real proof: this file only exists if the submodule was
-            // actually fetched. Before the fix the directory was empty.
-            const read = await sandbox.run('cat packages/commons/date.ts');
-            expect(read.exitCode).toBe(0);
-            expect(read.stdout).toContain('coerceToDate');
-
-            // And the tools the agent uses now find it.
-            const grep = await sandbox.remoteCommands.grep(
-                'coerceToDate',
-                'packages/commons',
-            );
-            expect(grep).toContain('date.ts');
+            const head = (
+                await sandbox.run('git rev-parse HEAD')
+            ).stdout.trim();
+            const base = (
+                await sandbox.run('git rev-parse HEAD^')
+            ).stdout.trim();
+            expect(base).toBe(expectedParent);
+            expect(await graphCheckoutFiles(sandbox, base, head)).toBeNull();
+            expect(
+                await graphCheckoutFiles(sandbox, '0'.repeat(40), head),
+            ).toBeNull();
         } finally {
-            await sandbox.cleanup?.();
+            await sandbox.cleanup();
         }
     });
 
@@ -508,28 +547,6 @@ describe('sandbox checkout of a repository with submodules', () => {
                 'git config --get submodule.packages/commons.url',
             );
             expect(cfg.stdout.trim()).toBe('');
-        } finally {
-            await sandbox.cleanup?.();
-        }
-    });
-
-    it('degrades to an unpopulated submodule when the token does not cover it', async () => {
-        // The GitHub App installation includes the superproject but not the
-        // submodule repository — the installation token is scoped to the
-        // installation, so this is not something the fetch can work around.
-        denied = new Set(['commons.git']);
-        const sandbox = await checkout('super');
-        try {
-            // The review still happens: the superproject is checked out.
-            const app = await sandbox.run('cat app.ts');
-            expect(app.exitCode).toBe(0);
-
-            // And the submodule is simply empty — which the uninitialized
-            // marker then explains to the agent instead of letting it read the
-            // emptiness as proof.
-            expect(
-                await readdir(join(sandbox.repoDir, 'packages', 'commons')),
-            ).toEqual([]);
         } finally {
             await sandbox.cleanup?.();
         }
@@ -588,11 +605,24 @@ describe('sandbox checkout of a repository with submodules', () => {
         }
     });
 
-    it('the agent tools see the fetched submodule, and say nothing about it', async () => {
-        // Step 3 and step 2 composed: once the content is really there, the
-        // tools find it and the "never fetched" marker must stay quiet.
+    it('populates a submodule hosted on the repository’s own server, and the agent tools see it', async () => {
         const sandbox = await checkout('super');
         try {
+            // The real proof: this file only exists if the submodule was
+            // actually fetched. Before the fix the directory was empty.
+            const read = await sandbox.run('cat packages/commons/date.ts');
+            expect(read.exitCode).toBe(0);
+            expect(read.stdout).toContain('coerceToDate');
+
+            // And the tools the agent uses now find it.
+            const direct = await sandbox.remoteCommands.grep(
+                'coerceToDate',
+                'packages/commons',
+            );
+            expect(direct).toContain('date.ts');
+
+            // Step 3 and step 2 composed: once the content is really there,
+            // the tools find it and the "never fetched" marker stays quiet.
             const tools = buildAgentTools(sandbox.remoteCommands);
             const grep = await tools.grep.execute({
                 pattern: 'coerceToDate',
@@ -611,13 +641,24 @@ describe('sandbox checkout of a repository with submodules', () => {
         }
     });
 
-    it('the agent tools explain the submodule the token could not reach', async () => {
-        // The other half of the same contract: when the fetch genuinely could
-        // not happen, the emptiness must stop reading as proof of absence —
-        // this is the exact search that produced the critical false positive.
+    it('degrades to an unpopulated submodule the agent tools explain when the token does not cover it', async () => {
+        // The GitHub App installation includes the superproject but not the
+        // submodule repository — the installation token is scoped to the
+        // installation, so this is not something the fetch can work around.
         denied = new Set(['commons.git']);
         const sandbox = await checkout('super');
         try {
+            // The review still happens: the superproject is checked out.
+            const app = await sandbox.run('cat app.ts');
+            expect(app.exitCode).toBe(0);
+            // And the submodule is simply empty.
+            expect(
+                await readdir(join(sandbox.repoDir, 'packages', 'commons')),
+            ).toEqual([]);
+
+            // When the fetch genuinely could not happen, the emptiness must
+            // stop reading as proof of absence — this is the exact search
+            // that produced the critical false positive.
             const tools = buildAgentTools(sandbox.remoteCommands);
             const grep = await tools.grep.execute({
                 pattern: 'coerceToDate',
@@ -728,5 +769,96 @@ describe('sandbox checkout of a repository with submodules', () => {
         } finally {
             await sandbox.cleanup?.();
         }
+    });
+
+    /**
+     * #2960: a repository can use SHA-256 objects, and so can its submodule.
+     * The parent is fetched by the provider (which starts over in the format
+     * the server names); the submodule is cloned by git itself. Only same-format
+     * pairs: git refuses to add a submodule of another object format (the CI
+     * runner's git does), so a mixed pair is not a checkout to support.
+     */
+    describe.each([
+        ['sha1', 'sha1'],
+        ['sha256', 'sha256'],
+    ])('a %s repository with a %s submodule', (parentFormat, childFormat) => {
+        const name = `fmt-${parentFormat}-${childFormat}`;
+        let headSha = '';
+
+        beforeAll(async () => {
+            const child = join(scratch, `${name}-child`);
+            await git(['init', '-b', 'main', `--object-format=${childFormat}`, child]);
+            await writeFile(
+                join(child, 'date.ts'),
+                'export const coerceToDate = (v: unknown) => new Date(String(v));\n',
+                'utf8',
+            );
+            await git(['-C', child, 'add', '.']);
+            await git(['-C', child, 'commit', '-m', 'child']);
+            await publish(child, `${name}-child`);
+
+            const dir = join(scratch, name);
+            await git(['init', '-b', 'main', `--object-format=${parentFormat}`, dir]);
+            // The gitlink is authored by git itself (a local path), then the
+            // declared url is pointed at the HTTP server the provider reads.
+            await git([
+                '-c',
+                'protocol.file.allow=always',
+                '-C',
+                dir,
+                'submodule',
+                'add',
+                child,
+                'packages/commons',
+            ]);
+            await writeFile(
+                join(dir, '.gitmodules'),
+                `[submodule "packages/commons"]\n\tpath = packages/commons\n\turl = http://127.0.0.1:${port}/${name}-child.git\n`,
+                'utf8',
+            );
+            await git(['-C', dir, 'add', '.gitmodules']);
+            await git(['-C', dir, 'commit', '-m', name]);
+            headSha = (await git(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim();
+            await publish(dir, name);
+        });
+
+        it('checks out a full commit id, the way the CLI and security scans ask for it', async () => {
+            expect(headSha).toHaveLength(parentFormat === 'sha256' ? 64 : 40);
+            const sandbox = await sandboxService.createSandboxWithRepo({
+                cloneUrl: `http://127.0.0.1:${port}/${name}.git`,
+                authToken: 'test-token',
+                branch: 'main',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+            } as any);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse HEAD && git rev-parse --show-object-format',
+                );
+                expect(out.exitCode).toBe(0);
+                expect(out.stdout.trim().split('\n')).toEqual([
+                    headSha,
+                    parentFormat,
+                ]);
+            } finally {
+                await sandbox.cleanup?.();
+            }
+        });
+
+        it('checks out the repository and populates the submodule', async () => {
+            const sandbox = await checkout(name);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse --show-object-format && git -C packages/commons rev-parse --show-object-format && cat packages/commons/date.ts',
+                );
+                expect(out.exitCode).toBe(0);
+                const [parent, sub, ...rest] = out.stdout.trim().split('\n');
+                expect(parent).toBe(parentFormat);
+                expect(sub).toBe(childFormat);
+                expect(rest.join('\n')).toContain('coerceToDate');
+            } finally {
+                await sandbox.cleanup?.();
+            }
+        });
     });
 });

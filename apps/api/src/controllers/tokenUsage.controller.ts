@@ -20,6 +20,7 @@ import {
     UsageSummaryReportContract,
 } from '@libs/analytics/domain/token-usage/types/tokenUsage.types';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
+import { ResolveUsageByokViewUseCase } from '@libs/ee/license/use-cases/resolve-usage-byok-view.use-case';
 import {
     BadRequestException,
     Controller,
@@ -38,6 +39,10 @@ import {
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import {
+    BillingManagersReadEveryConnection,
+    FullConnectionAccessGuard,
+} from '@libs/identity/infrastructure/adapters/services/permissions/full-connection-access.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import {
     ApiBearerAuth,
@@ -62,6 +67,7 @@ import {
     UsageByReviewResponseDto,
     UsageSummaryResponseDto,
 } from '../dtos/token-usage-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Token Usage')
 @ApiBearerAuth('jwt')
@@ -73,6 +79,9 @@ import {
         resource: ResourceType.TokenUsage,
     }),
 )
+@BillingManagersReadEveryConnection()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller({ path: 'usage', scope: Scope.REQUEST })
 export class TokenUsageController {
     constructor(
@@ -87,9 +96,11 @@ export class TokenUsageController {
         private readonly costEstimateUseCase: CostEstimateUseCase,
         private readonly buildUsageSummaryUseCase: BuildUsageSummaryUseCase,
         private readonly spendLimitConfigService: SpendLimitConfigService,
+        private readonly resolveUsageByokViewUseCase: ResolveUsageByokViewUseCase,
     ) {}
 
     @Get('tokens/summary')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage summary',
         description:
@@ -102,10 +113,12 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.mapDtoToContract(query, organizationId);
         // Load the org's manual pricing overrides so the summary's totalCost
         // reconciles with the spend-limit widget, which also honors them.
         const config = await this.spendLimitConfigService.getConfig({
@@ -115,10 +128,15 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.execute(
             mapped,
             config?.modelPricing,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
     @Get('tokens/overview')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage overview (single request)',
         description:
@@ -129,10 +147,12 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.mapDtoToContract(query, organizationId);
         const config = await this.spendLimitConfigService.getConfig({
             organizationId,
             teamId: '',
@@ -140,10 +160,15 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.executeOverview(
             mapped,
             config?.modelPricing,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
     @Get('tokens/daily')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get daily token usage',
         description: 'Return daily token usage for the selected period.',
@@ -155,14 +180,17 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return this.tokenUsageService.getDailyUsage(mapped);
     }
 
     @Get('tokens/by-pr')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by PR',
         description: 'Return token usage aggregated by pull request.',
@@ -174,14 +202,17 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByPr(mapped);
     }
 
     @Get('tokens/daily-by-pr')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get daily token usage by PR',
         description: 'Return daily token usage aggregated by pull request.',
@@ -193,14 +224,17 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getDailyUsageByPr(mapped);
     }
 
     @Get('tokens/by-review')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by review run',
         description:
@@ -213,14 +247,17 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByReview(mapped);
     }
 
     @Get('tokens/by-area')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by process area',
         description:
@@ -233,14 +270,17 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokenUsageService.getUsageByArea(mapped);
     }
 
     @Get('tokens/by-developer')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get token usage by developer',
         description: 'Return token usage aggregated by developer.',
@@ -252,14 +292,17 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokensByDeveloperUseCase.execute(mapped, false);
     }
 
     @Get('tokens/daily-by-developer')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get daily token usage by developer',
         description: 'Return daily token usage aggregated by developer.',
@@ -271,10 +314,12 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
-        const mapped = this.mapDtoToContract(query, organizationId);
+        const mapped = await this.reportQuery(query, organizationId);
         return await this.tokensByDeveloperUseCase.execute(mapped, true);
     }
 
@@ -288,7 +333,9 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
         return await this.tokenPricingUseCase.execute(
@@ -311,7 +358,9 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
         const list = (models ?? '')
@@ -331,6 +380,7 @@ export class TokenUsageController {
     }
 
     @Get('cost-estimate')
+    @UseGuards(FullConnectionAccessGuard)
     @ApiOperation({
         summary: 'Get cost estimate',
         description: 'Return estimated token costs for the organization.',
@@ -340,16 +390,32 @@ export class TokenUsageController {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
-            throw new BadRequestException('organizationId not found in request');
+            throw new BadRequestException(
+                'organizationId not found in request',
+            );
         }
 
         return await this.costEstimateUseCase.execute(organizationId);
     }
 
-    private mapDtoToContract(
+    private async reportQuery(
         query: TokenUsageQueryDto,
         organizationId: string,
-    ): TokenUsageQueryContract {
+    ) {
+        const mapped = await this.mapDtoToContract(query, organizationId);
+        const { gatewayIds } =
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            });
+        mapped.gatewayIds = gatewayIds;
+        return mapped;
+    }
+
+    private async mapDtoToContract(
+        query: TokenUsageQueryDto,
+        organizationId: string,
+    ): Promise<TokenUsageQueryContract> {
         const start = new Date(query.startDate);
         const end = new Date(query.endDate);
 
@@ -367,13 +433,7 @@ export class TokenUsageController {
             end.setUTCHours(23, 59, 59, 999);
         }
 
-        const normalized = query.byok.trim().toLowerCase();
-        if (normalized !== 'true' && normalized !== 'false') {
-            throw new BadRequestException(
-                `byok must be a 'true' or 'false' string`,
-            );
-        }
-        const byokBoolean = normalized === 'true';
+        const byokBoolean = await this.resolveByok(query, organizationId);
 
         return {
             organizationId,
@@ -386,5 +446,21 @@ export class TokenUsageController {
             models: query.models,
             byok: byokBoolean,
         };
+    }
+
+    // Callers that know the bucket (the web page) pass it; the CLI omits it
+    // and gets the one the organization's plan and LLM setup use.
+    private async resolveByok(
+        query: TokenUsageQueryDto,
+        organizationId: string,
+    ): Promise<boolean> {
+        // TokenUsageQueryDto has already normalized and validated it.
+        if (query.byok === undefined) {
+            return this.resolveUsageByokViewUseCase.execute({
+                organizationId,
+                teamId: query.teamId,
+            });
+        }
+        return query.byok === 'true';
     }
 }

@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 
-import { CodeManagementService } from '@libs/platform/infrastructure/services/codeManagement.service';
+import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 
 import { OrganizationAndTeamData } from '@/config/types/general/organizationAndTeamData';
 import { PullRequestHandlerService } from '@/core/infrastructure/adapters/services/codeBase/pullRequestManager.service';
@@ -51,10 +51,6 @@ describe('pullRequestManager', () => {
         pullRequestManagerService = module.get<PullRequestHandlerService>(
             PullRequestHandlerService,
         );
-    });
-
-    it('should be defined', () => {
-        expect(pullRequestManagerService).toBeDefined();
     });
 
     const MOCK_ORGANIZATION_AND_TEAM_DATA: OrganizationAndTeamData = {

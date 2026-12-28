@@ -1,4 +1,8 @@
-import { generateWebhookToken } from '@libs/common/utils/webhooks/webhookTokenCrypto';
+import { azureWebhookToken } from '@libs/common/utils/webhooks/webhookSignature';
+import {
+    generateWebhookToken,
+    validateWebhookToken,
+} from '@libs/common/utils/webhooks/webhookTokenCrypto';
 import { AzureRepoSubscription } from '@libs/platform/domain/azure/entities/azureRepoExtras.type';
 
 import { AzureReposService } from './azureRepos.service';
@@ -16,9 +20,8 @@ import { AzureReposService } from './azureRepos.service';
  * delaying every request the service account made — code reviews included —
  * by about 20 seconds.
  *
- * These exercise the real `AzureReposService`, deliberately: the pre-existing
- * `test/unit/platform/services/azure-delete-webhook.spec.ts` reimplements
- * `deleteWebhook` inside the spec file, so it passes no matter what the
+ * These exercise the real `AzureReposService`, deliberately: a spec that
+ * reimplements `deleteWebhook` inside the spec file passes no matter what the
  * service does and catches no regression in it.
  *
  * What must keep holding, and why each one is here:
@@ -74,11 +77,18 @@ let currentTeamId = '';
 const NO_TEAM = '';
 
 /** The callback URL a subscription minted by `teamId` carries. */
-function callbackUrl(teamId: string | undefined, token = generateWebhookToken()) {
+function callbackUrl(
+    teamId: string | undefined,
+    token = generateWebhookToken(),
+) {
     const base = `${WEBHOOK_URL}?token=${encodeURIComponent(token)}`;
 
     return teamId ? `${base}&team=${encodeURIComponent(teamId)}` : base;
 }
+
+/** The token Kodus puts on a repository's subscriptions. */
+const repositoryToken = (repo: Repo) =>
+    azureWebhookToken({ organizationName: 'my-org', repositoryId: repo.id });
 
 /** A subscription shaped like the ones Kodus creates, with a valid token. */
 function subscriptionFor(
@@ -98,7 +108,7 @@ function subscriptionFor(
             repository: repo.id,
         },
         consumerInputs: {
-            url: callbackUrl(teamId),
+            url: callbackUrl(teamId, repositoryToken(repo)),
         },
         ...overrides,
     } as AzureRepoSubscription;
@@ -124,6 +134,15 @@ function allSubscriptionsFor(repos: Repo[]): AzureRepoSubscription[] {
         EVENT_TYPES.map((eventType) => subscriptionFor(repo, eventType)),
     );
 }
+
+const cleanups: Array<() => void> = [];
+/** Runs once the current test ends. */
+function afterThis(fn: () => void) {
+    cleanups.push(fn);
+}
+afterEach(() => {
+    while (cleanups.length) cleanups.pop()!();
+});
 
 describe('AzureReposService webhook subscriptions (issue #1956)', () => {
     let service: AzureReposService;
@@ -173,11 +192,14 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
         });
     });
 
-    function withSelection(repos: Repo[]) {
+    function withSelection(repos: Repo[], teamSelection: Repo[] = repos) {
         jest.spyOn(
             service as any,
             'findOneByOrganizationAndTeamDataAndConfigKey',
         ).mockResolvedValue(repos);
+        jest.spyOn(service as any, 'teamAzureSelection').mockResolvedValue(
+            teamSelection,
+        );
     }
 
     // ── the bug: listings must not scale with repositories × events ───────
@@ -273,7 +295,8 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
 
             const createdRepos = new Set(
                 helper.createSubscriptionForProject.mock.calls.map(
-                    (call) => call[0].subscriptionPayload.publisherInputs.repository,
+                    (call) =>
+                        call[0].subscriptionPayload.publisherInputs.repository,
                 ),
             );
             expect([...createdRepos]).toEqual([REPO_B.id]);
@@ -320,6 +343,111 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(
                 3,
             );
+        });
+
+        const sharedTokenSubscriptions = () =>
+            EVENT_TYPES.map((eventType) =>
+                subscriptionFor(REPO_A, eventType, {
+                    consumerInputs: {
+                        url: callbackUrl(currentTeamId, generateWebhookToken()),
+                    } as any,
+                }),
+            );
+
+        function markingSpies() {
+            const markWebhooksSigned = jest.fn().mockResolvedValue(undefined);
+            (service as any).authIntegrationService = { markWebhooksSigned };
+            (service as any).integrationService = {
+                findOne: jest.fn().mockResolvedValue({ uuid: 'integration-1' }),
+            };
+            return markWebhooksSigned;
+        }
+
+        it('keeps one that carries the shared token while the upgrade is off, and does not mark the connection signed', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
+            withSelection([REPO_A]);
+            const markWebhooksSigned = markingSpies();
+            helper.listSubscriptions.mockResolvedValue(sharedTokenSubscriptions());
+
+            await service.createWebhook(orgTeam);
+
+            expect(helper.deleteWebhookById).not.toHaveBeenCalled();
+            expect(helper.createSubscriptionForProject).not.toHaveBeenCalled();
+            expect(markWebhooksSigned).not.toHaveBeenCalled();
+        });
+
+        it('marks the connection signed when every subscription carries its repository token', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
+            withSelection([REPO_A]);
+            const markWebhooksSigned = markingSpies();
+            helper.listSubscriptions.mockResolvedValue(allSubscriptionsFor([REPO_A]));
+
+            await service.createWebhook(orgTeam);
+
+            expect(helper.deleteWebhookById).not.toHaveBeenCalled();
+            expect(markWebhooksSigned).toHaveBeenCalledWith('integration-1');
+        });
+
+        it('replaces one that carries the legacy shared token once the upgrade is on', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'true';
+            afterThis(() => delete process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE);
+            withSelection([REPO_A]);
+            helper.listSubscriptions.mockResolvedValue(
+                EVENT_TYPES.map((eventType) =>
+                    subscriptionFor(REPO_A, eventType, {
+                        consumerInputs: {
+                            url: callbackUrl(
+                                currentTeamId,
+                                generateWebhookToken(),
+                            ),
+                        } as any,
+                    }),
+                ),
+            );
+
+            await service.createWebhook(orgTeam);
+
+            expect(helper.deleteWebhookById).toHaveBeenCalledTimes(3);
+            const urls = helper.createSubscriptionForProject.mock.calls.map(
+                ([args]) => args.subscriptionPayload.consumerInputs.url,
+            );
+            expect(urls).toHaveLength(3);
+            for (const url of urls) {
+                expect(new URL(url).searchParams.get('token')).toBe(
+                    repositoryToken(REPO_A),
+                );
+            }
+        });
+
+        it('replaces one that carries the shared token when the connection is already signed, with the upgrade off', async () => {
+            // A repository selected after the connection was marked may bring
+            // subscriptions from before signing; a signed connection refuses
+            // the shared token, so keeping them would stop its reviews once
+            // refusals are enforced.
+            process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
+            withSelection([REPO_A]);
+            const markWebhooksSigned = markingSpies();
+            jest.spyOn(service as any, 'getAuthDetails').mockResolvedValue({
+                orgName: 'my-org',
+                token: 'encrypted-pat',
+                authMode: 'token',
+                webhookVersion: 2,
+            });
+            helper.listSubscriptions.mockResolvedValue(sharedTokenSubscriptions());
+
+            await service.createWebhook(orgTeam);
+
+            expect(helper.deleteWebhookById).toHaveBeenCalledTimes(3);
+            const urls = helper.createSubscriptionForProject.mock.calls.map(
+                ([args]) => args.subscriptionPayload.consumerInputs.url,
+            );
+            expect(urls).toHaveLength(3);
+            for (const url of urls) {
+                expect(new URL(url).searchParams.get('token')).toBe(
+                    repositoryToken(REPO_A),
+                );
+            }
+            expect(markWebhooksSigned).toHaveBeenCalledWith('integration-1');
         });
 
         it('replaces one whose callback URL carries no token at all', async () => {
@@ -418,7 +546,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
 
             // The pass resolves credentials and the persisted selection before
             // it lists, so wait until it is actually parked on the listing.
-            await waitFor(() => helper.listSubscriptions.mock.calls.length === 1);
+            await waitFor(
+                () => helper.listSubscriptions.mock.calls.length === 1,
+            );
 
             // Let the in-flight pass finish; its rerun then sees the hooks the
             // first round created and skips them.
@@ -437,6 +567,88 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
         });
     });
 
+    describe('a save that lands while the sync is setting up hooks', () => {
+        it('still runs its full pass once the targeted setup frees the slot', async () => {
+            withSelection([REPO_A, REPO_B]);
+
+            let releaseListing: (subs: AzureRepoSubscription[]) => void;
+            helper.listSubscriptions.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        releaseListing = resolve;
+                    }),
+            );
+
+            const targeted = service.ensureRepositoryWebhooks({
+                organizationAndTeamData: orgTeam,
+                repositories: [REPO_A as any],
+            });
+            await waitFor(
+                () => helper.listSubscriptions.mock.calls.length === 1,
+            );
+
+            // Coalesces into the slot the targeted setup holds.
+            await service.createWebhook(orgTeam);
+
+            helper.listSubscriptions.mockResolvedValue([]);
+            releaseListing!([]);
+            await targeted;
+
+            // The full pass covers the whole selection: REPO_B gets its hooks.
+            await waitFor(() =>
+                helper.createSubscriptionForProject.mock.calls.some(
+                    ([args]) =>
+                        args?.subscriptionPayload?.publisherInputs
+                            ?.repository === REPO_B.id,
+                ),
+            );
+        });
+    });
+
+    describe('a targeted setup that cannot get the slot in time', () => {
+        it('does not run beside the full pass and leaves its claim alone, deferring its repositories to the next sync', async () => {
+            withSelection([REPO_A]);
+            const previousWait = AzureReposService.WEBHOOK_PASS_WAIT_MS;
+            AzureReposService.WEBHOOK_PASS_WAIT_MS = 20;
+
+            let releaseListing: (subs: AzureRepoSubscription[]) => void;
+            helper.listSubscriptions.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        releaseListing = resolve;
+                    }),
+            );
+
+            try {
+                const fullPass = service.createWebhook(orgTeam);
+                await waitFor(
+                    () => helper.listSubscriptions.mock.calls.length === 1,
+                );
+
+                const result = await service.ensureRepositoryWebhooks({
+                    organizationAndTeamData: orgTeam,
+                    repositories: [REPO_B as any],
+                });
+
+                expect(result.configured).toEqual([]);
+                expect(result.failed).toEqual({});
+                expect(result.notAttempted).toEqual([REPO_B.id]);
+                expect(result.deferred?.reason).toBeTruthy();
+                expect(helper.listSubscriptions).toHaveBeenCalledTimes(1);
+
+                // The full pass still owns the slot: a new save coalesces.
+                await service.createWebhook(orgTeam);
+                expect(helper.listSubscriptions).toHaveBeenCalledTimes(1);
+
+                helper.listSubscriptions.mockResolvedValue([]);
+                releaseListing!([]);
+                await fullPass;
+            } finally {
+                AzureReposService.WEBHOOK_PASS_WAIT_MS = previousWait;
+            }
+        });
+    });
+
     // ── the caller fires this without awaiting it ─────────────────────────
     describe('never rejects, because createOrUpdateIntegrationConfig does not await it', () => {
         it('resolves when the subscription listing fails', async () => {
@@ -445,7 +657,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
                 new Error('403 AccessCheckException'),
             );
 
-            await expect(service.createWebhook(orgTeam)).resolves.toBeUndefined();
+            await expect(
+                service.createWebhook(orgTeam),
+            ).resolves.toBeUndefined();
             expect(helper.createSubscriptionForProject).not.toHaveBeenCalled();
         });
 
@@ -455,7 +669,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
                 new Error('403 needs Edit Subscription on PublisherSecurity'),
             );
 
-            await expect(service.createWebhook(orgTeam)).resolves.toBeUndefined();
+            await expect(
+                service.createWebhook(orgTeam),
+            ).resolves.toBeUndefined();
         });
 
         it('resolves when resolving the credentials fails', async () => {
@@ -464,14 +680,14 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
                 new Error('401 Unauthorized'),
             );
 
-            await expect(service.createWebhook(orgTeam)).resolves.toBeUndefined();
+            await expect(
+                service.createWebhook(orgTeam),
+            ).resolves.toBeUndefined();
         });
 
         it('releases the single-flight guard after a failing pass, so the next save still runs', async () => {
             withSelection([REPO_A]);
-            helper.listSubscriptions.mockRejectedValueOnce(
-                new Error('boom'),
-            );
+            helper.listSubscriptions.mockRejectedValueOnce(new Error('boom'));
 
             await service.createWebhook(orgTeam);
             await service.createWebhook(orgTeam);
@@ -497,6 +713,34 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             expect(
                 deletedIds.every((id: string) => id.includes(REPO_B.id)),
             ).toBe(true);
+        });
+
+        it('keeps the subscriptions of a repository another Azure connection of the team selects', async () => {
+            withSelection([REPO_A], [REPO_A, REPO_B]);
+            helper.listSubscriptions.mockResolvedValue(
+                allSubscriptionsFor([REPO_A, REPO_B]),
+            );
+
+            await service.createWebhook(orgTeam);
+
+            expect(helper.deleteWebhookById).not.toHaveBeenCalled();
+        });
+
+        it("prunes nothing, and still subscribes, when the team's other selections cannot be read", async () => {
+            withSelection([REPO_A]);
+            jest.spyOn(service as any, 'teamAzureSelection').mockResolvedValue(
+                null,
+            );
+            helper.listSubscriptions.mockResolvedValue(
+                allSubscriptionsFor([REPO_B]),
+            );
+
+            await service.createWebhook(orgTeam);
+
+            expect(helper.deleteWebhookById).not.toHaveBeenCalled();
+            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(
+                3,
+            );
         });
 
         it('converges without a second listing', async () => {
@@ -684,7 +928,7 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
     });
 
     // ── the reported scenario, end to end ────────────────────────────────
-    describe('ownership: one team never deletes another team\'s hooks', () => {
+    describe("ownership: one team never deletes another team's hooks", () => {
         /**
          * The callback URL is a single deployment-wide env var and nothing
          * stops two Kodus teams from connecting the same Azure organization,
@@ -708,12 +952,17 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             });
         });
 
-        it('leaves another team\'s subscription alone even when the repository is not in this selection', async () => {
+        it("leaves another team's subscription alone even when the repository is not in this selection", async () => {
             withSelection([REPO_A]);
             helper.listSubscriptions.mockResolvedValue([
                 ...allSubscriptionsFor([REPO_A]),
                 ...EVENT_TYPES.map((eventType) =>
-                    subscriptionFor(REPO_B, eventType, {}, 'team-somebody-else'),
+                    subscriptionFor(
+                        REPO_B,
+                        eventType,
+                        {},
+                        'team-somebody-else',
+                    ),
                 ),
             ]);
 
@@ -751,7 +1000,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             // Replaced, not duplicated: Azure would otherwise deliver every
             // event twice for this repository.
             expect(helper.deleteWebhookById).toHaveBeenCalledTimes(3);
-            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(3);
+            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(
+                3,
+            );
 
             const urls = helper.createSubscriptionForProject.mock.calls.map(
                 (call) => call[0].subscriptionPayload.consumerInputs.url,
@@ -805,7 +1056,7 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             expect(helper.deleteWebhookById).not.toHaveBeenCalled();
         });
 
-        it('never deletes another team\'s subscription to make room for ours', async () => {
+        it("never deletes another team's subscription to make room for ours", async () => {
             withSelection([REPO_A]);
             helper.listSubscriptions.mockResolvedValue(
                 EVENT_TYPES.map((eventType) =>
@@ -822,7 +1073,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
 
             // Ours is missing, so it is created — but theirs is not removed to
             // make room, and nothing is deleted at all.
-            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(3);
+            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(
+                3,
+            );
             expect(helper.deleteWebhookById).not.toHaveBeenCalled();
         });
     });
@@ -859,8 +1112,18 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             // Unmarked first: the keeper must be chosen by ownership, not by
             // whichever copy Azure listed first.
             helper.listSubscriptions.mockResolvedValue([
-                subscriptionFor(REPO_A, eventType, { id: 'unmarked-1' }, NO_TEAM),
-                subscriptionFor(REPO_A, eventType, { id: 'unmarked-2' }, NO_TEAM),
+                subscriptionFor(
+                    REPO_A,
+                    eventType,
+                    { id: 'unmarked-1' },
+                    NO_TEAM,
+                ),
+                subscriptionFor(
+                    REPO_A,
+                    eventType,
+                    { id: 'unmarked-2' },
+                    NO_TEAM,
+                ),
                 subscriptionFor(REPO_A, eventType, { id: 'marked' }),
             ]);
 
@@ -922,7 +1185,61 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             await service.createWebhook(orgTeam);
 
             expect(helper.deleteWebhookById).toHaveBeenCalledTimes(3);
-            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(3);
+            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(
+                3,
+            );
+        });
+
+        it('keeps the enabled copy that carries the shared token over a disabled one', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
+            withSelection([REPO_A]);
+            helper.listSubscriptions.mockResolvedValue(
+                EVENT_TYPES.flatMap((eventType) => [
+                    subscriptionFor(REPO_A, eventType, {
+                        id: `off-${eventType}`,
+                        status: 'disabledBySystem',
+                        consumerInputs: {
+                            url: callbackUrl(currentTeamId, generateWebhookToken()),
+                        },
+                    } as any),
+                    subscriptionFor(REPO_A, eventType, {
+                        id: `on-${eventType}`,
+                        status: 'enabled',
+                        consumerInputs: {
+                            url: callbackUrl(currentTeamId, generateWebhookToken()),
+                        },
+                    } as any),
+                ]),
+            );
+
+            await service.createWebhook(orgTeam);
+
+            const deleted = helper.deleteWebhookById.mock.calls.map(
+                ([args]) => args.subscriptionId,
+            );
+            expect(deleted.sort()).toEqual(
+                EVENT_TYPES.map((eventType) => `off-${eventType}`).sort(),
+            );
+            expect(helper.createSubscriptionForProject).not.toHaveBeenCalled();
+        });
+
+        it('creates a subscription with the shared token while the upgrade is off', async () => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
+            withSelection([REPO_A]);
+            helper.listSubscriptions.mockResolvedValue([]);
+
+            await service.createWebhook(orgTeam);
+
+            const tokens = helper.createSubscriptionForProject.mock.calls.map(
+                ([args]) =>
+                    new URL(args.subscriptionPayload.consumerInputs.url)
+                        .searchParams.get('token'),
+            );
+            expect(tokens).toHaveLength(3);
+            for (const token of tokens) {
+                expect(validateWebhookToken(token!)).toBe(true);
+                expect(token).not.toBe(repositoryToken(REPO_A));
+            }
         });
 
         it('leaves an enabled subscription alone', async () => {
@@ -998,7 +1315,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
                 new Error('403 Forbidden'),
             );
 
-            await expect(service.createWebhook(orgTeam)).resolves.toBeUndefined();
+            await expect(
+                service.createWebhook(orgTeam),
+            ).resolves.toBeUndefined();
         });
 
         it('releases the single-flight guard, so the next save still runs', async () => {
@@ -1012,7 +1331,9 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
             helper.listSubscriptions.mockResolvedValue([]);
             await service.createWebhook(orgTeam);
 
-            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(3);
+            expect(helper.createSubscriptionForProject).toHaveBeenCalledTimes(
+                3,
+            );
         });
     });
 
@@ -1197,6 +1518,45 @@ describe('AzureReposService webhook subscriptions (issue #1956)', () => {
 
             expect(helper.listSubscriptions).not.toHaveBeenCalled();
             expect(helper.deleteWebhookById).not.toHaveBeenCalled();
+        });
+    });
+
+    // ── the self-hosted doctor reads the same token check (#1987) ─────────
+    describe('diagnoseRepositoryAccess hook state', () => {
+        function diagnose(subscriptions: AzureRepoSubscription[]) {
+            jest.spyOn(service as any, 'getRepoById').mockResolvedValue(REPO_A);
+            (helper as any).getCommits = jest.fn().mockResolvedValue([]);
+            (service as any).azureReposRequestHelper.getCommits = (
+                helper as any
+            ).getCommits;
+            helper.listSubscriptionsByProject.mockResolvedValue(subscriptions);
+            return service.diagnoseRepositoryAccess({
+                organizationAndTeamData: orgTeam,
+                repository: { id: REPO_A.id, name: REPO_A.name },
+            });
+        }
+
+        it('present when a subscription for the repository carries a token this install accepts', async () => {
+            const result = await diagnose(allSubscriptionsFor([REPO_A]));
+            expect(result.hook).toBe('present');
+        });
+
+        it('stale when every subscription for the repository carries a token this install rejects', async () => {
+            const result = await diagnose(
+                EVENT_TYPES.map((eventType) =>
+                    subscriptionFor(REPO_A, eventType, {
+                        consumerInputs: {
+                            url: `${WEBHOOK_URL}?token=not-a-valid-token`,
+                        } as any,
+                    }),
+                ),
+            );
+            expect(result.hook).toBe('stale');
+        });
+
+        it('missing when no subscription points at this install for the repository', async () => {
+            const result = await diagnose(allSubscriptionsFor([REPO_B]));
+            expect(result.hook).toBe('missing');
         });
     });
 });

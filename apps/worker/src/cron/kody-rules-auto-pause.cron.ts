@@ -1,5 +1,5 @@
+import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Injectable, Logger } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
 
 import { AutoPauseKodyRulesUseCase } from '@libs/cockpit/application/use-cases/auto-pause-kody-rules.use-case';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
@@ -8,7 +8,8 @@ const LOCK_KEY = 'CRON:KODY_RULES:AUTO_PAUSE';
 const LOCK_TTL_MS = 30 * 60 * 1000;
 
 /**
- * Daily pass that pauses the Kody Rules Cockpit labels ignored or noisy, for
+ * Daily pass that pauses the Kody Rules Cockpit labels ignored or noisy, and
+ * the Kody-written ones reviews still send that flag nothing, for
  * organizations with `kodyRulesAutoPauseEnabled` on.
  *
  * Schedule: `0 6 * * *` (06:00 UTC) by default. Override via
@@ -24,7 +25,7 @@ export class KodyRulesAutoPauseCron {
         private readonly distributedLockService: DistributedLockService,
     ) {}
 
-    @Cron(process.env.API_CRON_KODY_RULES_AUTO_PAUSE || '0 6 * * *', {
+    @GatedCron(process.env.API_CRON_KODY_RULES_AUTO_PAUSE || '0 6 * * *', {
         name: 'kody-rules-auto-pause',
         timeZone: 'UTC',
     })

@@ -1,16 +1,30 @@
+import {
+    reviewProviderHost,
+    HumanReviewReconciliationService,
+} from '@libs/platform/application/services/human-review-reconciliation.service';
+import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
+import { reviewCommandAccess } from '@libs/platform/application/services/commenter-access';
+import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
+import { webhookSignaturePolicy } from '@libs/common/utils/webhooks/webhookSignature';
 import { createLogger } from '@libs/core/log/logger';
 import { EnqueueAstGraphUpdateOnMergedUseCase } from '@libs/code-review/application/use-cases/enqueue-ast-graph-update-on-merged.use-case';
 import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application/use-cases/enqueue-implementation-check.use-case';
 import {
     hasReviewMarker,
     isForceReviewCommand,
+    runtimeCommandOptions,
+    isRuntimeCommand,
     isKodyMentionNonReview,
     isReviewCommand,
     parseReviewDirective,
-    parseCustomAgentCommand
+    requestedReviewModeOf,
+    parseCustomAgentCommand,
 } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { isNewThreadReply } from '@libs/common/utils/codeManagement/threadReply';
-import { getMappedPlatform } from '@libs/common/utils/webhooks';
+import {
+    getMappedPlatform,
+    githubWebhookSource,
+} from '@libs/common/utils/webhooks';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestClosedEvent } from '@libs/core/domain/events/pull-request-closed.event';
 import { EnqueueCodeReviewJobUseCase } from '@libs/core/workflow/application/use-cases/enqueue-code-review-job.use-case';
@@ -25,6 +39,9 @@ import { SavePullRequestUseCase } from '@libs/platformData/application/use-cases
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { CodeManagementService } from '../../adapters/services/codeManagement.service';
+import { CarryReviewCheckToMergeQueueUseCase } from '@libs/platform/application/use-cases/codeManagement/carry-review-check-to-merge-queue.use-case';
+import { defaultBranchPushOf } from './default-branch-push';
+import { isMergeQueuePush } from './merge-queue-ref';
 import {
     IOutboxMessageRepository,
     OUTBOX_MESSAGE_REPOSITORY_TOKEN,
@@ -33,6 +50,19 @@ import {
     SANDBOX_INVALIDATE_ROUTING_KEY,
     SandboxInvalidatePayload,
 } from '@libs/sandbox/domain/events/sandbox-invalidate.event';
+import {
+    RuntimeWebhookEvents,
+    type RuntimePullRequestEvent,
+} from '../runtime-webhook-events';
+import {
+    RUNTIME_PULL_REQUEST_GATE_TOKEN,
+    type RuntimePullRequestGate,
+} from '@libs/runtime-publish/domain/pull-request-observation-gate';
+import { SyncAllRepositoriesUseCase } from '@libs/platform/application/use-cases/codeManagement/sync-all-repositories.use-case';
+import { isNewRepositoryEvent } from './new-repository-event';
+import { isCurrentApproval, requestedReviewerOf } from './review-request';
+import type { HostAccount } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
 /**
  * Handler for GitHub webhook events.
@@ -52,8 +82,16 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         private readonly enqueueImplementationCheckUseCase: EnqueueImplementationCheckUseCase,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN)
         private readonly outboxRepository: IOutboxMessageRepository,
+        private readonly carryReviewCheckToMergeQueueUseCase: CarryReviewCheckToMergeQueueUseCase,
+        private readonly syncAllRepositoriesUseCase: SyncAllRepositoriesUseCase,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
+        private readonly humanReviewReconciliation?: HumanReviewReconciliationService,
+        // Provided only where Kody Runtime is on (RuntimePullRequestGateModule);
+        // without it no pull request event is written for the Runtime.
+        @Optional()
+        @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
+        private readonly runtimeGate?: RuntimePullRequestGate,
     ) {}
 
     public canHandle(params: IWebhookEventParams): boolean {
@@ -62,7 +100,25 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
             return false;
         }
 
+        if (isNewRepositoryEvent(params.event, params.payload)) {
+            return true;
+        }
+
+        // Pushes are handled for merge queue branches, to report Kody's check
+        // on the commit the queue tests, and, where the Runtime is on, for the
+        // default branch and explicitly configured environment branches.
+        if (params.event === 'push') {
+            return (
+                isMergeQueuePush(params.event, params.payload) ||
+                (!!this.runtimeGate &&
+                    defaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush) !== null)
+            );
+        }
+
         // Verify if the event is one of the supported events
+        if (params.event === 'pull_request_review') {
+            return isCurrentApproval(params.payload);
+        }
         const supportedEvents = [
             'pull_request',
             'issue_comment',
@@ -84,7 +140,10 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
             ];
 
             // If the action is in the allowed list, we can process it
-            return allowedActions.includes(params.payload?.action);
+            return (
+                allowedActions.includes(params.payload?.action) ||
+                !!requestedReviewerOf(params.event, params.payload)
+            );
         }
 
         // If all checks pass, return true
@@ -94,13 +153,104 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
     public async execute(params: IWebhookEventParams): Promise<void> {
         const { event } = params;
 
+        if (isNewRepositoryEvent(event, params.payload)) {
+            const installationId = params.payload?.installation?.id;
+            // Only the GitHub App sends these, and it signs what it sends.
+            // They name an installation and no repository, so no
+            // integration is looked up that could judge the delivery.
+            if (params.signature?.kind !== 'github-app') {
+                this.logger.warn({
+                    message: webhookSignaturePolicy.enforced
+                        ? 'New repository event refused: not signed by the GitHub App'
+                        : 'New repository event would be refused: not signed by the GitHub App',
+                    context: GitHubPullRequestHandler.name,
+                    metadata: { event, installationId },
+                });
+                if (webhookSignaturePolicy.enforced) {
+                    return;
+                }
+            }
+            if (installationId) {
+                await this.syncAllRepositoriesUseCase.syncInstallation(
+                    String(installationId),
+                );
+            }
+            return;
+        }
+
         switch (event) {
-            case 'pull_request':
-                await this.handlePullRequest(params);
+            case 'pull_request_review': {
+                const { payload } = params;
+                if (!isCurrentApproval(payload) || !payload.repository?.id) return;
+                const repository = {
+                    id: String(payload.repository.id),
+                    name: payload.repository.name,
+                    fullName: payload.repository.full_name,
+                };
+                const context = await this.webhookContextService.getContext(
+                    PlatformType.GITHUB,
+                    repository.id,
+                    {
+                        ...githubWebhookSource(payload),
+                        signature: params.signature,
+                    },
+                );
+                if (!context?.organizationAndTeamData || !this.runtimeGate) return;
+                // An unsigned delivery is a hint. Only GitHub can attest to the review and revision.
+                const reviewNodeId = payload.review.node_id;
+                if (typeof reviewNodeId !== 'string' || !reviewNodeId || reviewNodeId.length > 256) return;
+                const { organizationId } = context.organizationAndTeamData;
+                if (!organizationId || !(await this.runtimeGate.shouldRecord({ organizationId, repositoryId: repository.id }))) return;
+                const approved = await this.codeManagement.hasCurrentApproval({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository,
+                    prNumber: payload.pull_request.number,
+                    reviewNodeId,
+                    headSha: payload.pull_request.head.sha,
+                }, PlatformType.GITHUB);
+                if (approved == null) {
+                    this.logger.warn({
+                        message: 'GitHub approval verification unavailable',
+                        context: GitHubPullRequestHandler.name,
+                        metadata: { repositoryId: repository.id, prNumber: payload.pull_request.number },
+                    });
+                    return;
+                }
+                if (!approved) return;
+                await this.recordPullRequestEventForRuntime({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository,
+                    prNumber: payload.pull_request.number,
+                    event: 'approved',
+                    pullRequest: payload.pull_request,
+                    correlationId: params.correlationId,
+                });
+                return;
+            }
+            case 'pull_request': {
+                const requestedReviewer = requestedReviewerOf(
+                    event,
+                    params.payload,
+                );
+                if (requestedReviewer) {
+                    await this.handleReviewRequested(params, requestedReviewer);
+                } else {
+                    await this.handlePullRequest(params);
+                }
                 break;
+            }
             case 'issue_comment':
             case 'pull_request_review_comment':
                 await this.handleComment(params);
+                break;
+            case 'push':
+                if (isMergeQueuePush(event, params.payload)) {
+                    await this.carryReviewCheckToMergeQueueUseCase.execute(
+                        params,
+                    );
+                } else {
+                    await this.recordDefaultBranchPushForRuntime(params);
+                }
                 break;
             default:
                 this.logger.warn({
@@ -109,6 +259,106 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 });
                 return;
         }
+    }
+
+    /**
+     * "Re-request review" on Kody is `@kody start-review` as a click: it
+     * resumes a paused PR, runs a manual-mode review and retries a failed one.
+     * GitHub shows that button for user accounts only, so the click exists
+     * where Kody reviews as one (a personal access token), not as the App.
+     * It is a RE-request only on a PR Kody already reviewed. GitHub sends the
+     * same event when an account is asked for the first time (CODEOWNERS, a
+     * reviewer picked while opening the PR), and there the `opened` event
+     * already decides whether a review runs.
+     */
+    private async handleReviewRequested(
+        params: IWebhookEventParams,
+        requestedReviewer: HostAccount,
+    ): Promise<void> {
+        const { payload, event } = params;
+        const prNumber = payload?.pull_request?.number || payload?.number;
+        const repository = {
+            id: String(payload?.repository?.id),
+            name: payload?.repository?.name,
+            // GitHub addresses the repository by its own owner, which a
+            // token integration's recorded account may not be.
+            fullName: payload?.repository?.full_name,
+        };
+        const metadata = { prNumber, repositoryId: repository.id };
+
+        const context = await this.webhookContextService.getContext(
+            PlatformType.GITHUB,
+            repository.id,
+            { ...githubWebhookSource(payload), signature: params.signature },
+        );
+        if (!context?.organizationAndTeamData) {
+            return;
+        }
+        const { organizationAndTeamData } = context;
+
+        try {
+            const forKody = await this.codeManagement.isOwnAccount(
+                { organizationAndTeamData, account: requestedReviewer },
+                PlatformType.GITHUB,
+            );
+            if (!forKody) {
+                return;
+            }
+            const reviewed =
+                await this.codeManagement.getReviewStatusByPullRequest({
+                    organizationAndTeamData,
+                    repository,
+                    prNumber,
+                });
+            if (!reviewed || reviewed === PullRequestReviewState.NONE) {
+                return;
+            }
+        } catch (error) {
+            // A rate limit lifts: the event goes back to the queue, so the
+            // click is not lost.
+            const classified = classifyGitHubError(error);
+            if (isRateLimitError(classified)) throw classified;
+            // Anything else would fail the same way again, and nearly every
+            // review request is for somebody else.
+            this.logger.warn({
+                message: `Could not tell whether the review requested on PR#${prNumber} is for Kody`,
+                context: GitHubPullRequestHandler.name,
+                error,
+                metadata,
+            });
+            return;
+        }
+
+        this.logger.log({
+            message: `Review re-requested from Kody on PR#${prNumber}`,
+            context: GitHubPullRequestHandler.name,
+            metadata,
+        });
+
+        // Saved as the event it is: a faked `synchronize` would refetch the
+        // PR's files and commits, and nothing was pushed.
+        await this.savePullRequestUseCase.execute({
+            ...params,
+            organizationAndTeamData: context?.organizationAndTeamData,
+        });
+        const jobId = await this.enqueueCodeReviewJobUseCase.execute({
+            codeManagementPayload: {
+                ...payload,
+                action: 'synchronize',
+                origin: 'command',
+            },
+            event,
+            platformType: PlatformType.GITHUB,
+            organizationAndTeamData,
+            teamAutomationId: context.teamAutomationId,
+            correlationId: params.correlationId,
+        });
+        this.logger.log({
+            message:
+                'Code review job enqueued from a review re-request for asynchronous processing',
+            context: GitHubPullRequestHandler.name,
+            metadata: { ...metadata, jobId },
+        });
     }
 
     private async handlePullRequest(
@@ -139,6 +389,10 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.GITHUB,
             String(payload?.repository?.id),
+            {
+                ...githubWebhookSource(payload),
+                signature: params.signature,
+            },
         );
 
         // If no active automation found, complete the webhook processing immediately
@@ -156,8 +410,38 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         }
 
         try {
-            await this.savePullRequestUseCase.execute(params);
+            await this.savePullRequestUseCase.execute({
+                ...params,
+                organizationAndTeamData: context?.organizationAndTeamData,
+            });
 
+            await this.recordPullRequestEventForRuntime({
+                organizationAndTeamData: context.organizationAndTeamData,
+                repository,
+                prNumber,
+                event: payload?.action,
+                pullRequest: payload?.pull_request,
+                correlationId: params.correlationId,
+            });
+
+            const providerHost = reviewProviderHost(prUrl);
+            if (
+                providerHost &&
+                ['synchronize', 'reopened', 'closed'].includes(payload.action)
+            ) {
+                await this.humanReviewReconciliation?.refresh(
+                    {
+                        providerHost,
+                        repository,
+                        prNumber,
+                        organizationAndTeamData:
+                            context.organizationAndTeamData,
+                        teamAutomationId: context.teamAutomationId,
+                    },
+                    payload.action === 'reopened',
+                    true,
+                );
+            }
             if (this.enqueueCodeReviewJobUseCase) {
                 this.enqueueCodeReviewJobUseCase
                     .execute({
@@ -205,6 +489,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                         repository: {
                             id: repository.id,
                             name: repository.name,
+                            fullName: repository.fullName,
                         },
                         platformType: PlatformType.GITHUB,
                         pullRequestNumber: payload?.pull_request?.number,
@@ -244,15 +529,13 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                                     repository: {
                                         id: repository.id,
                                         name: repository.name,
+                                        fullName: repository.fullName,
                                     },
-                                    prNumber:
-                                        payload?.pull_request?.number,
+                                    prNumber: payload?.pull_request?.number,
                                 },
                             );
 
-                        const stillContainsPreviousHead = (
-                            commits ?? []
-                        ).some(
+                        const stillContainsPreviousHead = (commits ?? []).some(
                             (commit) => commit?.sha === previousHeadSha,
                         );
 
@@ -270,7 +553,8 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                         }
                     } catch (err) {
                         this.logger.warn({
-                            message: '[SBX-05] Failed to evaluate GitHub force-push heuristic',
+                            message:
+                                '[SBX-05] Failed to evaluate GitHub force-push heuristic',
                             context: GitHubPullRequestHandler.name,
                             error: err instanceof Error ? err : undefined,
                             metadata: {
@@ -286,27 +570,33 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
             }
 
             if (payload?.action === 'closed') {
-                this.generateIssuesFromPrClosedUseCase.execute(params);
+                this.generateIssuesFromPrClosedUseCase.execute({
+                    ...params,
+                    organizationAndTeamData: context?.organizationAndTeamData,
+                });
 
                 // Durable sandbox invalidation via outbox (SBX-05).
                 // Written in the same DB transaction context so it survives worker crashes.
                 const prKey = `${context.organizationAndTeamData.organizationId}:${repository.id}:${payload?.pull_request?.number}`;
-                await this.outboxRepository.create({
-                    jobId: undefined,
-                    exchange: 'sandbox.events',
-                    routingKey: SANDBOX_INVALIDATE_ROUTING_KEY,
-                    payload: {
-                        prKey,
-                        reason: 'pr_closed',
-                    } satisfies SandboxInvalidatePayload,
-                }).catch((err) => {
-                    this.logger.warn({
-                        message: '[SBX-05] Failed to write sandbox invalidation outbox message',
-                        context: GitHubPullRequestHandler.name,
-                        error: err instanceof Error ? err : undefined,
-                        metadata: { prKey },
+                await this.outboxRepository
+                    .create({
+                        jobId: undefined,
+                        exchange: 'sandbox.events',
+                        routingKey: SANDBOX_INVALIDATE_ROUTING_KEY,
+                        payload: {
+                            prKey,
+                            reason: 'pr_closed',
+                        } satisfies SandboxInvalidatePayload,
+                    })
+                    .catch((err) => {
+                        this.logger.warn({
+                            message:
+                                '[SBX-05] Failed to write sandbox invalidation outbox message',
+                            context: GitHubPullRequestHandler.name,
+                            error: err instanceof Error ? err : undefined,
+                            metadata: { prKey },
+                        });
                     });
-                });
 
                 // GitHub does not expose a first-class force-push flag on synchronize.
                 // A best-effort heuristic now runs in the synchronize path by checking
@@ -333,6 +623,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                                 repository: {
                                     id: repository.id,
                                     name: repository.name,
+                                    fullName: repository.fullName,
                                 },
                             });
                         if (baseRef !== defaultBranch) {
@@ -346,6 +637,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                                         repository: {
                                             id: repository.id,
                                             name: repository.name,
+                                            fullName: repository.fullName,
                                         },
                                         prNumber: payload?.pull_request?.number,
                                     },
@@ -358,9 +650,8 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                                     repoName: repository.name,
                                     platform: PlatformType.GITHUB,
                                     baseBranch: baseRef,
-                                    newSha:
-                                        payload?.pull_request
-                                            ?.merge_commit_sha,
+                                    newSha: payload?.pull_request
+                                        ?.merge_commit_sha,
                                     organizationAndTeamData:
                                         context.organizationAndTeamData,
                                 })
@@ -457,12 +748,53 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 return;
             }
 
+            // `@kody runtime` goes to the Runtime trigger (PR 2), not to a
+            // review, on a repository in a Runtime environment: only a new
+            // comment asks (an edit does not run it again). Anywhere else it
+            // stays what it was before the Runtime, a chat mention.
+            const runtimeCtx = isRuntimeCommand(comment.body)
+                ? await this.runtimeCommandContext(payload, params.signature)
+                : undefined;
+            if (runtimeCtx) {
+                if (
+                    payload?.action === 'created' &&
+                    payload?.sender?.type !== 'Bot'
+                ) {
+                    const repositoryId = String(payload?.repository?.id);
+                    const number =
+                        payload?.issue?.number ?? payload?.pull_request?.number;
+                    const isPullRequest =
+                        !!payload?.pull_request ||
+                        !!payload?.issue?.pull_request;
+                    if (number && isPullRequest) {
+                        await this.recordPullRequestEventForRuntime({
+                            organizationAndTeamData: runtimeCtx,
+                            repository: {
+                                id: repositoryId,
+                                name: payload?.repository?.name,
+                                fullName: payload?.repository?.full_name,
+                            },
+                            prNumber: number,
+                            event: 'comment',
+                            pullRequest: payload?.pull_request,
+                            commenter: {
+                                id: payload?.sender?.id?.toString(),
+                                login: payload?.sender?.login,
+                            },
+                            commentId: payload?.comment?.id,
+                            ...runtimeCommandOptions(comment.body),
+                            correlationId: params.correlationId,
+                        });
+                    }
+                }
+                return;
+            }
+
             // `@kody -v <agent>` reviews the PR again with that custom agent only.
 
             const customAgentSlug = parseCustomAgentCommand(comment.body);
 
             const isStartCommand =
-
                 isReviewCommand(comment.body) || !!customAgentSlug;
             const isForceCommand = isForceReviewCommand(comment.body);
             const hasMarker = hasReviewMarker(comment.body);
@@ -490,6 +822,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                     const repository = {
                         id: payload.repository.id,
                         name: payload.repository.name,
+                        fullName: payload.repository.full_name,
                     };
 
                     const userGitId = payload?.sender?.id?.toString();
@@ -497,6 +830,10 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                     const context = await this.webhookContextService.getContext(
                         PlatformType.GITHUB,
                         String(repository.id),
+                        {
+                            ...githubWebhookSource(payload),
+                            signature: params.signature,
+                        },
                     );
 
                     if (!context?.organizationAndTeamData) {
@@ -540,6 +877,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                                 repository: {
                                     id: repository.id,
                                     name: repository.name,
+                                    fullName: repository.fullName,
                                 },
                                 head: {
                                     ref: data?.head?.ref,
@@ -572,12 +910,26 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                     // Prepare params for the use cases
                     const updatedParams = {
                         ...params,
+                        organizationAndTeamData:
+                            context?.organizationAndTeamData,
                         payload: {
                             ...payload,
                             action: 'synchronize',
-                            origin: isForceCommand ? 'command-force' : 'command',
+                            origin: isForceCommand
+                                ? 'command-force'
+                                : 'command',
                             triggerCommentId: comment?.id,
                             reviewDirective: parseReviewDirective(comment.body),
+                            requestedReviewMode: requestedReviewModeOf(
+                                comment.body,
+                            ),
+                            requestedReviewModeAccess:
+                                await reviewCommandAccess(
+                                    this.codeManagement,
+                                    params,
+                                    context?.organizationAndTeamData,
+                                    requestedReviewModeOf(comment.body),
+                                ),
                             onlyCustomAgent: customAgentSlug,
                             pull_request:
                                 pullRequestData ||
@@ -640,5 +992,107 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 error,
             });
         }
+    }
+
+    /** The Runtime's outbox writes (runtime-webhook-events.ts), shared by every platform's handler. */
+    private get runtime(): RuntimeWebhookEvents {
+        this.runtimeEvents ??= new RuntimeWebhookEvents({
+            gate: this.runtimeGate,
+            outbox: this.outboxRepository,
+            context: this.webhookContextService,
+            platform: PlatformType.GITHUB,
+        });
+        return this.runtimeEvents;
+    }
+
+    private runtimeEvents?: RuntimeWebhookEvents;
+
+    private async runtimeCommandContext(
+        payload: any,
+        signature: IWebhookEventParams['signature'],
+    ): Promise<{ organizationId?: string; teamId?: string } | undefined> {
+        return this.runtime.commandContext(
+            String(payload?.repository?.id ?? ''),
+            {
+                ...githubWebhookSource(payload),
+                signature,
+            },
+        );
+    }
+
+    /** Forward a candidate push to the Runtime gate. */
+    private async recordDefaultBranchPushForRuntime(
+        params: IWebhookEventParams,
+    ): Promise<void> {
+        const push = defaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush);
+        const repository = params.payload?.repository;
+        if (
+            !this.runtime.enabled ||
+            !push ||
+            !repository?.id ||
+            !repository?.name
+        ) {
+            return;
+        }
+        await this.runtime.recordDefaultBranchPush({
+            platform: PlatformType.GITHUB,
+            repository: {
+                id: String(repository.id),
+                name: repository.name,
+                ...(repository.full_name
+                    ? { fullName: repository.full_name }
+                    : {}),
+            },
+            defaultBranch: push.branch === repository.default_branch,
+            branch: push.branch,
+            headSha: push.after,
+            correlationId: params.correlationId,
+            source: {
+                ...githubWebhookSource(params.payload),
+                signature: params.signature,
+            },
+        });
+    }
+
+    private async recordPullRequestEventForRuntime(input: {
+        organizationAndTeamData: { organizationId?: string; teamId?: string };
+        repository: { id: string; name?: string; fullName?: string };
+        prNumber: number;
+        event: string;
+        pullRequest?: any;
+        commenter?: { id?: string; login?: string };
+        commentId?: unknown;
+        /** `@kody proof --all`: a Proof Flows run is asked beside the Proof Run. */
+        flows?: true;
+        /** `@kody proof legacy`: the environments the comment names. */
+        environments?: string[];
+        /** The webhook job's correlation id: the Run's trace continues it (traceparentFor). */
+        correlationId?: string;
+    }): Promise<void> {
+        const pr = input.pullRequest;
+        await this.runtime.recordPullRequestEvent({
+            organizationAndTeamData: input.organizationAndTeamData,
+            repository: input.repository,
+            prNumber: input.prNumber,
+            event: input.event as RuntimePullRequestEvent,
+            headSha: pr?.head?.sha,
+            draft: pr?.draft,
+            labels: (Array.isArray(pr?.labels) ? pr.labels : []).map(
+                (l: { name?: unknown }) => l?.name as string,
+            ),
+            ...(pr?.user
+                ? {
+                      author: {
+                          login: pr.user.login,
+                          isBot: pr.user.type === 'Bot',
+                      },
+                  }
+                : {}),
+            commenter: input.commenter,
+            commentId: input.commentId,
+            flows: input.flows,
+            environments: input.environments,
+            correlationId: input.correlationId,
+        });
     }
 }

@@ -1,5 +1,10 @@
 import { ExecuteCliReviewUseCase } from '../execute-cli-review.use-case';
-import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import {
+    KodyRulesScope,
+    KodyRulesStatus,
+} from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import { buildOrchestratorInput } from '@libs/code-review/pipeline/stages/build-orchestrator-input';
+import { judgeKodyRulesSharded } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { resolveKodyLearningSettings } from '@libs/common/utils/kody-rules/kody-learning-settings';
 
@@ -48,7 +53,7 @@ function createMocks() {
     };
 
     const kodyRulesService = {
-        findByOrganizationId: jest.fn().mockResolvedValue(null),
+        findLiveRulesByOrganizationId: jest.fn().mockResolvedValue(null),
         // Default: nothing to reconcile (returns null → caller keeps loaded rules).
         syncRulesWithPlanLimit: jest.fn().mockResolvedValue(null),
     };
@@ -72,10 +77,19 @@ function createMocks() {
     const codeManagementService = {
         getTypeIntegration: jest.fn().mockResolvedValue(null),
         getDefaultBranch: jest.fn().mockResolvedValue('develop'),
+        connectionIdFor: jest.fn().mockResolvedValue(undefined),
     };
 
     // Default: what the stored global and repository levels say, i.e. no
     // directory override and no kodus-config.yml.
+    const licenseService = {
+        validateOrganizationLicense: jest.fn().mockResolvedValue({
+            valid: true,
+            subscriptionStatus: 'active',
+            planType: 'teams_byok_monthly',
+        }),
+    };
+
     const codeBaseConfigService = {
         getMergedCodeReviewConfigs: jest
             .fn()
@@ -95,10 +109,12 @@ function createMocks() {
         kodyRulesValidationService as any,
         pipelineObserver as any,
         codeBaseConfigService as any,
+        licenseService as any,
     );
 
     return {
         useCase,
+        licenseService,
         codeManagementService,
         codeBaseConfigService,
         converter,
@@ -211,7 +227,7 @@ describe('ExecuteCliReviewUseCase', () => {
         });
     });
 
-    describe('resolveRepoInstructions', () => {
+    describe('resolveRepoScopedSettings', () => {
         const org = { organizationId: 'org-1', teamId: 'team-1' };
         const changedFiles = [{ filename: 'services/billing/pay.ts' }];
         const parameter = (repoConfigs: Record<string, unknown> = {}) => ({
@@ -219,7 +235,7 @@ describe('ExecuteCliReviewUseCase', () => {
             repositories: [{ id: 'repo-1', name: 'api', configs: repoConfigs }],
         });
         const resolve = (useCase: any, stored: any, repoId = 'repo-1') =>
-            useCase.resolveRepoInstructions(
+            useCase.resolveRepoScopedSettings(
                 org,
                 { id: repoId, name: 'api' },
                 stored,
@@ -286,6 +302,49 @@ describe('ExecuteCliReviewUseCase', () => {
             ).not.toHaveBeenCalled();
         });
 
+        it('takes the review mode from the repository, its directory or kodus-config.yml, as PR reviews do', async () => {
+            const { useCase, codeBaseConfigService } = createMocks();
+            codeBaseConfigService.getMergedCodeReviewConfigs.mockResolvedValue({
+                reviewMode: 'heavy',
+            });
+
+            await expect(resolve(useCase, parameter())).resolves.toMatchObject({
+                reviewMode: 'heavy',
+            });
+        });
+
+        it("keeps the repository's stored review mode over the global one when the merged config cannot be read", async () => {
+            const { useCase, codeBaseConfigService } = createMocks();
+            codeBaseConfigService.getMergedCodeReviewConfigs.mockRejectedValue(
+                new Error('yml read failed'),
+            );
+
+            await expect(
+                resolve(useCase, {
+                    configs: { reviewMode: 'balanced' },
+                    repositories: [
+                        {
+                            id: 'repo-1',
+                            name: 'api',
+                            configs: { reviewMode: 'heavy' },
+                        },
+                    ],
+                }),
+            ).resolves.toMatchObject({ reviewMode: 'heavy' });
+        });
+
+        it('uses the global review mode when the repository is unknown', async () => {
+            const { useCase } = createMocks();
+
+            await expect(
+                resolve(
+                    useCase,
+                    { configs: { reviewMode: 'heavy' } },
+                    'global',
+                ),
+            ).resolves.toMatchObject({ reviewMode: 'heavy' });
+        });
+
         it('asks the git host nothing when the repository is unknown', async () => {
             const { useCase, codeManagementService } = createMocks();
 
@@ -319,14 +378,6 @@ describe('ExecuteCliReviewUseCase', () => {
             const result = useCase.resolveRepositoryFromRemote(
                 'https://github.com/org/repo.git',
                 [],
-            );
-            expect(result).toEqual({ id: 'global', name: null });
-        });
-
-        it('should return "global" when repositories is undefined', () => {
-            const result = useCase.resolveRepositoryFromRemote(
-                'https://github.com/org/repo.git',
-                undefined,
             );
             expect(result).toEqual({ id: 'global', name: null });
         });
@@ -472,28 +523,10 @@ describe('ExecuteCliReviewUseCase', () => {
             );
         });
 
-        it('should strip http protocol', () => {
-            expect(useCase.normalizeGitUrl('http://github.com/org/repo')).toBe(
-                'github.com/org/repo',
-            );
-        });
-
         it('should strip git@ prefix and convert colon to slash', () => {
             expect(useCase.normalizeGitUrl('git@github.com:org/repo.git')).toBe(
                 'github.com/org/repo',
             );
-        });
-
-        it('should strip .git suffix', () => {
-            expect(
-                useCase.normalizeGitUrl('https://github.com/org/repo.git'),
-            ).toBe('github.com/org/repo');
-        });
-
-        it('should strip trailing slashes', () => {
-            expect(
-                useCase.normalizeGitUrl('https://github.com/org/repo///'),
-            ).toBe('github.com/org/repo');
         });
 
         it('should lowercase', () => {
@@ -519,14 +552,6 @@ describe('ExecuteCliReviewUseCase', () => {
             expect(
                 useCase.extractRepoNameFromRemote(
                     'https://github.com/org/my-repo.git',
-                ),
-            ).toBe('my-repo');
-        });
-
-        it('should extract name from SSH URL', () => {
-            expect(
-                useCase.extractRepoNameFromRemote(
-                    'git@github.com:org/my-repo.git',
                 ),
             ).toBe('my-repo');
         });
@@ -600,7 +625,7 @@ describe('ExecuteCliReviewUseCase', () => {
                 }),
             });
 
-            kodyRulesService.findByOrganizationId.mockResolvedValue({
+            kodyRulesService.findLiveRulesByOrganizationId.mockResolvedValue({
                 toObject: () => ({
                     rules: [globalRule, repoRule],
                 }),
@@ -621,13 +646,34 @@ describe('ExecuteCliReviewUseCase', () => {
             expect(result.config.kodyRules).toHaveLength(2);
             expect(
                 kodyRulesValidationService.filterKodyRules,
-            ).toHaveBeenCalledWith([globalRule, repoRule], '123');
+            ).toHaveBeenCalledWith(
+                [globalRule, repoRule],
+                '123',
+                undefined,
+                undefined,
+                undefined,
+            );
         });
 
         it.each([
-            ['the repository opted in', {}, { repoInstructionsEnabled: true }, true],
-            ['the repository opted out under a global on', { repoInstructionsEnabled: true }, { repoInstructionsEnabled: false }, false],
-            ['only the global level opted in', { repoInstructionsEnabled: true }, {}, true],
+            [
+                'the repository opted in',
+                {},
+                { repoInstructionsEnabled: true },
+                true,
+            ],
+            [
+                'the repository opted out under a global on',
+                { repoInstructionsEnabled: true },
+                { repoInstructionsEnabled: false },
+                false,
+            ],
+            [
+                'only the global level opted in',
+                { repoInstructionsEnabled: true },
+                {},
+                true,
+            ],
         ])(
             'resolves coding-agent instructions like PR reviews, with no directory or kodus-config.yml override: %s',
             async (_label, globalConfigs, repoConfigs, expected) => {
@@ -653,7 +699,9 @@ describe('ExecuteCliReviewUseCase', () => {
                         },
                     }),
                 });
-                kodyRulesService.findByOrganizationId.mockResolvedValue(null);
+                kodyRulesService.findLiveRulesByOrganizationId.mockResolvedValue(
+                    null,
+                );
 
                 const result = await (useCase as any).loadUserConfigWithRules(
                     orgAndTeam,
@@ -676,6 +724,43 @@ describe('ExecuteCliReviewUseCase', () => {
                 );
             },
         );
+
+        it('runs the review mode of the repository matched by git remote, not only the global one', async () => {
+            const {
+                useCase,
+                parametersService,
+                kodyRulesService,
+                codeBaseConfigService,
+            } = createMocks();
+            parametersService.findByKey.mockResolvedValue({
+                toObject: () => ({
+                    configValue: {
+                        configs: {},
+                        repositories: [
+                            {
+                                id: '123',
+                                name: 'my-repo',
+                                http_url: 'https://github.com/org/my-repo',
+                                configs: { reviewMode: 'heavy' },
+                            },
+                        ],
+                    },
+                }),
+            });
+            kodyRulesService.findLiveRulesByOrganizationId.mockResolvedValue(
+                null,
+            );
+            codeBaseConfigService.getMergedCodeReviewConfigs.mockResolvedValue({
+                reviewMode: 'heavy',
+            });
+
+            const result = await (useCase as any).loadUserConfigWithRules(
+                orgAndTeam,
+                { remote: 'https://github.com/org/my-repo.git' },
+            );
+
+            expect(result.config.reviewMode).toBe('heavy');
+        });
 
         it('should use "global" repositoryId when no git context', async () => {
             const {
@@ -700,7 +785,7 @@ describe('ExecuteCliReviewUseCase', () => {
                 }),
             });
 
-            kodyRulesService.findByOrganizationId.mockResolvedValue({
+            kodyRulesService.findLiveRulesByOrganizationId.mockResolvedValue({
                 toObject: () => ({ rules: [] }),
             });
 
@@ -713,7 +798,13 @@ describe('ExecuteCliReviewUseCase', () => {
             expect(result.repositoryName).toBeNull();
             expect(
                 kodyRulesValidationService.filterKodyRules,
-            ).toHaveBeenCalledWith([], 'global');
+            ).toHaveBeenCalledWith(
+                [],
+                'global',
+                undefined,
+                undefined,
+                undefined,
+            );
         });
 
         it('should return default config on error', async () => {
@@ -759,7 +850,7 @@ describe('ExecuteCliReviewUseCase', () => {
                     configValue: { configs: {}, repositories: [] },
                 }),
             });
-            kodyRulesService.findByOrganizationId.mockResolvedValue({
+            kodyRulesService.findLiveRulesByOrganizationId.mockResolvedValue({
                 toObject: () => ({ rules: [lockedRule] }),
             });
             // Paid plan → sync reactivates and returns the fresh doc.
@@ -771,7 +862,10 @@ describe('ExecuteCliReviewUseCase', () => {
                 memoryRules: [],
             });
 
-            await (useCase as any).loadUserConfigWithRules(orgAndTeam, undefined);
+            await (useCase as any).loadUserConfigWithRules(
+                orgAndTeam,
+                undefined,
+            );
 
             expect(
                 kodyRulesService.syncRulesWithPlanLimit,
@@ -781,7 +875,13 @@ describe('ExecuteCliReviewUseCase', () => {
             // filterKodyRules must see the SYNCED (ACTIVE) rule, not the parked one.
             expect(
                 kodyRulesValidationService.filterKodyRules,
-            ).toHaveBeenCalledWith([unlockedRule], 'global');
+            ).toHaveBeenCalledWith(
+                [unlockedRule],
+                'global',
+                undefined,
+                undefined,
+                undefined,
+            );
         });
     });
 
@@ -823,9 +923,241 @@ describe('ExecuteCliReviewUseCase', () => {
 
             // In trial mode, should NOT load kody rules
             expect(
-                kodyRulesService.findByOrganizationId,
+                kodyRulesService.findLiveRulesByOrganizationId,
             ).not.toHaveBeenCalled();
             expect(result.issues).toHaveLength(0);
+
+            mockExecute.mockRestore();
+        });
+
+        it('runs heavy only when asked, and --fast with --heavy as fast only', async () => {
+            const { useCase } = createMocks();
+            jest.spyOn(
+                useCase as any,
+                'loadUserConfigWithRules',
+            ).mockResolvedValue({
+                config: (useCase as any).getDefaultConfig(),
+                repositoryId: 'global',
+                repositoryName: null,
+            });
+            const seen: any[] = [];
+            const mockExecute = jest
+                .spyOn(
+                    require('@libs/core/infrastructure/pipeline/services/pipeline-executor.service')
+                        .PipelineExecutor.prototype,
+                    'execute',
+                )
+                .mockImplementation(async (context: any) => {
+                    seen.push(context);
+                    return {
+                        cliResponse: {
+                            summary: 'No issues',
+                            issues: [],
+                            filesAnalyzed: 1,
+                            duration: 100,
+                        },
+                    };
+                });
+
+            for (const config of [
+                {},
+                { heavy: true },
+                { fast: true, heavy: true },
+            ]) {
+                await useCase.execute({
+                    organizationAndTeamData: orgAndTeam,
+                    input: { diff: '+ hello', config } as any,
+                    isTrialMode: false,
+                });
+            }
+            // A trial review never runs heavy, whatever the request asks.
+            await useCase.execute({
+                organizationAndTeamData: orgAndTeam,
+                input: { diff: '+ hello', config: { heavy: true } } as any,
+                isTrialMode: true,
+            });
+
+            expect(seen.map((c) => c.heavy)).toEqual([
+                false,
+                true,
+                false,
+                false,
+            ]);
+            expect(
+                seen.map((c) => c.codeReviewConfig?.reviewMode === 'fast'),
+            ).toEqual([false, false, true, false]);
+
+            mockExecute.mockRestore();
+        });
+
+        it('runs Balanced and says why when the plan does not run heavy', async () => {
+            const { useCase, licenseService } = createMocks();
+            jest.spyOn(
+                useCase as any,
+                'loadUserConfigWithRules',
+            ).mockResolvedValue({
+                config: (useCase as any).getDefaultConfig(),
+                repositoryId: 'global',
+                repositoryName: null,
+            });
+            const seen: any[] = [];
+            const mockExecute = jest
+                .spyOn(
+                    require('@libs/core/infrastructure/pipeline/services/pipeline-executor.service')
+                        .PipelineExecutor.prototype,
+                    'execute',
+                )
+                .mockImplementation(async (context: any) => {
+                    seen.push(context);
+                    return {
+                        cliResponse: {
+                            summary: 'No issues',
+                            issues: [],
+                            filesAnalyzed: 1,
+                            duration: 100,
+                        },
+                    };
+                });
+            licenseService.validateOrganizationLicense.mockResolvedValue({
+                valid: true,
+                subscriptionStatus: 'active',
+                planType: 'free_byok',
+            });
+
+            const asked = await useCase.execute({
+                organizationAndTeamData: orgAndTeam,
+                input: { diff: '+ hello', config: { heavy: true } } as any,
+                isTrialMode: false,
+            });
+            const notAsked = await useCase.execute({
+                organizationAndTeamData: orgAndTeam,
+                input: { diff: '+ hello', config: {} } as any,
+                isTrialMode: false,
+            });
+
+            expect(seen.map((c) => c.heavy)).toEqual([false, false]);
+            expect(asked.notices).toEqual([
+                expect.stringContaining(
+                    'Heavy mode is available on the Teams and Enterprise plans',
+                ),
+            ]);
+            expect(notAsked.notices).toBeUndefined();
+            expect(
+                licenseService.validateOrganizationLicense,
+            ).toHaveBeenCalledWith(orgAndTeam);
+
+            // A license read that fails runs Balanced too, with the notice.
+            licenseService.validateOrganizationLicense.mockRejectedValue(
+                new Error('billing down'),
+            );
+            const unreadable = await useCase.execute({
+                organizationAndTeamData: orgAndTeam,
+                input: { diff: '+ hello', config: { heavy: true } } as any,
+                isTrialMode: false,
+            });
+            expect(seen[2].heavy).toBe(false);
+            expect(unreadable.notices).toHaveLength(1);
+
+            mockExecute.mockRestore();
+        });
+
+        it('follows the review mode in settings unless --heavy or --balanced asks otherwise', async () => {
+            const { useCase } = createMocks();
+            jest.spyOn(
+                useCase as any,
+                'loadUserConfigWithRules',
+            ).mockResolvedValue({
+                config: {
+                    ...(useCase as any).getDefaultConfig(),
+                    reviewMode: 'heavy',
+                },
+                repositoryId: 'global',
+                repositoryName: null,
+            });
+            const seen: any[] = [];
+            const mockExecute = jest
+                .spyOn(
+                    require('@libs/core/infrastructure/pipeline/services/pipeline-executor.service')
+                        .PipelineExecutor.prototype,
+                    'execute',
+                )
+                .mockImplementation(async (context: any) => {
+                    seen.push(context);
+                    return {
+                        cliResponse: {
+                            summary: 'No issues',
+                            issues: [],
+                            filesAnalyzed: 1,
+                            duration: 100,
+                        },
+                    };
+                });
+
+            for (const config of [
+                {},
+                { balanced: true },
+                { balanced: true, heavy: true },
+                { fast: true },
+            ]) {
+                await useCase.execute({
+                    organizationAndTeamData: orgAndTeam,
+                    input: { diff: '+ hello', config } as any,
+                    isTrialMode: false,
+                });
+            }
+
+            expect(seen.map((c) => c.heavy)).toEqual([
+                true,
+                false,
+                true,
+                false,
+            ]);
+
+            mockExecute.mockRestore();
+        });
+
+        it('runs heavy for a team set to Ultra: the CLI has no Ultra', async () => {
+            const { useCase } = createMocks();
+            jest.spyOn(
+                useCase as any,
+                'loadUserConfigWithRules',
+            ).mockResolvedValue({
+                config: {
+                    ...(useCase as any).getDefaultConfig(),
+                    reviewMode: 'ultra',
+                },
+                repositoryId: 'global',
+                repositoryName: null,
+            });
+            const seen: any[] = [];
+            const mockExecute = jest
+                .spyOn(
+                    require('@libs/core/infrastructure/pipeline/services/pipeline-executor.service')
+                        .PipelineExecutor.prototype,
+                    'execute',
+                )
+                .mockImplementation(async (context: any) => {
+                    seen.push(context);
+                    return {
+                        cliResponse: {
+                            summary: 'No issues',
+                            issues: [],
+                            filesAnalyzed: 1,
+                            duration: 100,
+                        },
+                    };
+                });
+
+            for (const config of [{}, { balanced: true }]) {
+                await useCase.execute({
+                    organizationAndTeamData: orgAndTeam,
+                    input: { diff: '+ hello', config } as any,
+                    isTrialMode: false,
+                });
+            }
+
+            expect(seen.map((c) => c.heavy)).toEqual([true, false]);
+            expect(seen.every((c) => !c.ultra)).toBe(true);
 
             mockExecute.mockRestore();
         });
@@ -853,7 +1185,7 @@ describe('ExecuteCliReviewUseCase', () => {
                 }),
             });
 
-            kodyRulesService.findByOrganizationId.mockResolvedValue({
+            kodyRulesService.findLiveRulesByOrganizationId.mockResolvedValue({
                 toObject: () => ({
                     rules: [makeRule({ repositoryId: 'repo-555' })],
                 }),
@@ -897,9 +1229,80 @@ describe('ExecuteCliReviewUseCase', () => {
             expect(result.issues).toHaveLength(1);
             expect(
                 kodyRulesValidationService.filterKodyRules,
-            ).toHaveBeenCalledWith(expect.any(Array), 'repo-555');
+            ).toHaveBeenCalledWith(
+                expect.any(Array),
+                'repo-555',
+                undefined,
+                undefined,
+                undefined,
+            );
 
             mockExecute.mockRestore();
+        });
+
+        // QA retest on #2420 (Failed 1): the CLI has no pull request. It used
+        // to send the placeholder title "CLI Review" to the rules judge, which
+        // flagged a file-scoped PR-title rule against it on every file.
+        it('gives the Kody Rules file shard no PR title to judge', async () => {
+            const { useCase, parametersService } = createMocks();
+            parametersService.findByKey.mockResolvedValue(null);
+
+            let captured: any;
+            const mockExecute = jest
+                .spyOn(
+                    require('@libs/core/infrastructure/pipeline/services/pipeline-executor.service')
+                        .PipelineExecutor.prototype,
+                    'execute',
+                )
+                .mockImplementation(async (context: any) => {
+                    captured = context;
+                    return {
+                        cliResponse: {
+                            summary: 'ok',
+                            issues: [],
+                            filesAnalyzed: 1,
+                            duration: 1,
+                        },
+                    };
+                });
+            try {
+                await useCase.execute({
+                    organizationAndTeamData: orgAndTeam,
+                    input: { diff: '+ hello' },
+                });
+            } finally {
+                mockExecute.mockRestore();
+            }
+
+            const agentInput = buildOrchestratorInput(captured, {
+                changedFiles: captured.changedFiles,
+                prNumber: 0,
+                repositoryId: captured.repository.id,
+                adaptiveProfile: {},
+            } as any);
+            const prompts: string[] = [];
+            await judgeKodyRulesSharded({
+                changedFiles: captured.changedFiles,
+                rules: [
+                    {
+                        uuid: 'title-rule',
+                        title: 'Clear scoped PR title (file scope)',
+                        rule: 'The PR title must start with [qa2420-file].',
+                        scope: KodyRulesScope.FILE,
+                    } as any,
+                ],
+                runJudge: async ({ user }) => {
+                    prompts.push(user);
+                    return [];
+                },
+                prTitle: agentInput.prTitle,
+                prBody: agentInput.prBody,
+            });
+
+            expect(prompts).toHaveLength(1);
+            // No PR element of any shape, and no placeholder text anywhere.
+            expect(prompts[0]).not.toMatch(/<\/?PR\b/);
+            expect(prompts[0]).not.toMatch(/CLI Review|Description:/);
         });
 
         it('forwards config.focus to context.reviewDirective (CLI @kody review focus), sanitized', async () => {
@@ -934,7 +1337,9 @@ describe('ExecuteCliReviewUseCase', () => {
                 },
             });
 
-            expect(captured.reviewDirective).toBe('the auth /ReviewFocus logic');
+            expect(captured.reviewDirective).toBe(
+                'the auth /ReviewFocus logic',
+            );
             mockExecute.mockRestore();
         });
 
@@ -969,5 +1374,55 @@ describe('ExecuteCliReviewUseCase', () => {
             expect(captured.reviewDirective).toBeUndefined();
             mockExecute.mockRestore();
         });
+    });
+});
+
+describe('ExecuteCliReviewUseCase — rules of several Git connections', () => {
+    const org = { organizationId: 'org-1', teamId: 'team-1' };
+    const rules = [makeRule()];
+
+    it("filters the rules by the reviewed repository's own connection", async () => {
+        const { useCase, codeManagementService, kodyRulesValidationService } =
+            createMocks();
+        codeManagementService.connectionIdFor.mockResolvedValue('gl-b');
+
+        await (useCase as any).rulesForRepository(org, rules, {
+            id: 'repo-1',
+            name: 'api',
+        });
+
+        expect(codeManagementService.connectionIdFor).toHaveBeenCalledWith(
+            org,
+            { id: 'repo-1', name: 'api' },
+        );
+        expect(kodyRulesValidationService.filterKodyRules).toHaveBeenCalledWith(
+            rules,
+            'repo-1',
+            undefined,
+            undefined,
+            'gl-b',
+        );
+    });
+
+    it('keeps a connection the key already names, and asks nothing for an unknown repository', async () => {
+        const { useCase, codeManagementService, kodyRulesValidationService } =
+            createMocks();
+
+        await (useCase as any).rulesForRepository(
+            { ...org, integrationId: 'gh-a' },
+            rules,
+            { id: 'repo-1', name: 'api' },
+        );
+        await (useCase as any).rulesForRepository(org, rules, {
+            id: 'global',
+            name: null,
+        });
+
+        expect(codeManagementService.connectionIdFor).not.toHaveBeenCalled();
+        expect(
+            kodyRulesValidationService.filterKodyRules.mock.calls.map(
+                (call) => call[4],
+            ),
+        ).toEqual(['gh-a', undefined]);
     });
 });

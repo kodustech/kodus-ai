@@ -20,6 +20,39 @@ import type { FeatureAudience, SnapshotFeature } from './snapshot.types';
  */
 export type GateDecision = 'deny' | 'pass' | 'compat-pass';
 
+/**
+ * Parses a self-hosted stage opt-in (`BETA_FEATURES`, `ALPHA_FEATURES`).
+ *
+ * Every reader goes through this one parser - the NestJS service, the Next.js
+ * resolver and `scripts/feature-gate/check-gate.ts` - so the operator-facing
+ * report cannot print a decision the runtime never takes (#2425). `true` is
+ * the documented encoding (`.env.schema`, `release/README.md`) and `1` is
+ * accepted because the checker has always taken it; case and surrounding
+ * whitespace are ignored, the way `libs/ee/configs/environment` parses its
+ * own booleans. Anything else keeps the stage off.
+ */
+function isOptInEnabled(value?: string | null): boolean {
+    const normalised = (value ?? '').trim().toLowerCase();
+    return normalised === 'true' || normalised === '1';
+}
+
+/**
+ * Reads the `BETA_FEATURES` env var: the self-hosted opt-in for `beta`-stage
+ * features (cloud uses the per-org release track instead).
+ */
+export function isBetaFeaturesEnabled(value?: string | null): boolean {
+    return isOptInEnabled(value);
+}
+
+/**
+ * Reads the `ALPHA_FEATURES` env var: the self-hosted opt-in for `alpha`-stage
+ * features. Cumulative like the cloud `alpha` release track: it also turns
+ * the betas on, whatever `BETA_FEATURES` says.
+ */
+export function isAlphaFeaturesEnabled(value?: string | null): boolean {
+    return isOptInEnabled(value);
+}
+
 export interface GateInputs {
     entry: SnapshotFeature | undefined;
     audience: FeatureAudience;
@@ -27,6 +60,11 @@ export interface GateInputs {
     track?: ReleaseTrack;
     /** BETA_FEATURES env var. Self-hosted only — ignored on cloud. */
     selfHostedBetaEnabled?: boolean;
+    /**
+     * ALPHA_FEATURES env var. Self-hosted only — ignored on cloud. Implies
+     * the beta opt-in, as the cloud `alpha` track sees betas too.
+     */
+    selfHostedAlphaEnabled?: boolean;
 }
 
 /**
@@ -38,7 +76,13 @@ export interface GateInputs {
  * with their own runtime adapters around it.
  */
 export function evaluateCatalogGate(inputs: GateInputs): GateDecision {
-    const { entry, audience, track, selfHostedBetaEnabled } = inputs;
+    const {
+        entry,
+        audience,
+        track,
+        selfHostedBetaEnabled,
+        selfHostedAlphaEnabled,
+    } = inputs;
 
     if (!entry) return 'compat-pass';
 
@@ -55,8 +99,11 @@ export function evaluateCatalogGate(inputs: GateInputs): GateDecision {
             case 'general-availability':
                 return 'pass';
             case 'beta':
-                return selfHostedBetaEnabled ? 'pass' : 'deny';
+                return selfHostedBetaEnabled || selfHostedAlphaEnabled
+                    ? 'pass'
+                    : 'deny';
             case 'alpha':
+                return selfHostedAlphaEnabled ? 'pass' : 'deny';
             default:
                 return 'deny';
         }

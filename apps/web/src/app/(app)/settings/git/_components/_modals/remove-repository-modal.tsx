@@ -15,7 +15,7 @@ import { useTimeout } from "@hooks/use-timeout";
 import type { Repository } from "@services/codeManagement/types";
 
 type DeleteMemberModalProps = {
-    repository: Repository;
+    repository: Pick<Repository, "name" | "organizationName">;
     saveFn: () => void | Promise<void>;
 };
 

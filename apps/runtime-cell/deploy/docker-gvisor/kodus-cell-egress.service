@@ -1,0 +1,67 @@
+# Kody Runtime cell: egress proxy and resolver (cmd/egress). Every claim's
+# only way out: the cell joins this container to each claim network
+# (-gvisor-egress-container kodus-cell-egress). The resolver runs in this
+# process (-dns-listen): the proxy then accepts exactly the addresses the
+# resolver handed each claim, which a separate resolver process cannot share
+# (cmd/egress/main.go), so there is no separate resolver unit. The registry
+# and Go module mirror serve builds on :8080 with their cache on this host.
+# It sends a credentialed host (an org secret's) to the injector on the cell's
+# internal enforcers network (-injector-addr), from its own fixed address
+# there, which is the one the injector trusts. The container is created,
+# joined to that network, then started.
+#
+# The container is every claim's neighbour, so it holds nothing it does not
+# need: uid 65532 (its config and mirror cache are chowned to it before each
+# start), no capability (the ports under 1024 are bound through the
+# namespace's ip_unprivileged_port_start), no new privileges, a read-only
+# root with a small /tmp, and bounded memory, tasks and logs. Its control
+# port refuses peers on the claim networks (cmd/egress control_listener.go).
+#
+# Placeholders: kodus-installer cell-host.sh (render_unit) substitutes each
+# placeholder below, in comments too, and refuses a unit with one left.
+#   @DOCKER@   the host's docker, an absolute path
+#   @WORKDIR@  the cell's work root (--workdir, default /var/lib/kodus-cell)
+[Unit]
+Description=Kody Runtime cell egress proxy and resolver
+Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md
+After=docker.service network-online.target kodus-cell-injector.service
+Wants=network-online.target
+Requires=docker.service
+PartOf=kodus-cell.target
+
+[Service]
+Slice=kodus-cell.slice
+EnvironmentFile=/etc/kodus/cell/cell.env
+ExecStartPre=-@DOCKER@ rm -f kodus-cell-egress
+# Made by whichever of the injector and the egress starts first; an existing one is kept.
+ExecStartPre=-@DOCKER@ network create --internal --subnet ${ENFORCERS_SUBNET} kodus-cell-enforcers
+ExecStartPre=/usr/bin/install -d -m 0700 -o 65532 -g 65532 @WORKDIR@/mirror-cache
+ExecStartPre=/bin/chown -R 65532:65532 @WORKDIR@/mirror-cache /etc/kodus/cell/egress
+ExecStartPre=@DOCKER@ create --rm --name kodus-cell-egress --label kodus.cell.component=egress \
+  --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+  --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+  --pids-limit 4096 --memory 2g --memory-swap 2g \
+  --log-driver local --log-opt max-size=10m --log-opt max-file=3 \
+  -p 127.0.0.1:9443:9443 \
+  -v /etc/kodus/cell/egress:/etc/kodus/egress:ro \
+  -v /opt/kodus-cell/current/bin/egress:/usr/local/bin/kodus-egress:ro \
+  -v @WORKDIR@/mirror-cache:/var/cache/kodus-mirror \
+  ${HOLDER_IMAGE} \
+  /usr/local/bin/kodus-egress -listen-tls :443 -listen-http :80 -dns-listen :53 -control :9443 \
+  -mirror-listen :8080 -upstream-dns ${UPSTREAM_DNS} -transparent=false -injector-addr ${INJECTOR_ENFORCER_IP}:8443 \
+  -mirror-cache-dir /var/cache/kodus-mirror -mirror-cache-max-gb ${MIRROR_CACHE_GB} -agent-cn ${CELL_ID} $EGRESS_ARGS
+ExecStartPre=@DOCKER@ network connect --ip ${EGRESS_ENFORCER_IP} kodus-cell-enforcers kodus-cell-egress
+ExecStart=@DOCKER@ start -a kodus-cell-egress
+ExecStop=@DOCKER@ stop -t 10 kodus-cell-egress
+Restart=on-failure
+RestartSec=5
+# The unit only runs docker, install and chown: no new privileges, no
+# realtime, the host's own architecture, no personality change.
+NoNewPrivileges=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=kodus-cell.target

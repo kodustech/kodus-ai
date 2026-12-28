@@ -6,9 +6,15 @@ import type {
     TaskResolution,
     TrackerLookup,
 } from './business-validation.types';
-import { referenceLabel, selectReferences } from './task-references';
+import {
+    isSameRepository,
+    referenceLabel,
+    selectReferences,
+    strongerIntent,
+} from './task-references';
 import { createLogger } from '@libs/core/log/logger';
 
+import { TrackerConnectionError } from './trackers/mcp-tool-session';
 import type { TaskTracker, TrackerReadContext } from './trackers/tracker';
 
 /** A PR that states more tasks than this is a release or a merge, not one task's work. */
@@ -70,7 +76,7 @@ export async function resolveTasks(
                 reference,
                 await tracker.read(reference, context),
             );
-            const attempt = attemptOf(reference, tracker, lookup);
+            const attempt = attemptOf(reference, tracker, lookup, context);
             attempts.push(attempt);
             if (lookup.status === 'found') {
                 hit = lookup;
@@ -89,7 +95,7 @@ export async function resolveTasks(
             );
             const checked = second && confirmed(reference, second);
             if (checked?.status === 'found') {
-                attempts.push(attemptOf(reference, hitBy!, checked));
+                attempts.push(attemptOf(reference, hitBy!, checked, context));
                 hit = checked;
             }
         }
@@ -112,14 +118,19 @@ export async function resolveTasks(
             if (second.status !== 'found') {
                 // The agent got answers and the task isn't there: a miss
                 // the typo check reads, not a tracker that is down.
-                miss.attempt = attemptOf(reference, miss.tracker, second);
+                miss.attempt = attemptOf(
+                    reference,
+                    miss.tracker,
+                    second,
+                    context,
+                );
                 attempts.push(miss.attempt);
                 miss.lookup = second;
                 continue;
             }
             const tracker = miss.tracker;
             const checked = confirmed(reference, second);
-            attempts.push(attemptOf(reference, tracker, checked));
+            attempts.push(attemptOf(reference, tracker, checked, context));
             if (checked.status === 'found') {
                 hit = checked;
                 hitBy = tracker;
@@ -127,6 +138,25 @@ export async function resolveTasks(
             }
         }
         if (hit?.status === 'found') {
+            // `feat: export (#31)` and `Closes <its URL>` name one issue: it
+            // is judged once, as closed, not shown twice (#1941).
+            const earlier = found.find(
+                (f) =>
+                    f.task.tracker === hit.task.tracker &&
+                    f.task.id === hit.task.id,
+            );
+            if (earlier) {
+                if (earlier.reference) {
+                    earlier.reference = {
+                        ...earlier.reference,
+                        intent: strongerIntent(
+                            earlier.reference.intent,
+                            reference.intent,
+                        ),
+                    };
+                }
+                continue;
+            }
             const task =
                 (await hitBy?.relate?.(hit.task, context).catch((error) => {
                     warn(
@@ -280,29 +310,77 @@ async function withoutStrayKeys(
     trackers: TaskTracker[],
     context: TrackerReadContext,
 ): Promise<TaskReference[]> {
+    // A tracker whose connection failed fails for every key: it is asked once
+    // per run, not once per word of the PR that looks like a key (up to 201
+    // warnings a run in production). Any other failure (one team lookup that
+    // errored) stays about that key, so a version string is still dropped.
+    const firstAsk = new Map<TaskTracker, Promise<unknown>>();
+    const unreachable = new Set<TaskTracker>();
+    const failures = new Map<TaskTracker, { error: unknown; keys: string[] }>();
+    const recordFailure = (
+        tracker: TaskTracker,
+        reference: TaskReference,
+        error: unknown,
+    ) => {
+        const entry = failures.get(tracker);
+        if (entry) {
+            entry.keys.push(referenceLabel(reference));
+        } else {
+            failures.set(tracker, {
+                error,
+                keys: [referenceLabel(reference)],
+            });
+        }
+    };
+    const owns = async (
+        tracker: TaskTracker,
+        reference: TaskReference,
+    ): Promise<boolean | undefined> => {
+        const earlier = firstAsk.get(tracker);
+        if (earlier) {
+            await earlier;
+        }
+        if (unreachable.has(tracker)) {
+            recordFailure(tracker, reference, undefined);
+            return true;
+        }
+        const ask = tracker.ownsReference?.(reference, context);
+        if (!ask) {
+            return undefined;
+        }
+        const settled = ask.catch((error) => {
+            if (error instanceof TrackerConnectionError) {
+                unreachable.add(tracker);
+            }
+            recordFailure(tracker, reference, error);
+            return true;
+        });
+        if (!earlier) {
+            firstAsk.set(tracker, settled);
+        }
+        return settled;
+    };
     const keep = await Promise.all(
         references.map(async (reference) => {
             if (reference.kind !== 'key' || !reference.loose) {
                 return true;
             }
             for (const tracker of trackers) {
-                const owns = await tracker
-                    .ownsReference?.(reference, context)
-                    .catch((error) => {
-                        warn(
-                            `${tracker.name} could not list its keys for ${referenceLabel(reference)}`,
-                            context,
-                            error,
-                        );
-                        return true;
-                    });
-                if (owns) {
+                if (await owns(tracker, reference)) {
                     return true;
                 }
             }
             return false;
         }),
     );
+    for (const [tracker, { error, keys }] of failures) {
+        warn(
+            `${tracker.name} could not list its keys; kept ${keys.length} unchecked: ${keys.slice(0, 5).join(', ')}${keys.length > 5 ? ', …' : ''}`,
+            context,
+            error,
+            { tracker: tracker.name, keptKeys: keys.length },
+        );
+    }
     return references.filter((_, i) => keep[i]);
 }
 
@@ -310,6 +388,7 @@ function warn(
     message: string,
     context: TrackerReadContext,
     error: unknown,
+    extra: Record<string, unknown> = {},
 ): void {
     logger.warn({
         message: `[BUSINESS-LOGIC] ${message}`,
@@ -317,7 +396,10 @@ function warn(
         error: error instanceof Error ? error : undefined,
         metadata: {
             organizationId: context.organizationAndTeamData?.organizationId,
+            teamId: context.organizationAndTeamData?.teamId,
+            repository: context.repository?.name,
             reason: error instanceof Error ? error.message : String(error),
+            ...extra,
         },
     });
 }
@@ -326,9 +408,17 @@ function attemptOf(
     reference: TaskReference,
     tracker: TaskTracker,
     lookup: TrackerLookup,
+    context: TrackerReadContext,
 ): ResolutionAttempt {
     return {
-        reference: referenceLabel(reference),
+        // `#31` whether the PR said `#31` or a re-check read its URL back:
+        // a run compares the references it looked up (`sameResult`, #1941).
+        reference:
+            reference.kind === 'git_issue' &&
+            reference.repository &&
+            isSameRepository(reference.repository, context.repository)
+                ? `#${reference.id}`
+                : referenceLabel(reference),
         tracker: tracker.name,
         status: lookup.status,
         ...(lookup.status === 'error'

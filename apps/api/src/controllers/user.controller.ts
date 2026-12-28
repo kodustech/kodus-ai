@@ -24,12 +24,13 @@ import { checkPermissions } from '@libs/identity/infrastructure/adapters/service
 
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { AcceptUserInvitationUseCase } from '@libs/identity/application/use-cases/user/accept-user-invitation.use-case';
-import { CheckUserWithEmailUserUseCase } from '@libs/identity/application/use-cases/user/check-user-email.use-case';
+import { GetInvitationTokenUseCase } from '@libs/identity/application/use-cases/user/get-invitation-token.use-case';
 import { GetUserUseCase } from '@libs/identity/application/use-cases/user/get-user.use-case';
 import { InviteDataUserUseCase } from '@libs/identity/application/use-cases/user/invite-data.use-case';
 import { UpdateAnotherUserUseCase } from '@libs/identity/application/use-cases/user/update-another.use-case';
 import { SaveMarketingSurveyUseCase } from '@libs/identity/application/use-cases/profile/save-marketing-survey.use-case';
 import { AcceptUserInvitationDto } from '@libs/identity/dtos/accept-user-invitation.dto';
+import { EmailQueryDto, TokenQueryDto } from '../dtos/auth-requests.dto';
 import { JoinOrganizationDto } from '@libs/identity/dtos/join-organization.dto';
 import { UpdateAnotherUserDto } from '@libs/identity/dtos/update-another-user.dto';
 import { JoinOrganizationUseCase } from '@libs/organization/application/use-cases/onboarding/join-organization.use-case';
@@ -60,44 +61,40 @@ export class UsersController {
     constructor(
         private readonly inviteDataUserUseCase: InviteDataUserUseCase,
         private readonly acceptUserInvitationUseCase: AcceptUserInvitationUseCase,
-        private readonly checkUserWithEmailUserUseCase: CheckUserWithEmailUserUseCase,
         private readonly joinOrganizationUseCase: JoinOrganizationUseCase,
         private readonly updateAnotherUserUseCase: UpdateAnotherUserUseCase,
         private readonly getUserUseCase: GetUserUseCase,
+        private readonly getInvitationTokenUseCase: GetInvitationTokenUseCase,
         private readonly saveMarketingSurveyUseCase: SaveMarketingSurveyUseCase,
 
         @Inject(REQUEST)
         private readonly request: UserRequest,
     ) {}
 
+    // Kept for older web builds. Sign-up reports a taken email on submit.
     @Get('/email')
     @Public()
     @ApiOperation({
         summary: 'Check user email',
-        description: 'Return whether a user exists for the given email.',
+        deprecated: true,
+        description: 'Deprecated. Always returns false.',
     })
-    @ApiQuery({ name: 'email', type: String, required: true })
+    @ApiQuery({ name: 'email', type: String, required: false })
     @ApiOkResponse({ type: ApiBooleanResponseDto })
-    public async getEmail(
-        @Query('email')
-        email: string,
-    ) {
-        return await this.checkUserWithEmailUserUseCase.execute(email);
+    public getEmail(@Query() _query: EmailQueryDto): boolean {
+        return false;
     }
 
     @Get('/invite')
     @Public()
     @ApiOperation({
         summary: 'Get invite data',
-        description: 'Return invitation data for a user id.',
+        description: 'Return invitation data for an invitation token.',
     })
-    @ApiQuery({ name: 'userId', type: String, required: true })
+    @ApiQuery({ name: 'token', type: String, required: true })
     @ApiOkResponse({ type: ApiObjectResponseDto })
-    public async getInviteDate(
-        @Query('userId')
-        userId: string,
-    ) {
-        return await this.inviteDataUserUseCase.execute(userId);
+    public async getInviteDate(@Query() query: TokenQueryDto) {
+        return await this.inviteDataUserUseCase.execute(query.token);
     }
 
     @Post('/invite/complete-invitation')
@@ -191,6 +188,30 @@ export class UsersController {
             targetUserId,
             body,
             organizationId,
+        );
+    }
+
+    @Get('/:targetUserId/invitation-token')
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Update,
+            resource: ResourceType.UserSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Get an invitation token',
+        description:
+            'A fresh token for the invitation link of a pending member of the organization.',
+    })
+    @ApiOkResponse({ type: ApiObjectResponseDto })
+    public async getInvitationToken(
+        @Param('targetUserId') targetUserId: string,
+    ): Promise<{ token: string }> {
+        return await this.getInvitationTokenUseCase.execute(
+            targetUserId,
+            this.request.user?.organization?.uuid,
         );
     }
 

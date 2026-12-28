@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { fetchEventSource } from "@microsoft/fetch-event-source";
 import {
+    EventStreamContentType,
+    fetchEventSource,
+} from "@microsoft/fetch-event-source";
+import {
+    noop,
     useInfiniteQuery,
     useQuery,
     useQueryClient,
@@ -13,14 +17,22 @@ import {
     PULL_REQUEST_SSE,
     type PullRequestFilters,
 } from "./fetch";
+import {
+    createExecutionRefreshers,
+    executionsTotalsQueryOptions,
+    PULL_REQUEST_QUERY_ROOT,
+} from "./query-options";
 import type {
     AwaitingPullRequestsResponse,
     PullRequestAuthorsResponse,
+    PullRequestDecisionResponse,
     PullRequestExecution,
     PullRequestExecutionsPayload,
     PullRequestExecutionsResponse,
     PullRequestFilesResponse,
+    PullRequestsDailyDigestField,
     PullRequestsDailyDigestResponse,
+    PullRequestsFacetName,
     PullRequestsFacetsResponse,
     PullRequestSuggestionsResponse,
 } from "./types";
@@ -39,8 +51,10 @@ const normalizeExecutions = (
     return [];
 };
 
-// Distinct-PR total the backend computed for the current filters (see the use
-// case). Only present on the object-shaped payload; undefined otherwise.
+// Distinct-PR total carried on the list's first page. Only an API that
+// predates GET /pull-requests/executions/totals still sends it (the list
+// stopped counting), so this is the fallback for that case; undefined
+// otherwise.
 const pickDistinctPrTotal = (
     payload: PullRequestExecutionsPayload,
 ): number | undefined => {
@@ -50,9 +64,23 @@ const pickDistinctPrTotal = (
 
 const DEFAULT_PAGE_SIZE = 30;
 
+/** Order-independent query-key part for a `fields` list. */
+const fieldsQueryKey = (fields?: readonly string[]) =>
+    fields?.length ? [...fields].sort().join(",") : "all";
+
 export const useInfinitePullRequestExecutions = (
     filters?: PullRequestFilters,
-    options?: { pageSize?: number; poll?: boolean },
+    options?: {
+        pageSize?: number;
+        poll?: boolean;
+        // Ask the backend for the distinct-PR total of these filters. Off by
+        // default: counting walks every matching execution, so only a view
+        // that is about to show the number should pay for it.
+        withTotal?: boolean;
+        // False: ask nothing yet (a caller whose filters are not known yet
+        // would otherwise scan the whole org once with no filter).
+        enabled?: boolean;
+    },
 ) => {
     const pageSize = options?.pageSize ?? filters?.limit ?? DEFAULT_PAGE_SIZE;
     // Poll the first page as a fallback refresh. Callers that already mount
@@ -134,7 +162,7 @@ export const useInfinitePullRequestExecutions = (
         [string, PullRequestFilters],
         string | undefined
     >({
-        queryKey: ["pull-request-executions", baseFilters],
+        queryKey: [PULL_REQUEST_QUERY_ROOT.list, baseFilters],
         initialPageParam: undefined,
         queryFn: async ({ pageParam }) => {
             const params = pageParam
@@ -156,20 +184,15 @@ export const useInfinitePullRequestExecutions = (
             return payload.pagination?.nextCursor ?? undefined;
         },
         retry: false,
+        // Fallback refresh for views without SSE. React Query skips the ticks
+        // of a hidden tab (a hidden tab used to poll all day) and, with
+        // "always", refreshes as soon as the tab is looked at again. It
+        // refreshes every loaded page; the only poller left is the PR detail
+        // view, which loads at most five (MAX_RUN_PAGES).
+        refetchInterval: poll ? 30_000 : false,
+        refetchOnWindowFocus: poll ? "always" : false,
+        enabled: options?.enabled ?? true,
     });
-
-    // Poll every 30s as a fallback refresh. Skipped when `poll` is false — the
-    // caller relies on SSE instead. (React Query v5 dropped the v4 `refetchPage`
-    // option, so refetch() refreshes all loaded pages; kept minimal since the
-    // only remaining poller is the PR detail view, which loads a single page.)
-    const { refetch } = query;
-    useEffect(() => {
-        if (!poll) return;
-        const id = setInterval(() => {
-            refetch();
-        }, 30_000);
-        return () => clearInterval(id);
-    }, [refetch, poll]);
 
     const items = useMemo(() => {
         const pages = infiniteData?.pages ?? [];
@@ -198,23 +221,37 @@ export const useInfinitePullRequestExecutions = (
         return Array.from(map.values());
     }, [infiniteData]);
 
-    // Accurate distinct-PR total for the active filters, read from the first
-    // page (same for every page). Undefined until the first page loads or when
-    // the backend couldn't compute it — callers fall back to the loaded count.
-    const filteredPrTotal = useMemo(
-        () => pickDistinctPrTotal(infiniteData?.pages?.[0]?.data),
-        [infiniteData],
-    );
+    // Accurate distinct-PR total for the active filters. Its own request, so
+    // the rows above never wait for the count. Undefined until it answers, when
+    // it was not asked for, or when the backend couldn't compute it — callers
+    // fall back to the loaded count.
+    const withTotal = options?.withTotal ?? false;
+    const { data: totals } = useQuery({
+        ...executionsTotalsQueryOptions(baseFilters, withTotal),
+        select: (response) => response.data,
+    });
+    const filteredPrTotal = useMemo(() => {
+        if (!withTotal) return undefined;
+        if (typeof totals?.distinctPrTotal === "number") {
+            return totals.distinctPrTotal;
+        }
+        return pickDistinctPrTotal(infiniteData?.pages?.[0]?.data);
+    }, [withTotal, totals, infiniteData]);
 
     return { ...query, data: infiniteData, items, filteredPrTotal };
 };
 
-export const usePullRequestsDailyDigest = (teamId?: string) => {
+export const usePullRequestsDailyDigest = (
+    teamId?: string,
+    // The counts this view renders — see usePullRequestsFacets. Omit for all.
+    fields?: readonly PullRequestsDailyDigestField[],
+) => {
+    const fieldsKey = fieldsQueryKey(fields);
     return useQuery({
-        queryKey: ["pull-requests-daily-digest", teamId],
+        queryKey: [PULL_REQUEST_QUERY_ROOT.digest, teamId, fieldsKey],
         queryFn: () =>
             axiosAuthorized.fetcher<PullRequestsDailyDigestResponse>(
-                PULL_REQUEST_API.GET_DAILY_DIGEST(teamId),
+                PULL_REQUEST_API.GET_DAILY_DIGEST(teamId, fields),
             ),
         enabled: !!teamId,
         retry: false,
@@ -226,12 +263,22 @@ export const usePullRequestsDailyDigest = (teamId?: string) => {
 export const usePullRequestsFacets = (
     teamId?: string,
     scope?: "mine" | "team",
+    // The counters this view renders. The backend runs one query per counter
+    // (two of them over the team's whole review history), so naming them keeps
+    // a view that shows two numbers from paying for five. Omit for all.
+    fields?: readonly PullRequestsFacetName[],
 ) => {
+    const fieldsKey = fieldsQueryKey(fields);
     return useQuery({
-        queryKey: ["pull-requests-facets", teamId, scope ?? "team"],
+        queryKey: [
+            PULL_REQUEST_QUERY_ROOT.facets,
+            teamId,
+            scope ?? "team",
+            fieldsKey,
+        ],
         queryFn: () =>
             axiosAuthorized.fetcher<PullRequestsFacetsResponse>(
-                PULL_REQUEST_API.GET_FACETS(teamId, scope),
+                PULL_REQUEST_API.GET_FACETS(teamId, scope, fields),
             ),
         enabled: !!teamId,
         retry: false,
@@ -321,12 +368,14 @@ export const usePrefetchPullRequestReview = () => {
     const queryClient = useQueryClient();
     return useCallback(
         (repositoryId: string, prNumber: number) => {
-            // prefetchQuery swallows its own errors; fire-and-forget matches
+            // Fire-and-forget: errors are swallowed (as prefetchQuery did), matching
             // the codebase's other prefetch call sites (navbar).
-            queryClient.prefetchQuery({
-                ...suggestionsQuery(repositoryId, prNumber),
-                staleTime: 30_000,
-            });
+            queryClient
+                .query({
+                    ...suggestionsQuery(repositoryId, prNumber),
+                    staleTime: 30_000,
+                })
+                .catch(noop);
         },
         [queryClient],
     );
@@ -337,49 +386,139 @@ export const usePullRequestFiles = (
     prNumber: number | undefined,
     teamId: string | undefined,
     repositoryName?: string,
+    enabled = true,
 ) => {
-    return useQuery({
+    const ready = enabled && !!repositoryId && !!prNumber && !!teamId;
+    const options = (name: string | undefined) => ({
+        queryKey: ["pull-request-files", repositoryId, prNumber, teamId, name],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+            axiosAuthorized.fetcher<PullRequestFilesResponse>(
+                PULL_REQUEST_API.GET_FILES({
+                    repositoryId: repositoryId!,
+                    prNumber: prNumber!,
+                    teamId: teamId!,
+                    repositoryName: name,
+                }),
+                { signal, timeout: 20_000 },
+            ),
+        retry: false,
+        staleTime: 5 * 60 * 1000,
+    });
+    // Stay subscribed while the fallback settles. Dropping the observer
+    // aborts the browser fetch but leaves the Git provider doing work.
+    const fallback = useQuery({
+        ...options(undefined),
+        enabled: ready && !repositoryName,
+    });
+    const named = useQuery({
+        ...options(repositoryName),
+        enabled: ready && !!repositoryName && !fallback.isFetching,
+    });
+    if (!repositoryName) return fallback;
+    if (ready && fallback.isFetching && !named.data) {
+        return { ...named, isLoading: true };
+    }
+    return named;
+};
+
+/** The approval decision, policy results and risk of the PR's latest run. */
+export const usePullRequestDecision = (
+    repositoryId: string | undefined,
+    prNumber: number | undefined,
+    teamId: string | undefined,
+    repositoryName?: string,
+) =>
+    useQuery({
         queryKey: [
-            "pull-request-files",
+            "pull-request-decision",
             repositoryId,
             prNumber,
             teamId,
             repositoryName,
         ],
         queryFn: () =>
-            axiosAuthorized.fetcher<PullRequestFilesResponse>(
-                PULL_REQUEST_API.GET_FILES({
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
                     repositoryId: repositoryId!,
                     prNumber: prNumber!,
                     teamId: teamId!,
                     repositoryName,
                 }),
             ),
+        // A review that finishes while the page is open changes the decision;
+        // poll while the tab is visible (react-query pauses it in background).
         enabled: !!repositoryId && !!prNumber && !!teamId,
         retry: 1,
-        staleTime: 5 * 60 * 1000,
+        staleTime: 15 * 1000,
+        refetchInterval: 30 * 1000,
     });
-};
+
+/**
+ * The approval decision, policy results and risk one past run stored, for the
+ * PR page's Runs tab. A finished run's stored decision only changes when the
+ * approval check re-decides on it, so it is read when the run is opened and
+ * not polled.
+ */
+export const usePullRequestRunDecision = (
+    params: {
+        repositoryId: string | undefined;
+        prNumber: number | undefined;
+        teamId: string | undefined;
+        executionId: string | undefined;
+    },
+    enabled = true,
+) =>
+    useQuery({
+        queryKey: [
+            "pull-request-decision",
+            params.repositoryId,
+            params.prNumber,
+            params.teamId,
+            "run",
+            params.executionId,
+        ],
+        queryFn: () =>
+            axiosAuthorized.fetcher<PullRequestDecisionResponse>(
+                PULL_REQUEST_API.GET_DECISION({
+                    repositoryId: params.repositoryId!,
+                    prNumber: params.prNumber!,
+                    teamId: params.teamId!,
+                    executionId: params.executionId!,
+                }),
+            ),
+        enabled:
+            enabled &&
+            !!params.repositoryId &&
+            !!params.prNumber &&
+            !!params.teamId &&
+            !!params.executionId,
+        retry: 1,
+        staleTime: 60 * 1000,
+    });
 
 export const usePullRequestExecutionSSE = (enabled = true) => {
     const queryClient = useQueryClient();
     const controllerRef = useRef<AbortController | null>(null);
 
+    const refreshers = useMemo(
+        () => createExecutionRefreshers(queryClient),
+        [queryClient],
+    );
+
     const invalidate = useCallback(() => {
-        queryClient.invalidateQueries({
-            queryKey: ["pull-request-executions"],
-        });
-        queryClient.invalidateQueries({
-            queryKey: ["pull-requests-daily-digest"],
-        });
-        // Facets power the Needs attention / Awaiting cards. The suggestion
-        // verification pass emits `execution_updated` after persisting statuses
-        // (see ImplementationVerificationProcessor), so invalidating here makes
-        // the cards refetch at the exact moment the counts change.
-        queryClient.invalidateQueries({
-            queryKey: ["pull-requests-facets"],
-        });
-    }, [queryClient]);
+        refreshers.list();
+        refreshers.counters();
+    }, [refreshers]);
+
+    // A refresh still waiting for its interval has nothing left to refresh
+    // once the screen is gone.
+    useEffect(
+        () => () => {
+            refreshers.list.cancel();
+            refreshers.counters.cancel();
+        },
+        [refreshers],
+    );
 
     useEffect(() => {
         if (!enabled) return;
@@ -393,6 +532,8 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
 
             if (cancelled) return;
 
+            let failures = 0;
+            let retryAfter = 0;
             await fetchEventSource(PULL_REQUEST_SSE.EXECUTION_EVENTS, {
                 // The /api/proxy route injects the Bearer from the httpOnly
                 // session cookie server-side (and ignores any client-sent
@@ -401,6 +542,29 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 signal: controller.signal,
                 openWhenHidden: false,
 
+                async onopen(response) {
+                    if (
+                        !response.ok ||
+                        !response.headers
+                            .get("content-type")
+                            ?.startsWith(EventStreamContentType)
+                    ) {
+                        const hint = response.headers.get("retry-after");
+                        if (hint) {
+                            const delay = /^\d+(?:\.\d+)?$/.test(hint.trim())
+                                ? Math.ceil(Number(hint) * 1000)
+                                : Date.parse(hint) - Date.now();
+                            if (Number.isFinite(delay))
+                                retryAfter = Math.max(0, delay);
+                        }
+                        // The proxy can race a token refresh. Keep the stream alive
+                        // without repeatedly hitting a denied endpoint.
+                        if ([401, 403].includes(response.status))
+                            retryAfter = Math.max(retryAfter, 60_000);
+                        throw new Error("Execution stream unavailable");
+                    }
+                    failures = 0;
+                },
                 onmessage(event) {
                     if (!event.data) return;
 
@@ -415,13 +579,19 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 },
 
                 onerror() {
-                    // fetchEventSource will auto-retry; return nothing to keep default behavior
+                    const backoff = Math.min(
+                        60_000,
+                        1000 * 2 ** Math.min(failures++, 6),
+                    );
+                    const delay = Math.max(backoff, retryAfter);
+                    retryAfter = 0;
+                    return Math.min(delay, 2_147_483_647);
                 },
             });
         };
 
         connect().catch(() => {
-            // Silently handle fatal SSE connection errors (e.g., 401, 500)
+            // Silently handle unexpected fatal SSE errors
         });
 
         return () => {

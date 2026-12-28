@@ -12,12 +12,14 @@ import { carryOver } from '@libs/agents/business-validation/carry-over';
 import {
     BUSINESS_LOGIC_COMMENT_MARKER,
     type RenderContext,
+    notFullyChecked,
 } from '@libs/agents/business-validation/render';
 import {
     buildRun,
     checkedCommits,
     type CommitInfo,
     detectAuthor,
+    sameResult,
 } from '@libs/agents/business-validation/runs/run-mapping';
 import type { RunComment } from '@libs/agents/business-validation/runs/validation-run.model';
 import {
@@ -101,6 +103,11 @@ export interface PublishResult {
     outcome: BusinessValidationOutcome;
     runId?: string;
     comment: 'created' | 'updated' | 'none';
+    /**
+     * On an edited comment: whether the result differs from the run that
+     * wrote it. Undefined when no earlier run is known to compare with.
+     */
+    changed?: boolean;
 }
 
 /**
@@ -321,7 +328,17 @@ export class BusinessLogicPublisher {
               ])
             : [[], undefined];
         const previousVerdict = earlier.find((r) => r.outcome === 'validated');
-        const outcome = carryOver(input.result.outcome, previousVerdict?.tasks);
+        const outcome = carryOver(
+            input.result.outcome,
+            previousVerdict?.tasks,
+            {
+                // Reworded out-of-scope changes match by their files only on the
+                // commit the previous verdict judged (`matchOutOfScope`).
+                sameCommit:
+                    !!input.headSha &&
+                    previousVerdict?.headSha === input.headSha,
+            },
+        );
         const history = checkedCommits(earlier, input.headSha);
         return { scope, outcome, previousComment, history };
     }
@@ -367,14 +384,18 @@ export class BusinessLogicPublisher {
             }
         }
 
-        const runId = await this.runs.create({
-            ...buildRun(request, result, {
-                trigger: input.trigger,
-                headSha: input.headSha,
-                author: detectAuthor(input.commits, input.authorLogin),
-                pendingSince: input.pendingSince,
-                previewId: input.previewId,
+        const run = buildRun(request, result, {
+            trigger: input.trigger,
+            headSha: input.headSha,
+            author: detectAuthor(input.commits, input.authorLogin, {
+                body: request.pullRequest?.body,
+                headRef: request.pullRequest?.headRef,
             }),
+            pendingSince: input.pendingSince,
+            previewId: input.previewId,
+        });
+        const runId = await this.runs.create({
+            ...run,
             ...(comment ? { comment } : {}),
         });
         if (
@@ -387,7 +408,14 @@ export class BusinessLogicPublisher {
             // An earlier run waiting on the tracker is answered by this one.
             await this.runs.clearPendingRecheck(scope);
         }
-        return { outcome, runId, comment: action };
+        return {
+            outcome,
+            runId,
+            comment: action,
+            ...(action === 'updated' && previousComment
+                ? { changed: !sameResult(previousComment, run) }
+                : {}),
+        };
     }
 
     /**
@@ -409,8 +437,11 @@ export class BusinessLogicPublisher {
         if (previous?.comment) {
             return true;
         }
+        // A task or a document Kody never checked must reach the PR (#2724,
+        // #2747): the setting is about results where everything is met.
         const nothingToDo =
             outcome.passed &&
+            !notFullyChecked(outcome) &&
             outcome.checks.every(
                 (c) =>
                     !(c.verdict.requirements ?? []).some(

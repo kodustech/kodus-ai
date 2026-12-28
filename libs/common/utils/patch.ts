@@ -1,9 +1,11 @@
 /**
- * Minimizes a patch by removing hunks that only contain deletions.
- * @param patch The patch to minimize.
+ * Prepares a patch for numbering: keeps every hunk, deletion-only ones
+ * included, so the reviewer sees removed lines wherever they sit.
+ * @param patch The patch to prepare.
  * @param fileName The name of the file being processed.
  * @param editType The type of edit being processed.
- * @returns The minimized patch, or `null` if the patch was empty.
+ * @returns The patch, `''` when it has no hunk header, or `null` if the patch
+ * was empty and the file was neither modified nor added.
  */
 export function handlePatchDeletions(
     patch: string,
@@ -23,44 +25,40 @@ export function handlePatchDeletions(
 }
 
 /**
- * Omit hunks that only contain deletions from a patch.
+ * Keeps the patch whole when it has at least one valid hunk header.
  * @param patchLines The lines of the patch to process.
- * @returns The patch with only hunks that contain additions.
+ * @returns The joined patch, or `''` for text with no hunk header, which
+ * callers answer with the raw patch instead of numbering it from line 0.
  */
 function omitDeletionHunks(patchLines: string[]): string {
-    const tempHunk: string[] = [];
-    const addedPatched: string[] = [];
-    let addHunk = false;
-    let insideHunk = false;
     const RE_HUNK_HEADER =
         /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[ ]?(.*)/;
+    return patchLines.some((line) => RE_HUNK_HEADER.test(line))
+        ? patchLines.join('\n')
+        : '';
+}
 
-    for (const line of patchLines) {
-        if (line.startsWith('@@')) {
-            const match = line.match(RE_HUNK_HEADER);
-            if (match) {
-                if (insideHunk && addHunk) {
-                    addedPatched.push(...tempHunk);
-                    tempHunk.length = 0;
-                    addHunk = false;
-                }
-                tempHunk.push(line);
-                insideHunk = true;
-            }
-        } else {
-            tempHunk.push(line);
-            const editType = line.charAt(0);
-            if (editType === '+') {
-                addHunk = true;
-            }
-        }
-    }
+// Maximum number of lines to process to prevent DoS attacks
+export const MAX_PATCH_LINES = 50000;
 
-    if (insideHunk && addHunk) {
-        addedPatched.push(...tempHunk);
-    }
+/** Lines in a patch split on '\n'. A final newline ends the last line, it
+ *  does not start another, so the '' that `split` leaves after it is not
+ *  counted: a 50,000-line patch ending in '\n' is not over the limit. */
+function patchLineCount(lines: string[]): number {
+    return lines.length > 1 && lines[lines.length - 1] === ''
+        ? lines.length - 1
+        : lines.length;
+}
 
-    return addedPatched.join('\n');
+/** True when the converters below drop the end of `patch` (#2206). */
+export function exceedsPatchLineLimit(patch: string | undefined): boolean {
+    return !!patch && patchLineCount(patch.split('\n')) > MAX_PATCH_LINES;
+}
+
+/** Ends a diff cut at MAX_PATCH_LINES, so the reader knows the rest is not
+ *  shown. Matches no diff line form (`@@`, `+`, `-`, numbered). */
+function patchLineLimitNote(totalLines: number): string {
+    return `... (diff truncated: first ${MAX_PATCH_LINES} of ${totalLines} lines shown; the rest of this file's changes are not in this diff)`;
 }
 
 /**
@@ -70,15 +68,13 @@ function omitDeletionHunks(patchLines: string[]): string {
  * @param file The file being processed.
  * @returns The converted patch.
  */
-// Maximum number of lines to process to prevent DoS attacks
-const MAX_PATCH_LINES = 50000;
-
 export function convertToHunksWithLinesNumbers(
     patch: string,
     file: { filename?: string },
 ): string {
     let patchWithLinesStr = `\n\n## file: '${file.filename.trim()}'\n`;
-    const patchLines = patch.split('\n').slice(0, MAX_PATCH_LINES);
+    const allPatchLines = patch.split('\n');
+    const patchLines = allPatchLines.slice(0, MAX_PATCH_LINES);
     const RE_HUNK_HEADER =
         /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[ ]?(.*)/;
 
@@ -184,6 +180,12 @@ export function convertToHunksWithLinesNumbers(
         }
     }
 
+    const totalLines = patchLineCount(allPatchLines);
+    if (totalLines > MAX_PATCH_LINES) {
+        patchWithLinesStr =
+            patchWithLinesStr.trimEnd() + '\n' + patchLineLimitNote(totalLines);
+    }
+
     return patchWithLinesStr.trim();
 }
 
@@ -211,7 +213,8 @@ export function convertToUnifiedDiffWithLineNumbers(
 ): string {
     if (!patch) return '';
 
-    const lines = patch.split('\n').slice(0, MAX_PATCH_LINES);
+    const allLines = patch.split('\n');
+    const lines = allLines.slice(0, MAX_PATCH_LINES);
     const RE_HUNK_HEADER =
         /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[ ]?(.*)/;
     const result: string[] = [`## file: '${file.filename?.trim()}'`];
@@ -239,6 +242,11 @@ export function convertToUnifiedDiffWithLineNumbers(
             result.push(`${String(newLine).padStart(6)} ${line}`);
             newLine++;
         }
+    }
+
+    const totalLines = patchLineCount(allLines);
+    if (totalLines > MAX_PATCH_LINES) {
+        result.push(patchLineLimitNote(totalLines));
     }
 
     return result.join('\n');

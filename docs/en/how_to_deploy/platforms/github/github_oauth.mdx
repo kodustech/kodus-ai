@@ -16,8 +16,6 @@ Use this if you want users to sign in to Kodus with GitHub. This is separate fro
 2. Click **New OAuth App**
 3. Fill in the basic information (Application name, Homepage URL)
 
-<img src="https://www.oauth.com/wp-content/uploads/2018/07/github_create_new_application-1024x717.png" alt="GitHub OAuth Apps page showing the new application form" />
-
 ## Step 2: Configure the Callback URL
 
 Set the **Authorization callback URL** to:
@@ -44,4 +42,6 @@ WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
 WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
 ```
 
-Restart the web application to apply the changes.
+The web application and the API both read these variables. If each one has its own environment (for example, `extraEnv` per service in the Helm chart), set them on both.
+
+Restart the web application and the API to apply the changes.

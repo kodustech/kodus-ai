@@ -17,17 +17,41 @@ type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import {
+    type KodusAttempt,
+    kodusAttempt,
+    KodusRouteCooling,
+    KodusRouteNotStarted,
+    KodusRouteSaturated,
+} from './providers/kodus/route-error';
+import {
     runWithBYOKLimiter,
     getLimiterForSlot,
 } from '@libs/llm/byok-to-vercel';
+import { BYOKQueueAborted } from './byok-limiter';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
+import {
+    readAiSdkUsageFromError,
+    readProviderUsage,
+} from '@libs/llm/ai-sdk-usage';
+import { admitRequest, meterAdmitsRequests } from '@libs/llm/usage-meter';
+import {
+    budgetAddedToAnswerCap,
+    optionsNamespace,
+} from '@libs/llm/answer-cap-budget';
 import {
     attachClassification,
     classifyLLMError,
+    providerRetryDelayMs,
+    extractHttpStatus,
     LlmErrorCategory,
     type ClassifiedErrorInfo,
 } from '@libs/llm/error-classifier';
 import { extractProviderMessage } from '@libs/llm/review-error-diagnostics';
+import {
+    noteAnswered,
+    rateLimitKey,
+    rateLimitReportHolder,
+} from '@libs/llm/rate-limit-window';
 import { createLogger } from '@libs/core/log/logger';
 import {
     MAX_REFUSAL_RETRIES,
@@ -48,10 +72,71 @@ const logger = createLogger('ByokModelWrapper');
  */
 function estimatePromptTokens(prompt: unknown): number {
     if (prompt == null) return 0;
-    const text =
-        typeof prompt === 'string' ? prompt : safeSerialize(prompt);
+    const text = typeof prompt === 'string' ? prompt : safeSerialize(prompt);
     return estimateTextTokens(text);
 }
+
+/**
+ * Room a provider adds around what is sent: its chat template, each turn's
+ * markers and the instructions some render tools into (Anthropic's tool
+ * prompt runs to a few hundred tokens).
+ */
+const PROVIDER_FRAMING_TOKENS = 2_000;
+
+/**
+ * More tokens than any model's tokenizer makes of the prompt: every token of
+ * a byte-level tokenizer covers at least one byte, so the UTF-8 size of the
+ * serialized prompt bounds it (its JSON quoting only adds). The shared
+ * tokenizer's count is no bound: another model's tokenizer can split some
+ * scripts (Korean comments in code) into more tokens than any fixed margin.
+ */
+function promptTokensUpperBound(prompt: unknown): number {
+    if (prompt == null) return PROVIDER_FRAMING_TOKENS;
+    let text: string;
+    try {
+        text = typeof prompt === 'string' ? prompt : JSON.stringify(prompt);
+    } catch {
+        // What cannot be measured has no bound: a cap refuses it rather
+        // than reserve "[object Object]".
+        return Number.POSITIVE_INFINITY;
+    }
+    return Buffer.byteLength(text ?? '', 'utf8') + PROVIDER_FRAMING_TOKENS;
+}
+
+function cancelledByCaller(error: unknown, signal?: AbortSignal): boolean {
+    if (!signal?.aborted) return false;
+    return (
+        error === signal.reason ||
+        error instanceof BYOKQueueAborted ||
+        (typeof error === 'object' &&
+            error !== null &&
+            'cause' in error &&
+            error.cause === signal.reason)
+    );
+}
+
+/**
+ * The provider turned the request away before running it, so nothing was
+ * billed: a client error (bad request, auth, not found, rate limit), or
+ * Anthropic's own "overloaded". Read wherever an error carries the status
+ * (status, statusCode, the response, the cause, a retry's last attempt).
+ * A server error is no such proof: a gateway answers 502 or 504 after
+ * forwarding a billable inference, and a 500 can come mid-answer. Nor is a
+ * timeout (408) or a closed request (499).
+ */
+function refusedByProvider(err: unknown): boolean {
+    // The gateway rejected the request before dispatching a completion.
+    if (err instanceof KodusRouteNotStarted) return true;
+    const status = extractHttpStatus(err);
+    if (typeof status !== 'number') return false;
+    return (
+        (status >= 400 && status < 500 && status !== 408 && status !== 499) ||
+        status === ANTHROPIC_OVERLOADED
+    );
+}
+
+/** Anthropic's "overloaded_error": sent by the API itself, before any work. */
+const ANTHROPIC_OVERLOADED = 529;
 
 function safeSerialize(value: unknown): string {
     try {
@@ -68,12 +153,10 @@ function safeSerialize(value: unknown): string {
  * reservoir leaves the pre-call estimate standing as the net debit.
  */
 function extractUsageTotal(result: unknown): number | undefined {
-    const usage = (result as { usage?: Record<string, unknown> } | null)
-        ?.usage;
+    const usage = (result as { usage?: Record<string, unknown> } | null)?.usage;
     if (!usage) return undefined;
     if (typeof usage.totalTokens === 'number') return usage.totalTokens;
-    const input =
-        typeof usage.inputTokens === 'number' ? usage.inputTokens : 0;
+    const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0;
     const output =
         typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
     const sum = input + output;
@@ -111,14 +194,31 @@ export function wrapByokModel(
             specificationVersion: 'v3',
             wrapGenerate: async ({ doGenerate, params, model: inner }: any) => {
                 const slot = opts.byokConfig;
+                const namespace = optionsNamespace(slot);
+                // What is sent: the call's own params, or with the answer cap
+                // a spend-capped run enforces (below).
+                let callParams = params;
+                // Set as the request leaves: a failure before it was never
+                // billed; one after it may have been.
+                let reachedProvider = false;
                 const generate = async () => {
                     const sent = withoutRefusedFields(
-                        params,
+                        callParams,
                         slot,
                         opts.organizationId,
+                        Date.now(),
+                        namespace,
                     );
-                    const call = (p: any) =>
-                        p === params ? doGenerate() : inner.doGenerate(p);
+                    const call = (p: any) => {
+                        // An already aborted request is refused by the
+                        // transport before anything is sent.
+                        if (!p?.abortSignal?.aborted) {
+                            reachedProvider = true;
+                        }
+                        return p === params
+                            ? doGenerate()
+                            : inner.doGenerate(p);
+                    };
                     // A strict upstream refuses one unknown field per answer
                     // (Go's decoder stops at the first), so each reasoning field
                     // we added can cost one more ask, never more than that: a
@@ -129,24 +229,31 @@ export function wrapByokModel(
                         try {
                             return await call(attempt);
                         } catch (err) {
+                            if (cancelledByCaller(err, params?.abortSignal))
+                                throw err;
                             const refusal = rejectedReasoning(err);
                             const retry =
                                 refusal && retries < MAX_REFUSAL_RETRIES
                                     ? refusal.off
-                                        ? withReasoningOff(attempt, refusal.field)
+                                        ? withReasoningOff(
+                                              attempt,
+                                              refusal.field,
+                                              namespace,
+                                          )
                                         : withoutReasoningField(
                                               attempt,
                                               refusal.field,
                                           )
                                     : undefined;
                             if (!refusal || !retry) throw err;
-                            const { field, off } = refusal;
+                            const { field, off, refusedType } = refusal;
                             rememberRefusal(
                                 slot,
                                 opts.organizationId,
                                 field,
                                 Date.now(),
                                 off,
+                                refusedType,
                             );
                             logger.warn({
                                 message: off
@@ -165,18 +272,31 @@ export function wrapByokModel(
                         }
                     }
                 };
+                // Read here, in the call's own context: the limiter may start
+                // `run` from another call's.
+                const holdReport = rateLimitReportHolder();
                 const run = async () => {
                     try {
-                        return await generate();
+                        const answer = await generate();
+                        // The limit this slot shares is admitting requests:
+                        // calls it holds back are in a queue, not refused.
+                        noteAnswered(rateLimitKey(slot, opts.organizationId));
+                        return answer;
                     } catch (err) {
+                        // Only ignore the caller's cancellation. A provider
+                        // error racing an abort must still reach the counter.
+                        const signal = params?.abortSignal;
+                        if (
+                            cancelledByCaller(err, signal) &&
+                            signal?.reason?.name !== 'TimeoutError'
+                        ) {
+                            throw err;
+                        }
                         // Classify (so downstream can read the canonical category)
                         // and report — never let the reporter mask the LLM error.
                         let classified: ClassifiedErrorInfo | undefined;
                         if (err && typeof err === 'object') {
-                            classified = classifyLLMError(
-                                err,
-                                opts.provider,
-                            );
+                            classified = classifyLLMError(err, opts.provider);
                             attachClassification(err, classified);
 
                             // Arm the slot's cooldown ONLY on a classified
@@ -189,6 +309,12 @@ export function wrapByokModel(
                             // this catch — no re-classification.
                             const cooldownSlot = opts.byokConfig;
                             const cooldownMs = cooldownSlot?.cooldownMs;
+                            // A per-minute 429 says how long to wait (Google:
+                            // "Please retry in 17s", no header). The AI SDK's
+                            // retry waits a \`retry-after-ms\` header when it
+                            // has one, so the agent loop's next attempt lands
+                            // after the window, not 2 s into it (#2130).
+                            withProviderRetryDelay(err, classified.category);
                             if (
                                 classified.category ===
                                     LlmErrorCategory.RATE_LIMIT &&
@@ -201,7 +327,7 @@ export function wrapByokModel(
                                 })?.armCooldown(cooldownMs);
                             }
                         }
-                        try {
+                        const report = () =>
                             opts.reporter?.({
                                 organizationId: opts.organizationId,
                                 provider:
@@ -220,6 +346,17 @@ export function wrapByokModel(
                                 httpStatus: classified?.httpStatus,
                                 routingRefusal: classified?.routingRefusal,
                             });
+                        try {
+                            // A recovered wait must not count toward the org's
+                            // error alert. Keep only the final failed attempt.
+                            const wait =
+                                err instanceof KodusRouteCooling ||
+                                err instanceof KodusRouteSaturated ||
+                                classified?.category ===
+                                    LlmErrorCategory.RATE_LIMIT;
+                            if (!wait || !holdReport(err, report)) {
+                                report();
+                            }
                         } catch {
                             /* reporter failures must not surface */
                         }
@@ -241,23 +378,149 @@ export function wrapByokModel(
                     ? estimatePromptTokens(params?.prompt)
                     : undefined;
 
+                // A metered run with a spend cap admits the request before it
+                // leaves, against the most it can cost: its prompt and tools,
+                // and the answer cap it asks for (#2451).
+                const admission = await admitRequest(
+                    () => ({
+                        inputTokens: estimatePromptTokens({
+                            prompt: params?.prompt,
+                            tools: params?.tools,
+                        }),
+                        inputTokensUpperBound: promptTokensUpperBound({
+                            prompt: params?.prompt,
+                            tools: params?.tools,
+                        }),
+                        maxOutputTokens: params?.maxOutputTokens,
+                        reasoningBudgetTokens: budgetAddedToAnswerCap(
+                            params?.providerOptions,
+                            slot,
+                            namespace,
+                        ),
+                    }),
+                    // A request whose caller gave up stops waiting for room.
+                    params?.abortSignal,
+                );
+                // The answer cap it was admitted at is sent, so the provider
+                // cannot answer past what was reserved. Zero is no cap a
+                // provider accepts.
+                if (
+                    (admission.maxOutputTokens ?? 0) > 0 &&
+                    params?.maxOutputTokens == null
+                ) {
+                    callParams = {
+                        ...params,
+                        maxOutputTokens: admission.maxOutputTokens,
+                    };
+                }
+                const settle = admission.settle;
+                // A standalone spend meter needs the same dispatch evidence
+                // as an agent lease, even when no agent budget is installed.
+                const budget = kodusAttempt.getStore();
+                const attempt: KodusAttempt | undefined =
+                    budget ??
+                    (slot?.provider === 'kodus' && meterAdmitsRequests()
+                        ? { dispatched: false, localThrottle: false }
+                        : undefined);
+
                 // Pin T to the SDK's generate-result type so inference doesn't
                 // collapse to `unknown` (the middleware return type would then
                 // reject it). `run` yields exactly this, and `extractUsageTotal`
                 // takes `unknown`, so nothing else constrains T.
-                return runWithBYOKLimiter<ByokGenerateResult>(
-                    {
-                        slot,
-                        organizationId: opts.organizationId,
-                        abortSignal: params?.abortSignal,
-                        queueTimeoutMs: opts.queueTimeoutMs,
-                        estimatedTokens,
-                        getUsageTokens: hasTpm ? extractUsageTotal : undefined,
-                    },
-                    run,
-                    'llm-call',
-                );
+                let result: ByokGenerateResult;
+                try {
+                    result = await runWithBYOKLimiter<ByokGenerateResult>(
+                        {
+                            slot,
+                            organizationId: opts.organizationId,
+                            abortSignal: params?.abortSignal,
+                            queueTimeoutMs: opts.queueTimeoutMs,
+                            estimatedTokens,
+                            getUsageTokens: hasTpm
+                                ? extractUsageTotal
+                                : undefined,
+                        },
+                        attempt && !budget
+                            ? () => kodusAttempt.run(attempt, run)
+                            : run,
+                        'llm-call',
+                    );
+                } catch (err) {
+                    // An error can still carry what the provider billed.
+                    // Without it, only a request that never left, or that
+                    // the provider refused with an error status, cost
+                    // nothing; a lost connection or a cut stream may have
+                    // been billed, so its totals are unknown, not zero.
+                    // A parent can cancel a sibling with the first call's
+                    // error. Its status and token counts belong to that call.
+                    const signal = params?.abortSignal;
+                    const cancelled = cancelledByCaller(err, signal);
+                    const billed = readAiSdkUsageFromError(err, signal)?.usage;
+                    // Parallel repairs share a signal. Only this request's
+                    // own admission and dispatch can release its reservation.
+                    if (
+                        attempt &&
+                        !attempt.dispatched &&
+                        (!reachedProvider || attempt.enteredGateway)
+                    ) {
+                        attempt.stoppedBeforeDispatch = true;
+                        reachedProvider = false;
+                    }
+                    settle(
+                        billed ??
+                            (reachedProvider &&
+                            (cancelled || !refusedByProvider(err))
+                                ? {}
+                                : undefined),
+                    );
+                    throw err;
+                }
+                // Answered, so billed, even when the provider sent no usage.
+                settle(readProviderUsage((result as any)?.usage) ?? {});
+                return result;
+            },
+            // A stream's usage arrives only at its end, after the request was
+            // sent unchecked: a run with a spend cap does not stream.
+            wrapStream: async ({ doStream }: any) => {
+                if (meterAdmitsRequests()) {
+                    throw new Error(
+                        'A model request in a spend-capped run cannot stream',
+                    );
+                }
+                return doStream();
             },
         },
     });
+}
+
+/**
+ * Sets `retry-after-ms` on a rate-limited APICallError that came without a
+ * retry header, from the delay the provider wrote in its body. The AI SDK
+ * reads that header (`getRetryDelayInMs`) and waits it, under a minute, for
+ * its next attempt. A header the provider sent is left as it is.
+ */
+/** The longest retry header the AI SDK honors: `getRetryDelayInMs` takes
+ *  it only under 60 s and otherwise retries on its own 2 s backoff, inside
+ *  the window a "retry in 60s" names. */
+const SDK_RETRY_HEADER_MAX_MS = 59_999;
+
+function withProviderRetryDelay(
+    err: unknown,
+    category: LlmErrorCategory,
+): void {
+    if ((err as { name?: unknown })?.name !== 'AI_APICallError') return;
+    const call = err as { responseHeaders?: Record<string, string> };
+    const headers = call.responseHeaders ?? {};
+    if (headers['retry-after-ms'] || headers['retry-after']) return;
+    const ms = providerRetryDelayMs(err, category);
+    // A window open now (0) keeps the SDK's own short backoff.
+    if (!ms) return;
+    try {
+        call.responseHeaders = {
+            ...headers,
+            'retry-after-ms': String(Math.min(ms, SDK_RETRY_HEADER_MAX_MS)),
+        };
+    } catch {
+        // A frozen error keeps the SDK's own backoff.
+    }
 }

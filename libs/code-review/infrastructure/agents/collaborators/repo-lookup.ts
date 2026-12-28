@@ -43,6 +43,20 @@ export const grepIsEmpty = (output: string): boolean => {
     return !text || text === GREP_NO_MATCHES;
 };
 
+/**
+ * The line both sandbox providers append when a command's output hit their
+ * cap: the complete lines before it were kept, every match after it was
+ * dropped. Absence in a truncated answer is not evidence that nothing matched.
+ */
+export const GREP_TRUNCATED_MARK = '[output truncated]';
+
+/** True when a grep answer was cut at the provider's output cap. */
+export const grepWasTruncated = (output: string): boolean => {
+    const text = output?.trimEnd() ?? '';
+    const lastLine = text.slice(text.lastIndexOf('\n') + 1).trim();
+    return lastLine === GREP_TRUNCATED_MARK;
+};
+
 /** Thrown by every accessor when the repository cannot be looked at. */
 export class RepoLookupUnavailableError extends Error {
     constructor(operation: string, reason: string) {
@@ -71,6 +85,22 @@ export interface RepoLookupStats {
     failures: number;
 }
 
+/**
+ * Why the repository could not be looked at, in the categories a team acts on
+ * (issue #2947):
+ *
+ *   - `git_host_blocked`: the Git host refused Kodus's network;
+ *   - `repository_access`: the host refused the integration's credentials, or
+ *     says the repository does not exist for them;
+ *   - `sandbox_unavailable`: no checkout could be prepared for this review;
+ *   - `lookup_failed`: the checkout existed but reading it failed.
+ */
+export type RepoLookupCause =
+    | 'git_host_blocked'
+    | 'repository_access'
+    | 'sandbox_unavailable'
+    | 'lookup_failed';
+
 export interface RepoLookup {
     /** Call counts for this review. Read it when the run ends. */
     readonly stats: RepoLookupStats;
@@ -79,6 +109,9 @@ export interface RepoLookup {
     readonly available: boolean;
     /** Why the lookup is unavailable, for logs. Empty while available. */
     readonly unavailableReason: string;
+    /** The category of `unavailableReason`. Undefined while available; a
+     *  lookup built before it existed also leaves it undefined. */
+    readonly unavailableCause?: RepoLookupCause;
     grep(pattern: string, path?: string, glob?: string): Promise<string>;
     read(path: string, start: number, end: number): Promise<string>;
     /**
@@ -113,16 +146,26 @@ const parentDirOf = (filePath: string): string => {
     return idx <= 0 ? '.' : filePath.slice(0, idx);
 };
 
-const normalize = (p: string): string => p.replace(/^\.\//, '').trim();
+/**
+ * A path as the sandbox expects it: relative to the repository root. Azure
+ * Repos names changed files with a leading "/" ("/src/x.ts"), and both sandbox
+ * providers reject absolute paths, so every path is made relative before it
+ * reaches one or is compared with a listing.
+ */
+export const toRepoPath = (p: string): string =>
+    p.replace(/^\.\//, '').replace(/^\/+/, '');
 
 /**
  * Build the lookup for one review from the sandbox handle the pipeline already
  * carries. `undefined` (no sandbox at all, e.g. the trial flow) and a handle of
- * `type: 'null'` are the same thing here: unavailable.
+ * `type: 'null'` are the same thing here: unavailable. `unavailable.cause` is
+ * why the sandbox stage has no sandbox, when it knows; without it an absent
+ * sandbox is `sandbox_unavailable`.
  */
 export function buildRepoLookup(
     handle: SandboxInstance | undefined,
     logger?: RepoLookupLogger,
+    unavailable?: { cause?: RepoLookupCause },
 ): RepoLookup {
     const remote: RemoteCommands | undefined = handle?.remoteCommands;
 
@@ -136,6 +179,7 @@ export function buildRepoLookup(
     }
 
     let available = reason === '';
+    let cause: RepoLookupCause = unavailable?.cause ?? 'sandbox_unavailable';
 
     const stats: RepoLookupStats = { grep: 0, read: 0, exists: 0, failures: 0 };
     /** Count the call, and count a raise as a failure without swallowing it. */
@@ -161,10 +205,11 @@ export function buildRepoLookup(
     const disable = (why: string, metadata: Record<string, unknown>): void => {
         available = false;
         reason = why;
+        cause = 'lookup_failed';
         logger?.warn({
             message: `[repo-lookup] disabled for the rest of this review — ${why}`,
             context: 'repo-lookup',
-            metadata,
+            metadata: { ...metadata, cause },
         });
     };
 
@@ -177,21 +222,29 @@ export function buildRepoLookup(
         get unavailableReason() {
             return available ? '' : reason;
         },
+        get unavailableCause() {
+            return available ? undefined : cause;
+        },
 
         async grep(pattern: string, path = '.', glob?: string) {
             guard(`grep ${JSON.stringify(pattern)}`);
-            return tally('grep', () => remote!.grep(pattern, path, glob));
+            return tally('grep', () =>
+                remote!.grep(pattern, toRepoPath(path) || '.', glob),
+            );
         },
 
         async read(path: string, start: number, end: number) {
             guard(`read ${path}`);
-            return tally('read', () => remote!.read(path, start, end));
+            return tally('read', () =>
+                remote!.read(toRepoPath(path), start, end),
+            );
         },
 
         async exists(path: string) {
             guard(`check whether ${path} exists`);
+            const wanted = toRepoPath(path);
             const listing = await tally('exists', () =>
-                remote!.listDir(parentDirOf(path), 1),
+                remote!.listDir(parentDirOf(wanted), 1),
             );
             // A provider reports a broken command as an `Error: ` payload rather
             // than by throwing (the same convention `grep` uses). Parsed as a
@@ -203,11 +256,12 @@ export function buildRepoLookup(
                     listing.slice('Error:'.length).trim(),
                 );
             }
-            const wanted = normalize(path);
+            // Listing lines are compared trimmed, as they always were: `find`
+            // output can carry a trailing `\r` or padding.
             return listing
                 .split('\n')
-                .map(normalize)
-                .some((entry) => entry === wanted);
+                .map((entry) => toRepoPath(entry.trim()))
+                .some((entry) => entry === wanted.trim());
         },
 
         async probe(knownChangedFile: string) {
@@ -216,7 +270,11 @@ export function buildRepoLookup(
             }
             let content: string;
             try {
-                content = await remote!.read(knownChangedFile, 0, 0);
+                content = await remote!.read(
+                    toRepoPath(knownChangedFile),
+                    0,
+                    0,
+                );
             } catch (err) {
                 disable('a read of a known changed file threw', {
                     file: knownChangedFile,

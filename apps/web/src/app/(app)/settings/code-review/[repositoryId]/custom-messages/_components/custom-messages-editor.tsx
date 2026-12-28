@@ -13,6 +13,10 @@ import type { CustomMessageConfig } from "@services/pull-request-messages/types"
 import { useQueryClient } from "@tanstack/react-query";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { apiProxyPath } from "src/core/utils/api-proxy";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { unformatConfig } from "src/core/utils/helpers";
 
 import { getCentralizedPrToastPayload } from "../../../_utils/centralized-pr-feedback";
@@ -125,7 +129,9 @@ export const useCustomMessagesEditor = () => {
 
             toast({
                 title: "Failed to save custom messages",
-                description: "Please try again later.",
+                description: isBlockedBeforeApi(error)
+                    ? BLOCKED_BEFORE_API_MESSAGE
+                    : "Please try again later.",
                 variant: "warning",
             });
         }

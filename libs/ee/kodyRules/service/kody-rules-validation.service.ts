@@ -6,7 +6,6 @@
 import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 import { splitRulePathGlobs } from '@libs/common/utils/kody-rules/file-patterns';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
-import { environment } from '@libs/ee/configs/environment';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import {
     IKodyRule,
@@ -14,6 +13,7 @@ import {
     KodyRulesStatus,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import { ruleAppliesToConnection } from '@libs/kodyRules/domain/utils/centralized-rule-source';
 import { Injectable } from '@nestjs/common';
 
 /**
@@ -22,13 +22,10 @@ import { Injectable } from '@nestjs/common';
 @Injectable()
 export class KodyRulesValidationService {
     public readonly MAX_KODY_RULES = 10;
-    private readonly isCloud: boolean;
 
     constructor(
         private readonly permissionValidationService: PermissionValidationService,
-    ) {
-        this.isCloud = environment.API_CLOUD_MODE;
-    }
+    ) {}
 
     /**
      * Validates if the total number of rules is within the allowed limit.
@@ -93,6 +90,7 @@ export class KodyRulesValidationService {
      * @param rules Array of KodyRules.
      * @param repositoryId Repository identifier.
      * @param directoryId Optional directory identifier.
+     * @param integrationId The Git connection under review: a global rule from another connection's own centralized config is left out.
      * @returns Array of filtered, ordered, and possibly limited KodyRules.
      */
     filterKodyRules(
@@ -100,6 +98,7 @@ export class KodyRulesValidationService {
         repositoryId: string,
         directoryId?: string,
         limited?: boolean,
+        integrationId?: string,
     ): {
         standardRules: Partial<IKodyRule>[];
         memoryRules: Partial<IKodyRule>[];
@@ -133,7 +132,9 @@ export class KodyRulesValidationService {
             }
 
             if (rule.repositoryId === 'global') {
-                globalRules.push(rule);
+                if (ruleAppliesToConnection(rule, integrationId)) {
+                    globalRules.push(rule);
+                }
                 continue;
             }
 
@@ -552,6 +553,7 @@ export class KodyRulesValidationService {
         return 'global';
     }
 
+    // oxlint-disable-next-line no-unused-private-class-members -- covered by its spec
     private resolveRuleLevel(
         rule: Partial<IKodyRule>,
     ): 'global' | 'repository' | 'directory' {

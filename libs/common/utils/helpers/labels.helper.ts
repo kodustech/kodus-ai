@@ -27,9 +27,7 @@ export const getSelectedLabels = (
     return Object.entries(reviewOptions)
         .filter(
             ([key, value]) =>
-                value === true &&
-                Object.keys(labels).includes(key) &&
-                key !== 'limitationType',
+                value === true && Object.keys(labels).includes(key),
         )
         .map(([key]) => `- '${key}': ${labels[key as keyof typeof labels]}`)
         .join('\n');

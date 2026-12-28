@@ -1,7 +1,16 @@
 import { LLM } from '@libs/llm/llm';
+import * as contextWindows from '@libs/llm/model-context-window';
+import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { assessApprovalRisk } from './assess-approval-risk';
 
+// A changed file with only the fields the assessment reads.
+const changedFiles = (files: Partial<FileChange>[]) => files as FileChange[];
+
 jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
+jest.mock('@libs/llm/model-context-window', () => ({
+    ...jest.requireActual('@libs/llm/model-context-window'),
+    resolveContextWindowWithSource: jest.fn(),
+}));
 
 const input = {
     organizationId: 'org-1',
@@ -19,14 +28,364 @@ const input = {
             patch: '@@ -1 +1 @@\n-old\n+new',
         },
     ] as any,
-    teamInstructions: 'Treat auth changes as consequential.',
+    rules: [
+        {
+            id: 'auth',
+            name: 'Authentication',
+            instructions: 'Treat auth changes as consequential.',
+        },
+    ],
 };
 
+beforeEach(() => {
+    jest.mocked(
+        contextWindows.resolveContextWindowWithSource,
+    ).mockImplementation(
+        jest.requireActual('@libs/llm/model-context-window')
+            .resolveContextWindowWithSource,
+    );
+});
 afterEach(() => jest.clearAllMocks());
+
+it.each([
+    ['byok', 'unknown', 0],
+    ['litellm', 'unknown', 0],
+    ['override', 'unknown', 0],
+    ['models.dev', 'low', 1],
+    ['default', 'low', 1],
+] as const)(
+    'uses a %s window only when its source is authoritative',
+    async (source, level, calls) => {
+        jest.mocked(
+            contextWindows.resolveContextWindowWithSource,
+        ).mockReturnValue({
+            source,
+            tokens: 2048,
+        });
+        jest.mocked(LLM.run).mockResolvedValue({
+            matchedRules: [],
+            reason: 'The provider accepted the complete input.',
+        } as any);
+
+        const result = await assessApprovalRisk({
+            ...input,
+            body: 'documentation '.repeat(5000),
+        });
+
+        expect(result.level).toBe(level);
+        expect(LLM.run).toHaveBeenCalledTimes(calls);
+    },
+);
+
+it.each([
+    ['qwen', 40_000],
+    ['llama3', 140_000],
+    ['deepseek-chat-v4', 140_000],
+] as const)(
+    'lets the provider decide the window for the %s model alias',
+    async (model, repetitions) => {
+        const body = 'documentation '.repeat(repetitions);
+        jest.mocked(LLM.run).mockResolvedValue({
+            matchedRules: [],
+            reason: 'The provider accepted the complete input.',
+        } as any);
+
+        const result = await assessApprovalRisk({
+            ...input,
+            body,
+            modelSlot: { provider: 'openai_compatible', model } as any,
+        });
+
+        expect(result.level).toBe('low');
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+        expect(
+            JSON.parse(jest.mocked(LLM.run).mock.calls[0][0].user as string)
+                .body,
+        ).toBe(body);
+    },
+);
+
+it('enforces trusted model windows while leaving routing aliases to the provider', async () => {
+    jest.mocked(LLM.run).mockResolvedValue({
+        matchedRules: [],
+        reason: 'The provider accepted the complete input.',
+    } as any);
+    for (const [model, repetitions] of [
+        ['gpt-4o-mini', 140_000],
+        ['GPT_4O_MINI', 140_000],
+        ['glm-4-7', 210_000],
+    ] as const) {
+        const result = await assessApprovalRisk({
+            ...input,
+            body: 'documentation '.repeat(repetitions),
+            modelSlot: { provider: 'openai_compatible', model } as any,
+        });
+
+        expect({ model, result }).toMatchObject({
+            model,
+            result: {
+                level: 'unknown',
+                failure: {
+                    errorName: 'RiskPromptTooLargeError',
+                    category: 'CONTEXT_OVERFLOW',
+                    code: 'diff_too_large',
+                },
+            },
+        });
+        expect(LLM.run).not.toHaveBeenCalled();
+    }
+    const body = 'documentation '.repeat(140_000);
+    for (const model of ['auto', 'openrouter/auto', 'coder']) {
+        jest.mocked(LLM.run).mockClear();
+        const result = await assessApprovalRisk({
+            ...input,
+            body,
+            modelSlot: { provider: 'openai_compatible', model } as any,
+        });
+        expect({ model, level: result.level }).toEqual({ model, level: 'low' });
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+        expect(
+            JSON.parse(jest.mocked(LLM.run).mock.calls[0][0].user as string)
+                .body,
+        ).toBe(body);
+    }
+});
+
+it('classifies provider overflow after deferring a partial model match', async () => {
+    jest.mocked(LLM.run).mockRejectedValue(
+        new Error('maximum context length exceeded'),
+    );
+    const result = await assessApprovalRisk({
+        ...input,
+        body: 'documentation '.repeat(40_000),
+        modelSlot: {
+            provider: 'openai_compatible',
+            model: 'qwen',
+        } as any,
+    });
+
+    expect(LLM.run).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+        level: 'unknown',
+        failure: {
+            errorName: 'Error',
+            category: 'CONTEXT_OVERFLOW',
+            code: 'diff_too_large',
+        },
+    });
+});
+
+it.each(['title', 'body', 'rules'])(
+    'checks the complete prompt when %s exceeds the configured model input window',
+    async (field) => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            matchedRules: [],
+            reason: 'The patch alone looks harmless.',
+        } as any);
+        const long = 'documentation '.repeat(5000);
+        const result = await assessApprovalRisk({
+            ...input,
+            [field]:
+                field === 'rules'
+                    ? [{ id: 'docs', name: 'Docs', instructions: long }]
+                    : long,
+            modelSlot: {
+                provider: 'openai',
+                model: 'gpt-4o-mini',
+                maxInputTokens: 2048,
+            } as any,
+        });
+
+        expect(result).toMatchObject({
+            level: 'unknown',
+            failure: { category: 'CONTEXT_OVERFLOW', code: 'diff_too_large' },
+        });
+        expect(LLM.run).not.toHaveBeenCalled();
+    },
+);
+
+it.each([
+    [2048, 'unknown', 0],
+    [16384, 'low', 1],
+])(
+    'uses the configured %i-token input window for the same complete diff',
+    async (maxInputTokens, level, calls) => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            matchedRules: [],
+            reason: 'The complete documentation diff preserves behavior.',
+        } as any);
+        const result = await assessApprovalRisk({
+            ...input,
+            files: changedFiles([
+                {
+                    filename: 'docs/guide.md',
+                    status: 'added',
+                    additions: 1,
+                    deletions: 0,
+                    patch: `@@ -0,0 +1 @@\n+${'documentation '.repeat(5000)}`,
+                },
+            ]),
+            modelSlot: {
+                provider: 'openai',
+                model: 'gpt-4o-mini',
+                maxInputTokens,
+            } as any,
+        });
+
+        expect(result.level).toBe(level);
+        expect(LLM.run).toHaveBeenCalledTimes(calls);
+    },
+);
+
+it('does not substitute a fixed input ceiling for an unknown model window', async () => {
+    jest.mocked(LLM.run).mockResolvedValue({
+        matchedRules: [],
+        reason: 'The configured provider accepted the complete input.',
+    } as any);
+    const body = 'documentation '.repeat(200_000);
+    const result = await assessApprovalRisk({
+        ...input,
+        body,
+        modelSlot: {
+            provider: 'openai_compatible',
+            model: 'completely-unknown-model-xyz',
+        } as any,
+    });
+
+    expect(result.level).toBe('low');
+    expect(LLM.run).toHaveBeenCalledTimes(1);
+    expect(
+        JSON.parse(jest.mocked(LLM.run).mock.calls[0][0].user as string).body,
+    ).toBe(body);
+});
+
+it.each([1, 51])(
+    'sends the complete legacy approval diff above 50k characters across %i files',
+    async (fileCount) => {
+        const padding = 'documentation '.repeat(
+            Math.ceil(60_000 / (fileCount * 14)),
+        );
+        const files = changedFiles(
+            Array.from({ length: fileCount }, (_, index) => ({
+                filename: `docs/change-${index}.md`,
+                status: 'added' as const,
+                additions: 2,
+                deletions: 0,
+                patch: `@@ -0,0 +1,2 @@\n+${padding}\n+end-of-file-${index}`,
+            })),
+        );
+        jest.mocked(LLM.run).mockResolvedValue({
+            matchedRules: [],
+            reason: 'The complete documentation diff preserves behavior.',
+        } as any);
+
+        expect(await assessApprovalRisk({ ...input, files })).toMatchObject({
+            level: 'low',
+            reviewedHeadSha: input.headSha,
+        });
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+        const data = JSON.parse(
+            jest.mocked(LLM.run).mock.calls[0][0].user as string,
+        );
+        expect(data.fileCount).toBe(fileCount);
+        expect(data.diff.length).toBeGreaterThan(50_000);
+        expect(data.diff.endsWith(files[fileCount - 1].patch)).toBe(true);
+        expect(data.diffWasTruncated).toBe(false);
+    },
+);
+
+it.each([
+    ['low', []],
+    ['medium', ['auth']],
+])(
+    'bounds a long %s rationale without invalidating its judgment',
+    async (level, matchedRules) => {
+        (LLM.run as jest.Mock).mockImplementationOnce(async ({ schema }) =>
+            schema.parse({ matchedRules, reason: 'x'.repeat(10_000) }),
+        );
+        const result = await assessApprovalRisk(input);
+        expect(result.level).toBe(level);
+        expect(result.reason).toHaveLength(2_000);
+        expect(result.reason.endsWith('...')).toBe(true);
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+    },
+);
+
+it.each([
+    {
+        name: 'AI_NoObjectGeneratedError',
+        message: 'response did not match schema',
+        category: 'UNKNOWN',
+        status: undefined,
+    },
+    {
+        name: 'Error',
+        message: 'Rate limit exceeded',
+        category: 'RATE_LIMIT',
+        status: 429,
+    },
+    {
+        name: 'Error',
+        message: 'Insufficient quota',
+        category: 'QUOTA_EXCEEDED',
+        status: 402,
+    },
+])(
+    'retains safe failure diagnostics for $name/$category',
+    async ({ name, message, category, status }) => {
+        const error = Object.assign(new Error(message), {
+            name,
+            statusCode: status,
+        });
+        (LLM.run as jest.Mock).mockRejectedValueOnce(error);
+        const result = await assessApprovalRisk(input);
+        expect(result).toMatchObject({
+            level: 'unknown',
+            failure: { errorName: name, category },
+        });
+        expect(result.failure).not.toHaveProperty('rawMessage');
+        expect(result.failure).not.toHaveProperty('message');
+    },
+);
+
+it.each([507, 510, 563, 691])(
+    'preserves a valid %i-character reason through the production schema',
+    async (length) => {
+        const reason = 'A consequential change requires review. '.padEnd(
+            length,
+            'x',
+        );
+        (LLM.run as jest.Mock).mockImplementationOnce(async ({ schema }) =>
+            schema.parse({ matchedRules: ['auth'], reason }),
+        );
+        expect(await assessApprovalRisk(input)).toMatchObject({
+            level: 'medium',
+            matchedRules: [{ id: 'auth', name: 'Authentication' }],
+            reason,
+            reviewedHeadSha: input.headSha,
+        });
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+    },
+);
+
+it.each([
+    { level: 'low', reason: 'A sufficiently long explanation.' },
+    { matchedRules: [] },
+    { matchedRules: [], reason: '        ' },
+    { matchedRules: 'auth', reason: 'A sufficiently long explanation.' },
+])('keeps invalid output unknown: %j', async (output) => {
+    (LLM.run as jest.Mock).mockImplementationOnce(async ({ schema }) =>
+        schema.parse(output),
+    );
+    expect(await assessApprovalRisk(input)).toMatchObject({
+        level: 'unknown',
+        reviewedHeadSha: input.headSha,
+    });
+});
 
 it('uses the production model slot and includes area evidence and coverage', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'medium',
+        matchedRules: ['kodus-shared-contract'],
         reason: 'Authentication flow needs a human review.',
     });
     const areaMap = {
@@ -61,6 +420,7 @@ it('uses the production model slot and includes area evidence and coverage', asy
         modelSlot: { provider: 'openai', model: 'gpt-test' } as any,
     });
 
+    // An id the model made up still counts as risk, but is never named.
     expect(result).toEqual({
         level: 'medium',
         reason: 'Authentication flow needs a human review.',
@@ -82,110 +442,48 @@ it('returns unknown when the model fails, so approval cannot proceed', async () 
     });
 });
 
-it.each([
-    ['PricingService.cs', '+        if (preco == 0) return 0m;'],
-    [
-        'EmailService.cs',
-        '+        if (IsNullOrWhiteSpace(destinatario)) return false;',
-    ],
-])(
-    'holds an untested control-flow guard in %s even if the model says low',
-    async (filename, addedLine) => {
-        (LLM.run as jest.Mock).mockResolvedValue({
-            level: 'low',
-            reason: 'Behavior unchanged.',
-        });
-
-        const result = await assessApprovalRisk({
-            ...input,
-            files: [
-                {
-                    filename,
-                    status: 'modified',
-                    patch: `@@ -1 +1 @@\n${addedLine}`,
-                } as any,
-            ],
-        });
-
-        expect(result.level).toBe('medium');
-        expect(result.reason).toContain('without test evidence');
-    },
-);
-
-it('allows a low judgment when the PR includes a test for the control-flow change', async () => {
-    (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'low',
-        reason: 'Behavior is covered by the added test.',
-    });
-
+it('holds unshown code on the legacy approval path without asking the model', async () => {
     const result = await assessApprovalRisk({
         ...input,
         files: [
+            ...input.files,
             {
-                filename: 'src/EmailService.cs',
-                patch: '@@ -1 +1 @@\n+if (missing) return false;',
+                filename: 'src/auth/generated.ts',
+                status: 'added',
+                additions: 4000,
+                deletions: 0,
             } as any,
+        ],
+    });
+
+    expect(result).toMatchObject({
+        level: 'unknown',
+        reason: 'Kody could not read the diff of `src/auth/generated.ts`: the Git provider did not return it.',
+    });
+    expect(LLM.run).not.toHaveBeenCalled();
+});
+
+it('lists an unshown asset out of band on the legacy approval path', async () => {
+    (LLM.run as jest.Mock).mockResolvedValue({
+        matchedRules: [],
+        reason: 'Only a logo was added.',
+    });
+    const result = await assessApprovalRisk({
+        ...input,
+        files: [
+            ...input.files,
             {
-                filename: 'tests/EmailServiceTests.cs',
-                patch: '@@ -1 +1 @@\n+test',
+                filename: 'public/logo.png',
+                status: 'added',
+                additions: 0,
+                deletions: 0,
             } as any,
         ],
     });
 
     expect(result.level).toBe('low');
-});
-
-it.each([
-    'tests/EmailServiceTests.cs',
-    'test_email.py',
-    'email_test.go',
-    'EmailServiceTest.java',
-    'test_email.rs',
-])('recognizes added test evidence in %s', async (testPath) => {
-    (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'low',
-        reason: 'Behavior is covered by a changed test.',
-    });
-
-    const result = await assessApprovalRisk({
-        ...input,
-        files: [
-            {
-                filename: 'src/EmailService.cs',
-                status: 'modified',
-                patch: '@@ -1 +1 @@\n+if (missing) return false;',
-            } as any,
-            {
-                filename: testPath,
-                status: 'modified',
-                patch: '@@ -1 +1 @@\n+assert behavior',
-            } as any,
-        ],
-    });
-
-    expect(result.level).toBe('low');
-});
-
-it.each([
-    { status: 'removed', patch: '@@ -1 +0 @@\n-assert behavior' },
-    { status: 'modified', patch: '@@ -1 +0 @@\n-assert behavior' },
-])('does not count deleted test evidence (%p)', async (testChange) => {
-    (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'low',
-        reason: 'Behavior unchanged.',
-    });
-
-    const result = await assessApprovalRisk({
-        ...input,
-        files: [
-            {
-                filename: 'src/EmailService.cs',
-                status: 'modified',
-                patch: '@@ -1 +1 @@\n+if (missing) return false;',
-            } as any,
-            { filename: 'tests/EmailServiceTests.cs', ...testChange } as any,
-        ],
-    });
-
-    expect(result.level).toBe('medium');
+    expect(
+        JSON.parse((LLM.run as jest.Mock).mock.calls[0][0].user)
+            .filesWithoutDiff,
+    ).toEqual(['public/logo.png']);
 });

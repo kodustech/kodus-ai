@@ -2,6 +2,7 @@ import * as fs from "fs";
 import { join } from "path";
 
 import { http } from "../lib/http.js";
+import { stripComments } from "../lib/strip-comments.js";
 import {
     NON_OWNER_ROLES,
     RbacRole,
@@ -32,7 +33,7 @@ import type { RunContext, Scenario, TargetContext } from "../lib/types.js";
 // skipped (never silently passed); if most are owner-blocked the run fails.
 // ---------------------------------------------------------------------------
 
-type ManifestEntry = {
+export type ManifestEntry = {
     key: string;
     httpMethod: string;
     urlPath: string;
@@ -67,6 +68,108 @@ function loadManifest(): ManifestEntry[] {
 // workflow leaves it unset so genuine regressions still fail (#1696).
 const ALLOW_MISSING_ROUTE =
     process.env.RBAC_ALLOW_MISSING_ROUTE === "1";
+
+// Kody Runtime routes sit behind a guard that runs BEFORE PolicyGuard and
+// answers 404 to every role: RuntimeReleaseGuard when the Runtime is not open
+// to the org (not released or not licensed), RuntimeOncallGuard when the
+// caller is not on the on-call list. On such an org the live probe cannot
+// reach the RBAC verdict, so these routes are reported, and their 404 is still
+// asserted (no role may get through), instead of being held to 403. On an org
+// the Runtime is open to, the release-gated routes are asserted as usual.
+const CONTROLLERS_DIR = join(
+    process.cwd(),
+    "..",
+    "..",
+    "apps",
+    "api",
+    "src",
+    "controllers",
+);
+
+export type RuntimeGate = "release" | "oncall";
+
+function controllerFiles(dir: string): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const name of fs.readdirSync(dir)) {
+        const full = join(dir, name);
+        if (fs.statSync(full).isDirectory()) {
+            if (name === "__tests__" || name === "node_modules") continue;
+            for (const [k, v] of controllerFiles(full)) out.set(k, v);
+        } else if (name.endsWith(".controller.ts")) {
+            out.set(name, full);
+        }
+    }
+    return out;
+}
+
+/** Guard names passed to `@UseGuards(...)` in a controller's code (not its comments or strings). */
+export function appliedGuards(source: string): Set<string> {
+    const guards = new Set<string>();
+    for (const m of stripComments(source, { blankStrings: true }).matchAll(/@UseGuards\(([^)]*)\)/g)) {
+        for (const name of m[1].split(",")) {
+            const id = name.trim();
+            if (id) guards.add(id);
+        }
+    }
+    return guards;
+}
+
+/** Which Runtime gate (if any) guards each manifest entry's controller. */
+export function runtimeGates(
+    manifest: ManifestEntry[],
+    dir = CONTROLLERS_DIR,
+): Map<string, RuntimeGate> {
+    const files = controllerFiles(dir);
+    const byFile = new Map<string, RuntimeGate | null>();
+    const gates = new Map<string, RuntimeGate>();
+    for (const entry of manifest) {
+        const file = entry.key.split("#")[0];
+        if (!byFile.has(file)) {
+            const path = files.get(file);
+            const guards = path
+                ? appliedGuards(fs.readFileSync(path, "utf8"))
+                : new Set<string>();
+            byFile.set(
+                file,
+                guards.has("RuntimeOncallGuard")
+                    ? "oncall"
+                    : guards.has("RuntimeReleaseGuard")
+                      ? "release"
+                      : null,
+            );
+        }
+        const gate = byFile.get(file);
+        if (gate) gates.set(entry.key, gate);
+    }
+    return gates;
+}
+
+/**
+ * Whether the entitlement answer says the Runtime is open to the org. Anything
+ * but a 200 with a boolean `enabled` is unknown, and unknown must not be read
+ * as closed: that would skip the 403 checks on every release-gated route.
+ */
+export function runtimeOpenFrom(status: number, body: unknown): boolean {
+    const b = body as { enabled?: unknown; data?: { enabled?: unknown } } | undefined;
+    const enabled = b?.enabled ?? b?.data?.enabled;
+    if (status !== 200 || typeof enabled !== "boolean") {
+        throw new Error(
+            `GET /runtime/entitlement answered ${status} with enabled=${JSON.stringify(enabled)}; cannot tell whether the Runtime gate is open`,
+        );
+    }
+    return enabled;
+}
+
+async function runtimeOpenToOrg(
+    target: TargetContext,
+    ownerToken: string,
+): Promise<boolean> {
+    const res = await http(`${target.apiBaseUrl}/runtime/entitlement`, {
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        timeoutMs: 20_000,
+    });
+    return runtimeOpenFrom(res.status, res.body);
+}
 
 // Replace `:param` segments with a throwaway value so the request reaches the
 // guards. PolicyGuard runs before validation, so a downstream 400/404 on a
@@ -148,7 +251,43 @@ export const rbacAuthorization: Scenario = {
         let mutationAllowDeferred = 0;
         let getCount = 0;
 
+        const gates = runtimeGates(manifest);
+        const runtimeOpen = await runtimeOpenToOrg(ctx.target, tokenOf("owner"));
+        const runtimeGated: string[] = [];
+
         for (const entry of manifest) {
+            const gate = gates.get(entry.key);
+            if (gate === "oncall" || (gate === "release" && !runtimeOpen)) {
+                // The Runtime gate answers before PolicyGuard. Deny-roles only
+                // (mutations stay side-effect free) and every role on GET must
+                // still be refused; 404 is the gate, 403 would be PolicyGuard.
+                const roles =
+                    entry.httpMethod === "GET"
+                        ? NON_OWNER_ROLES
+                        : NON_OWNER_ROLES.filter((r) => entry.expected[r] === "deny");
+                // A 404 counts as the gate only if the route exists: a removed
+                // route answers 404 too. Checked once per route, on first 404.
+                let exists: boolean | undefined;
+                for (const role of roles) {
+                    const status = await hit(ctx.target, entry, tokenOf(role));
+                    if (status === 404) {
+                        exists ??= await routeExists(ctx.target, entry);
+                        if (!exists) {
+                            failures.push(
+                                `${entry.httpMethod} ${entry.urlPath} is in the manifest but the API has no such route (404 without a token too)`,
+                            );
+                            break;
+                        }
+                    } else if (status !== 403) {
+                        failures.push(
+                            `${role} got ${status} on ${entry.httpMethod} ${entry.urlPath} behind the closed Runtime ${gate} gate (expected 404 or 403)`,
+                        );
+                    }
+                    asserted++;
+                }
+                runtimeGated.push(`${entry.httpMethod} ${entry.urlPath} (${gate})`);
+                continue;
+            }
             // Mutations: fire ONLY deny-roles and assert the pre-handler 403
             // (zero side effect, idempotent). Allow-side is static-only.
             if (entry.httpMethod !== "GET") {
@@ -235,6 +374,11 @@ export const rbacAuthorization: Scenario = {
         if (tierSkipped.length) {
             console.log(
                 `[rbac] ${tierSkipped.length} GET endpoint(s) skipped — owner blocked by a non-RBAC guard (org not tier-unlocked?):\n  ${tierSkipped.join("\n  ")}`,
+            );
+        }
+        if (runtimeGated.length) {
+            console.log(
+                `[rbac] ${runtimeGated.length} Runtime endpoint(s) behind a gate that answers before PolicyGuard (Runtime open to this org: ${runtimeOpen}) — asserted refused (404/403), RBAC verdict covered by the static manifest spec:\n  ${runtimeGated.join("\n  ")}`,
             );
         }
         if (releaseGapSkipped.length) {

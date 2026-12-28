@@ -10,7 +10,6 @@
         "sourceMap": false,
         "inlineSources": false,
         "target": "ES2021",
-        "baseUrl": ".",
         "paths": {
             "@libs/*": ["./libs/*"],
             "@apps/*": ["./apps/*/src"]
@@ -30,5 +29,11 @@
         "libs/ee/analytics-warehouse/migrations/**/*",
         "libs/ee/analytics-warehouse/entities/**/*.entity.ts",
         "scripts/analytics/ensure-schema.cli.ts"
+    ],
+    "exclude": [
+        "node_modules",
+        "dist",
+        "**/*.spec.ts",
+        "**/*.test.ts"
     ]
 }

@@ -1,4 +1,6 @@
 import { cliInstallProblem } from './cli-install';
+import type { RiskCriterion, RiskReviewRouting } from './risk-assessment';
+import type { NamedApprovalPolicy } from './approval-policies';
 import {
     cliBinaryExposureProblem,
     cliPrefixExposureProblem,
@@ -18,6 +20,7 @@ import z from 'zod';
 
 import type { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
+import type { GitlabRange } from '@libs/common/utils/gitlab-line-range';
 
 import { CreateSandboxParams } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
@@ -147,6 +150,26 @@ export type AIAnalysisResultPrLevel = {
     codeSuggestions: ISuggestionByPR[];
 };
 
+/** The enrichment's answer on a suggestion's fix (enrich-content.ts). */
+export const FIX_STATUSES = [
+    'local',
+    'needs-wider-change',
+    'insufficient-context',
+    'no-code-fix',
+] as const;
+export type FixStatus = (typeof FIX_STATUSES)[number];
+
+/** Set by the publish gate when it wipes a `local` fix it found unusable;
+ *  never offered to the model. */
+export const REJECTED_FIX_STATUS = 'rejected-fix';
+
+/** What a stored suggestion may carry: the model's answers plus the gate's. */
+export const STORED_FIX_STATUSES = [
+    ...FIX_STATUSES,
+    REJECTED_FIX_STATUS,
+] as const;
+export type StoredFixStatus = (typeof STORED_FIX_STATUSES)[number];
+
 export type CodeSuggestion = {
     id?: string;
     relevantFile: string;
@@ -155,6 +178,8 @@ export type CodeSuggestion = {
     existingCode?: string;
     improvedCode: string;
     oneSentenceSummary?: string;
+    /** The enrichment's answer on the fix; anything but `local` leaves `improvedCode` empty on purpose. */
+    fixStatus?: StoredFixStatus;
     /** The finder's whole explanation, labels stripped; `suggestionContent` is the short body shown to people. */
     fullExplanation?: string;
     relevantLinesStart?: number;
@@ -170,6 +195,8 @@ export type CodeSuggestion = {
     brokenKodyRulesIds?: string[];
     /** Earlier Kody suggestion on this PR that this one revises (#2039/#2020). */
     revisesSuggestionId?: string;
+    /** The review execution that produced it; absent before #2412. */
+    executionId?: string;
     clusteringInformation?: {
         type?: ClusteringType;
         relatedSuggestionsIds?: string[];
@@ -218,6 +245,20 @@ export type CodeSuggestion = {
      * list, so executeStage renders it after the formatter runs.
      */
     kodyRuleOtherLocations?: string[];
+    /**
+     * The claim of a Kody Rule finding that named a file and no line, as the
+     * repeat check saw it, before the formatter, the file citation and the
+     * rule link rewrite the text (#2420). It is posted PR-level, and the next
+     * round's repeat check compares against this, not the posted comment.
+     */
+    repeatClaim?: string;
+    /**
+     * Every `{file, claim}` folded into this finding when a rule's line-less
+     * findings on several files merge into one PR-level comment (#2420). The
+     * comment keeps one file; the repeat check of the next round needs the
+     * others to recognize their reposts.
+     */
+    repeatClaims?: Array<{ file: string; claim: string }>;
     /** Merged finding locations, rendered after the content formatter. */
     alsoFoundIn?: string[];
     /** The custom agent that produced the finding (#2172); drives its tag. */
@@ -226,6 +267,11 @@ export type CodeSuggestion = {
         name: string;
         color?: string;
     };
+    /**
+     * Id of the PR-level suggestion that delivered this finding, for an agent
+     * set to `single-comment`: the finding has no comment of its own (#2964).
+     */
+    singleCommentId?: string;
     /** `convention` findings apply a guide and go through the convention check. */
     kind?: 'bug' | 'convention';
     /** The guide passage a convention finding applies, checked on the base branch. */
@@ -238,7 +284,9 @@ export type CodeSuggestion = {
      * Why a finding the review kept was not posted, when `priorityStatus`
      * alone does not say: one past its custom agent's `maxComments` (#2172).
      */
-    notSentReason?: 'custom-agent-max-comments';
+    notSentReason?:
+        | 'custom-agent-max-comments'
+        | 'custom-agent-single-comment-not-sent';
     /**
      * Why the check set a finding aside: the verifier's rationale, or what
      * the quote gate could not find. Only on discarded findings.
@@ -300,6 +348,12 @@ export type Comment = {
     start_line?: number | undefined;
     start_side?: string | undefined;
     suggestion?: CodeSuggestion;
+    /**
+     * GitLab only: where the ends of `start_line`..`line` sit in the diff, so
+     * the note highlights the range. Used only while `start_line` and `line`
+     * still match it (a retry that collapses the range drops it).
+     */
+    gitlabRange?: GitlabRange;
 };
 
 export type CommentResult = {
@@ -347,6 +401,8 @@ export const CUSTOM_AGENT_LIMITS = {
     maxSkills: 20,
     /** Docs linked per target (main review or one agent). */
     maxDocs: 10,
+    /** Spec patterns linked per agent. */
+    maxSpecs: 10,
     /** Token budget for the docs a target loads whole. */
     maxDocTokens: 20000,
     maxInstructionsLength: 8000,
@@ -354,6 +410,11 @@ export const CUSTOM_AGENT_LIMITS = {
     /** UTF-8 bytes of ast-grep rule YAML (inline or a rule file); anything
      *  larger is not a rule file, and the tool refuses to run it. */
     maxAstGrepRuleBytes: 64_000,
+    /** Pull-request conditions per agent, values per condition, and the
+     *  length of one value. */
+    maxPrConditions: 10,
+    maxPrConditionValues: 20,
+    maxPrConditionValueLength: 200,
 } as const;
 
 /** UTF-8 size of a string, the same in Node and the browser. */
@@ -452,53 +513,145 @@ export const customAgentPresentationSchema = z.object({
     writing: z.string().max(CUSTOM_AGENT_LIMITS.maxWritingLength).optional(),
 });
 
-export const customAgentConfigSchema = z.object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    enabled: z.boolean(),
-    instructions: z.string().max(CUSTOM_AGENT_LIMITS.maxInstructionsLength),
-    /** Globs over the changed files; the agent runs only when one matches. */
-    scope: z.object({
-        include: z.array(z.string()).optional(),
-        exclude: z.array(z.string()).optional(),
-    }),
-    tools: z.object({
-        /** ast-grep rule YAML the agent may run, or the repository path of a
-         *  rule file read from the target branch (see `astGrepRulesPath`). */
-        astGrepConfig: z
-            .string()
-            .refine(
-                (value) =>
-                    utf8ByteLength(value) <=
-                    CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes,
-                {
-                    message: `ast-grep rules allow at most ${CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes} bytes`,
-                },
+/**
+ * Which pull requests a custom agent starts on, read from the PR's metadata
+ * (#2974). Text fields match when they contain (or start with) one of the
+ * values, case-insensitively; `label` matches when the PR carries one of the
+ * values. `title-or-description` matches either field.
+ */
+export const CUSTOM_AGENT_PR_CONDITION_FIELDS = [
+    'title',
+    'description',
+    'title-or-description',
+    'branch',
+    'label',
+] as const;
+
+export const CUSTOM_AGENT_PR_CONDITION_OPERATORS = [
+    'contains',
+    'starts-with',
+    'is-one-of',
+] as const;
+
+export const customAgentPrConditionSchema = z
+    .object({
+        field: z.enum(CUSTOM_AGENT_PR_CONDITION_FIELDS),
+        operator: z.enum(CUSTOM_AGENT_PR_CONDITION_OPERATORS),
+        values: z
+            .array(
+                z
+                    .string()
+                    .max(CUSTOM_AGENT_LIMITS.maxPrConditionValueLength)
+                    .refine((value) => value.trim().length > 0, {
+                        message: 'A condition value cannot be blank',
+                    }),
             )
+            .min(1)
+            .max(CUSTOM_AGENT_LIMITS.maxPrConditionValues),
+    })
+    // Unknown keys are refused, not carried: the DTO stores what it checks.
+    .strict()
+    .superRefine((condition, ctx) => {
+        const problem = customAgentPrConditionProblem(condition);
+        if (problem) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['operator'],
+                message: problem,
+            });
+        }
+    });
+
+/** Why a field/operator pair is invalid, or undefined when it is valid. */
+export function customAgentPrConditionProblem(condition: {
+    field: string;
+    operator: string;
+}): string | undefined {
+    if (condition.field === 'label') {
+        return condition.operator === 'is-one-of'
+            ? undefined
+            : 'A label condition uses "is-one-of"';
+    }
+    return condition.operator === 'is-one-of'
+        ? `A ${condition.field} condition uses "contains" or "starts-with"`
+        : undefined;
+}
+
+export type CustomAgentPrCondition = z.infer<
+    typeof customAgentPrConditionSchema
+>;
+
+/** Why an agent with both `runWhen: 'risk-found'` and conditions is refused. */
+export const CUSTOM_AGENT_RUN_MODE_CONFLICT =
+    'An agent runs on pull requests that meet its conditions or when risk is found, not both. Remove the conditions or set runWhen to "always".';
+
+export const customAgentConfigSchema = z
+    .object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        enabled: z.boolean(),
+        /** Explicit commands bypass this automatic execution condition. */
+        runWhen: z.enum(['always', 'risk-found']).optional(),
+        /** Pull-request metadata the agent requires (#2974): every condition
+         *  must match, on top of the file scope and `runWhen`. Explicit commands
+         *  bypass it too. */
+        prConditions: z
+            .array(customAgentPrConditionSchema)
+            .max(CUSTOM_AGENT_LIMITS.maxPrConditions)
             .optional(),
-        mcp: z.array(customAgentMcpToolsSchema).optional(),
-        cli: z
-            .array(cliToolConfigSchema)
-            .max(CUSTOM_AGENT_LIMITS.maxCliTools)
-            .superRefine((clis, ctx) => {
-                const duplicate = firstDuplicate(clis.map((c) => c.name));
-                if (duplicate !== undefined) {
-                    ctx.addIssue({
-                        code: 'custom',
-                        message: `CLI name "${duplicate}" is used twice`,
-                    });
-                }
+        instructions: z.string().max(CUSTOM_AGENT_LIMITS.maxInstructionsLength),
+        /** Globs over the changed files; the agent runs only when one matches. */
+        scope: z.object({
+            include: z.array(z.string()).optional(),
+            exclude: z.array(z.string()).optional(),
+        }),
+        tools: z.object({
+            /** ast-grep rule YAML the agent may run, or the repository path of a
+             *  rule file read from the target branch (see `astGrepRulesPath`). */
+            astGrepConfig: z
+                .string()
+                .refine(
+                    (value) =>
+                        utf8ByteLength(value) <=
+                        CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes,
+                    {
+                        message: `ast-grep rules allow at most ${CUSTOM_AGENT_LIMITS.maxAstGrepRuleBytes} bytes`,
+                    },
+                )
+                .optional(),
+            mcp: z.array(customAgentMcpToolsSchema).optional(),
+            cli: z
+                .array(cliToolConfigSchema)
+                .max(CUSTOM_AGENT_LIMITS.maxCliTools)
+                .superRefine((clis, ctx) => {
+                    const duplicate = firstDuplicate(clis.map((c) => c.name));
+                    if (duplicate !== undefined) {
+                        ctx.addIssue({
+                            code: 'custom',
+                            message: `CLI name "${duplicate}" is used twice`,
+                        });
+                    }
+                })
+                .optional(),
+        }),
+        /** BYOK model id overriding the `customAgent` task. */
+        models: z
+            .object({
+                run: z.string().optional(),
             })
             .optional(),
-    }),
-    /** BYOK model id overriding the `customAgent` task. */
-    models: z
-        .object({
-            run: z.string().optional(),
-        })
-        .optional(),
-    presentation: customAgentPresentationSchema,
-});
+        presentation: customAgentPresentationSchema,
+    })
+    .superRefine((agent, ctx) => {
+        // One run mode of three (#2974): conditions and risk don't combine.
+        if (agent.runWhen === 'risk-found' && agent.prConditions?.length) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['runWhen'],
+                message: CUSTOM_AGENT_RUN_MODE_CONFLICT,
+            });
+        }
+    });
 
 /** The agent's name as a command and run-name token: `Data Contracts` → `data-contracts`. */
 export function customAgentSlug(name: string): string {
@@ -563,10 +716,39 @@ export const customAgentsSchema = z
         }
     });
 
+/**
+ * `owner/repo` (GitLab subgroups and Azure projects add segments) of the
+ * repository a skill or doc lives in, when it is not the reviewed one. No
+ * `:`, which separates it from the path in a qualified path.
+ */
+export const KNOWLEDGE_REPOSITORY_PATTERN =
+    // Control, format and default-ignorable characters by class (C0, C1,
+    // bidi overrides, zero-width, tag characters, variation selectors), so
+    // an invisible one cannot disguise `owner/repo:path`.
+    /^(?![-\s])(?!.*\s$)[^:\\/\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]+(?:\/[^:\\/\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]+)+$/u;
+
+/** A branch or tag name a skill or doc of another repository is read at. */
+export const KNOWLEDGE_REF_PATTERN = /^(?!-)[A-Za-z0-9._\-/@+]{1,200}$/;
+
 export const knowledgeItemSchema = z.object({
-    /** Path in the repository, read from the PR's target branch. */
+    /** Path in its repository. In the reviewed repository it is read from
+     *  the PR's target branch; in another one, at `ref` or that
+     *  repository's default branch. Never at a ref the PR controls.
+     *  A `spec` is the exception: its path is a pattern of the reviewed
+     *  repository (`openspec/changes/**`), and nothing under it is loaded.
+     *  A document under it that belongs to the pull request and that the
+     *  agent read in the review is quotable, as the agent read it. */
     path: z.string().min(1),
-    kind: z.enum(['skill', 'doc']),
+    kind: z.enum(['skill', 'doc', 'spec']),
+    /** Another repository connected on the reviewed repository's
+     *  integration (`owner/repo`); unset for the reviewed repository. */
+    repository: z
+        .string()
+        .max(200)
+        .regex(KNOWLEDGE_REPOSITORY_PATTERN)
+        .optional(),
+    /** Branch or tag of `repository`; unset reads its default branch. */
+    ref: z.string().regex(KNOWLEDGE_REF_PATTERN).optional(),
     linkedTo: z.array(
         z.union([
             z.literal(KNOWLEDGE_MAIN_REVIEW_TARGET),
@@ -574,6 +756,42 @@ export const knowledgeItemSchema = z.object({
         ]),
     ),
 });
+
+/**
+ * How a skill or doc is named everywhere after it is read: its path in the
+ * reviewed repository, or `owner/repo:path` in another one. The prompt shows
+ * it, the agent cites it, and the quote gate reads it back by it.
+ */
+export function knowledgeSourcePath(item: {
+    path: string;
+    repository?: string;
+}): string {
+    return item.repository ? `${item.repository}:${item.path}` : item.path;
+}
+
+/** `owner/repo:path` split back into its repository and path; null for a
+ *  path in the reviewed repository. */
+export function parseKnowledgeSourcePath(
+    qualified: string,
+): { repository: string; path: string } | null {
+    const at = (qualified ?? '').indexOf(':');
+    if (at <= 0) return null;
+    const repository = qualified.slice(0, at);
+    const path = qualified.slice(at + 1);
+    if (!path || !KNOWLEDGE_REPOSITORY_PATTERN.test(repository)) return null;
+    return { repository, path };
+}
+
+/** One skill or doc is the same entry when its repository, path and kind
+ *  match; the same path in two repositories is two entries. */
+export function knowledgeItemKey(item: {
+    path: string;
+    kind: string;
+    repository?: string;
+}): string {
+    const repository: unknown = item.repository;
+    return `${item.kind}|${typeof repository === 'string' ? repository.toLowerCase() : ''}|${item.path}`;
+}
 
 /** The first value that appears twice, if any. */
 export function firstDuplicate<T>(values: readonly T[]): T | undefined {
@@ -614,6 +832,145 @@ export function knowledgeLinkProblems(
     return problems;
 }
 
+/**
+ * A stored skill or doc names its source with text only. A config written by
+ * hand or as code can carry a `repository` or `ref` of another type, which no
+ * repository is named by: such an item cannot be read.
+ */
+export function hasTextSource(item: {
+    repository?: unknown;
+    ref?: unknown;
+}): boolean {
+    const text = (value: unknown) =>
+        value === undefined || value === null || typeof value === 'string';
+    return text(item.repository) && text(item.ref);
+}
+
+/** The item is linked to the main review (the built-in agents). */
+export function linksMainReview(item: {
+    linkedTo?: readonly unknown[];
+}): boolean {
+    return (item.linkedTo ?? []).includes(KNOWLEDGE_MAIN_REVIEW_TARGET);
+}
+
+/** Glob characters that make a pattern segment more than a folder name:
+ *  wildcards, classes, braces, an extglob opener or a leading negation. */
+const SPEC_GLOB_SEGMENT = /[*?[\]{}]|[!+@]\(|^!/;
+
+/**
+ * Why a spec's path cannot be saved, if it cannot: it must stay inside the
+ * reviewed repository, and start with a folder name, so that `**` or
+ * `**\/*.md` never makes every file the agent reads quotable.
+ */
+function specPathProblem(path: string): string | undefined {
+    // The matcher trims a pattern: ` /**` would match as `**`.
+    if (
+        path !== path.trim() ||
+        /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(path)
+    ) {
+        return `${JSON.stringify(path)}: a spec pattern has no spaces around it and no invisible characters`;
+    }
+    const segments = path.replace(/^(\.\/)+/, '').split('/');
+    if (
+        path.startsWith('/') ||
+        path.includes('\\') ||
+        segments.some((segment) => segment === '..' || segment === '.git')
+    ) {
+        return `${path}: a spec pattern is a path inside the reviewed repository`;
+    }
+    if (!segments[0] || SPEC_GLOB_SEGMENT.test(segments[0])) {
+        return `${path}: a spec pattern starts with a folder name, like openspec/changes/**`;
+    }
+    return undefined;
+}
+
+/**
+ * Skills and docs that name their source wrongly: a `ref` without a
+ * `repository` (the reviewed repository is always read on the PR's target
+ * branch), two refs for one repository, the same entry twice, or a guide of
+ * another repository linked to the main review. Guides of another repository
+ * are for custom agents only: the main review has no quote gate to check a
+ * rule it cites, and reaches team guides through coding-agent instructions.
+ */
+export function knowledgeSourceProblems(
+    knowledge:
+        | ReadonlyArray<{
+              path?: string;
+              kind?: string;
+              repository?: string;
+              ref?: string;
+              linkedTo?: readonly unknown[];
+          }>
+        | undefined,
+): string[] {
+    const problems: string[] = [];
+    const seen = new Set<string>();
+    // One ref per repository: a review reads each repository at one branch,
+    // and a citation names the repository, not the ref.
+    const refs = new Map<string, { name: string; ref: string }>();
+    for (const item of knowledge ?? []) {
+        if (!item?.path || !item.kind) continue;
+        if (!hasTextSource(item)) {
+            problems.push(
+                `${item.path} names its repository or ref with something other than text; use owner/repo and a branch or tag name`,
+            );
+            continue;
+        }
+        if (item.kind === 'spec') {
+            if (item.repository) {
+                problems.push(
+                    `${knowledgeSourcePath({ path: item.path, repository: item.repository })} is a spec of another repository; a spec is read from the pull request, so link a pattern of the reviewed repository`,
+                );
+                continue;
+            }
+            const pathProblem = specPathProblem(item.path);
+            if (pathProblem) {
+                problems.push(pathProblem);
+                continue;
+            }
+            if (linksMainReview(item)) {
+                problems.push(
+                    `${item.path} is a spec, which only custom agents follow; unlink it from the main review`,
+                );
+            }
+        }
+        if (item.repository) {
+            const key = item.repository.toLowerCase();
+            const ref = item.ref ?? '';
+            const first = refs.get(key);
+            if (!first) {
+                refs.set(key, { name: item.repository, ref });
+            } else if (first.ref !== ref) {
+                problems.push(
+                    `${item.repository} is read at both "${first.ref || 'its default branch'}" and "${ref || 'its default branch'}"; use one branch or tag per repository`,
+                );
+            }
+        }
+        if (item.ref && !item.repository) {
+            problems.push(
+                `${item.path} sets a ref but no repository; the reviewed repository is read on the pull request's target branch`,
+            );
+        }
+        if (item.repository && linksMainReview(item)) {
+            problems.push(
+                `${knowledgeSourcePath({ path: item.path, repository: item.repository })} is a guide of another repository, which only custom agents follow; unlink it from the main review`,
+            );
+        }
+        const key = knowledgeItemKey({
+            path: item.path,
+            kind: item.kind,
+            repository: item.repository,
+        });
+        if (seen.has(key)) {
+            problems.push(
+                `${knowledgeSourcePath({ path: item.path, repository: item.repository })} is listed twice`,
+            );
+        }
+        seen.add(key);
+    }
+    return problems;
+}
+
 export type CliToolSecret = z.infer<typeof cliToolSecretSchema>;
 export type CliToolConfig = z.infer<typeof cliToolConfigSchema>;
 export type CustomAgentPresentation = z.infer<
@@ -639,26 +996,9 @@ export interface SummaryConfig {
 }
 
 export interface SuggestionControlConfig {
-    groupingMode?: GroupingModeSuggestions;
-    limitationType?: LimitationType;
-    maxSuggestions: number;
     severityLevelFilter?: SeverityLevel;
-    applyFiltersToKodyRules?: boolean; // Default: false - Applies ALL filters (severity + quantity) to Kody Rules
-    severityLimits?: {
-        low: number;
-        medium: number;
-        high: number;
-        critical: number;
-    };
+    applyFiltersToKodyRules?: boolean; // Default: false - applies the severity filter to Kody Rules too
 }
-
-export type ImplementedSuggestionsToAnalyze = {
-    id: string;
-    relevantFile: string;
-    language: string;
-    improvedCode: string;
-    existingCode: string;
-};
 
 /**
  * Business Logic settings as stored. Primitives and arrays only, so the
@@ -690,10 +1030,42 @@ export type BusinessLogicConfig = {
     requireTask?: boolean;
 };
 
+/**
+ * How deep a review goes. `balanced` (the default) runs the generalist;
+ * `heavy` adds the M3 lenses and routes the `codeReviewHeavy` model; `ultra`
+ * runs the heavy review on each of the org's three Ultra models and merges
+ * them (libs/ee/ultra-review). All three are set in settings. `fast` is only set by the CLI's `--fast`, and
+ * `deep` by nothing today (#2367).
+ */
+export type ReviewMode = 'fast' | 'balanced' | 'heavy' | 'ultra' | 'deep';
+
+/** The review modes a team can pick in settings or in kodus-config.yml. */
+export const SELECTABLE_REVIEW_MODES = ['balanced', 'heavy', 'ultra'] as const;
+
 export type CodeReviewConfig = {
     ignorePaths: string[];
-    reviewMode?: 'fast' | 'normal' | 'deep';
+    reviewMode?: ReviewMode;
+    /** Independent of automatic PR approval. */
+    riskAssessmentActive?: boolean;
+    riskCriteria?: RiskCriterion[];
+    riskReviewRouting?: RiskReviewRouting;
+    /** Runtime metadata; never a saved configuration choice. */
+    riskAssessmentMayBeActive?: boolean;
+    approvalSettingsMayVaryByDirectory?: boolean;
+    reviewSettingsError?: string;
+    approvalPolicySource?: 'legacy' | 'named';
+    riskAssessmentSource?: 'legacy' | 'independent';
     reviewOptions: ReviewOptions;
+
+    /**
+     * How Kody takes part in the conversation on a pull request (#2576).
+     * `implicitReplies: false` makes Kody answer an unmentioned reply in its
+     * own review thread only when someone writes `@kody`; the default keeps
+     * the classifier deciding, as it has since #1946.
+     */
+    conversation?: {
+        implicitReplies?: boolean;
+    };
 
     /** How the PR is checked against the task it references (Business Logic). */
     businessLogic?: BusinessLogicConfig;
@@ -719,6 +1091,11 @@ export type CodeReviewConfig = {
     ignoredTitleKeywords: string[];
     baseBranches: string[];
     automatedReviewActive: boolean;
+    runtimeEnabled?: boolean;
+    runtimePolicy?: {
+        mode?: 'off' | 'manual' | 'risk' | 'automatic';
+        riskUnavailable?: 'off' | 'manual';
+    };
     showStatusFeedback?: boolean;
     reviewCadence: ReviewCadence;
     summary: SummaryConfig;
@@ -727,12 +1104,16 @@ export type CodeReviewConfig = {
     kodyMemoryRules?: Partial<IKodyRule>[];
     suggestionControl?: SuggestionControlConfig;
     pullRequestApprovalActive: boolean;
+    /** Ordered OR of enabled policies; each policy's conditions are AND. */
+    approvalPolicies?: NamedApprovalPolicy[];
     /** Optional approval scope. Each list is OR internally; both lists together require both matches. */
     approvalLabels?: string[];
     approvalAuthors?: string[];
     /** When enabled, only a low-risk judgment on the reviewed head can approve. */
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     /** Explicit team vetoes, independent of the calculated area map. */
     approvalSensitivePaths?: string[];
     kodusConfigFileOverridesWebPreferences: boolean;

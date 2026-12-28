@@ -13,6 +13,12 @@ jest.mock("../_services/billing/fetch", () => ({
     assignOrDeassignUserLicense: jest.fn(),
 }));
 
+// What the API answers when asked whether the caller manages billing.
+const canAccessMock = jest.fn();
+jest.mock("@services/permissions/fetch", () => ({
+    canAccess: (...args: unknown[]) => canAccessMock(...args),
+}));
+
 const mockedAssign = assignOrDeassignUserLicense as jest.MockedFunction<
     typeof assignOrDeassignUserLicense
 >;
@@ -27,7 +33,29 @@ describe("assignOrDeassignUserLicenseAction", () => {
         },
     };
 
+    beforeEach(() => canAccessMock.mockResolvedValue(true));
     afterEach(() => jest.clearAllMocks());
+
+    it.each([
+        ["says no", () => canAccessMock.mockResolvedValue(false)],
+        [
+            "does not answer",
+            () => canAccessMock.mockRejectedValue(new Error("down")),
+        ],
+    ])(
+        "changes no seat when the API %s to managing billing",
+        async (_label, arrange) => {
+            jest.spyOn(console, "error").mockImplementation(() => undefined);
+            arrange();
+
+            await expect(
+                assignOrDeassignUserLicenseAction(params),
+            ).rejects.toThrow("FORBIDDEN");
+
+            expect(canAccessMock).toHaveBeenCalledWith("billing", "update");
+            expect(mockedAssign).not.toHaveBeenCalled();
+        },
+    );
 
     it("surfaces a refusal reported by the billing service as `error`", async () => {
         mockedAssign.mockResolvedValue({

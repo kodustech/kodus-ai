@@ -204,8 +204,8 @@ async function main() {
                     String(repo.id);
 
                 try {
-                    // findOrCreate: ON CONFLICT (platform, external_id) returns
-                    // the existing row, NEW rows default to ast_graph_status='pending'.
+                    // findOrCreate: ON CONFLICT (connection, platform, external_id)
+                    // returns the existing row, NEW rows default to ast_graph_status='pending'.
                     const upsert = await client.query<{
                         uuid: string;
                         ast_graph_status: string | null;
@@ -214,7 +214,7 @@ async function main() {
                         `INSERT INTO repositories
                             (integration_config_id, external_id, name, full_name, platform, default_branch)
                          VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'main'))
-                         ON CONFLICT ON CONSTRAINT "UQ_repositories_platform_external"
+                         ON CONFLICT ON CONSTRAINT "UQ_repositories_connection_external"
                          DO UPDATE SET full_name = EXCLUDED.full_name
                          RETURNING uuid, ast_graph_status, default_branch`,
                         [
@@ -316,7 +316,8 @@ async function main() {
                     }
                 } catch (err) {
                     errorsForTeam += 1;
-                    const msg = err instanceof Error ? err.message : String(err);
+                    const msg =
+                        err instanceof Error ? err.message : String(err);
                     console.warn(
                         `  org=${organization_id} team=${team_id} repo=${fullName} — ${msg}`,
                     );
@@ -341,7 +342,6 @@ async function main() {
 }
 
 main().catch((err) => {
-     
     console.error('ast-backfill crashed:', err);
     process.exit(1);
 });

@@ -1,3 +1,4 @@
+import { HumanReviewLabelCron } from './cron/human-review-label.cron';
 import { DynamicModule, Module, Provider } from '@nestjs/common';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -14,8 +15,10 @@ import { ReviewResponseMonitorService } from '@libs/core/infrastructure/metrics/
 import { WebhookFailureMonitorService } from '@libs/core/infrastructure/metrics/webhook-failure-monitor.service';
 import { RabbitMQWrapperModule } from '@libs/core/infrastructure/queue/rabbitmq.module';
 import { LangfuseShutdownProvider } from '@libs/core/log/langfuse-shutdown.provider';
-import { LoggerWrapperService } from '@libs/core/log/loggerWrapper.service';
+import { OUTBOX_RELAY_HEALTH_TOKEN } from '@libs/core/workflow/domain/contracts/outbox-relay-health.contract';
 import { OutboxRelayService } from '@libs/core/workflow/infrastructure/outbox-relay.service';
+import { WorkflowJobRetentionService } from '@libs/core/workflow/infrastructure/workflow-job-retention.service';
+import { isSecurityScanSliceProcess } from '@libs/core/workflow/infrastructure/security-scan-runtime';
 import { WorkflowModule } from '@libs/core/workflow/modules/workflow.module';
 import { OrganizationModule } from '@libs/organization/modules/organization.module';
 import { PlatformModule } from '@libs/platform/modules/platform.module';
@@ -30,11 +33,18 @@ import { FeatureGateModule } from '@libs/feature-gate/modules/feature-gate.modul
 import { ConditionalApprovalAccessService } from '@libs/code-review/infrastructure/approval/conditional-approval-access.service';
 import { CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN } from '@libs/code-review/domain/approval/conditional-approval-access.contract';
 import { LicenseModule } from '@libs/ee/license/license.module';
+import { PermissionValidationModule } from '@libs/ee/shared/permission-validation.module';
 import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { TeamModule } from '@libs/organization/modules/team.module';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { SandboxModule } from '@libs/sandbox/modules/sandbox.module';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
+import { isKodyRuntimeEnabled } from '@libs/runtime-publish/runtime-feature';
+import { RuntimePublishModule } from '@libs/runtime-publish/runtime-publish.module';
+import { RuntimePullRequestGateModule } from '@libs/runtime-publish/runtime-pull-request-gate.module';
+import { RuntimeTriggerModule } from '@libs/runtime/api/runtime-trigger.module';
+import { RuntimeExternalMaintenanceModule } from './runtime-external-maintenance/maintenance.module';
+import { isExternalMaintenanceEnabled } from './runtime-external-maintenance/maintenance.cron';
 
 import { AnalyticsClassifierCron } from './cron/analytics-classifier.cron';
 import { AnalyticsIngestionCron } from './cron/analytics-ingestion.cron';
@@ -79,6 +89,46 @@ export class WorkerModule {
             SharedMongoModule.forRoot(),
         ];
 
+        // The modules the job pipeline needs, for either consuming role.
+        const jobImports = [
+            CodebaseModule,
+            CodeReviewFeedbackModule,
+            AutomationModule,
+            PlatformModule,
+            PlatformDataModule,
+            ParametersModule,
+            TeamModule,
+            OrganizationModule,
+            LicenseModule,
+            SandboxModule, // provides SANDBOX_LEASE_MANAGER_TOKEN for OutboxRelayService
+            NotificationModule,
+        ];
+
+        if (role === 'security-scan') {
+            return {
+                module: WorkerModule,
+                imports: [
+                    ...baseImports,
+                    SharedPostgresModule.forRoot({ poolSize: 6 }),
+                    RabbitMQWrapperModule.register({
+                        enableConsumers: !isSecurityScanSliceProcess(),
+                        securityScanOnly: true,
+                    }),
+                    WorkflowModule.register({ type: 'security-scan-worker' }),
+                    ...jobImports,
+                ],
+                providers: [
+                    WorkerDrainService,
+                    WorkerHealthGuardService,
+                    {
+                        provide: CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN,
+                        useClass: ConditionalApprovalAccessService,
+                    },
+                    LangfuseShutdownProvider,
+                ] satisfies Provider[],
+            };
+        }
+
         if (role === 'code-review') {
             return {
                 module: WorkerModule,
@@ -87,31 +137,42 @@ export class WorkerModule {
                     SharedPostgresModule.forRoot({ poolSize: 12 }),
                     RabbitMQWrapperModule.register({ enableConsumers: true }),
                     WorkflowModule.register({ type: 'worker' }),
-                    CodebaseModule,
-                    CodeReviewFeedbackModule,
-                    AutomationModule,
-                    PlatformModule,
-                    PlatformDataModule,
-                    ParametersModule,
-                    TeamModule,
-                    OrganizationModule,
-                    LicenseModule,
-                    SandboxModule, // provides SANDBOX_LEASE_MANAGER_TOKEN for OutboxRelayService
-                    NotificationModule,
+                    ...jobImports,
                     SelfHostedBeaconModule,
+                    // Kody Runtime, only where it is on (API_RUNTIME_ENABLED): publishes
+                    // the Runtime's comment and check with the product's Git
+                    // credentials (ADR-052), turns pull request events into Runs
+                    // (PR 2), and lets the webhook handlers record those events
+                    // for repositories with a Runtime environment. Off, nothing
+                    // consumes the Runtime queues and no outbox row is written;
+                    // the queues themselves are declared by the shared topology
+                    // (RabbitMQDLQInitializer) on every deployment, and the
+                    // Runtime's retry topology only where it is on, on a
+                    // channel of its own.
+                    ...(isKodyRuntimeEnabled(process.env)
+                        ? [RuntimePublishModule, RuntimeTriggerModule, RuntimePullRequestGateModule, ...(isExternalMaintenanceEnabled(process.env) ? [RuntimeExternalMaintenanceModule] : [])]
+                        : []),
                 ],
                 providers: [
                     WorkerDrainService,
                     WorkerHealthGuardService,
                     OutboxRelayService,
+                    // Read by the health probe (main.ts): a dead relay loop
+                    // makes the worker unhealthy.
+                    {
+                        provide: OUTBOX_RELAY_HEALTH_TOKEN,
+                        useExisting: OutboxRelayService,
+                    },
                     ErrorRateMonitorService,
                     ReviewResponseMonitorService,
                     WebhookFailureMonitorService,
+                    WorkflowJobRetentionService,
                     SelfHostedBeaconCron,
                     {
                         provide: CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN,
                         useClass: ConditionalApprovalAccessService,
                     },
+                    HumanReviewLabelCron,
                     RefreshCodeAreaRiskMapCron,
                     BusinessLogicRecheckCron,
                     LangfuseShutdownProvider,
@@ -149,6 +210,8 @@ export class WorkerModule {
                 // that token.
                 CockpitModule,
                 OrganizationModule,
+                // The PR-type classifier reads the self-hosted org's BYOK model.
+                PermissionValidationModule,
             ],
             providers: [
                 WorkerDrainService,

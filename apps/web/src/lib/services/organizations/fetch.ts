@@ -1,9 +1,9 @@
 import { authorizedFetch } from '@services/fetch';
-import { auth } from 'src/core/config/auth';
 
 import { ORGANIZATIONS_PATHS } from '.';
 
 export const getOrganizationId = async () => {
+    const { auth } = await import('src/core/config/auth');
     const session = await auth();
     return session?.user?.organizationId!;
 };

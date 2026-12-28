@@ -14,6 +14,8 @@ export type BusinessLogicReason =
     | 'task_context_weak'
     | 'pr_diff_missing'
     | 'analyzer_failure'
+    /** The model did not answer within the analyzer's limit (#2747). */
+    | 'analyzer_timeout'
     | 'parser_fallback';
 
 /** The analyzer's conclusion on a completed analysis. */
@@ -70,7 +72,7 @@ export interface Acceptance {
 export interface RequirementVerdict {
     /** The requirement, quoted from the task when it can be. */
     requirement: string;
-    /** Where in the task it came from, e.g. "AC #2". */
+    /** Where in the task it came from, e.g. "AC02". */
     source?: string;
     state: RequirementState;
     evidence: CodeLocation[];

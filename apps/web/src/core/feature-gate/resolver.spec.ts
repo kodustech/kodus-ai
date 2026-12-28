@@ -74,6 +74,7 @@ describe("isFeatureEnabled (web resolver)", () => {
         process.env[ENV_KEY] = "phc-test";
         process.env.WEB_NODE_ENV = "production";
         delete process.env.BETA_FEATURES;
+        delete process.env.ALPHA_FEATURES;
     });
 
     afterAll(() => {
@@ -87,6 +88,7 @@ describe("isFeatureEnabled (web resolver)", () => {
         if (originalBetaFeatures === undefined)
             delete process.env.BETA_FEATURES;
         else process.env.BETA_FEATURES = originalBetaFeatures;
+        delete process.env.ALPHA_FEATURES;
     });
 
     it("denies (without calling PostHog) when the catalog audience excludes cloud", async () => {
@@ -130,6 +132,26 @@ describe("isFeatureEnabled (web resolver)", () => {
         expect(isFeatureEnabledMock).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ["alpha", true],
+        ["beta", false],
+    ] as const)(
+        "decides Ultra review by the release track alone, without PostHog: track %s → %s",
+        async (releaseTrack, enabled) => {
+            featureMock.current = { ...baseFeature, stage: "alpha" };
+            isFeatureEnabledMock.mockResolvedValue(false);
+
+            expect(
+                await isFeatureEnabled({
+                    feature: "ultra-review",
+                    releaseTrack,
+                }),
+            ).toBe(enabled);
+            expect(authMock).not.toHaveBeenCalled();
+            expect(isFeatureEnabledMock).not.toHaveBeenCalled();
+        },
+    );
+
     it("keeps PostHog rollout for other cloud beta features", async () => {
         featureMock.current = { ...baseFeature, stage: "beta" };
         authMock.mockResolvedValue({
@@ -150,13 +172,59 @@ describe("isFeatureEnabled (web resolver)", () => {
         );
     });
 
-    it("keeps other beta features available on self-hosted", async () => {
+    it("keeps other beta features behind BETA_FEATURES on self-hosted", async () => {
+        // #2425: the release track only decides cloud beta. Every other beta
+        // on self-hosted follows BETA_FEATURES, as before #2193.
         process.env.WEB_NODE_ENV = "self-hosted";
         featureMock.current = { ...baseFeature, stage: "beta" };
 
         expect(
             await isFeatureEnabled({ feature: "github-enterprise-server-pat" }),
+        ).toBe(false);
+        process.env.BETA_FEATURES = "true";
+        expect(
+            await isFeatureEnabled({ feature: "github-enterprise-server-pat" }),
         ).toBe(true);
+    });
+
+    it("reads every BETA_FEATURES encoding the lib adapter reads", async () => {
+        // #2425: the checker took `1` while the adapters took only `true`, so
+        // the report printed `pass` for an install the API denied. Both
+        // encodings are asserted here, and `0` with them so accepting `1` does
+        // not leave the symmetric case resting on nothing matching.
+        process.env.WEB_NODE_ENV = "self-hosted";
+        featureMock.current = { ...baseFeature, stage: "beta" };
+
+        for (const [value, expected] of [
+            // `undefined` is the case #2193 broke: a non-release-track beta
+            // was enabled with the env unset, so this row alone fails on the
+            // pre-fix revision.
+            [undefined, false],
+            ["true", true],
+            ["1", true],
+            ["0", false],
+            ["false", false],
+        ] as const) {
+            if (value === undefined) delete process.env.BETA_FEATURES;
+            else process.env.BETA_FEATURES = value;
+
+            expect(
+                await isFeatureEnabled({
+                    feature: "github-enterprise-server-pat",
+                }),
+            ).toBe(expected);
+        }
+    });
+
+    it("hides alpha controls on self-hosted until ALPHA_FEATURES is enabled", async () => {
+        process.env.WEB_NODE_ENV = "self-hosted";
+        featureMock.current = { ...baseFeature, stage: "alpha" };
+
+        process.env.BETA_FEATURES = "true";
+        expect(await isFeatureEnabled({ feature: "ultra-review" })).toBe(false);
+        process.env.ALPHA_FEATURES = "true";
+        expect(await isFeatureEnabled({ feature: "ultra-review" })).toBe(true);
+        expect(isFeatureEnabledMock).not.toHaveBeenCalled();
     });
 
     it("falls through permissively when WEB_POSTHOG_KEY is unset in cloud", async () => {

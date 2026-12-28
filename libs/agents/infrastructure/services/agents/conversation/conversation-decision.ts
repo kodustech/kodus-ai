@@ -21,6 +21,18 @@ import type { WriteAuthorization } from './write-authorization';
 
 export const CONVERSATION_DECISION_TOOL = 'kodusDecideAction';
 
+/** Decisions a run records before the tool tells the agent to answer instead. */
+export const MAX_DECISIONS = 2;
+
+/**
+ * The decision tool's answer past MAX_DECISIONS. The decision is still
+ * recorded, and an `act` still authorizes its write: a model that named the
+ * tool wrong twice and right the third time must be able to save what the
+ * developer asked for.
+ */
+export const DECISION_LIMIT_NOTE =
+    'Decision noted. Do not call kodusDecideAction again this turn: carry out what you decided with the tool it names, or write your reply to the developer now.';
+
 export type ConversationIntent = 'answer' | 'offer' | 'act';
 
 export interface ConversationDecision {
@@ -37,6 +49,7 @@ const INTENTS: readonly ConversationIntent[] = ['answer', 'offer', 'act'];
 export function buildDecisionTool(
     onDecision?: (decision: ConversationDecision) => void,
 ): Record<string, Tool> {
+    let recorded = 0;
     return {
         [CONVERSATION_DECISION_TOOL]: tool({
             description:
@@ -75,18 +88,23 @@ export function buildDecisionTool(
                 const decision = parse(input);
                 if (decision) {
                     onDecision?.(decision);
+                    recorded++;
                 }
-                return 'noted';
+                // Some models record a decision on every step and never
+                // answer. The answer says so: removing the tool instead would
+                // change the request's tool list, and Anthropic then rejects
+                // every earlier thinking block (#2731).
+                return recorded > MAX_DECISIONS ? DECISION_LIMIT_NOTE : 'noted';
             },
         }),
     };
 }
 
-/** The decision the agent committed to this run, or undefined if it never did. */
-export function readDecision(
+/** Every decision the agent recorded this run, in order. Malformed calls recorded nothing. */
+export function readDecisions(
     steps: readonly RunStep[],
-): ConversationDecision | undefined {
-    let decision: ConversationDecision | undefined;
+): ConversationDecision[] {
+    const decisions: ConversationDecision[] = [];
 
     for (const step of steps) {
         for (const call of step.message?.toolCalls ?? []) {
@@ -95,12 +113,69 @@ export function readDecision(
             }
             const parsed = parse(call.input);
             if (parsed) {
-                decision = parsed;
+                decisions.push(parsed);
             }
         }
     }
 
-    return decision;
+    return decisions;
+}
+
+/**
+ * Write tools the run called after its last decision that was not `act`, in
+ * call order; all of them when every decision was `act`. A refused write is
+ * told to fall back to `offer`, so a write called before that retraction was
+ * withdrawn and is not the trailing acts' business.
+ */
+export function writeCallsSinceLastRetraction(
+    steps: readonly RunStep[],
+    isWriteTool: (name: string) => boolean,
+): string[] {
+    let calls: string[] = [];
+
+    for (const step of steps) {
+        for (const call of step.message?.toolCalls ?? []) {
+            if (call.name === CONVERSATION_DECISION_TOOL) {
+                const parsed = parse(call.input);
+                if (parsed && parsed.intent !== 'act') {
+                    calls = [];
+                }
+                continue;
+            }
+            if (isWriteTool(call.name)) {
+                calls.push(call.name);
+            }
+        }
+    }
+
+    return calls;
+}
+
+/** The decision the agent committed to this run, or undefined if it never did. */
+export function readDecision(
+    steps: readonly RunStep[],
+): ConversationDecision | undefined {
+    return readDecisions(steps).at(-1);
+}
+
+/**
+ * Decisions the agent recorded since it last used any other tool. A step that
+ * reads, writes or is refused a write is the agent working, and a decision
+ * after it is a new one; the loop this counts is decisions with nothing in
+ * between (12 steps of `kodusDecideAction` alone, Nov 2026). A malformed call
+ * recorded nothing.
+ */
+export function decisionsSinceOtherWork(steps: readonly RunStep[]): number {
+    let count = 0;
+    for (const step of steps) {
+        const calls = step.message?.toolCalls ?? [];
+        if (calls.some((call) => call.name !== CONVERSATION_DECISION_TOOL)) {
+            count = 0;
+            continue;
+        }
+        count += calls.filter((call) => parse(call.input)).length;
+    }
+    return count;
 }
 
 function parse(input: unknown): ConversationDecision | undefined {
@@ -125,7 +200,12 @@ function parse(input: unknown): ConversationDecision | undefined {
 
     return {
         intent: value.intent as ConversationIntent,
-        ...(typeof value.tool === 'string' ? { tool: value.tool } : {}),
+        // OpenAI models (gpt-luna) often name the tool with the internal
+        // `functions.` namespace; the tool itself has no prefix, and the
+        // write it declared was never authorized.
+        ...(typeof value.tool === 'string'
+            ? { tool: value.tool.replace(/^functions\./, '') }
+            : {}),
         ...(typeof value.authorizingQuote === 'string'
             ? { authorizingQuote: value.authorizingQuote }
             : {}),

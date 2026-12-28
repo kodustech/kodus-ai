@@ -1,3 +1,5 @@
+import { getMappedPlatform } from '@libs/common/utils/webhooks';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 jest.mock('@libs/core/observability', () => ({
     getObservability: () => ({
         getContext: () => ({ correlationId: 'corr-1' }),
@@ -29,7 +31,9 @@ describe('AutomationCodeReviewService', () => {
     let enqueueImplementationCheckUseCase: { execute: jest.Mock };
     let lock: { release: jest.Mock; isReleased: jest.Mock };
 
+    const refreshHumanReviewLabel = jest.fn();
     beforeEach(() => {
+        refreshHumanReviewLabel.mockClear();
         lock = {
             release: jest.fn().mockResolvedValue(undefined),
             isReleased: jest.fn().mockReturnValue(false),
@@ -47,6 +51,7 @@ describe('AutomationCodeReviewService', () => {
             // The execution heartbeat fires on a timer; without this a slow
             // run (the mutation gate's) crashes the test process.
             touchInProgress: jest.fn().mockResolvedValue(undefined),
+            findById: jest.fn().mockResolvedValue(null),
         };
         organizationService = {
             findOne: jest.fn().mockResolvedValue({ name: 'org-name' }),
@@ -70,8 +75,161 @@ describe('AutomationCodeReviewService', () => {
             codeReviewHandlerService as any,
             distributedLockService as any,
             enqueueImplementationCheckUseCase as any,
+            { refresh: refreshHumanReviewLabel } as any,
         );
     });
+
+    it.each(['empty result', 'exception', 'prevalidation'])(
+        'reconciles a failed same-head review after persisting %s',
+        async (mode) => {
+            if (mode === 'exception')
+                codeReviewHandlerService.handlePullRequest.mockRejectedValueOnce(
+                    new Error('unavailable'),
+                );
+            if (mode === 'empty result')
+                codeReviewHandlerService.handlePullRequest.mockResolvedValueOnce(
+                    undefined,
+                );
+            await service.run!(
+                makePayload({
+                    platformType: 'GITHUB',
+                    pullRequest: {
+                        number: 42,
+                        prURL: 'https://github.com/test/repo/pull/42',
+                    },
+                    ...(mode === 'prevalidation' && {
+                        validationError: { errorType: 'unverified' },
+                    }),
+                }),
+            );
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ status: 'error' }),
+                expect.any(String),
+                undefined,
+            );
+            expect(refreshHumanReviewLabel).toHaveBeenLastCalledWith(
+                expect.objectContaining({ prNumber: 42, platform: 'GITHUB' }),
+                false,
+            );
+            expect(
+                refreshHumanReviewLabel.mock.invocationCallOrder.at(-1),
+            ).toBeGreaterThan(
+                automationExecutionService.updateCodeReview.mock.invocationCallOrder.at(
+                    -1,
+                )!,
+            );
+        },
+    );
+    it.each([
+        [
+            true,
+            'https://dc.example:8443/projects/X/repos/app/pull-requests/42',
+            'dc.example:8443',
+        ],
+        [
+            false,
+            'https://bitbucket.org/x/app/pull-requests/42',
+            'bitbucket.org',
+        ],
+        [true, undefined, undefined],
+        [false, '', undefined],
+        [true, 'relative/path', undefined],
+        [true, 'ftp://dc.example/42', undefined],
+    ] as const)(
+        'maps Bitbucket webhook identity through automation (DC %s, %s)',
+        async (dc, url, host) => {
+            const mapper = getMappedPlatform(PlatformType.BITBUCKET);
+            const pullRequest = mapper.mapPullRequest({
+                payload: {
+                    isDataCenterEvent: dc,
+                    pullrequest: {
+                        id: 42,
+                        prURL: ' ',
+                        links: dc
+                            ? { self: [{ href: url }] }
+                            : { html: { href: url } },
+                    },
+                } as never,
+            });
+            await service.run!(
+                makePayload({
+                    platformType: PlatformType.BITBUCKET,
+                    pullRequest,
+                }),
+            );
+            if (host) {
+                expect(refreshHumanReviewLabel).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        platform: PlatformType.BITBUCKET,
+                        providerHost: host,
+                        prNumber: 42,
+                    }),
+                    false,
+                );
+            } else expect(refreshHumanReviewLabel).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([false, true])(
+        'stores the human disposition independently of the GitHub label setting (%s)',
+        async (enabled) => {
+            const humanReview = {
+                headSha: 'head',
+                baseSha: 'base',
+                reason: 'Automatic approval is disabled.',
+            };
+            codeReviewHandlerService.handlePullRequest.mockResolvedValue({
+                humanReview,
+                humanReviewLabelEnabled: enabled,
+                statusInfo: { status: 'success' },
+                lastAnalyzedCommit: { sha: 'head' },
+            });
+            await service.run!(
+                makePayload({
+                    platformType: 'GITHUB',
+                    pullRequest: {
+                        number: 42,
+                        url: 'https://github.com/test/repo/pull/42',
+                    },
+                    reviewDirective: 'canary-private-directive',
+                }),
+            );
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                { uuid: 'execution-1' },
+                {
+                    status: 'success',
+                    errorMessage: undefined,
+                    dataExecution: {
+                        platformType: 'GITHUB',
+                        providerHost: 'github.com',
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                        pullRequestNumber: 42,
+                        repositoryId: 'repo-1',
+                        humanReview,
+                        lastAnalyzedCommit: { sha: 'head' },
+                        heavy: false,
+                        reviewMode: 'balanced',
+                    },
+                },
+                'Kody review passed · Human approval required. Automatic approval is disabled.',
+                'Kody Review Finished',
+            );
+            expect(
+                refreshHumanReviewLabel.mock.calls.map((call) => call[1]),
+            ).toEqual([false, true]);
+            expect(
+                JSON.stringify(refreshHumanReviewLabel.mock.calls),
+            ).not.toContain('canary-private-directive');
+        },
+    );
 
     // A refused `@kody review` used to return a string that the caller chain
     // ignores, so the job was marked COMPLETED and the request vanished with
@@ -85,9 +243,9 @@ describe('AutomationCodeReviewService', () => {
         it.each(['command', 'command-force'])(
             'raises so the request can be retried (origin %s)',
             async (origin) => {
-                const error = await service
-                    .run!(makePayload({ origin, triggerCommentId: 7 }))
-                    .catch((raised) => raised);
+                const error = await service.run!(
+                    makePayload({ origin, triggerCommentId: 7 }),
+                ).catch((raised) => raised);
 
                 expect(isPrReviewInProgressError(error)).toBe(true);
                 expect(error.gate).toBe('lock');
@@ -121,9 +279,9 @@ describe('AutomationCodeReviewService', () => {
                 { uuid: 'execution-1', createdAt: holderCreatedAt },
             ]);
 
-            const error = await service
-                .run!(makePayload({ origin: 'command' }))
-                .catch((raised) => raised);
+            const error = await service.run!(
+                makePayload({ origin: 'command' }),
+            ).catch((raised) => raised);
 
             expect(error.holderVisibleUntil).toEqual(
                 new Date(holderCreatedAt.getTime() + 30 * 60_000),
@@ -133,9 +291,9 @@ describe('AutomationCodeReviewService', () => {
         it('falls back to now when the holder has no execution row yet', async () => {
             automationExecutionService.find.mockResolvedValue([]);
 
-            const error = await service
-                .run!(makePayload({ origin: 'command' }))
-                .catch((raised) => raised);
+            const error = await service.run!(
+                makePayload({ origin: 'command' }),
+            ).catch((raised) => raised);
 
             expect(error.holderVisibleUntil.getTime()).toBeGreaterThan(
                 Date.now() + 29 * 60_000,
@@ -143,9 +301,9 @@ describe('AutomationCodeReviewService', () => {
         });
 
         it('never starts the pipeline', async () => {
-            await service
-                .run!(makePayload({ origin: 'command' }))
-                .catch(() => undefined);
+            await service.run!(makePayload({ origin: 'command' })).catch(
+                () => undefined,
+            );
 
             expect(
                 codeReviewHandlerService.handlePullRequest,
@@ -164,9 +322,9 @@ describe('AutomationCodeReviewService', () => {
         });
 
         it('raises so the request can be retried', async () => {
-            const error = await service
-                .run!(makePayload({ origin: 'command', triggerCommentId: 7 }))
-                .catch((raised) => raised);
+            const error = await service.run!(
+                makePayload({ origin: 'command', triggerCommentId: 7 }),
+            ).catch((raised) => raised);
 
             expect(isPrReviewInProgressError(error)).toBe(true);
             expect(error.gate).toBe('execution');
@@ -180,17 +338,17 @@ describe('AutomationCodeReviewService', () => {
         });
 
         it('releases the lock it acquired', async () => {
-            await service
-                .run!(makePayload({ origin: 'command' }))
-                .catch(() => undefined);
+            await service.run!(makePayload({ origin: 'command' })).catch(
+                () => undefined,
+            );
 
             expect(lock.release).toHaveBeenCalled();
         });
 
         it('does not report the refusal as an execution error', async () => {
-            await service
-                .run!(makePayload({ origin: 'command' }))
-                .catch(() => undefined);
+            await service.run!(makePayload({ origin: 'command' })).catch(
+                () => undefined,
+            );
 
             expect(
                 automationExecutionService.updateCodeReview,
@@ -253,9 +411,9 @@ describe('AutomationCodeReviewService', () => {
                 },
             ]);
 
-            const error = await service
-                .run!(makePayload({ origin: 'command' }))
-                .catch((raised) => raised);
+            const error = await service.run!(
+                makePayload({ origin: 'command' }),
+            ).catch((raised) => raised);
 
             expect(isPrReviewInProgressError(error)).toBe(true);
             expect(error.gate).toBe('execution');
@@ -319,9 +477,7 @@ describe('AutomationCodeReviewService', () => {
             await jest.advanceTimersByTimeAsync(2 * 60_000);
             finishReview({ statusInfo: { status: 'success' } });
 
-            await expect(run).resolves.toBe(
-                'Automation executed successfully',
-            );
+            await expect(run).resolves.toBe('Automation executed successfully');
         });
     });
 
@@ -365,9 +521,78 @@ describe('AutomationCodeReviewService', () => {
             );
         });
 
-        it('records no base branch when no commit was reviewed', () => {
+        it('records the mode it reviewed in, balanced unless heavy (#2578)', () => {
+            const sha = { lastAnalyzedCommit: { sha: 'reviewed-sha' } };
+            expect(build({ ...sha, heavy: true })).toEqual(
+                expect.objectContaining({ heavy: true, reviewMode: 'heavy' }),
+            );
+            expect(build(sha)).toEqual(
+                expect.objectContaining({
+                    heavy: false,
+                    reviewMode: 'balanced',
+                }),
+            );
             expect(build({ lastAnalyzedCommit: undefined })).not.toHaveProperty(
-                'reviewedBaseBranch',
+                'reviewMode',
+            );
+        });
+
+        // #2872: the commit, not only the branch: a stacked PR's base branch
+        // can be rewritten, and its tip then leads to another diff.
+        it('records the base commit the reviewed commit was compared against', () => {
+            expect(
+                build({
+                    lastAnalyzedCommit: { sha: 'reviewed-sha' },
+                    reviewedBaseSha: 'base-at-review',
+                }),
+            ).toEqual(
+                expect.objectContaining({ reviewedBaseSha: 'base-at-review' }),
+            );
+        });
+
+        it('records no base commit when the review read none', () => {
+            expect(
+                build({ lastAnalyzedCommit: { sha: 'reviewed-sha' } }),
+            ).not.toHaveProperty('reviewedBaseSha');
+        });
+
+        it('records no base branch when no commit was reviewed', () => {
+            const data = build({
+                lastAnalyzedCommit: undefined,
+                reviewedBaseSha: 'base-at-review',
+            });
+            expect(data).not.toHaveProperty('reviewedBaseBranch');
+            expect(data).not.toHaveProperty('reviewedBaseSha');
+        });
+
+        it('preserves shared risk and intentional agent skips when a later stage did not complete review', () => {
+            const riskAssessment = {
+                status: 'unavailable',
+                reason: 'Assessment failed.',
+            };
+            const customAgentRiskSkips = [
+                { id: 'agent', reason: 'risk-unavailable' },
+            ];
+            expect(build({ riskAssessment, customAgentRiskSkips })).toEqual(
+                expect.objectContaining({
+                    riskAssessment,
+                    customAgentRiskSkips,
+                }),
+            );
+        });
+
+        it('records the no-license notice on a skipped run, so the next push stays quiet (#2594)', () => {
+            const postedAt = '2026-11-22T12:00:00.000Z';
+            expect(
+                build({
+                    lastAnalyzedCommit: undefined,
+                    licenseNoticePostedAt: postedAt,
+                }),
+            ).toEqual(
+                expect.objectContaining({ licenseNoticePostedAt: postedAt }),
+            );
+            expect(build({ lastAnalyzedCommit: undefined })).not.toHaveProperty(
+                'licenseNoticePostedAt',
             );
         });
     });
@@ -415,8 +640,9 @@ describe('AutomationCodeReviewService', () => {
             await service.run!(makePayload());
 
             const persistedAt =
-                automationExecutionService.updateCodeReview.mock
-                    .invocationCallOrder.at(-1);
+                automationExecutionService.updateCodeReview.mock.invocationCallOrder.at(
+                    -1,
+                );
             const enqueuedAt =
                 enqueueImplementationCheckUseCase.execute.mock
                     .invocationCallOrder[0];
@@ -467,5 +693,63 @@ describe('AutomationCodeReviewService', () => {
                 'Automation executed successfully',
             );
         });
+    });
+
+    // The pipeline stores its platform check on the row while it runs, and
+    // the repository keeps it through every update. The final write must not
+    // carry a copy of its own, which could be older than the stored one.
+    describe('leaving the stored check to the repository', () => {
+        const finalWrite = () =>
+            automationExecutionService.updateCodeReview.mock.calls.at(-1)![1];
+
+        it.each([
+            [
+                'finished',
+                'error',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        { statusInfo: { status: 'error' }, errors: [{}] },
+                    ),
+            ],
+            [
+                'returned no result',
+                'error',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        undefined,
+                    ),
+            ],
+            [
+                'threw',
+                'error',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockRejectedValue(
+                        new Error('pipeline escaped'),
+                    ),
+            ],
+            [
+                'succeeded',
+                'success',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        { statusInfo: { status: 'success' } },
+                    ),
+            ],
+        ])(
+            'writes no check and reads none back when the run %s',
+            async (_case, status, arrange) => {
+                arrange();
+
+                await service.run!(makePayload());
+
+                expect(
+                    automationExecutionService.findById,
+                ).not.toHaveBeenCalled();
+                expect(finalWrite().status).toBe(status);
+                expect(finalWrite().dataExecution).not.toHaveProperty(
+                    'checkRun',
+                );
+            },
+        );
     });
 });

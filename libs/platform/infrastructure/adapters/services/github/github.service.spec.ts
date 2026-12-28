@@ -11,6 +11,85 @@ describe('GithubService', () => {
         teamId: 'team-1',
     };
 
+    it('verifies the approval, repository, PR and current head with GitHub', async () => {
+        const headSha = 'a'.repeat(40);
+        const input = { organizationAndTeamData, repository: { id: '1', name: 'repo' }, prNumber: 7, reviewNodeId: 'id', headSha };
+        const pr = { number: 7, headRefOid: headSha, repository: { databaseId: 1, name: 'repo', owner: { login: 'acme' } } };
+        const node = { author: { __typename: 'User', login: 'alice' }, authorAssociation: 'MEMBER', state: 'APPROVED', commit: { oid: headSha }, pullRequest: pr };
+        const graphql = jest.fn().mockResolvedValue({ node });
+        jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(graphql);
+        const userCanWrite = jest.spyOn(service, 'userCanWrite').mockResolvedValue(true);
+        expect(await service.hasCurrentApproval(input)).toBe(true);
+        for (const patch of [
+            { author: { __typename: 'Bot' } }, { author: null }, { authorAssociation: 'CONTRIBUTOR' },
+            { state: 'DISMISSED' }, { commit: { oid: 'old' } },
+            { pullRequest: { ...pr, number: 8 } }, { pullRequest: { ...pr, headRefOid: 'new' } },
+            { pullRequest: { ...pr, repository: { databaseId: 2 } } },
+        ]) {
+            graphql.mockResolvedValueOnce({ node: { ...node, ...patch } });
+            expect(await service.hasCurrentApproval(input)).toBe(false);
+        }
+        expect(userCanWrite).toHaveBeenCalledTimes(1);
+        graphql.mockRejectedValueOnce(new Error('unavailable'));
+        expect(await service.hasCurrentApproval(input)).toBeNull();
+        const throttled = Object.assign(new Error('rate limited'), { status: 429 });
+        graphql.mockRejectedValueOnce(throttled);
+        await expect(service.hasCurrentApproval(input)).rejects.toBe(throttled);
+    });
+
+    describe('an approval by someone GitHub calls a member or collaborator', () => {
+        const headSha = 'b'.repeat(40);
+        const input = {
+            organizationAndTeamData,
+            repository: { id: '1', name: 'named-by-the-delivery', fullName: 'someone/named-by-the-delivery' },
+            prNumber: 7,
+            reviewNodeId: 'id',
+            headSha,
+        };
+        const node = {
+            author: { __typename: 'User', login: 'alice' },
+            authorAssociation: 'MEMBER',
+            state: 'APPROVED',
+            commit: { oid: headSha },
+            pullRequest: {
+                number: 7,
+                headRefOid: headSha,
+                repository: { databaseId: 1, name: 'repo', owner: { login: 'acme' } },
+            },
+        };
+        let userCanWrite: jest.SpyInstance;
+
+        beforeEach(() => {
+            jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(
+                jest.fn().mockResolvedValue({ node }),
+            );
+            userCanWrite = jest.spyOn(service, 'userCanWrite');
+        });
+
+        it('counts when the approver can write to the repository GitHub names for the review', async () => {
+            userCanWrite.mockResolvedValue(true);
+
+            expect(await service.hasCurrentApproval(input)).toBe(true);
+            expect(userCanWrite).toHaveBeenCalledWith({
+                organizationAndTeamData,
+                repository: { id: '1', name: 'repo', owner: 'acme' },
+                login: 'alice',
+            });
+        });
+
+        it('does not count when the approver can only read it', async () => {
+            userCanWrite.mockResolvedValue(false);
+
+            expect(await service.hasCurrentApproval(input)).toBe(false);
+        });
+
+        it('is unknown when the permission could not be read', async () => {
+            userCanWrite.mockResolvedValue(undefined);
+
+            expect(await service.hasCurrentApproval(input)).toBeNull();
+        });
+    });
+
     const previousRepositories = [
         { id: '1', name: 'repo-one' },
         { id: '2', name: 'repo-two' },
@@ -226,6 +305,221 @@ describe('GithubService', () => {
         expect(dismissReview).toHaveBeenCalledTimes(1);
     });
 
+    describe('isOwnAccount', () => {
+        const kody = { login: 'kody-ai[bot]', node_id: 'kody-id', type: 'Bot' };
+        const stub = (authMode: AuthMode) => {
+            jest.spyOn(
+                service as any,
+                'getGithubAuthDetails',
+            ).mockResolvedValue({
+                authMode,
+            });
+            return jest
+                .spyOn(service as any, 'instanceGraphQL')
+                .mockResolvedValue(
+                    jest.fn().mockResolvedValue({
+                        viewer: { login: 'kody-ai[bot]', id: 'kody-id' },
+                    }),
+                );
+        };
+
+        it.each([
+            ['the same login and node id', kody, true],
+            [
+                'the same login on another account',
+                { ...kody, node_id: 'x' },
+                false,
+            ],
+            ['another login', { ...kody, login: 'other[bot]' }, false],
+        ])('tells Kody by %s', async (_name, account, expected) => {
+            stub(AuthMode.OAUTH);
+
+            await expect(
+                service.isOwnAccount({ organizationAndTeamData, account }),
+            ).resolves.toBe(expected);
+        });
+
+        it('takes a person for somebody else without asking GitHub when installed as an App', async () => {
+            const instanceGraphQL = stub(AuthMode.OAUTH);
+            jest.spyOn(
+                service as any,
+                'getGithubAuthDetails',
+            ).mockResolvedValue({
+                authMode: AuthMode.OAUTH,
+                installationId: '123',
+            });
+
+            await expect(
+                service.isOwnAccount({
+                    organizationAndTeamData,
+                    account: { ...kody, type: 'User' },
+                }),
+            ).resolves.toBe(false);
+            expect(instanceGraphQL).not.toHaveBeenCalled();
+        });
+
+        // Without an installation the credentials are not the App's bot:
+        // only GitHub can say who they act as.
+        it('asks GitHub about a person when the credentials carry no installation', async () => {
+            const instanceGraphQL = stub(AuthMode.OAUTH);
+
+            await expect(
+                service.isOwnAccount({
+                    organizationAndTeamData,
+                    account: { ...kody, type: 'User' },
+                }),
+            ).resolves.toBe(true);
+            expect(instanceGraphQL).toHaveBeenCalled();
+        });
+
+        it('asks GitHub, with the credentials it already read, who it is acting as', async () => {
+            const auth = { authMode: AuthMode.TOKEN };
+            const graphql = jest.fn().mockResolvedValue({
+                viewer: { login: 'kody-ai[bot]', id: 'kody-id' },
+            });
+            jest.spyOn(
+                service as any,
+                'getGithubAuthDetails',
+            ).mockResolvedValue(auth);
+            const instanceGraphQL = jest
+                .spyOn(service as any, 'instanceGraphQL')
+                .mockResolvedValue(graphql);
+
+            await service.isOwnAccount({
+                organizationAndTeamData,
+                account: kody,
+            });
+
+            expect(instanceGraphQL).toHaveBeenCalledWith(
+                organizationAndTeamData,
+                auth,
+            );
+            expect(graphql).toHaveBeenCalledWith(
+                'query { viewer { login id } }',
+            );
+        });
+
+        it('checks a person when Kody acts with a personal token', async () => {
+            stub(AuthMode.TOKEN);
+
+            await expect(
+                service.isOwnAccount({
+                    organizationAndTeamData,
+                    account: { ...kody, type: 'User' },
+                }),
+            ).resolves.toBe(true);
+        });
+    });
+
+    it("withdraws only Kody's live change requests, with the reason given", async () => {
+        const dismissReview = jest.fn().mockResolvedValue({});
+        const kody = { login: 'kody-ai[bot]', node_id: 'kody-id' };
+        jest.spyOn(service as any, 'getGithubAuthDetails').mockResolvedValue({
+            org: 'kodustech',
+        });
+        jest.spyOn(service as any, 'instanceOctokit').mockResolvedValue({
+            paginate: jest.fn().mockResolvedValue([
+                { id: 10, state: 'CHANGES_REQUESTED', user: kody },
+                // Already dismissed, an approval and a comment: not touched.
+                { id: 11, state: 'DISMISSED', user: kody },
+                { id: 12, state: 'APPROVED', user: kody },
+                { id: 13, state: 'COMMENTED', user: kody },
+                // A person's change request is theirs to withdraw.
+                {
+                    id: 14,
+                    state: 'CHANGES_REQUESTED',
+                    user: { login: 'reviewer', node_id: 'other-id' },
+                },
+                // Same login, another account.
+                {
+                    id: 15,
+                    state: 'CHANGES_REQUESTED',
+                    user: { login: 'kody-ai[bot]', node_id: 'other-id' },
+                },
+            ]),
+            rest: { pulls: { listReviews: jest.fn(), dismissReview } },
+        });
+        jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(
+            jest.fn().mockResolvedValue({
+                viewer: { login: 'kody-ai[bot]', id: 'kody-id' },
+            }),
+        );
+
+        await expect(
+            service.dismissOwnPullRequestChangeRequests({
+                organizationAndTeamData,
+                repository: { id: 'repo-1', name: 'kodus' },
+                prNumber: 42,
+                reason: 'The critical findings are resolved.',
+            }),
+        ).resolves.toBe(1);
+        expect(dismissReview).toHaveBeenCalledTimes(1);
+        expect(dismissReview).toHaveBeenCalledWith(
+            expect.objectContaining({
+                owner: 'kodustech',
+                repo: 'kodus',
+                pull_number: 42,
+                review_id: 10,
+                message: 'The critical findings are resolved.',
+            }),
+        );
+    });
+
+    it.each([
+        ['dismissOwnPullRequestChangeRequests', 'change request'],
+        ['dismissOwnPullRequestApprovals', 'approval'],
+    ] as const)(
+        '%s names what it could not dismiss without a repository',
+        async (method, what) => {
+            await expect(
+                service[method]({
+                    organizationAndTeamData,
+                    repository: { id: 'repo-1' },
+                    prNumber: 42,
+                    reason: 'Resolved.',
+                }),
+            ).rejects.toThrow(
+                `Repository and PR number are required to dismiss ${what}`,
+            );
+        },
+    );
+
+    it('reports a change request the host refused to dismiss', async () => {
+        const refused = Object.assign(new Error('Forbidden'), { status: 403 });
+        jest.spyOn(service as any, 'getGithubAuthDetails').mockResolvedValue({
+            org: 'kodustech',
+        });
+        jest.spyOn(service as any, 'instanceOctokit').mockResolvedValue({
+            paginate: jest.fn().mockResolvedValue([
+                {
+                    id: 10,
+                    state: 'CHANGES_REQUESTED',
+                    user: { login: 'kody-ai[bot]', node_id: 'kody-id' },
+                },
+            ]),
+            rest: {
+                pulls: {
+                    listReviews: jest.fn(),
+                    dismissReview: jest.fn().mockRejectedValue(refused),
+                },
+            },
+        });
+        jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(
+            jest.fn().mockResolvedValue({
+                viewer: { login: 'kody-ai[bot]', id: 'kody-id' },
+            }),
+        );
+
+        await expect(
+            service.dismissOwnPullRequestChangeRequests({
+                organizationAndTeamData,
+                repository: { id: 'repo-1', name: 'kodus' },
+                prNumber: 42,
+                reason: 'Resolved.',
+            }),
+        ).rejects.toBe(refused);
+    });
+
     it('bounds a stalled GitHub approval dismissal and reports unknown state', async () => {
         jest.useFakeTimers();
         try {
@@ -271,7 +565,7 @@ describe('GithubService', () => {
         }
     });
 
-    it('updates the repository config before removing deselected webhooks and recreating selected ones', async () => {
+    it('updates the repository config before removing deselected webhooks and ensuring selected ones', async () => {
         jest.spyOn(
             service,
             'findOneByOrganizationAndTeamDataAndConfigKey',
@@ -314,6 +608,7 @@ describe('GithubService', () => {
         ).toBeLessThan(deleteWebhook.mock.invocationCallOrder[0]);
         expect(createPullRequestWebhook).toHaveBeenCalledWith({
             organizationAndTeamData,
+            integrationId: integration.uuid,
         });
     });
 

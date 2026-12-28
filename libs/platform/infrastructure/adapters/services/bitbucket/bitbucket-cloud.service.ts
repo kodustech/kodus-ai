@@ -1,4 +1,25 @@
+import {
+    COMMIT_SHA_PATTERN,
+    RepositoryDownloadTokenError,
+} from '../github/repository-download-token';
+import {
+    bitbucketCloudOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
+import { isTransientProviderError } from '../transient-provider-error';
+import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { createLogger } from '@libs/core/log/logger';
+import {
+    deriveWebhookSecret,
+    signsExistingWebhooks,
+} from '@libs/common/utils/webhooks/webhookSignature';
+import pLimit from 'p-limit';
 
 import { fitPRDescription } from '@libs/code-review/utils/fit-pr-description';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -8,7 +29,10 @@ import {
 } from '@libs/core/infrastructure/http/rate-limit-retry';
 import {
     parkRateGate,
+    RateGateWaitExceededError,
     rateGateKey,
+    recordRateGateSuccess,
+    recordRateLimited,
     runWithRateGate,
 } from '@libs/core/infrastructure/http/per-key-rate-gate';
 import { hasKodyMarker } from '@libs/common/utils/codeManagement/codeCommentMarkers';
@@ -19,6 +43,7 @@ import {
     isFileMatchingGlobCaseInsensitive,
 } from '@libs/common/utils/glob-utils';
 import {
+    CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     IntegrationCategory,
     IntegrationConfigKey,
@@ -37,7 +62,10 @@ import {
     AUTH_INTEGRATION_SERVICE_TOKEN,
     IAuthIntegrationService,
 } from '@libs/integrations/domain/authIntegrations/contracts/auth-integration.service.contracts';
-import { BitbucketAuthDetail } from '@libs/integrations/domain/authIntegrations/types/bitbucket-auth-detail.type';
+import {
+    BitbucketAuthDetail,
+    isDataCenterAuth,
+} from '@libs/integrations/domain/authIntegrations/types/bitbucket-auth-detail.type';
 import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
@@ -52,6 +80,10 @@ import { MCPManagerService } from '@libs/mcp-server/services/mcp-manager.service
 import {
     CodeManagementConnectionStatus,
     PullRequestFileChange,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
@@ -83,12 +115,32 @@ import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types
 import {
     isDeniedStatus,
     RepositoryAccessDiagnosis,
+    providerErrorStatus,
     summarizeProviderError,
     UNKNOWN_REPOSITORY_ACCESS,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryAccessDiagnosis.type';
 import { AuthorContribution } from '@libs/platformData/domain/pullRequests/interfaces/authorContributor.interface';
 import { IRepository } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    HttpException,
+    HttpStatus,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
+
+/**
+ * Who a credential belongs to, carried on the auth detail so the fetch hook,
+ * which only sees the request, can tag its rate-limit logs.
+ */
+const LOG_CONTEXT = Symbol('bitbucketLogContext');
+type FetchLogContext = {
+    organizationId?: string;
+    teamId?: string;
+    // Someone is waiting on a screen: see INTERACTIVE_429_WAIT_MS.
+    interactive?: boolean;
+};
 import { ConfigService } from '@nestjs/config';
 import { APIClient, Bitbucket, Schema } from 'bitbucket';
 import { Response as BitbucketResponse } from 'bitbucket/src/request/types';
@@ -104,12 +156,27 @@ import {
 } from '../code-management-defaults.constants';
 import { formatBitbucketSuggestionBody } from '@libs/common/utils/codeManagement/bitbucket-suggestion-comment';
 import { attachRepliesToComments } from './bitbucket-comment-threads';
+import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import {
     getTranslationsForLanguageByCategory,
     TranslationsCategory,
 } from '@libs/common/utils/translations/translations';
 import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
 import { listingFailed } from '../repository-listing';
+import {
+    failWebhookSetupForAll,
+    runWebhookSetup,
+    webhookSetupReachedEveryRepository,
+    WebhookSetupResult,
+} from '../webhook-setup/webhook-setup';
+import { recordWebhookSetupOutcome } from '../webhook-setup/webhook-setup-failures.service';
+import {
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from '../integration-link-error';
+
+/** Bound on the pages `readAllPages` follows before calling a read incomplete. */
+const MAX_PAGES = 200;
 
 @Injectable()
 export class BitbucketCloudService implements Omit<
@@ -623,8 +690,6 @@ export class BitbucketCloudService implements Omit<
             normalizedMessage.includes('invalid branch')
         );
     }
-
-    private readonly USER_CACHE_TTL = 60 * 60 * 1000; // 1 hour
 
     async getPullRequestAuthors(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -1185,13 +1250,27 @@ export class BitbucketCloudService implements Omit<
                 : this._prStateMapReversed.get(PullRequestState.ALL), // get all states if not specified
             sort: '-created_on', // Sort by creation date, descending
             fields: '+values.participants,+values.reviewers,+values.draft',
+            pagelen: 50,
         });
 
-        // Use the limited pagination method
+        // Newest first, so a page whose oldest PR predates startDate ends the
+        // window: later pages are older still. startDate is also enforced in
+        // the filter below for the boundary page.
         const pullRequests = await this.getPaginatedResults(
             bitbucketAPI,
             response,
-            { limit },
+            {
+                limit,
+                stopAfterPage: (page) => {
+                    if (!startDate || !page.length) {
+                        return false;
+                    }
+                    const oldest = page[page.length - 1];
+                    return oldest?.created_on
+                        ? new Date(oldest.created_on) < startDate
+                        : false;
+                },
+            },
         );
 
         return pullRequests.filter((pr) => {
@@ -1225,6 +1304,7 @@ export class BitbucketCloudService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
+        stateOnly?: boolean;
     }): Promise<PullRequest | null> {
         try {
             const { organizationAndTeamData, repository, prNumber } = params;
@@ -1265,10 +1345,25 @@ export class BitbucketCloudService implements Omit<
                 })
             ).data;
 
-            return this.transformPullRequest(
+            const pr = this.transformPullRequest(
                 prDetails,
                 organizationAndTeamData,
             );
+            if (params.stateOnly) {
+                return pr;
+            }
+            // The PR object abbreviates hashes (12 chars); callers that pin a
+            // commit (the Kody Runtime) need the full one.
+            for (const side of [pr.head, pr.base]) {
+                if (side?.sha && side.repo?.id) {
+                    side.sha = await this.resolveFullCommitHash({
+                        organizationAndTeamData,
+                        repositoryId: String(repository.id),
+                        hash: side.sha,
+                    });
+                }
+            }
+            return pr;
         } catch (error) {
             this.logger.error({
                 message: 'Error to get pull request details',
@@ -1296,18 +1391,23 @@ export class BitbucketCloudService implements Omit<
                 lastNDays?: number;
                 limit?: number;
             };
+            interactive?: boolean;
         };
     }): Promise<Repositories[]> {
         try {
             const { organizationAndTeamData } = params;
 
-            const bitbucketAuthDetail = await this.getAuthDetails(
+            const authDetail = await this.getAuthDetails(
                 organizationAndTeamData,
             );
 
-            if (!bitbucketAuthDetail) {
+            if (!authDetail) {
                 return [];
             }
+
+            const bitbucketAuthDetail = params.options?.interactive
+                ? this.withInteractiveFetch(authDetail)
+                : authDetail;
 
             const integration = await this.integrationService.findOne({
                 organization: {
@@ -1316,6 +1416,7 @@ export class BitbucketCloudService implements Omit<
                 team: {
                     uuid: organizationAndTeamData.teamId,
                 },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -1332,6 +1433,7 @@ export class BitbucketCloudService implements Omit<
                 username:
                     bitbucketAuthDetail.email ?? bitbucketAuthDetail.username,
                 token: decrypt(bitbucketAuthDetail.appPassword),
+                logContext: (bitbucketAuthDetail as any)?.[LOG_CONTEXT],
             });
 
             const workspacesWithRepos = await Promise.all(
@@ -1366,8 +1468,28 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
+            if (is429Error(error)) {
+                throw new HttpException(
+                    'Bitbucket is rate limiting this account. Try again in a few minutes.',
+                    HttpStatus.TOO_MANY_REQUESTS,
+                );
+            }
             throw new BadRequestException(error);
         }
+    }
+
+    private withInteractiveFetch(
+        authDetail: BitbucketAuthDetail,
+    ): BitbucketAuthDetail {
+        const copy = { ...authDetail };
+        Object.defineProperty(copy, LOG_CONTEXT, {
+            value: {
+                ...(authDetail as any)?.[LOG_CONTEXT],
+                interactive: true,
+            } satisfies FetchLogContext,
+            enumerable: false,
+        });
+        return copy;
     }
 
     private transformRepo(
@@ -1396,11 +1518,19 @@ export class BitbucketCloudService implements Omit<
                 name: project?.name ?? '',
             },
             lastActivityAt: repo?.updated_on || repo?.created_on,
+            archived: false,
+            fork: Boolean(repo?.parent),
+            mirror: false,
         };
     }
 
     async getListMembers(params: {
         organizationAndTeamData: OrganizationAndTeamData;
+        // Fail instead of answering a partial list. For callers that revoke
+        // on absence (the seat prune): authors come from stored PRs and keep
+        // working while Bitbucket is down, so a partial member list would
+        // read as "left the workspace".
+        requireComplete?: boolean;
     }): Promise<{ name: string; id: string | number }[]> {
         try {
             const { organizationAndTeamData } = params;
@@ -1410,6 +1540,9 @@ export class BitbucketCloudService implements Omit<
             );
 
             if (!bitbucketAuthDetail) {
+                if (params.requireComplete) {
+                    throw new Error('Bitbucket credentials unavailable');
+                }
                 return [];
             }
 
@@ -1421,6 +1554,9 @@ export class BitbucketCloudService implements Omit<
             );
 
             if (!repositories?.length) {
+                if (params.requireComplete) {
+                    throw new Error('No Bitbucket repositories configured');
+                }
                 return [];
             }
 
@@ -1447,6 +1583,11 @@ export class BitbucketCloudService implements Omit<
             );
 
             if (!workspaceIdentifiers.length) {
+                if (params.requireComplete) {
+                    throw new Error(
+                        'No Bitbucket workspace to read members from',
+                    );
+                }
                 return [];
             }
 
@@ -1492,6 +1633,15 @@ export class BitbucketCloudService implements Omit<
                     > => result.status === 'fulfilled',
                 )
                 .map((result) => result.value);
+
+            if (
+                params.requireComplete &&
+                allMembers.length < settledMembers.length
+            ) {
+                throw new Error(
+                    'Bitbucket workspace members could not all be read',
+                );
+            }
 
             const uniqueMembers = new Map<
                 string,
@@ -1548,6 +1698,9 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
+            if (params.requireComplete) {
+                throw error;
+            }
             return [];
         }
     }
@@ -1571,10 +1724,14 @@ export class BitbucketCloudService implements Omit<
                     organizationAndTeamData,
                     IntegrationConfigKey.REPOSITORIES,
                 ),
+                // Team-scoped: the router sends a team with no pair here,
+                // and it must not read another team's Data Center pair.
                 this.integrationService.findOne({
                     organization: {
                         uuid: organizationAndTeamData.organizationId,
                     },
+                    team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
                     status: true,
                     platform: PlatformType.BITBUCKET,
                 }),
@@ -2037,58 +2194,41 @@ export class BitbucketCloudService implements Omit<
                     ),
                 );
 
-            const prFilesWithDiffAndContents = await Promise.all(
-                prFiles
-                    .filter((file) => file.new?.path || file.old?.path)
-                    .map(async (file) => {
-                        const isRemoved = file.status === 'removed';
-                        const pathForContent = isRemoved
-                            ? file.old?.path
-                            : (file.new?.path ?? file.old?.path);
-                        const commitForContent = isRemoved
-                            ? pr.destination?.commit?.hash
-                            : pr.source?.commit?.hash;
-
-                        const contents =
-                            pathForContent && commitForContent
-                                ? await bitbucketAPI.source
-                                      .read({
-                                          repo_slug: `{${repo.id}}`,
-                                          workspace: `{${repo.workspaceId}}`,
-                                          commit: commitForContent,
-                                          path: pathForContent,
-                                      })
-                                      .then((res) => res.data as string)
-                                      .catch(() => null)
-                                : null;
-
-                        const pathForDiff = isRemoved
-                            ? file.old?.path
-                            : (file.new?.path ?? file.old?.path);
-
-                        const diff = pathForDiff
-                            ? await bitbucketAPI.commits
-                                  .getDiff({
-                                      repo_slug: `{${repo.id}}`,
-                                      workspace: `{${repo.workspaceId}}`,
-                                      spec: `${pr.source?.commit?.hash}..${pr.destination?.commit?.hash}`,
-                                      path: pathForDiff,
-                                  })
-                                  .then((res) =>
-                                      this.convertDiff(res.data as string),
-                                  )
-                                  .catch(() => null)
-                            : null;
-
-                        return {
-                            ...file,
-                            contents,
-                            diff,
-                        };
-                    }),
+            const sourceHash = pr.source?.commit?.hash;
+            const destinationHash = pr.destination?.commit?.hash;
+            const changedPrFiles = prFiles.filter(
+                (file) => file.new?.path || file.old?.path,
             );
+            const pathForDiff = (file: Schema.Diffstat) =>
+                file.status === 'removed'
+                    ? file.old?.path
+                    : (file.new?.path ?? file.old?.path);
 
-            return prFilesWithDiffAndContents.map((file) => ({
+            // One diff for the whole PR instead of one per file: the per-file
+            // fan-out was N parallel requests and Bitbucket answered 429.
+            const patches = await this.readPatchesByPath({
+                bitbucketAPI,
+                repo,
+                spec: `${sourceHash}..${destinationHash}`,
+                paths: changedPrFiles.map(pathForDiff).filter(Boolean),
+                fillMissingPerFile: true,
+                logContext: { organizationAndTeamData, prNumber },
+            });
+
+            // No file contents here: every caller reads them later through
+            // getRepositoryContentFile (the review only for files it keeps),
+            // and GitHub's adapter returns none either. Reading them here
+            // cost one request per file on a call made several times per
+            // review, and that is what kept Bitbucket credentials at 429.
+            const prFilesWithDiff = changedPrFiles.map((file) => {
+                const diffPath = pathForDiff(file);
+                return {
+                    ...file,
+                    diff: diffPath ? (patches.get(diffPath) ?? null) : null,
+                };
+            });
+
+            return prFilesWithDiff.map((file) => ({
                 filename: file.new?.path ?? file.old?.path,
                 previous_filename:
                     file.new?.path && file.old?.path !== file.new.path
@@ -2101,11 +2241,14 @@ export class BitbucketCloudService implements Omit<
                 changes: file.lines_added + file.lines_removed,
                 patch: file.diff,
                 blob_url: null,
-                content: file.contents,
+                content: null,
                 contents_url: null,
                 raw_url: null,
             }));
         } catch (error) {
+            // A rate limit is not a PR without files: let the job retry it
+            // with backoff instead of reviewing nothing.
+            if (is429Error(error)) throw error;
             this.logger.error({
                 message: `Error to get files by pull request id: ${params?.prNumber}`,
                 context: BitbucketCloudService.name,
@@ -2151,67 +2294,79 @@ export class BitbucketCloudService implements Omit<
                 .then((res) => res.data);
 
             // 📄 Lista todos os arquivos tocados no PR até agora
-            const allFilesInPR = await bitbucketAPI.pullrequests
+            const diffstat = await bitbucketAPI.pullrequests
                 .getDiffStat({
                     pull_request_id: prNumber,
                     repo_slug: `{${repo.id}}`,
                     workspace: `{${repo.workspaceId}}`,
                 })
                 .then((res) =>
-                    this.getPaginatedResults<Schema.Diffstat>(
-                        bitbucketAPI,
-                        res,
-                    ),
+                    this.readAllPages<Schema.Diffstat>(bitbucketAPI, res),
                 );
+            // A list cut short would leave PR files out as if unchanged (#2268).
+            if (!diffstat.complete) {
+                this.logger.warn({
+                    message: `Diffstat of PR#${prNumber} was not read in full`,
+                    context: BitbucketCloudService.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        prNumber,
+                        filesRead: diffstat.values.length,
+                        reason: 'diff_incomplete',
+                    },
+                });
+                return null;
+            }
+            const allFilesInPR = diffstat.values;
 
-            // ⚙️ Processa apenas arquivos que realmente mudaram desde o último commit
-            const changedFiles = await Promise.all(
-                allFilesInPR.map(async (file) => {
-                    const path = file.new?.path;
-                    if (!path) {
-                        return null;
-                    }
+            // One diff since the last reviewed commit instead of one per file.
+            // A file missing from it did not change since that commit. Both
+            // sides of each entry are listed: a deletion is keyed by its old
+            // path, and must not look like a parse mismatch.
+            const patches = await this.readPatchesByPath({
+                bitbucketAPI,
+                repo,
+                spec: `${pr.source?.commit?.hash}..${lastCommit.sha}`,
+                paths: [
+                    ...new Set(
+                        allFilesInPR
+                            .flatMap((file) => [file.new?.path, file.old?.path])
+                            .filter(Boolean),
+                    ),
+                ],
+                fillMissingPerFile: false,
+                logContext: { organizationAndTeamData, prNumber },
+            });
 
-                    const diff = await bitbucketAPI.commits
-                        .getDiff({
-                            repo_slug: `{${repo.id}}`,
-                            workspace: `{${repo.workspaceId}}`,
-                            spec: `${pr.source?.commit?.hash}..${lastCommit.sha}`,
-                            path,
-                        })
-                        .then((res) => res.data as string);
+            // No contents, same as getFilesByPullRequestId: the caller
+            // (PullRequestHandlerService) reads them per kept file.
+            const changedFiles = allFilesInPR.map((file) => {
+                const path = file.new?.path;
+                if (!path || !patches.has(path)) return null;
+                // null: its diff could not be read. Kept, so a failed read
+                // never passes for an unchanged file.
+                const diff = patches.get(path);
+                if (diff !== null && !diff.trim()) return null;
 
-                    if (!diff?.trim()) {
-                        return null;
-                    }
-
-                    const content = await bitbucketAPI.source
-                        .read({
-                            repo_slug: `{${repo.id}}`,
-                            workspace: `{${repo.workspaceId}}`,
-                            commit: pr.source?.commit?.hash,
-                            path,
-                        })
-                        .then((res) => res.data as string);
-
-                    return {
-                        filename: path,
-                        sha: pr.source?.commit?.hash,
-                        status: file.status,
-                        additions: file.lines_added,
-                        deletions: file.lines_removed,
-                        changes: file.lines_added + file.lines_removed,
-                        patch: diff,
-                        content,
-                        blob_url: null,
-                        contents_url: null,
-                        raw_url: null,
-                    };
-                }),
-            );
+                return {
+                    filename: path,
+                    sha: pr.source?.commit?.hash,
+                    status: file.status,
+                    additions: file.lines_added,
+                    deletions: file.lines_removed,
+                    changes: file.lines_added + file.lines_removed,
+                    patch: diff,
+                    blob_url: null,
+                    content: null,
+                    contents_url: null,
+                    raw_url: null,
+                };
+            });
 
             return changedFiles.filter(Boolean);
         } catch (error) {
+            if (is429Error(error)) throw error;
             this.logger.error({
                 message:
                     'Error to get incremental changed files since last commit',
@@ -2234,6 +2389,7 @@ export class BitbucketCloudService implements Omit<
             repository,
             prNumber,
             baseBranch,
+            baseSha,
             headSha,
         } = params;
 
@@ -2250,14 +2406,18 @@ export class BitbucketCloudService implements Omit<
             const bitbucketAPI =
                 this.instanceBitbucketApi(bitbucketAuthDetails);
 
-            const pr = await bitbucketAPI.pullrequests
-                .get({
-                    pull_request_id: prNumber,
-                    repo_slug: `{${repo.id}}`,
-                    workspace: `{${repo.workspaceId}}`,
-                })
-                .then((res) => res.data);
-            const destination = pr.destination?.commit?.hash;
+            // The destination the review saw, when known: the PR's live one
+            // moves when its target branch is rewritten, as a stacked PR's
+            // lower branch is (#2872).
+            const destination =
+                baseSha ||
+                (await bitbucketAPI.pullrequests
+                    .get({
+                        pull_request_id: prNumber,
+                        repo_slug: `{${repo.id}}`,
+                        workspace: `{${repo.workspaceId}}`,
+                    })
+                    .then((res) => res.data?.destination?.commit?.hash));
             if (!destination) {
                 throw new Error('PR has no destination commit');
             }
@@ -2292,31 +2452,13 @@ export class BitbucketCloudService implements Omit<
                     repositoryId: repository?.id,
                     prNumber,
                     baseBranch,
+                    baseSha,
                     headSha,
                     reason: 'compare_failed',
                 },
             });
             return null;
         }
-    }
-
-    private dedentCode(code: string): string {
-        const lines = code.split('\n');
-        const indents = lines
-            .filter((line) => line.trim().length > 0)
-            .map((line) => line.match(/^[ \t]*/)?.[0].length ?? 0);
-        if (indents.length === 0) return code;
-        const minIndent = Math.min(...indents);
-        if (minIndent === 0) return code;
-        return lines
-            .map((line) =>
-                line.length >= minIndent ? line.slice(minIndent) : line,
-            )
-            .join('\n');
-    }
-
-    private formatCodeBlock(language: string, code: string) {
-        return `\`\`\`${language}\n${code}\n\`\`\``;
     }
 
     private formatBodyForBitbucket(lineComment: any, language?: string) {
@@ -2496,6 +2638,7 @@ export class BitbucketCloudService implements Omit<
         repository: { name: string; id: string };
         file: any;
         pullRequest: any;
+        throwOnReadError?: boolean;
     }): Promise<any | null> {
         try {
             const { organizationAndTeamData, repository, file, pullRequest } =
@@ -2586,6 +2729,9 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
+            if (params.throwOnReadError && isTransientProviderError(error)) {
+                throw error;
+            }
             return null;
         }
     }
@@ -2701,10 +2847,16 @@ export class BitbucketCloudService implements Omit<
             // upstream, where createLineComments reads it as "nothing to
             // anchor" and posts ZERO inline comments while the stage reports
             // success — the review ships with sent=0 and the error never
-            // surfaces (observed 2026-07-29, cloud bitbucket cell). Re-throw
-            // so callers can tell a genuine empty list apart from a failed
-            // fetch. Other errors keep the historical null contract.
-            if (is429Error(error) || isTransientFetchError(error)) {
+            // surfaces (observed 2026-07-29, cloud bitbucket cell). A refused
+            // credential is no different: read as no commits, it skipped every
+            // PR of a workspace for a week (#2202). Re-throw so callers can
+            // tell a genuine empty list apart from a failed fetch. Other
+            // errors keep the historical null contract.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
                 throw error;
             }
             return null;
@@ -2845,6 +2997,8 @@ export class BitbucketCloudService implements Omit<
         prNumber: number;
         commentId: number;
         body: any;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const {
@@ -2903,6 +3057,7 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
@@ -2957,6 +3112,12 @@ export class BitbucketCloudService implements Omit<
     async getDefaultBranch(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
+        /**
+         * Only the branch the provider confirmed: a failed or empty lookup
+         * throws instead of falling back to a usual name, which a caller
+         * acting on the branch (the security scan) would read as the answer.
+         */
+        strict?: boolean;
     }): Promise<string> {
         try {
             const { organizationAndTeamData, repository } = params;
@@ -2982,6 +3143,7 @@ export class BitbucketCloudService implements Omit<
 
             return repo?.mainbranch?.name;
         } catch (error) {
+            if (params.strict) throw error;
             this.logger.error({
                 message: 'Error to get default branch',
                 context: BitbucketCloudService.name,
@@ -3183,7 +3345,9 @@ export class BitbucketCloudService implements Omit<
                     params,
                 },
             });
-            return null;
+            // The summary step reports a failed write only when it throws, as
+            // on GitHub and GitLab; returning null read as a success (#2380).
+            throw error;
         }
     }
 
@@ -3236,14 +3400,15 @@ export class BitbucketCloudService implements Omit<
         username?: string;
         email?: string;
         host?: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
             let res: {
                 success: boolean;
                 status?: CreateAuthIntegrationStatus;
             } = { success: true, status: CreateAuthIntegrationStatus.SUCCESS };
             if (params && params?.authMode === AuthMode.OAUTH) {
-                throw new Error(
+                throw new BadRequestException(
                     'Authenticating on Bitbucket via OAuth not implemented',
                 );
             } else if (
@@ -3257,7 +3422,22 @@ export class BitbucketCloudService implements Omit<
                     username: params.username,
                     email: params.email,
                     host: params.host,
+                    newConnection: params.newConnection,
                 });
+            } else if (params && params?.authMode === AuthMode.BASIC) {
+                // Basic is how a Data Center host authenticates (#2570): there
+                // is nothing here to check it against, and the initial success
+                // above would report a connection that was never made.
+                throw new BadRequestException(
+                    'Bitbucket Cloud authenticates with a token, not a username and password',
+                );
+            } else {
+                // Token auth with no token, or no auth mode at all: neither
+                // branch above ran, so nothing was authenticated and the
+                // initial success is not a connection (#2570).
+                throw new BadRequestException(
+                    'A token is required to connect Bitbucket Cloud',
+                );
             }
 
             this.mcpManagerService?.createKodusMCPIntegration(
@@ -3266,16 +3446,9 @@ export class BitbucketCloudService implements Omit<
 
             return res;
         } catch (err) {
-            this.logger.error({
-                message: 'Error to create auth integration',
-                context: BitbucketCloudService.name,
-                serviceName: 'BitbucketCloudService createAuthIntegration',
-                error: err,
-                metadata: {
-                    params,
-                },
-            });
-            throw new BadRequestException(err);
+            // authenticateWithToken logged its own failure; the exception
+            // filter logs this answer.
+            throw toIntegrationLinkError(err, 'Bitbucket Cloud');
         }
     }
 
@@ -3337,6 +3510,7 @@ export class BitbucketCloudService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<void> {
         try {
             const integration = await this.integrationService.findOne({
@@ -3344,9 +3518,15 @@ export class BitbucketCloudService implements Omit<
                     uuid: params.organizationAndTeamData.organizationId,
                 },
                 team: { uuid: params.organizationAndTeamData.teamId },
+                ...connectionScope(params.organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -3357,6 +3537,9 @@ export class BitbucketCloudService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the
@@ -3372,11 +3555,13 @@ export class BitbucketCloudService implements Omit<
             // in it. The last chunk arrives with the complete selection and
             // runs this once.
             if (!params.deferWebhooks) {
-                void this.createWebhook(params.organizationAndTeamData).catch(
-                    () => undefined,
-                );
+                void this.createWebhook(
+                    params.organizationAndTeamData,
+                    integration?.uuid,
+                ).catch(() => undefined);
             }
         } catch (error) {
+            if (error instanceof ConflictException) throw error;
             this.logger.error({
                 message: 'Error to create or update integration config',
                 context: BitbucketCloudService.name,
@@ -3391,27 +3576,118 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    /**
+     * Makes sure every selected repository has the Kodus hook and records
+     * the repositories that could not get one.
+     */
     async createWebhook(
         organizationAndTeamData: OrganizationAndTeamData,
+        integrationId?: string,
     ): Promise<void> {
+        const startedAt = new Date().toISOString();
+
+        const repositories = <Repositories[]>(
+            await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                organizationAndTeamData,
+                IntegrationConfigKey.REPOSITORIES,
+            )
+        );
+
+        if (!repositories?.length) {
+            return;
+        }
+
+        const result = await this.ensureRepositoryWebhooks({
+            organizationAndTeamData,
+            repositories,
+        });
+
+        const resolvedIntegrationId =
+            integrationId ??
+            (
+                await this.integrationService.findOne({
+                    organization: {
+                        uuid: organizationAndTeamData.organizationId,
+                    },
+                    team: { uuid: organizationAndTeamData.teamId },
+                    ...connectionScope(organizationAndTeamData),
+                    platform: PlatformType.BITBUCKET,
+                })
+            )?.uuid;
+
+        if (resolvedIntegrationId) {
+            await recordWebhookSetupOutcome(this.integrationConfigService, {
+                organizationAndTeamData,
+                integrationId: resolvedIntegrationId,
+                startedAt,
+                result,
+            });
+        }
+
+        // Every selected repository's hook now carries its secret, so
+        // unsigned deliveries for this integration can be refused.
+        if (
+            resolvedIntegrationId &&
+            webhookSetupReachedEveryRepository(result)
+        ) {
+            await this.authIntegrationService.markWebhooksSigned(
+                resolvedIntegrationId,
+            );
+        }
+    }
+
+    async ensureRepositoryWebhooks(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositories: Repositories[];
+    }): Promise<WebhookSetupResult> {
+        const { organizationAndTeamData, repositories = [] } = params;
+        const labels = {
+            provider: 'Bitbucket',
+            permissionHint:
+                'Creating a repository webhook needs admin access to the repository and the "Webhooks: Read and write" permission on the credential.',
+        };
+
+        if (!repositories.length) {
+            return { configured: [], failed: {}, notAttempted: [] };
+        }
+
+        const webhookUrl = process.env.GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK;
+        let bitbucketAPI: ReturnType<
+            BitbucketCloudService['instanceBitbucketApi']
+        >;
+        let host: string | undefined;
+        let signExisting = false;
+
         try {
-            const bitbucketAuthDetail = await this.getAuthDetails(
+            if (!webhookUrl) {
+                throw new Error(
+                    'The Bitbucket webhook URL is not configured (GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK)',
+                );
+            }
+
+            const authDetails = await this.getAuthDetails(
                 organizationAndTeamData,
             );
-
-            const bitbucketAPI = this.instanceBitbucketApi(bitbucketAuthDetail);
-
-            const repositories = <Repositories[]>(
-                await this.findOneByOrganizationAndTeamDataAndConfigKey(
+            host = authDetails?.host;
+            signExisting = signsExistingWebhooks(authDetails);
+            bitbucketAPI = this.instanceBitbucketApi(authDetails);
+        } catch (error) {
+            this.logger.error({
+                message: 'Could not start Bitbucket webhook setup',
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
                     organizationAndTeamData,
-                    IntegrationConfigKey.REPOSITORIES,
-                )
-            );
+                    repositoryCount: repositories.length,
+                },
+            });
+            return failWebhookSetupForAll(repositories, error, labels);
+        }
 
-            const webhookUrl =
-                process.env.GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK;
-
-            for (const repo of repositories) {
+        let unsigned = 0;
+        const setup = await runWebhookSetup(
+            repositories,
+            async (repo) => {
                 const existingHooks = await bitbucketAPI.webhooks
                     .listForRepo({
                         repo_slug: `{${repo.id}}`,
@@ -3420,62 +3696,99 @@ export class BitbucketCloudService implements Omit<
                     })
                     .then((res) => this.getPaginatedResults(bitbucketAPI, res));
 
-                const hookExists = existingHooks.some(
+                const existing = existingHooks.find(
                     (hook) => hook?.url === webhookUrl,
                 );
 
-                if (!hookExists) {
-                    await bitbucketAPI.webhooks.create({
+                const body = {
+                    description: 'Kodus Webhook',
+                    url: webhookUrl,
+                    active: true,
+                    events: [
+                        'pullrequest:created',
+                        'pullrequest:updated',
+                        'pullrequest:rejected',
+                        'pullrequest:fulfilled',
+                        'pullrequest:comment_created',
+                        // Kody Runtime: default-branch pushes.
+                        'repo:push',
+                    ],
+                    secret: deriveWebhookSecret({
+                        platformType: PlatformType.BITBUCKET,
+                        host,
+                        repositoryId: repo.id,
+                    }),
+                };
+
+                if (existing && !signExisting) {
+                    // Only the secret upgrade, or an integration already
+                    // signed, rewrites a hook that exists.
+                    unsigned += 1;
+                    return;
+                }
+
+                if (existing) {
+                    // Bitbucket never returns a hook's secret, so a hook that
+                    // may predate it is updated rather than compared first.
+                    // A hook someone paused stays paused, and events added to
+                    // it stay, as does its certificate setting.
+                    await bitbucketAPI.webhooks.update({
                         repo_slug: `{${repo.id}}`,
                         workspace: `{${repo.workspaceId}}`,
+                        uid: existing.uuid,
                         _body: {
-                            description: 'Kodus Webhook',
-                            url: webhookUrl,
-                            active: true,
+                            ...body,
+                            active: existing.active ?? true,
+                            ...(existing.skip_cert_verification !== undefined
+                                ? {
+                                      skip_cert_verification:
+                                          existing.skip_cert_verification,
+                                  }
+                                : {}),
                             events: [
-                                'pullrequest:created',
-                                'pullrequest:updated',
-                                'pullrequest:rejected',
-                                'pullrequest:fulfilled',
-                                'pullrequest:comment_created',
+                                ...new Set([
+                                    ...body.events,
+                                    ...(existing.events ?? []),
+                                ]),
                             ],
                         },
-                    });
-                    this.logger.log({
-                        message: 'Webhook created successfully',
-                        context: BitbucketCloudService.name,
-                        serviceName:
-                            'BitbucketCloudService createMergeRequestWebhook',
-                        metadata: {
-                            organizationAndTeamData,
-                        },
-                    });
-                } else {
-                    this.logger.log({
-                        message: 'Webhook already exists',
-                        context: BitbucketCloudService.name,
-                        serviceName:
-                            'BitbucketCloudService createMergeRequestWebhook',
-                        metadata: {
-                            organizationAndTeamData,
-                        },
-                    });
+                    } as any);
+                    return;
                 }
-            }
-        } catch (error) {
-            this.logger.error({
-                message: 'Error to create webhook',
-                context: BitbucketCloudService.name,
-                serviceName: 'BitbucketCloudService createMergeRequestWebhook',
-                error: error,
-                metadata: {
-                    organizationAndTeamData,
-                },
-            });
-            throw error;
-        }
-    }
 
+                await bitbucketAPI.webhooks.create({
+                    repo_slug: `{${repo.id}}`,
+                    workspace: `{${repo.workspaceId}}`,
+                    _body: body as any,
+                });
+
+                this.logger.log({
+                    message: 'Bitbucket webhook created',
+                    context: BitbucketCloudService.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: repo.id,
+                    },
+                });
+            },
+            labels,
+        );
+
+        const result = unsigned ? { ...setup, unsigned } : setup;
+
+        this.logger.log({
+            message: 'Bitbucket webhook setup finished',
+            context: BitbucketCloudService.name,
+            metadata: {
+                organizationAndTeamData,
+                configured: result.configured.length,
+                failed: Object.keys(result.failed).length,
+                notAttempted: result.notAttempted.length,
+            },
+        });
+
+        return result;
+    }
     async getCheckEvidence(
         params: GetCheckEvidenceParams,
     ): Promise<CheckEvidence[]> {
@@ -3655,10 +3968,18 @@ export class BitbucketCloudService implements Omit<
                     PlatformType.BITBUCKET,
                 );
 
-            return {
+            const authDetail = {
                 ...bitbucketAuthDetail,
                 authMode: bitbucketAuthDetail?.authMode || AuthMode.TOKEN,
             };
+            Object.defineProperty(authDetail, LOG_CONTEXT, {
+                value: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                } satisfies FetchLogContext,
+                enumerable: false,
+            });
+            return authDetail;
         } catch (err) {
             this.logger.error({
                 message: 'Error to get auth details',
@@ -3691,11 +4012,38 @@ export class BitbucketCloudService implements Omit<
     // How many Retry-After-honoured waits rawFetch performs on a 429 before
     // giving up and surfacing it. 4 covers transient per-endpoint bursts
     // without hanging a request indefinitely on a genuinely throttled account.
+    // Per-file Bitbucket reads (contents, per-file diff fallback) run at most
+    // this many at a time instead of all at once.
+    private static readonly PER_FILE_REQUEST_CONCURRENCY = 5;
+
     private static readonly RATE_GATE_429_MAX_RETRIES = Number(
         process.env.BITBUCKET_RATE_GATE_429_MAX_RETRIES ?? 4,
     );
 
-    private safeFetch(url: string, options: any): Promise<any> {
+    // Longest a call may queue behind a parked credential before it gets a
+    // 429 back. Unbounded, a credential that kept answering 429 held one
+    // review stage for 99 minutes; bounded, the job fails into its own
+    // delayed retry instead.
+    private static readonly RATE_GATE_MAX_WAIT_MS = 5 * 60_000;
+
+    // A screen call (the repository picker) retries a 429 once after this
+    // wait and then gives the 429 back, instead of the ~2.5 min backoff a
+    // background job can afford. Also caps its wait on a parked credential.
+    private static readonly INTERACTIVE_429_WAIT_MS = 20_000;
+
+    // Backoff for a 429 without Retry-After: starts at 10s and doubles per
+    // 429 in a row on the same credential, up to a minute (Bitbucket's
+    // burst windows are per minute).
+    private static readonly RATE_LIMIT_BACKOFF = {
+        baseMs: BitbucketCloudService.RATE_GATE_MIN_INTERVAL_MS * 25,
+        maxMs: 60_000,
+    };
+
+    private safeFetch(
+        url: string,
+        options: any,
+        logContext?: FetchLogContext,
+    ): Promise<any> {
         // Gate every Bitbucket HTTP call through a single-slot, spaced
         // queue keyed by the app-password (carried in the Authorization
         // header). safeFetch is the one chokepoint the SDK routes through
@@ -3713,15 +4061,51 @@ export class BitbucketCloudService implements Omit<
             gateKey,
             {
                 minIntervalMs: BitbucketCloudService.RATE_GATE_MIN_INTERVAL_MS,
+                maxWaitMs: logContext?.interactive
+                    ? BitbucketCloudService.INTERACTIVE_429_WAIT_MS
+                    : BitbucketCloudService.RATE_GATE_MAX_WAIT_MS,
             },
-            () => this.rawFetch(url, options, gateKey),
-        );
+            () => this.rawFetch(url, options, gateKey, logContext),
+        ).catch((error) => {
+            if (!(error instanceof RateGateWaitExceededError)) throw error;
+            // The SDK turns anything fetch throws into a 500, so answer with
+            // a 429 instead: callers then see the rate limit it really is.
+            this.logger.warn({
+                message: `Bitbucket rate gate: gave up after ${error.waitedMs}ms waiting for a parked credential`,
+                context: BitbucketCloudService.name,
+                metadata: {
+                    organizationId: logContext?.organizationId,
+                    teamId: logContext?.teamId,
+                    url,
+                    gateKey,
+                    waitedMs: error.waitedMs,
+                    retryAfterMs: error.retryAfterMs,
+                },
+            });
+            return new Response(
+                JSON.stringify({
+                    type: 'error',
+                    error: { message: error.message },
+                }),
+                {
+                    status: 429,
+                    statusText: 'Too Many Requests',
+                    headers: {
+                        'content-type': 'application/json',
+                        'retry-after': String(
+                            Math.ceil(error.retryAfterMs / 1000),
+                        ),
+                    },
+                },
+            );
+        });
     }
 
     private async rawFetch(
         url: string,
         options: any,
         gateKey: string,
+        logContext?: FetchLogContext,
     ): Promise<any> {
         // Retry 429 in-place. EVERY Bitbucket SDK call funnels through here
         // (instanceBitbucketApi sets request.fetch = safeFetch → rawFetch),
@@ -3735,6 +4119,9 @@ export class BitbucketCloudService implements Omit<
         // a transient 429 becomes a short wait instead of a failed review.
         // Only a sustained 429 (still limited after RATE_GATE_429_MAX_RETRIES
         // honoured waits) surfaces the 429 to the caller.
+        const maxRetries = logContext?.interactive
+            ? 1
+            : BitbucketCloudService.RATE_GATE_429_MAX_RETRIES;
         for (let attempt = 0; ; attempt++) {
             // Per-attempt timeout: the Bitbucket SDK exposes no timeout, so
             // without this one unresponsive call hangs the worker for the
@@ -3761,20 +4148,47 @@ export class BitbucketCloudService implements Omit<
                 // retry. parseRetryAfterMs falls back to a conservative
                 // cooldown when Bitbucket omits the header (it often does on
                 // per-endpoint burst 429s).
-                const waitMs = this.parseRetryAfterMs(
-                    response.headers.get('retry-after'),
+                const backoffMs = recordRateLimited(
+                    gateKey,
+                    BitbucketCloudService.RATE_LIMIT_BACKOFF,
                 );
+                const waitMs =
+                    this.parseRetryAfterMs(
+                        response.headers.get('retry-after'),
+                    ) ?? backoffMs;
                 parkRateGate(gateKey, Date.now() + waitMs);
-                if (attempt < BitbucketCloudService.RATE_GATE_429_MAX_RETRIES) {
+                // A screen call retries only when the credential reopens
+                // within its 20s; a longer park would make the retry fail
+                // and spend one more request of the quota.
+                const retryInMs = logContext?.interactive
+                    ? BitbucketCloudService.INTERACTIVE_429_WAIT_MS
+                    : waitMs;
+                if (attempt < maxRetries && waitMs <= retryInMs) {
                     this.logger.warn({
-                        message: `Bitbucket 429 — waiting ${waitMs}ms then retrying (attempt ${attempt + 1}/${BitbucketCloudService.RATE_GATE_429_MAX_RETRIES})`,
+                        message: `Bitbucket 429 — waiting ${retryInMs}ms then retrying (attempt ${attempt + 1}/${maxRetries})`,
                         context: BitbucketCloudService.name,
-                        metadata: { url, gateKey },
+                        metadata: {
+                            organizationId: logContext?.organizationId,
+                            teamId: logContext?.teamId,
+                            url,
+                            gateKey,
+                        },
                     });
-                    await new Promise((r) => setTimeout(r, waitMs));
+                    await new Promise((r) => setTimeout(r, retryInMs));
                     continue;
                 }
-                // Exhausted: fall through and return the 429 to the caller.
+                this.logger.warn({
+                    message: `Bitbucket 429 — still rate limited after ${attempt} retries, returning it to the caller`,
+                    context: BitbucketCloudService.name,
+                    metadata: {
+                        organizationId: logContext?.organizationId,
+                        teamId: logContext?.teamId,
+                        url,
+                        gateKey,
+                    },
+                });
+            } else {
+                recordRateGateSuccess(gateKey);
             }
 
             if (!response.headers.get('content-type')) {
@@ -3791,23 +4205,23 @@ export class BitbucketCloudService implements Omit<
     }
 
     // Parses a Retry-After header (delta-seconds or HTTP-date) into a
-    // forward-looking delay in ms. Falls back to a conservative cooldown
-    // when the header is absent or unparseable — Bitbucket frequently
-    // omits it on per-endpoint burst 429s, and guessing too low just
-    // re-trips the window.
-    private parseRetryAfterMs(raw: string | null): number {
-        const fallbackMs = BitbucketCloudService.RATE_GATE_MIN_INTERVAL_MS * 25;
-        if (!raw) return fallbackMs;
+    // forward-looking delay in ms, or null when the header is absent or
+    // unusable. Bitbucket often omits it on per-endpoint burst 429s; the
+    // caller then backs off exponentially (RATE_LIMIT_BACKOFF).
+    private parseRetryAfterMs(raw: string | null): number | null {
+        if (!raw) return null;
         const asSeconds = Number(raw);
-        if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+        // A zero (or blank, which Number reads as 0) would retry at once
+        // into the same closed window; let the backoff decide instead.
+        if (Number.isFinite(asSeconds) && asSeconds > 0) {
             return Math.round(asSeconds * 1000);
         }
         const asDate = Date.parse(raw);
         if (Number.isFinite(asDate)) {
             const delta = asDate - Date.now();
-            return delta > 0 ? delta : fallbackMs;
+            return delta > 0 ? delta : null;
         }
-        return fallbackMs;
+        return null;
     }
 
     /**
@@ -3820,6 +4234,7 @@ export class BitbucketCloudService implements Omit<
     private async listAccessibleWorkspaces(auth: {
         username: string;
         token: string;
+        logContext?: FetchLogContext;
     }): Promise<Schema.Workspace[]> {
         const basic = Buffer.from(`${auth.username}:${auth.token}`).toString(
             'base64',
@@ -3829,18 +4244,25 @@ export class BitbucketCloudService implements Omit<
             'https://api.bitbucket.org/2.0/user/workspaces?pagelen=50';
 
         while (nextUrl) {
-            const response = await this.safeFetch(nextUrl, {
-                method: 'GET',
-                headers: {
-                    accept: 'application/json',
-                    authorization: `Basic ${basic}`,
+            const response = await this.safeFetch(
+                nextUrl,
+                {
+                    method: 'GET',
+                    headers: {
+                        accept: 'application/json',
+                        authorization: `Basic ${basic}`,
+                    },
                 },
-            });
+                auth.logContext,
+            );
 
             if (!response.ok) {
                 const body = await response.text().catch(() => '');
-                throw new Error(
-                    `GET /2.0/user/workspaces failed with ${response.status}: ${body}`,
+                throw Object.assign(
+                    new Error(
+                        `GET /2.0/user/workspaces failed with ${response.status}: ${body}`,
+                    ),
+                    { status: response.status },
                 );
             }
 
@@ -3871,7 +4293,12 @@ export class BitbucketCloudService implements Omit<
                     password: decrypt(bitbucketAuthDetail.appPassword),
                 },
                 request: {
-                    fetch: this.safeFetch.bind(this),
+                    fetch: (url: string, options: any) =>
+                        this.safeFetch(
+                            url,
+                            options,
+                            (bitbucketAuthDetail as any)?.[LOG_CONTEXT],
+                        ),
                 },
             });
 
@@ -3899,6 +4326,7 @@ export class BitbucketCloudService implements Omit<
             const integration = await this.integrationService.findOne({
                 organization: { uuid: organizationAndTeamData.organizationId },
                 team: { uuid: organizationAndTeamData.teamId },
+                ...connectionScope(organizationAndTeamData),
                 platform: PlatformType.BITBUCKET,
             });
 
@@ -3934,13 +4362,18 @@ export class BitbucketCloudService implements Omit<
         token: string;
         email?: string;
         host?: string;
-    }): Promise<{ success: boolean; status?: CreateAuthIntegrationStatus }> {
+        newConnection?: boolean;
+    }): Promise<CreateAuthIntegrationResult> {
         try {
-            const { organizationAndTeamData, token, username, email } = params;
+            const { organizationAndTeamData, token, username } = params;
+            // An API token signs in with the account's email; an app
+            // password, or a blank email, with the username.
+            const email = params.email?.trim() || undefined;
+            const signInUser = email ?? username;
 
             const bitbucketAPI = new Bitbucket({
                 auth: {
-                    username: email ?? username,
+                    username: signInUser,
                     password: token,
                 },
             });
@@ -3952,27 +4385,21 @@ export class BitbucketCloudService implements Omit<
                 testResponse.status === 401 ||
                 !testResponse.data
             ) {
-                throw new Error('Bitbucket failed to validate the PAT.');
+                throw new BadRequestException(
+                    'Bitbucket failed to validate the PAT.',
+                );
             }
 
             const checkRepos = await this.checkRepositoryPermissions({
                 bitbucketAPI,
                 auth: {
-                    username: email ?? username,
+                    username: signInUser,
                     token,
                 },
             });
             if (!checkRepos.success) {
                 return checkRepos;
             }
-
-            const integration = await this.integrationService.findOne({
-                organization: {
-                    uuid: organizationAndTeamData.organizationId,
-                },
-                team: { uuid: organizationAndTeamData.teamId },
-                platform: PlatformType.BITBUCKET,
-            });
 
             const authDetails: BitbucketAuthDetail = {
                 username: username,
@@ -3982,29 +4409,31 @@ export class BitbucketCloudService implements Omit<
                 host: params.host,
             };
 
-            await this.handleIntegration(
-                integration,
+            const integrationId = await this.handleIntegration(
                 authDetails,
                 organizationAndTeamData,
+                { newConnection: params?.newConnection },
             );
 
             return {
                 success: true,
                 status: CreateAuthIntegrationStatus.SUCCESS,
+                integrationId,
             };
         } catch (err) {
-            this.logger.error({
-                message: 'Error to authenticate with token',
+            const linkError = toIntegrationLinkError(err, 'Bitbucket Cloud');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'Bitbucket Cloud',
                 context: BitbucketCloudService.name,
-                serviceName: 'BitbucketCloudService authenticateWithToken',
-                error: err,
+                err,
+                linkError,
+                // Named fields only: params carries the PAT.
                 metadata: {
-                    params,
+                    organizationAndTeamData: params?.organizationAndTeamData,
+                    host: params?.host,
                 },
             });
-            throw new BadRequestException(
-                'Error authenticating with Bitbucket PAT.',
-            );
+            throw linkError;
         }
     }
 
@@ -4051,21 +4480,26 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    /** Saves the credentials on their connection; answers its id. */
     async handleIntegration(
-        integration: IntegrationEntity | null,
         authDetails: BitbucketAuthDetail,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<void> {
-        if (!integration) {
-            await this.addAccessToken(organizationAndTeamData, authDetails);
-        } else {
-            await this.updateAuthIntegration({
+        options: { newConnection?: boolean } = {},
+    ): Promise<string | undefined> {
+        const integration =
+            await this.integrationService.saveCodeManagementAuth(
                 organizationAndTeamData,
-                authIntegrationId: integration?.authIntegration?.uuid,
-                integrationId: integration?.uuid,
+                PlatformType.BITBUCKET,
                 authDetails,
-            });
-        }
+                {
+                    // A Data Center credential before this one on the same
+                    // connection: its repository ids are that server's, and it
+                    // must pick Cloud's.
+                    resetsSelection: (previous) => isDataCenterAuth(previous),
+                    newConnection: options.newConnection,
+                },
+            );
+        return integration?.uuid;
     }
 
     async addAccessToken(
@@ -4245,42 +4679,28 @@ export class BitbucketCloudService implements Omit<
             const bitbucketAPI =
                 this.instanceBitbucketApi(bitbucketAuthDetails);
 
-            const [currentUserRes, activitiesRes] = await Promise.all([
+            // The participants say where each review stands now. The activity
+            // keeps an approval that "Reset approvals when the source branch is
+            // modified" took away, so it would read as approved (#3101).
+            const [currentUserRes, pullRequestRes] = await Promise.all([
                 bitbucketAPI.users.getAuthedUser({}),
-                bitbucketAPI.pullrequests.listActivities({
+                bitbucketAPI.pullrequests.get({
                     repo_slug: `{${repository.id}}`,
                     workspace: `{${workspace}}`,
                     pull_request_id: prNumber,
                 }),
             ]);
 
-            type BitbucketActivity = {
-                approval?: { user?: { uuid?: string } };
-                changes_requested?: { user?: { uuid?: string } };
-            };
-
             const userUuid = currentUserRes?.data?.uuid;
-            if (!userUuid) return null;
-            const activities =
-                await this.getPaginatedResults<BitbucketActivity>(
-                    bitbucketAPI,
-                    activitiesRes,
-                );
-
-            let state: PullRequestReviewState = PullRequestReviewState.NONE;
-            for (const activity of activities) {
-                if (activity.approval?.user?.uuid === userUuid) {
-                    state = PullRequestReviewState.APPROVED;
-                    break;
-                }
-
-                if (activity.changes_requested?.user?.uuid === userUuid) {
-                    state = PullRequestReviewState.CHANGES_REQUESTED;
-                    break;
-                }
-            }
-
-            return state;
+            const participants = pullRequestRes?.data?.participants;
+            if (!userUuid || !Array.isArray(participants)) return null;
+            const me = participants.find(
+                (participant) => participant.user?.uuid === userUuid,
+            );
+            if (me?.approved) return PullRequestReviewState.APPROVED;
+            if (me?.state === 'changes_requested')
+                return PullRequestReviewState.CHANGES_REQUESTED;
+            return PullRequestReviewState.NONE;
         } catch (error) {
             this.logger.error({
                 message: `Error fetching review status for PR #${prNumber}`,
@@ -4289,6 +4709,64 @@ export class BitbucketCloudService implements Omit<
                     'BitbucketCloudService getReviewStatusByPullRequest',
                 error: error,
                 metadata: { params },
+            });
+            return null;
+        }
+    }
+
+    /** Whether a reset on push took Kody's approval away (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        lastApprovedHeadSha?: string;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.id || !prNumber) return null;
+        try {
+            const workspace = await this.getWorkspaceFromRepository(
+                organizationAndTeamData,
+                repository.id,
+            );
+            if (!workspace) return null;
+            const bitbucketAPI = this.instanceBitbucketApi(
+                await this.getAuthDetails(organizationAndTeamData),
+            );
+            const target = {
+                pull_request_id: prNumber,
+                repo_slug: `{${repository.id}}`,
+                workspace: `{${workspace}}`,
+            };
+            const [me, pullRequest, activitiesRes] = await Promise.all([
+                bitbucketAPI.users.getAuthedUser({}),
+                bitbucketAPI.pullrequests.get(target),
+                bitbucketAPI.pullrequests.listActivities(target),
+            ]);
+            const kodyUuid = me?.data?.uuid;
+            if (!kodyUuid) return null;
+            const activities = await this.getPaginatedResults<{
+                approval?: { date?: string; user?: { uuid?: string } };
+                update?: {
+                    date?: string;
+                    source?: { commit?: { hash?: string } };
+                };
+            }>(bitbucketAPI, activitiesRes);
+            return bitbucketCloudOwnApprovalState({
+                kodyUuid,
+                participants: pullRequest?.data?.participants ?? [],
+                activities,
+                lastApprovedHeadSha: params.lastApprovedHeadSha,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on PR #${prNumber}`,
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
+                },
             });
             return null;
         }
@@ -4403,6 +4881,51 @@ export class BitbucketCloudService implements Omit<
             repo_slug: `{${repository.id}}`,
             workspace: `{${workspace}}`,
         });
+        return 1;
+    }
+
+    /**
+     * Reads the participant's current state from the PR rather than the
+     * activity log `getReviewStatusByPullRequest` walks: the log is a history,
+     * and a withdrawn request must not be withdrawn again on every pass.
+     */
+    async dismissOwnPullRequestChangeRequests(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        reason: string;
+    }): Promise<number> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        const workspace = await this.getWorkspaceFromRepository(
+            organizationAndTeamData,
+            repository.id,
+        );
+        if (!workspace) throw new Error('Bitbucket workspace not found');
+        const bitbucketAPI = this.instanceBitbucketApi(
+            await this.getAuthDetails(organizationAndTeamData),
+        );
+        const target = {
+            pull_request_id: prNumber,
+            repo_slug: `{${repository.id}}`,
+            workspace: `{${workspace}}`,
+        };
+        const [me, pullRequest] = await Promise.all([
+            bitbucketAPI.users.getAuthedUser({}),
+            bitbucketAPI.pullrequests.get(target),
+        ]);
+        const uuid = me?.data?.uuid;
+        if (!uuid) {
+            throw new Error(
+                `Could not read Kody's change request on PR #${prNumber}`,
+            );
+        }
+        const requesting = (pullRequest?.data?.participants ?? []).some(
+            (participant) =>
+                participant.user?.uuid === uuid &&
+                participant.state === 'changes_requested',
+        );
+        if (!requesting) return 0;
+        await bitbucketAPI.pullrequests.deleteChangeRequest(target);
         return 1;
     }
 
@@ -4524,7 +5047,9 @@ export class BitbucketCloudService implements Omit<
             const title =
                 '# Found critical issues please review the requested changes';
 
-            const bodyFormatted = `${title}\n\n${listOfCriticalIssues}`;
+            const bodyFormatted = withChangeRequestExitNote(
+                `${title}\n\n${listOfCriticalIssues}`,
+            );
 
             await this.createCommentInPullRequest({
                 overallComment: bodyFormatted,
@@ -4821,6 +5346,66 @@ export class BitbucketCloudService implements Omit<
         }
     }
 
+    async getAnsweredReviewThreadRootIds(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<Set<string> | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        try {
+            const bitbucketAuthDetail = await this.getAuthDetails(
+                organizationAndTeamData,
+            );
+            if (!bitbucketAuthDetail) return null;
+
+            const workspace = await this.getWorkspaceFromRepository(
+                organizationAndTeamData,
+                repository.id,
+            );
+            if (!workspace) return null;
+
+            const bitbucketAPI = this.instanceBitbucketApi(bitbucketAuthDetail);
+
+            const comments = await bitbucketAPI.pullrequests
+                .listComments({
+                    repo_slug: `{${repository.id}}`,
+                    workspace: `{${workspace}}`,
+                    pull_request_id: prNumber,
+                    // Bitbucket's largest page: half the requests on a long PR.
+                    pagelen: 100,
+                })
+                .then((res) => this.getPaginatedResults(bitbucketAPI, res));
+
+            // Inline and PR-level findings alike are saved under the root
+            // comment's id; a reply under Kody's prompt reply still counts.
+            return answeredThreadRootIds(
+                attachRepliesToComments(comments as any[])
+                    .filter((comment) => !comment?.parent)
+                    .map((comment) => ({
+                        rootIds: [comment.id],
+                        replies: comment.replies
+                            .filter((reply: any) => reply?.deleted !== true)
+                            .map((reply: any) => ({
+                                body: reply?.content?.raw,
+                            })),
+                    })),
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read answered review threads for PR#${prNumber}`,
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repositoryId: repository?.id,
+                    prNumber,
+                },
+            });
+            return null;
+        }
+    }
+
     /**
     this function is used to get all the results from a paginated response
     it will keep making requests to the next page until there are no more pages
@@ -4879,6 +5464,25 @@ export class BitbucketCloudService implements Omit<
         return limit !== undefined ? allResults.slice(0, limit) : allResults;
     }
 
+    /** Like `getPaginatedResults`, but a page without its `values` list
+     *  makes the read incomplete instead of ending it as if it were whole. */
+    private async readAllPages<T>(
+        bitbucketAPI: APIClient,
+        response: BitbucketResponse<{ values?: T[] }>,
+    ): Promise<{ values: T[]; complete: boolean }> {
+        let page = response.data;
+        const values: T[] = [];
+        for (let read = 1; read <= MAX_PAGES; read++) {
+            if (!Array.isArray(page?.values)) break;
+            values.push(...page.values);
+            if (!bitbucketAPI.hasNextPage(page))
+                return { values, complete: true };
+            if (read < MAX_PAGES)
+                page = (await bitbucketAPI.getNextPage(page)).data;
+        }
+        return { values, complete: false };
+    }
+
     /** Bitbucket's API returns IDs with curly braces around them (e.g. "{123}").
     This function removes the curly braces. */
     private sanitizeUUID(id: string): string {
@@ -4904,6 +5508,128 @@ export class BitbucketCloudService implements Omit<
 
     private convertDiff(diff: string) {
         return diff.split('\n').slice(4).join('\n');
+    }
+
+    /**
+     * Patches of `paths` under `spec`, read with ONE `commits.getDiff` for
+     * the whole spec and split per file. Bitbucket Cloud rate-limits hard,
+     * and a diff request per file on a large PR was enough to get 429s.
+     *
+     * Falls back to per-file requests, at most PER_FILE_REQUEST_CONCURRENCY
+     * at a time, when the whole-spec diff fails for a reason other than a
+     * rate limit, and (with `fillMissingPerFile`) for paths the whole diff
+     * did not include. A 429 is rethrown: rawFetch already waited out
+     * Retry-After a few times, and an empty patch would be reviewed as "no
+     * change" instead of being retried.
+     */
+    private async readPatchesByPath(params: {
+        bitbucketAPI: APIClient;
+        repo: Pick<Repositories, 'id' | 'workspaceId'>;
+        spec: string;
+        paths: string[];
+        fillMissingPerFile: boolean;
+        /** Who the read is for, carried into every log line. */
+        logContext: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            prNumber: number;
+        };
+    }): Promise<Map<string, string | null>> {
+        const { bitbucketAPI, repo, spec, paths, fillMissingPerFile } = params;
+        const logMetadata = {
+            organizationId:
+                params.logContext.organizationAndTeamData.organizationId,
+            teamId: params.logContext.organizationAndTeamData.teamId,
+            prNumber: params.logContext.prNumber,
+            repoId: repo.id,
+            spec,
+        };
+        const patches = new Map<string, string | null>();
+        let wholeDiffRead = false;
+        // Whole-diff sections the parser could not key, or keyed to a path
+        // the listing does not have: a missing path may then be a parse
+        // mismatch rather than a file this diff leaves untouched.
+        let parseMismatch = false;
+
+        try {
+            const diff = await bitbucketAPI.commits
+                .getDiff({
+                    repo_slug: `{${repo.id}}`,
+                    workspace: `{${repo.workspaceId}}`,
+                    spec,
+                })
+                .then((res) => res.data as string);
+            const files = splitUnifiedDiff(diff);
+            for (const file of files) {
+                patches.set(file.filename, file.patch);
+            }
+            const sections = (diff?.match(/^diff --git /gm) ?? []).length;
+            const listed = new Set(paths);
+            parseMismatch =
+                files.length < sections ||
+                files.some((file) => !listed.has(file.filename));
+            wholeDiffRead = true;
+        } catch (error) {
+            if (is429Error(error)) throw error;
+            this.logger.warn({
+                message: `Whole-PR diff failed for spec ${spec}; falling back to per-file diffs`,
+                context: BitbucketCloudService.name,
+                error,
+                metadata: { ...logMetadata, files: paths.length },
+            });
+        }
+
+        const missing = paths.filter((path) => !patches.has(path));
+        if (
+            !missing.length ||
+            (wholeDiffRead && !fillMissingPerFile && !parseMismatch)
+        ) {
+            return patches;
+        }
+        if (wholeDiffRead && parseMismatch) {
+            this.logger.warn({
+                message: `Whole-PR diff for spec ${spec} did not key every file; reading ${missing.length} missing file(s) one by one`,
+                context: BitbucketCloudService.name,
+                metadata: { ...logMetadata, missing: missing.length },
+            });
+        }
+
+        const limit = pLimit(
+            BitbucketCloudService.PER_FILE_REQUEST_CONCURRENCY,
+        );
+        await Promise.all(
+            missing.map((path) =>
+                limit(async () => {
+                    try {
+                        const diff = await bitbucketAPI.commits
+                            .getDiff({
+                                repo_slug: `{${repo.id}}`,
+                                workspace: `{${repo.workspaceId}}`,
+                                spec,
+                                path,
+                            })
+                            .then((res) => res.data as string);
+                        patches.set(
+                            path,
+                            splitUnifiedDiff(diff)[0]?.patch ??
+                                this.convertDiff(diff ?? ''),
+                        );
+                    } catch (error) {
+                        if (is429Error(error)) throw error;
+                        // null = the read failed, as opposed to a path absent
+                        // from the map (not in the diff): callers keep it
+                        this.logger.warn({
+                            message: `Could not read the diff of ${path} for spec ${spec}`,
+                            context: BitbucketCloudService.name,
+                            error,
+                            metadata: { ...logMetadata, path },
+                        });
+                        patches.set(path, null);
+                    }
+                }),
+            ),
+        );
+
+        return patches;
     }
 
     async isWebhookActive(params: {
@@ -5131,7 +5857,21 @@ export class BitbucketCloudService implements Omit<
                     return;
                 }
 
-                for (const repo of repositories) {
+                // The hook URL is shared: a repository another connection
+                // still lists keeps it.
+                const integrationId = (
+                    authDetails as { integrationId?: string }
+                ).integrationId;
+                const listedElsewhere = integrationId
+                    ? await this.integrationConfigService.repositoryIdsListedByOtherConnections(
+                          params.organizationAndTeamData.organizationId,
+                          integrationId,
+                      )
+                    : new Set<string>();
+
+                for (const repo of (repositories ?? []).filter(
+                    (r) => !listedElsewhere.has(String(r?.id)),
+                )) {
                     try {
                         const existingHooks = await bitbucketAPI.webhooks
                             .listForRepo({
@@ -6127,5 +6867,446 @@ export class BitbucketCloudService implements Omit<
         // Not implemented for Bitbucket Cloud — callers fall back to
         // per-user `getUserByUsername`.
         return null;
+    }
+    // ---- Kody Runtime (code-management.interface.ts optional methods) ----
+
+    /** Full hashes of abbreviated ones: a commit never changes, so a resolution is kept (bounded). */
+    private readonly fullHashes = new Map<string, string>();
+
+    /** Basic auth of the stored API token / app password; null when there is none to send. */
+    private runtimeAuthHeader(
+        detail: BitbucketAuthDetail | undefined,
+    ): string | null {
+        const user = detail?.email ?? detail?.username;
+        if (!user || !detail?.appPassword) return null;
+        if (detail.authMode && detail.authMode !== AuthMode.TOKEN) return null;
+        const secret = decrypt(detail.appPassword);
+        if (!secret) return null;
+        return `Basic ${Buffer.from(`${user}:${secret}`).toString('base64')}`;
+    }
+
+    /** One API GET through the per-credential rate gate (safeFetch); the credential is never logged. */
+    private async runtimeApiGet(
+        detail: BitbucketAuthDetail,
+        auth: string,
+        path: string,
+    ): Promise<Response> {
+        return this.safeFetch(
+            `https://api.bitbucket.org/2.0${path}`,
+            { headers: { Authorization: auth, Accept: 'application/json' } },
+            (detail as any)?.[LOG_CONTEXT],
+        );
+    }
+
+    /** The workspace and repository path segments (`{uuid}` each), or null when the repository is not the team's. */
+    private async runtimeRepoPath(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositoryId: string,
+    ): Promise<string | null> {
+        const id = String(repositoryId ?? '').replace(/[{}]/g, '');
+        const workspace = await this.getWorkspaceFromRepository(
+            organizationAndTeamData,
+            id,
+        );
+        if (!workspace || !id) return null;
+        const ws = String(workspace).replace(/[{}]/g, '');
+        return `/repositories/${encodeURIComponent(`{${ws}}`)}/${encodeURIComponent(`{${id}}`)}`;
+    }
+
+    private async runtimeCredential(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ) {
+        const detail = await this.getAuthDetails(organizationAndTeamData);
+        const auth = this.runtimeAuthHeader(detail);
+        if (!auth) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A Bitbucket Cloud source download needs a stored API token or app password',
+            );
+        }
+        return { detail, auth };
+    }
+
+    /** The full 40-hex hash of a commit named by an abbreviated one (PR payloads give 12 chars); the input when it cannot be read. */
+    async resolveFullCommitHash(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositoryId: string;
+        hash: string;
+    }): Promise<string> {
+        const { hash } = params;
+        if (
+            !hash ||
+            COMMIT_SHA_PATTERN.test(hash) ||
+            !/^[0-9a-f]{7,39}$/.test(hash)
+        )
+            return hash;
+        const key = `${params.repositoryId}\0${hash}`;
+        const kept = this.fullHashes.get(key);
+        if (kept) return kept;
+        try {
+            const { detail, auth } = await this.runtimeCredential(
+                params.organizationAndTeamData,
+            );
+            const repo = await this.runtimeRepoPath(
+                params.organizationAndTeamData,
+                params.repositoryId,
+            );
+            if (!repo) return hash;
+            const res = await this.runtimeApiGet(
+                detail,
+                auth,
+                `${repo}/commit/${hash}?fields=hash`,
+            );
+            if (res.status !== 200) {
+                await res.body?.cancel().catch(() => undefined);
+                return hash;
+            }
+            const full = (await res.json())?.hash;
+            if (
+                typeof full !== 'string' ||
+                !COMMIT_SHA_PATTERN.test(full) ||
+                !full.startsWith(hash)
+            )
+                return hash;
+            if (this.fullHashes.size >= 2_000)
+                this.fullHashes.delete(this.fullHashes.keys().next().value);
+            this.fullHashes.set(key, full);
+            return full;
+        } catch {
+            return hash;
+        }
+    }
+
+    /** Hosts an archive download may be redirected to; the credential never goes past bitbucket.org. */
+    private static readonly ARCHIVE_REDIRECT_HOST =
+        /^(?:bitbucket\.org|bbuseruploads\.s3\.amazonaws\.com|[a-z0-9-]+\.bitbucket\.org)$/;
+
+    /**
+     * The commit's tarball (`bitbucket.org/{workspace}/{repo}/get/{sha}.tar.gz`,
+     * one top-level directory), downloaded with the stored credential in the
+     * Authorization header, never the URL. Redirects are followed by hand: only
+     * to https hosts of Bitbucket's own, and the credential is dropped as soon
+     * as a hop leaves bitbucket.org.
+     */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        if (!COMMIT_SHA_PATTERN.test(params.sha ?? '')) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source archive needs a full commit SHA',
+            );
+        }
+        const { detail, auth } = await this.runtimeCredential(
+            params.organizationAndTeamData,
+        );
+        const repo = await this.runtimeRepoPath(
+            params.organizationAndTeamData,
+            params.repository.id,
+        );
+        if (!repo) return { status: 404 };
+        // The web archive route takes the slugs, not the uuids: read them from the API.
+        const info = await this.runtimeApiGet(
+            detail,
+            auth,
+            `${repo}?fields=full_name`,
+        );
+        if (info.status !== 200) {
+            await info.body?.cancel().catch(() => undefined);
+            return { status: info.status };
+        }
+        const fullName = (await info.json())?.full_name;
+        if (
+            typeof fullName !== 'string' ||
+            !/^[\w.-]+\/[\w.-]+$/.test(fullName)
+        )
+            return { status: 502 };
+
+        let url = new URL(
+            `https://bitbucket.org/${fullName}/get/${params.sha}.tar.gz`,
+        );
+        let withAuth = true;
+        for (let hop = 0; hop <= 5; hop++) {
+            const response = await fetch(url, {
+                headers: withAuth ? { Authorization: auth } : {},
+                redirect: 'manual',
+                signal: params.signal,
+            });
+            const location = response.headers.get('location');
+            if (response.status >= 300 && response.status < 400 && location) {
+                await response.body?.cancel().catch(() => undefined);
+                const next = new URL(location, url);
+                if (
+                    next.protocol !== 'https:' ||
+                    !BitbucketCloudService.ARCHIVE_REDIRECT_HOST.test(
+                        next.hostname.toLowerCase(),
+                    )
+                ) {
+                    return { status: 502 };
+                }
+                if (next.hostname.toLowerCase() !== 'bitbucket.org')
+                    withAuth = false;
+                url = next;
+                continue;
+            }
+            if (response.status !== 200 || !response.body) {
+                await response.body?.cancel().catch(() => undefined);
+                return {
+                    status: response.status === 200 ? 502 : response.status,
+                };
+            }
+            const length = Number(response.headers.get('content-length'));
+            return {
+                status: 200,
+                body: response.body,
+                ...(Number.isSafeInteger(length) && length > 0
+                    ? { contentLength: length }
+                    : {}),
+                format: 'tar.gz',
+                apiHost: 'api.bitbucket.org',
+            };
+        }
+        return { status: 508 };
+    }
+
+    /** Bitbucket Cloud has one API host; a connection without a usable credential throws unsupported_auth. */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        await this.runtimeCredential(organizationAndTeamData);
+        return 'api.bitbucket.org';
+    }
+
+    /** The main branch and its head hash, from the API (no cache). Null when the repository or branch is not there. */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const { detail, auth } = await this.runtimeCredential(
+            params.organizationAndTeamData,
+        );
+        const repo = await this.runtimeRepoPath(
+            params.organizationAndTeamData,
+            params.repository.id,
+        );
+        if (!repo) return null;
+        const info = await this.runtimeApiGet(
+            detail,
+            auth,
+            `${repo}?fields=mainbranch.name`,
+        );
+        if (info.status === 404) return null;
+        if (info.status !== 200)
+            throw new Error(
+                `Bitbucket answered ${info.status} for the repository`,
+            );
+        const branch = (await info.json())?.mainbranch?.name;
+        if (typeof branch !== 'string' || !branch) return null;
+        const ref = await this.runtimeApiGet(
+            detail,
+            auth,
+            `${repo}/refs/branches/${encodeURIComponent(branch)}?fields=target.hash`,
+        );
+        if (ref.status === 404) return null;
+        if (ref.status !== 200)
+            throw new Error(
+                `Bitbucket answered ${ref.status} for the default branch`,
+            );
+        const sha = (await ref.json())?.target?.hash;
+        return typeof sha === 'string' && COMMIT_SHA_PATTERN.test(sha)
+            ? { branch, sha }
+            : null;
+    }
+
+    /** One file at an exact commit; null when it is not there or is a directory. Larger than maxBytes throws. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const { detail, auth } = await this.runtimeCredential(
+            params.organizationAndTeamData,
+        );
+        const repo = await this.runtimeRepoPath(
+            params.organizationAndTeamData,
+            params.repository.id,
+        );
+        if (!repo) return null;
+        const filePath = params.path
+            .replace(/^\/+/, '')
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/');
+        const at = `${repo}/src/${encodeURIComponent(params.ref)}/${filePath}`;
+        // The raw route answers a directory with a listing: ask its type and size first.
+        const meta = await this.runtimeApiGet(
+            detail,
+            auth,
+            `${at}?format=meta`,
+        );
+        if (meta.status === 404) return null;
+        if (meta.status !== 200)
+            throw new Error(
+                `Bitbucket answered ${meta.status} for ${params.path}`,
+            );
+        const info = await meta.json();
+        if (info?.type !== 'commit_file') return null;
+        if (typeof info.size === 'number' && info.size > params.maxBytes) {
+            throw new Error(
+                `${params.path} is ${info.size} bytes, more than ${params.maxBytes}`,
+            );
+        }
+        const raw = await this.runtimeApiGet(detail, auth, at);
+        if (raw.status === 404) return null;
+        if (raw.status !== 200)
+            throw new Error(
+                `Bitbucket answered ${raw.status} for ${params.path}`,
+            );
+        const text = await raw.text();
+        if (Buffer.byteLength(text) > params.maxBytes) {
+            throw new Error(
+                `${params.path} is larger than ${params.maxBytes} bytes`,
+            );
+        }
+        return text;
+    }
+
+    /** A pull request comment as Bitbucket Cloud stores it, read within its PR. */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const commentId = Number(params.commentId);
+        const pullRequestId = Number(params.pullRequestNumber);
+        const repositoryId = String(params.repository.id ?? '').replace(
+            /[{}]/g,
+            '',
+        );
+        if (
+            !Number.isSafeInteger(commentId) ||
+            !Number.isSafeInteger(pullRequestId) ||
+            !repositoryId
+        ) {
+            return undefined;
+        }
+        try {
+            const authDetails = await this.getAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const workspace = await this.getWorkspaceFromRepository(
+                params.organizationAndTeamData,
+                repositoryId,
+            );
+            const bitbucketAPI = authDetails
+                ? this.instanceBitbucketApi(authDetails)
+                : undefined;
+            if (!workspace || !bitbucketAPI) {
+                return undefined;
+            }
+            const { data } = await bitbucketAPI.pullrequests.getComment({
+                comment_id: commentId,
+                pull_request_id: pullRequestId,
+                repo_slug: `{${repositoryId}}`,
+                workspace: `{${String(workspace).replace(/[{}]/g, '')}}`,
+            });
+            if (!data || data.deleted) {
+                return null;
+            }
+            const comment = data as any;
+            return {
+                login: comment.user?.nickname ?? '',
+                authorId: comment.user?.uuid
+                    ? this.sanitizeUUID(comment.user.uuid)
+                    : undefined,
+                body: comment.content?.raw ?? '',
+                pullRequestNumber: Number(
+                    comment.pullrequest?.id ?? pullRequestId,
+                ),
+            };
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) {
+                return null;
+            }
+            this.logger.warn({
+                message: 'Could not read a pull request comment',
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    repositoryId,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
+        }
+    }
+
+    /**
+     * Write or admin on the repository, from the workspace's repository
+     * permissions (effective, groups included). That API needs a workspace
+     * admin credential: anything it does not answer is undefined, never a no.
+     */
+    async userCanWrite(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name?: string };
+        userId?: string | number;
+        login?: string;
+    }): Promise<boolean | undefined> {
+        const raw = String(params.userId ?? '').replace(/[{}]/g, '');
+        const uuid = /^[0-9a-f-]{36}$/i.test(raw) ? raw : undefined;
+        const accountId =
+            !uuid && params.login && /^[\w:-]{1,128}$/.test(params.login)
+                ? params.login
+                : undefined;
+        if (!uuid && !accountId) return undefined;
+        try {
+            const { detail, auth } = await this.runtimeCredential(
+                params.organizationAndTeamData,
+            );
+            const id = String(params.repository.id ?? '').replace(/[{}]/g, '');
+            const workspace = await this.getWorkspaceFromRepository(
+                params.organizationAndTeamData,
+                id,
+            );
+            if (!workspace) return undefined;
+            const ws = encodeURIComponent(
+                `{${String(workspace).replace(/[{}]/g, '')}}`,
+            );
+            const q = encodeURIComponent(
+                uuid
+                    ? `user.uuid="{${uuid}}"`
+                    : `user.account_id="${accountId}"`,
+            );
+            const res = await this.runtimeApiGet(
+                detail,
+                auth,
+                `/workspaces/${ws}/permissions/repositories/${encodeURIComponent(`{${id}}`)}?q=${q}`,
+            );
+            if (res.status !== 200) {
+                await res.body?.cancel().catch(() => undefined);
+                return undefined;
+            }
+            // An answer without the list says nothing: undefined, never a no.
+            const values: unknown = (await res.json())?.values;
+            if (!Array.isArray(values)) return undefined;
+            if (values.length === 0) return false;
+            return values.some(
+                (v) => v?.permission === 'admin' || v?.permission === 'write',
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: "Could not read a user's permission on the repository",
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    repositoryId: params.repository.id,
+                },
+            });
+            return undefined;
+        }
     }
 }

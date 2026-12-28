@@ -51,11 +51,23 @@ export function useShouldHideHiddenComments(): boolean {
     return platforms.size > 0 && !platforms.has(PlatformType.GITHUB);
 }
 
+export function useHasGithubConnection(): boolean {
+    return useCodeManagementPlatforms().has(PlatformType.GITHUB);
+}
+
 /** These providers do not expose PR labels for conditional approval. */
 export function useApprovalLabelsUnavailable(): boolean {
     const platforms = useCodeManagementPlatforms();
     return (
         platforms.has(PlatformType.BITBUCKET) ||
         platforms.has(PlatformType.AZURE_REPOS)
+    );
+}
+
+export function useApprovalTeamsUnavailable(): boolean {
+    const platforms = useCodeManagementPlatforms();
+    return (
+        platforms.has(PlatformType.BITBUCKET) ||
+        platforms.has(PlatformType.FORGEJO)
     );
 }

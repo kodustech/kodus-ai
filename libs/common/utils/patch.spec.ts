@@ -4,7 +4,16 @@ import {
     convertToUnifiedDiffWithLineNumbers,
     extractLinesFromDiffHunk,
     extractLinesFromUnifiedDiff,
+    exceedsPatchLineLimit,
+    MAX_PATCH_LINES,
 } from './patch';
+
+/** A patch of exactly `lines` lines: one hunk header, the rest added. */
+const patchOfLines = (lines: number): string =>
+    [
+        `@@ -0,0 +1,${lines - 1} @@`,
+        ...Array.from({ length: lines - 1 }, (_, i) => `+line ${i + 1}`),
+    ].join('\n');
 
 describe('patch utils (mutation-killing)', () => {
     describe('handlePatchDeletions', () => {
@@ -26,12 +35,19 @@ describe('patch utils (mutation-killing)', () => {
             expect(handlePatchDeletions('', 'file.ts', 'added')).toBe('');
         });
 
-        it('strips a hunk that contains only deletions', () => {
+        it('keeps a hunk that contains only deletions (#3176)', () => {
             const patch = ['@@ -1,3 +1,2 @@', ' context', '-removed line'].join(
                 '\n',
             );
-            // no additions -> nothing kept -> empty string
-            expect(handlePatchDeletions(patch, 'file.ts', 'deleted')).toBe('');
+            expect(handlePatchDeletions(patch, 'file.ts', 'modified')).toBe(
+                patch,
+            );
+        });
+
+        it('returns an empty string for text with no hunk header', () => {
+            expect(
+                handlePatchDeletions('not a patch', 'file.ts', 'modified'),
+            ).toBe('');
         });
 
         it('keeps a hunk with additions unchanged (returns the original patch)', () => {
@@ -41,19 +57,87 @@ describe('patch utils (mutation-killing)', () => {
             );
         });
 
-        it('drops a trailing deletion-only hunk while keeping a preceding addition hunk (exercises the flush/clear branch)', () => {
-            const patch = [
-                '@@ -1,1 +1,2 @@',
-                ' ctx1',
-                '+add1',
-                '@@ -10,2 +10,1 @@',
-                ' ctx2',
-                '-del1',
-            ].join('\n');
-            const expected = ['@@ -1,1 +1,2 @@', ' ctx1', '+add1'].join('\n');
-            expect(handlePatchDeletions(patch, 'file.ts', 'modified')).toBe(
-                expected,
-            );
+        describe('the issue #3176 patch: +import os, then -raise', () => {
+            const addHunk = [
+                '@@ -1,3 +1,4 @@',
+                ' import logging',
+                '+import os',
+                ' logger = logging.getLogger(__name__)',
+                ' ',
+            ];
+            const delHunk = [
+                '@@ -40,4 +41,3 @@ def charge(order):',
+                '     except PaymentFailed:',
+                '         logger.exception("Payment failed")',
+                '-        raise',
+                ' ',
+            ];
+            const delHunkFirst = [
+                '@@ -40,4 +40,3 @@ def charge(order):',
+                ...delHunk.slice(1),
+            ];
+
+            const numbered = (patch: string) =>
+                convertToUnifiedDiffWithLineNumbers(
+                    handlePatchDeletions(patch, 'pay.py', 'modified'),
+                    { filename: 'pay.py' },
+                );
+
+            it('keeps both hunks in source order when the addition comes first', () => {
+                const out = numbered([...addHunk, ...delHunk].join('\n'));
+                expect(out).toBe(
+                    [
+                        "## file: 'pay.py'",
+                        '@@ -1,3 +1,4 @@',
+                        '     1  import logging',
+                        '     2 +import os',
+                        '     3  logger = logging.getLogger(__name__)',
+                        '     4  ',
+                        '@@ -40,4 +41,3 @@ def charge(order):',
+                        '    41      except PaymentFailed:',
+                        '    42          logger.exception("Payment failed")',
+                        '       -        raise',
+                        '    43  ',
+                    ].join('\n'),
+                );
+                expect(extractLinesFromUnifiedDiff(out)).toEqual([
+                    { start: 2, end: 2 },
+                ]);
+            });
+
+            it('keeps both hunks when the deletion comes first', () => {
+                const out = numbered([...delHunkFirst, ...addHunk].join('\n'));
+                expect(out).toBe(
+                    [
+                        "## file: 'pay.py'",
+                        '@@ -40,4 +40,3 @@ def charge(order):',
+                        '    40      except PaymentFailed:',
+                        '    41          logger.exception("Payment failed")',
+                        '       -        raise',
+                        '    42  ',
+                        '@@ -1,3 +1,4 @@',
+                        '     1  import logging',
+                        '     2 +import os',
+                        '     3  logger = logging.getLogger(__name__)',
+                        '     4  ',
+                    ].join('\n'),
+                );
+            });
+
+            it('numbers a file whose only change is the removal, with no added line', () => {
+                const out = numbered(delHunkFirst.join('\n'));
+                expect(out).toBe(
+                    [
+                        "## file: 'pay.py'",
+                        '@@ -40,4 +40,3 @@ def charge(order):',
+                        '    40      except PaymentFailed:',
+                        '    41          logger.exception("Payment failed")',
+                        '       -        raise',
+                        '    42  ',
+                    ].join('\n'),
+                );
+                expect(extractLinesFromUnifiedDiff(out)).toEqual([]);
+            });
         });
     });
 
@@ -190,6 +274,89 @@ describe('patch utils (mutation-killing)', () => {
                 '     2 +b',
             ].join('\n');
             expect(out).toBe(expected);
+        });
+    });
+
+    describe('patches longer than MAX_PATCH_LINES (#2206)', () => {
+        it('ends the unified diff with a note naming the cut', () => {
+            const out = convertToUnifiedDiffWithLineNumbers(
+                patchOfLines(MAX_PATCH_LINES + 10),
+                { filename: 'big.ts' },
+            );
+            const outLines = out.split('\n');
+
+            expect(outLines[outLines.length - 1]).toBe(
+                `... (diff truncated: first ${MAX_PATCH_LINES} of ${MAX_PATCH_LINES + 10} lines shown; the rest of this file's changes are not in this diff)`,
+            );
+            // header + MAX_PATCH_LINES patch lines + the note
+            expect(outLines).toHaveLength(MAX_PATCH_LINES + 2);
+            expect(out).not.toContain('+line 50000');
+        });
+
+        it('adds no note to a patch right at the limit', () => {
+            const out = convertToUnifiedDiffWithLineNumbers(
+                patchOfLines(MAX_PATCH_LINES),
+                { filename: 'big.ts' },
+            );
+
+            expect(out).not.toContain('diff truncated');
+            expect(exceedsPatchLineLimit(patchOfLines(MAX_PATCH_LINES))).toBe(
+                false,
+            );
+            expect(
+                exceedsPatchLineLimit(patchOfLines(MAX_PATCH_LINES + 1)),
+            ).toBe(true);
+            expect(exceedsPatchLineLimit(undefined)).toBe(false);
+        });
+
+        it('does not count the newline that ends a patch as a line', () => {
+            // A 50,000-line patch ending in '\n' splits into 50,001 strings,
+            // the last one empty: nothing is cut, so nothing may say it was.
+            const atLimit = `${patchOfLines(MAX_PATCH_LINES)}\n`;
+            expect(exceedsPatchLineLimit(atLimit)).toBe(false);
+            expect(
+                convertToUnifiedDiffWithLineNumbers(atLimit, {
+                    filename: 'big.ts',
+                }),
+            ).not.toContain('diff truncated');
+            expect(
+                convertToHunksWithLinesNumbers(atLimit, { filename: 'big.ts' }),
+            ).not.toContain('diff truncated');
+
+            // One real line over still counts as over, and names the real total.
+            const overByOne = `${patchOfLines(MAX_PATCH_LINES + 1)}\n`;
+            expect(exceedsPatchLineLimit(overByOne)).toBe(true);
+            expect(
+                convertToUnifiedDiffWithLineNumbers(overByOne, {
+                    filename: 'big.ts',
+                }),
+            ).toContain(
+                `first ${MAX_PATCH_LINES} of ${MAX_PATCH_LINES + 1} lines shown`,
+            );
+        });
+
+        it('keeps the note out of the added-line ranges', () => {
+            const out = convertToUnifiedDiffWithLineNumbers(
+                patchOfLines(MAX_PATCH_LINES + 10),
+                { filename: 'big.ts' },
+            );
+
+            expect(extractLinesFromUnifiedDiff(out)).toEqual([
+                { start: 1, end: MAX_PATCH_LINES - 1 },
+            ]);
+        });
+
+        it('ends the __new hunk__ diff with the same note', () => {
+            const out = convertToHunksWithLinesNumbers(
+                patchOfLines(MAX_PATCH_LINES + 10),
+                { filename: 'big.ts' },
+            );
+
+            expect(
+                out.endsWith(
+                    `... (diff truncated: first ${MAX_PATCH_LINES} of ${MAX_PATCH_LINES + 10} lines shown; the rest of this file's changes are not in this diff)`,
+                ),
+            ).toBe(true);
         });
     });
 

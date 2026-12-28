@@ -1,6 +1,8 @@
 import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import type { ChangeRiskAssessment } from '../risk/assess-change-risk';
+import type { RiskAssessmentResult } from '../risk/risk-assessment';
 
 export interface ApprovalPolicy {
     /** Any configured label matches. When authors are also set, both groups apply. */
@@ -13,21 +15,88 @@ export interface ApprovalPolicy {
     sensitivePaths?: string[];
 }
 
-export type ApprovalRiskLevel = 'low' | 'medium' | 'high' | 'unknown';
-
-export interface ApprovalRiskAssessment {
-    level: ApprovalRiskLevel;
-    reason: string;
-    reviewedHeadSha: string;
-    areaMapVersion?: string;
-}
+export type ApprovalRiskLevel = ChangeRiskAssessment['level'];
+export type ApprovalRiskAssessment = ChangeRiskAssessment;
 
 export interface ApprovalDecision {
     kind: 'approve' | 'hold' | 'out-of-scope' | 'disabled';
     reason: string;
+    requiresHumanApproval?: true;
+    matchedPolicy?: { id: string; name: string };
+    policies?: import('./approval-policies').ApprovalPolicyResult[];
+    reviewedHeadSha?: string;
+    reviewedBaseSha?: string;
+    reviewedMetadataKey?: string;
+    /** Only risk held it: every other condition would have approved. */
+    heldBy?: 'risk';
+    /**
+     * This run did not approve because the PR already carries an approval. The
+     * run stays a hold for the cron, but the app shows the PR as approved,
+     * which is what the Git provider and the comment say.
+     */
+    alreadyApproved?: true;
+    /**
+     * No policy matched this run, but Kody's own earlier approval is still on
+     * the PR (named policies do not dismiss it). The run stays out of scope for
+     * the app; only the next review reads this, to know the approval it finds
+     * is still Kody's.
+     */
+    approvalStands?: true;
+}
+
+/**
+ * The old approval levels, projected from the shared assessment for persisted
+ * executions and the approval cron. Shared consumers read riskAssessment.
+ */
+export function approvalRiskFromShared(
+    sharedRisk: RiskAssessmentResult | undefined,
+    headSha: string,
+): ApprovalRiskAssessment {
+    return {
+        level:
+            sharedRisk?.status === 'assessed'
+                ? sharedRisk.riskIdentified
+                    ? 'high'
+                    : 'low'
+                : 'unknown',
+        reason:
+            sharedRisk && sharedRisk.status !== 'disabled'
+                ? sharedRisk.reason
+                : 'Risk assessment is unavailable.',
+        reviewedHeadSha:
+            sharedRisk?.status === 'assessed'
+                ? sharedRisk.snapshot.headSha
+                : headSha,
+        areaMapVersion:
+            sharedRisk?.status === 'assessed'
+                ? sharedRisk.areaMapVersion
+                : undefined,
+        failure:
+            sharedRisk?.status === 'unavailable'
+                ? sharedRisk.failure
+                : undefined,
+    };
 }
 
 const normalized = (value: string) => value.trim().toLocaleLowerCase('en-US');
+
+/**
+ * Why a review cannot decide on the PR as the provider now has it. Each reason
+ * names what happened: a push during the review is routine and must not read
+ * like a failure to reach the provider (#2534).
+ */
+export function reviewedSnapshotHoldReason(
+    live: { head?: { sha?: string }; base?: { sha?: string } } | null,
+    reviewed: { headSha?: string; baseSha?: string },
+): string | null {
+    if (!live)
+        return 'Kody could not read the current PR from the Git provider.';
+    if (reviewed.headSha && live.head?.sha !== reviewed.headSha)
+        return 'A newer commit arrived while Kody reviewed this one; Kody decides on the next reviewed commit.';
+    if (reviewed.baseSha && live.base?.sha !== reviewed.baseSha)
+        return 'The target branch changed during the review, so this review cannot approve the PR.';
+    return null;
+}
 
 export function approvalPolicyFromConfig(
     config: CodeReviewConfig,
@@ -35,7 +104,7 @@ export function approvalPolicyFromConfig(
     return {
         labels: config.approvalLabels,
         authors: config.approvalAuthors,
-        assessRisk: config.approvalRiskActive,
+        assessRisk: config.riskAssessmentActive ?? config.approvalRiskActive,
         riskInstructions: config.approvalRiskInstructions,
         sensitivePaths: config.approvalSensitivePaths,
     };
@@ -55,9 +124,10 @@ export function approvalPathsOf(
     return files.flatMap((file) => {
         const path = file.filename ?? file.path;
         const previous = file.previous_filename;
-        return [path, previous && previous !== path ? previous : undefined].filter(
-            (p): p is string => !!p,
-        );
+        return [
+            path,
+            previous && previous !== path ? previous : undefined,
+        ].filter((p): p is string => !!p);
     });
 }
 
@@ -125,6 +195,7 @@ export function evaluateApproval(input: {
     if (!scope.matches) {
         return {
             kind: 'out-of-scope',
+            requiresHumanApproval: true,
             reason: scope.reason ?? 'The PR is outside the approval scope.',
         };
     }
@@ -136,6 +207,7 @@ export function evaluateApproval(input: {
     if (matchingSensitivePath) {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: `The PR changes a team-marked sensitive path: ${matchingSensitivePath}.`,
         };
     }
@@ -154,12 +226,15 @@ export function evaluateApproval(input: {
         return {
             kind: 'hold',
             reason: 'Kody could not assess risk for the current PR head.',
+            heldBy: 'risk',
         };
     }
     if (input.risk.level !== 'low') {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: input.risk.reason || 'The PR needs a human risk review.',
+            heldBy: 'risk',
         };
     }
     return {
@@ -209,3 +284,27 @@ export function evaluateReviewedHeadApproval(
     }
     return decision;
 }
+
+/** Why an approval the review decided on could not be confirmed. */
+export type UnconfirmedApproval =
+    | 'provider-refused'
+    | 'provider-refused-retry'
+    | 'already-approved'
+    | 'pr-changed'
+    | 'unknown';
+
+// Fixed wording, never the provider's own text (#2400).
+export const UNCONFIRMED_APPROVAL_REASON: Record<UnconfirmedApproval, string> =
+    {
+        'provider-refused':
+            'The Git provider did not accept the approval. Run a new review to try again.',
+        // The approval check tries again on every pass, so no new review is needed.
+        'provider-refused-retry':
+            'The Git provider did not accept the approval. Kody will try again at the next check.',
+        'already-approved':
+            'The PR already has an approval, so Kody did not approve again.',
+        'pr-changed':
+            'The PR changed while it was being reviewed. Run a new review.',
+        'unknown':
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+    };

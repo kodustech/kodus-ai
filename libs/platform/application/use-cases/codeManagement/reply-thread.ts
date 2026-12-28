@@ -33,6 +33,16 @@ export const CONVERSATION_PLAN_GATE_MESSAGE =
     'LLM API key (BYOK) is configured. Connect your key in the Kodus ' +
     'settings to keep chatting with Kody.';
 
+/**
+ * Posted instead of running the agent when the license read never answered
+ * (billing 5xx, rate limit, timeout). The org may be paying: the plan gate's
+ * "trial has ended" would send it to the plan page over our own outage.
+ */
+export const CONVERSATION_LICENSE_UNAVAILABLE_MESSAGE =
+    "I can't reply right now: I couldn't confirm your organization's " +
+    'subscription because the license service is temporarily unreachable. ' +
+    'Mention me again in a few minutes.';
+
 /** The fields of a platform comment this module reads. */
 export interface ThreadComment {
     id: number;
@@ -52,6 +62,31 @@ export interface ThreadComment {
     system?: boolean;
     createdAt?: string;
     created_at?: string;
+    /** Forgejo: the file and line a review comment sits on. */
+    path?: string;
+    position?: number;
+    originalPosition?: number;
+}
+
+/**
+ * Forgejo returns review comments flat, with no reply link: a conversation is
+ * every comment on the same file and line. Oldest first.
+ */
+function forgejoThreadOf<T extends ThreadComment>(
+    comment: T,
+    allComments: T[],
+): T[] {
+    const self = allComments.find((c) => c.id === comment.id) ?? comment;
+    if (!self.path) return [];
+    const at = (c: ThreadComment) =>
+        `${c.path}:${c.position ?? 0}:${c.originalPosition ?? 0}`;
+    return allComments
+        .filter((c) => at(c) === at(self))
+        .sort(
+            (a, b) =>
+                new Date(a.createdAt ?? 0).getTime() -
+                    new Date(b.createdAt ?? 0).getTime() || a.id - b.id,
+        );
 }
 
 /**
@@ -64,7 +99,8 @@ export function isKodyFixedMessage(body: string): boolean {
     const text = (body ?? '').replace(/[​\s]+$/u, '').trim();
     return (
         text === KODY_ACKNOWLEDGMENT_MESSAGE ||
-        text === CONVERSATION_PLAN_GATE_MESSAGE
+        text === CONVERSATION_PLAN_GATE_MESSAGE ||
+        text === CONVERSATION_LICENSE_UNAVAILABLE_MESSAGE
     );
 }
 
@@ -148,6 +184,10 @@ export function buildReplyThread(
             members = [thread, ...(thread.replies ?? [])];
             break;
         }
+        case PlatformType.FORGEJO:
+            members = forgejoThreadOf(comment, comments);
+            if (members.length < 2) return undefined;
+            break;
         default:
             return undefined;
     }
@@ -276,6 +316,15 @@ export function getOriginalKodyComment(
                     return originalComment;
                 }
                 return undefined;
+            case PlatformType.FORGEJO: {
+                // The finding is the latest Kody comment above the reply.
+                const thread = forgejoThreadOf(comment, allComments);
+                const index = thread.findIndex((c) => c.id === comment.id);
+                return thread
+                    .slice(0, Math.max(index, 0))
+                    .reverse()
+                    .find((c) => isKodyComment(c, platformType));
+            }
             default:
                 logger.warn({ message: `Unsupported platform type: ${platformType}`, context: 'ChatWithKodyFromGitUseCase', metadata: { platformType, commentId: comment?.id } });
                 return undefined;
@@ -384,6 +433,15 @@ export function getOthersReplies(
                             reply.discussionId === comment.discussionId) &&
                         !isKodyComment(reply, platformType),
                 );
+            case PlatformType.FORGEJO: {
+                // Only what was said before the reply: a late webhook must
+                // not hand the agent messages posted after it.
+                const thread = forgejoThreadOf(comment, allComments);
+                const index = thread.findIndex((c) => c.id === comment.id);
+                return thread
+                    .slice(0, Math.max(index, 0))
+                    .filter((reply) => !isKodyComment(reply, platformType));
+            }
             default:
                 logger.warn({ message: `Plataforma nu00e3o suportada: ${platformType}`, context: 'ChatWithKodyFromGitUseCase', metadata: { platformType, commentId: comment?.id } });
                 return [];

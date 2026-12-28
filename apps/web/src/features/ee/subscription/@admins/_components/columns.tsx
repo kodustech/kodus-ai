@@ -1,9 +1,13 @@
 "use client";
 
 import { useContext, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
-import { DataTableColumnHeader } from "@components/ui/data-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -31,8 +35,8 @@ import {
     rolePriority,
 } from "@services/permissions/types";
 import { type MembersSetup } from "@services/setup/types";
-import { updateUser } from "@services/users/fetch";
-import { ColumnDef } from "@tanstack/react-table";
+import { getInvitationToken, updateUser } from "@services/users/fetch";
+import { invitationLinkFailure } from "@services/users/invitation-link";
 import {
     CheckIcon,
     ChevronsUpDown,
@@ -57,6 +61,7 @@ import {
 
 import AssignReposModal from "./assign-repos.modal";
 import { DeleteModal } from "./delete-modal";
+import { roleLabel } from "./export-csv";
 
 function AssignedReposLink({
     userId,
@@ -157,7 +162,109 @@ function AssignedReposLink({
     );
 }
 
-export const columns: ColumnDef<MembersSetup>[] = [
+function RoleCell({ member }: { member: MembersSetup }) {
+    const { userId } = useAuth();
+    const canEdit = usePermission(Action.Update, ResourceType.UserSettings);
+    const router = useRouter();
+    // The role just chosen, shown until the refreshed row carries it.
+    const [chosen, setChosen] = useState<{
+        from: UserRole;
+        to: UserRole;
+    } | null>(null);
+    const rowRole =
+        chosen && chosen.from === member.role ? chosen.to : member.role;
+
+    const role = roleLabel(rowRole);
+
+    if (member.userId === userId || !canEdit) {
+        return <span className="font-medium">{role}</span>;
+    }
+
+    // Only show the chip for roles where assignment actually gates
+    // something (repo-scoped grants in ROLE_POLICIES) — for the rest
+    // (e.g. read-only org-wide Contributor) it would be a no-op.
+    const shouldShowButton = roleUsesRepoAssignment(rowRole);
+
+    const updateRoleAction = async (newRole: UserRole) => {
+        try {
+            await updateUser(member.userId!, { role: newRole });
+            setChosen({ from: member.role, to: newRole });
+
+            toast({
+                variant: "success",
+                title: "Role updated",
+                description: (
+                    <span>
+                        Role for{" "}
+                        <span className="text-primary-light">
+                            {member.email}
+                        </span>{" "}
+                        was changed to{" "}
+                        <span className="font-medium capitalize">
+                            {newRole.toLowerCase().replaceAll("_", " ")}
+                        </span>
+                    </span>
+                ),
+            });
+
+            revalidateServerSidePath("/settings/subscription").finally(() =>
+                router.refresh(),
+            );
+        } catch {
+            toast({
+                variant: "danger",
+                title: "Role was not updated",
+                description: "Something wrong happened. Please, try again.",
+            });
+        }
+    };
+
+    return (
+        <div className="flex w-full items-center gap-2">
+            <div className="w-full">
+                <Select
+                    value={rowRole}
+                    onValueChange={(value) =>
+                        updateRoleAction(value as UserRole)
+                    }
+                    disabled={
+                        !canEdit || member.userStatus === UserStatus.INACTIVE
+                    }>
+                    <SelectTrigger className="w-full">
+                        <SelectValue
+                            placeholder={
+                                member.userStatus === UserStatus.INACTIVE
+                                    ? "Inactive"
+                                    : role
+                            }>
+                            {role}
+                        </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                        {Object.values(UserRole).map((option) => (
+                            <SelectItem
+                                key={option}
+                                value={option}
+                                className="capitalize">
+                                {option.toLowerCase().replaceAll("_", " ")}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </div>
+            {shouldShowButton && (
+                <div className="w-full">
+                    <AssignedReposLink
+                        userId={member.userId!}
+                        canEdit={canEdit}
+                    />
+                </div>
+            )}
+        </div>
+    );
+}
+
+export const columns: DataTableColumnDef<MembersSetup>[] = [
     {
         id: "name",
         size: 120,
@@ -199,109 +306,7 @@ export const columns: ColumnDef<MembersSetup>[] = [
             <DataTableColumnHeader column={column} title="Role" />
         ),
         accessorFn: (r) => rolePriority[r.role],
-        cell: ({ row }) => {
-            const { userId } = useAuth();
-            const canEdit = usePermission(
-                Action.Update,
-                ResourceType.UserSettings,
-            );
-
-            const rowRole = row.original.role;
-
-            const role = rowRole
-                .toLowerCase()
-                .replaceAll("_", " ")
-                .replace(/\b\w/g, (c) => c.toUpperCase());
-
-            if (row.original.userId === userId || !canEdit) {
-                return <span className="font-medium">{role}</span>;
-            }
-
-            // Only show the chip for roles where assignment actually gates
-            // something (repo-scoped grants in ROLE_POLICIES) — for the rest
-            // (e.g. read-only org-wide Contributor) it would be a no-op.
-            const shouldShowButton = roleUsesRepoAssignment(rowRole);
-
-            const updateRoleAction = async (newRole: UserRole) => {
-                try {
-                    await updateUser(row.original.userId!, { role: newRole });
-
-                    toast({
-                        variant: "success",
-                        title: "Role updated",
-                        description: (
-                            <span>
-                                Role for{" "}
-                                <span className="text-primary-light">
-                                    {row.original.email}
-                                </span>{" "}
-                                was changed to{" "}
-                                <span className="font-medium capitalize">
-                                    {newRole.toLowerCase().replaceAll("_", " ")}
-                                </span>
-                            </span>
-                        ),
-                    });
-
-                    revalidateServerSidePath("/settings/subscription");
-                } catch {
-                    toast({
-                        variant: "danger",
-                        title: "Role was not updated",
-                        description:
-                            "Something wrong happened. Please, try again.",
-                    });
-                }
-            };
-
-            return (
-                <div className="flex w-full items-center gap-2">
-                    <div className="w-full">
-                        <Select
-                            value={rowRole}
-                            onValueChange={(value) =>
-                                updateRoleAction(value as UserRole)
-                            }
-                            disabled={
-                                !canEdit ||
-                                row.original.userStatus === UserStatus.INACTIVE
-                            }>
-                            <SelectTrigger className="w-full">
-                                <SelectValue
-                                    placeholder={
-                                        row.original.userStatus ===
-                                            UserStatus.INACTIVE
-                                            ? "Inactive"
-                                            : role
-                                    }>
-                                    {role}
-                                </SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                                {Object.values(UserRole).map((role) => (
-                                    <SelectItem
-                                        key={role}
-                                        value={role}
-                                        className="capitalize">
-                                        {role
-                                            .toLowerCase()
-                                            .replaceAll("_", " ")}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
-                    {shouldShowButton && (
-                        <div className="w-full">
-                            <AssignedReposLink
-                                userId={row.original.userId!}
-                                canEdit={canEdit}
-                            />
-                        </div>
-                    )}
-                </div>
-            );
-        },
+        cell: ({ row }) => <RoleCell member={row.original} />,
     },
     {
         size: 70,
@@ -406,8 +411,34 @@ export const columns: ColumnDef<MembersSetup>[] = [
                                 <DropdownMenuItem
                                     leftIcon={<CopyIcon />}
                                     disabled={!canEdit}
-                                    onSelect={() => {
-                                        const inviteLink = `${window.location.origin}/invite/${row.original.userId}`;
+                                    onSelect={async () => {
+                                        // The link carries a sealed
+                                        // invitation from the API, never the
+                                        // user id alone.
+                                        const userId = row.original.userId;
+                                        if (!userId) {
+                                            // Retrying cannot help: there
+                                            // is no account to invite.
+                                            toast({
+                                                variant: "warning",
+                                                title: "No account to invite",
+                                                description:
+                                                    "This member has no Kodus account yet. Invite them by email instead.",
+                                            });
+                                            return;
+                                        }
+                                        let token: string;
+                                        try {
+                                            token =
+                                                await getInvitationToken(userId);
+                                        } catch (error) {
+                                            toast({
+                                                variant: "warning",
+                                                ...invitationLinkFailure(error),
+                                            });
+                                            return;
+                                        }
+                                        const inviteLink = `${window.location.origin}/invite/${encodeURIComponent(token)}`;
                                         const copied =
                                             ClipboardHelpers.copyTextToClipboard(
                                                 inviteLink,

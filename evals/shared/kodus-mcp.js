@@ -15,6 +15,7 @@
 //
 // One stack serves a whole run; each case is its own organization, so the
 // stores answer per organization as the databases do.
+const { allowLoopback } = require('./loopback-allowance');
 const crypto = require('crypto');
 const http = require('http');
 const path = require('path');
@@ -63,6 +64,7 @@ const copy = (v) => structuredClone(v);
 
 async function startKodusMcp({ storedConfig = null } = {}) {
     const { mapSimpleModelToEntity, mapSimpleModelsToEntities } = lib('core/infrastructure/repositories/mappers.ts');
+    const { ruleCompileHash } = lib('common/utils/kody-rules/compile-hash.ts');
     const { KodyRulesEntity } = lib('kodyRules/domain/entities/kodyRules.entity.ts');
     const { IssuesEntity } = lib('issues/domain/entities/issues.entity.ts');
     const { PullRequestsEntity } = lib('platformData/domain/pullRequests/entities/pullRequests.entity.ts');
@@ -71,6 +73,15 @@ async function startKodusMcp({ storedConfig = null } = {}) {
     const db = { kodyRules: [], issues: [], pullRequests: [], teams: [], integrations: [], integrationConfigs: [], parameters: [], mcpConnections: [] };
     const doc = (data) => ({ _id: crypto.randomUUID(), createdAt: new Date(), updatedAt: new Date(), ...data });
     const entity = (row, Entity) => (row ? mapSimpleModelToEntity(copy(row), Entity) : null);
+
+    // Field by field, as kodyRules.repository.ts sets `rules.$.<field>`.
+    const updateRule = async (uuid, ruleId, patch) => {
+        const saved = db.kodyRules.find((d) => d._id === uuid);
+        const rule = saved?.rules.find((r) => r.uuid === ruleId);
+        if (!rule) return null;
+        for (const [key, value] of Object.entries(patch)) if (value !== undefined) rule[key] = copy(value);
+        return entity(saved, KodyRulesEntity);
+        };
 
     const kodyRulesRepository = repository('kody rules repository', {
         findByOrganizationId: async (organizationId) => entity(db.kodyRules.find((d) => d.organizationId === organizationId), KodyRulesEntity),
@@ -89,13 +100,44 @@ async function startKodusMcp({ storedConfig = null } = {}) {
             saved.rules.push(copy(rule));
             return entity(saved, KodyRulesEntity);
         },
+        // The rules the review reads: every rule but the deleted ones.
+        findLiveRulesByOrganizationId: async (organizationId) => {
+            const saved = db.kodyRules.find((d) => d.organizationId === organizationId);
+            return saved ? entity({ ...saved, rules: saved.rules.filter((r) => r.status !== 'deleted') }, KodyRulesEntity) : null;
+        },
         // Field by field, as kodyRules.repository.ts sets `rules.$.<field>`.
-        updateRule: async (uuid, ruleId, patch) => {
-            const saved = db.kodyRules.find((d) => d._id === uuid);
+        updateRule,
+        // The compiler writes one field only while the rule still has the inputs it read.
+        updateRuleFieldsByOrganization: async (
+            organizationId,
+            ruleId,
+            patch,
+            expected,
+        ) => {
+            const saved = db.kodyRules.find(
+                (d) => d.organizationId === organizationId,
+            );
             const rule = saved?.rules.find((r) => r.uuid === ruleId);
             if (!rule) return null;
-            for (const [key, value] of Object.entries(patch)) if (value !== undefined) rule[key] = copy(value);
-            return entity(saved, KodyRulesEntity);
+            if (
+                expected &&
+                ((rule.title ?? null) !== (expected.title ?? null) ||
+                    (rule.rule ?? null) !== (expected.rule ?? null) ||
+                    ruleCompileHash(rule) !== ruleCompileHash(expected) ||
+                    (patch.contextNeed !== undefined &&
+                        rule.contextNeed?.source === 'author') ||
+                    (patch.fileScope !== undefined &&
+                        rule.fileScope?.source === 'author'))
+            )
+                return null;
+            const updated = await updateRule(saved._id, ruleId, patch);
+            return updated.rules.find((r) => r.uuid === ruleId);
+        },
+        // The plan sync's per-rule writes in one call; returns the ids it missed.
+        updateRulesFields: async (_organizationId, uuid, changes) => {
+            const failed = [];
+            for (const { ruleId, patch } of changes) if (!(await updateRule(uuid, ruleId, patch))) failed.push(ruleId);
+            return failed;
         },
     });
 
@@ -106,7 +148,7 @@ async function startKodusMcp({ storedConfig = null } = {}) {
             return entity(saved, IssuesEntity);
         },
         findById: async (uuid) => entity(db.issues.find((d) => d._id === uuid), IssuesEntity),
-        findByFilters: async (filter) => mapSimpleModelsToEntities(db.issues.filter((d) => matches(d, filter)).map(copy), IssuesEntity),
+        findByFilters: async (filter) => mapSimpleModelsToEntities(db.issues.filter((d) => matches(d, filter)).map(copy), IssuesEntity) ?? [],
         updateStatus: async (uuid, status) => {
             const saved = db.issues.find((d) => d._id === uuid);
             if (!saved) return null;
@@ -129,9 +171,17 @@ async function startKodusMcp({ storedConfig = null } = {}) {
 
     const rowOf = (rows) => async (filter) => (rows.find((r) => matches(r, filter)) ? copy(rows.find((r) => matches(r, filter))) : null);
     const teamRepository = repository('team repository', { findOne: rowOf(db.teams) });
-    const integrationRepository = repository('integration repository', { findOne: rowOf(db.integrations) });
+    const rowsOf = (rows) => async (filter) => rows.filter((r) => matches(r, filter)).map(copy);
+    const integrationRepository = repository('integration repository', {
+        findOne: rowOf(db.integrations),
+        // The workspace's Git connections, which calls are routed among.
+        find: rowsOf(db.integrations),
+    });
     const integrationConfigRepository = repository('integration config repository', {
         findOne: rowOf(db.integrationConfigs),
+        // One config per Git connection of the team, with its connection.
+        findAllOfTeamByConfigKey: async (configKey, organizationAndTeamData) =>
+            rowsOf(db.integrationConfigs)({ configKey, integration: { organization: { uuid: organizationAndTeamData.organizationId } }, team: { uuid: organizationAndTeamData.teamId } }),
         findOneIntegrationConfigWithIntegrations: async (configKey, organizationAndTeamData) =>
             rowOf(db.integrationConfigs)({ configKey, integration: { organization: { uuid: organizationAndTeamData.organizationId } }, team: { uuid: organizationAndTeamData.teamId } }),
     });
@@ -228,6 +278,12 @@ async function startKodusMcp({ storedConfig = null } = {}) {
     const { KodyRulesService } = lib('ee/kodyRules/service/kodyRules.service.ts');
     const { CentralizedConfigPrService } = lib('centralized-config/infrastructure/adapters/services/centralized-config-pr.service.ts');
     const CodeBaseConfigService = lib('ee/codeBase/codeBaseConfig.service.ts').default;
+    const { CreateOrUpdateKodyRulesUseCase } = lib(
+        'kodyRules/application/use-cases/create-or-update.use-case.ts',
+    );
+    const { KodyRuleDetectorCompilerService } = lib(
+        'ee/kodyRules/service/kody-rule-detector-compiler.service.ts',
+    );
     const { DeleteRuleInOrganizationByIdKodyRulesUseCase } = lib('kodyRules/application/use-cases/delete-rule-in-organization-by-id.use-case.ts');
     const { TelemetryService } = lib('telemetry/application/services/telemetry.service.ts');
     const { PostHogProvider } = lib('telemetry/infrastructure/providers/posthog.provider.ts');
@@ -302,11 +358,31 @@ async function startKodusMcp({ storedConfig = null } = {}) {
         permissionValidationService,
         cacheService,
     );
+    const detectorCompiler = new KodyRuleDetectorCompilerService(
+        permissionValidationService,
+        unreached('observabilityService'),
+        kodyRulesService,
+    );
+    const createOrUpdateRule = new CreateOrUpdateKodyRulesUseCase(
+        kodyRulesService,
+        unreached('contextResolutionService'),
+        unreached('authorizationService'),
+        unreached('contextReferenceDetectionService'),
+        centralizedConfigPrService,
+        permissionValidationService,
+        detectorCompiler,
+        telemetry,
+    );
     const deleteRule = new DeleteRuleInOrganizationByIdKodyRulesUseCase(kodyRulesService, centralizedConfigPrService, unreached('authorizationService'), telemetry, teamService);
 
     const factory = new McpServerFactory(
         new CodeManagementTools(codeManagementService),
-        new KodyRulesTools(kodyRulesService, centralizedConfigPrService, deleteRule),
+        new KodyRulesTools(
+            kodyRulesService,
+            centralizedConfigPrService,
+            deleteRule,
+            createOrUpdateRule,
+        ),
         new KodyIssuesTools(new IssuesService(issuesRepository), new PullRequestsService(pullRequestsRepository, codeManagementService)),
         new McpToolAuthorizer(teamService),
     );
@@ -393,11 +469,17 @@ async function startKodusMcp({ storedConfig = null } = {}) {
     };
 }
 
+/** The origin, allowed as the eval's own loopback server (loopback-allowance.js). */
+function allowedOrigin(origin) {
+    allowLoopback(origin);
+    return origin;
+}
+
 function listen(handler) {
     const server = handler instanceof http.Server ? handler : http.createServer(handler);
     return new Promise((resolve) => {
         server.listen(0, '127.0.0.1', () =>
-            resolve({ origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => (server.closeAllConnections?.(), server.close(() => r()))) }),
+            resolve({ origin: allowedOrigin(`http://127.0.0.1:${server.address().port}`), close: () => new Promise((r) => (server.closeAllConnections?.(), server.close(() => r()))) }),
         );
     });
 }

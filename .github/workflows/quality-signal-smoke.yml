@@ -15,6 +15,13 @@ on:
             - .github/actions/report-signal/**
             - .github/workflows/quality-signal-smoke.yml
 
+concurrency:
+    # A new push to the PR cancels this workflow's run on the older commit. Runs from
+    # other events (push to main, schedule, dispatch) get a group of their own and are
+    # never cancelled.
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: true
+
 jobs:
     smoke:
         runs-on: ubuntu-latest

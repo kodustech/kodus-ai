@@ -5,6 +5,7 @@ import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 import { LLM_TASK } from '@libs/llm/byok-config';
+import { overrideContext } from '@libs/llm/routing-strategy';
 
 @Injectable()
 export abstract class BaseAgentProvider {
@@ -38,9 +39,9 @@ export abstract class BaseAgentProvider {
      * The routing task this agent resolves its model from. Defaults to
      * `conversation` (the chat agent); a concrete agent overrides it to route to
      * its own model — e.g. the business-rules validation agent returns
-     * `businessValidation` (which inherits `conversation`'s model when unset via
-     * TASK_ROUTING_FALLBACK in the resolver). One hook, so every agent that
-     * extends this base picks its task without touching fetchBYOKConfig.
+     * `businessValidation` (the org default when unset). One hook, so every
+     * agent that extends this base picks its task without touching
+     * fetchBYOKConfig.
      */
     protected getLlmTask(): LlmTask {
         return LLM_TASK.conversation;
@@ -71,16 +72,15 @@ export abstract class BaseAgentProvider {
 
         // byokModelId (id) wins over the legacy byokModel NAME; the strategy
         // handles the id-THEN-name match inside the resolver.
-        const overrideRef =
-            byokModelIdOverride?.trim() || byokModelOverride?.trim();
         this.byokConfig =
             (await this.permissionValidationService.resolveTaskSlot(
                 organizationAndTeamData,
                 this.getLlmTask(),
                 {
-                    ctx: overrideRef
-                        ? { override: { modelId: overrideRef } }
-                        : {},
+                    ctx: overrideContext(
+                        byokModelIdOverride,
+                        byokModelOverride,
+                    ),
                 },
             )) ?? undefined;
     }

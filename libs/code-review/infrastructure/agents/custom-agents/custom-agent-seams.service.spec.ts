@@ -189,7 +189,7 @@ describe('CustomAgentTryRunnerService', () => {
         const codeBaseConfig = {
             getConfig: jest.fn(async () => ({
                 languageResultPrompt: 'pt-BR',
-                reviewMode: 'normal',
+                reviewMode: 'balanced',
                 byokModelId: 'repo-model',
                 customAgents: [],
                 knowledge: [],
@@ -218,6 +218,7 @@ describe('CustomAgentTryRunnerService', () => {
             createSandboxStage,
             orchestrator,
             codeBaseConfig,
+            cm,
         };
     };
 
@@ -235,7 +236,7 @@ describe('CustomAgentTryRunnerService', () => {
         const { runner, codeBaseConfig } = setup();
         codeBaseConfig.getConfig.mockResolvedValue({
             languageResultPrompt: 'pt-BR',
-            reviewMode: 'normal',
+            reviewMode: 'balanced',
             byokModelId: 'repo-model',
             customAgents: [],
             knowledge: [],
@@ -335,6 +336,17 @@ describe('CustomAgentTryRunnerService', () => {
                 command.includes('refs/remotes/origin/main'),
             ),
         ).toBe(true);
+    });
+
+    it("reads the platform of the repository's own Git connection", async () => {
+        const { runner, cm } = setup();
+
+        await run(runner);
+
+        expect(cm.getTypeIntegration).toHaveBeenCalledWith(
+            org,
+            expect.objectContaining({ id: 'repo-1' }),
+        );
     });
 
     it('reports what the agent did, with the warnings a review would carry, and releases the sandbox', async () => {
@@ -830,6 +842,52 @@ describe('CustomAgentKnowledgeReaderService', () => {
         expect(doc.tokens).toBeGreaterThan(0);
     });
 
+    it('counts the documents under a spec pattern, reading none of them (#2921)', async () => {
+        const cm = codeManagement({
+            'openspec/changes/add-refunds/proposal.md': 'Why',
+            'openspec/changes/add-refunds/specs/refunds/spec.md': 'SHALL',
+            'openspec/changes/add-refunds/fixture.yaml': 'not a document',
+            'openspec/specs/refunds/spec.md': 'outside the pattern',
+        });
+        const reader = new CustomAgentKnowledgeReaderService(
+            cm as any,
+            { detect: jest.fn() } as any,
+        );
+
+        const [spec, empty] = await reader.resolve({
+            organizationAndTeamData: org,
+            repository,
+            items: [
+                { path: 'openspec/changes/**', kind: 'spec' },
+                { path: 'specs', kind: 'spec' },
+            ],
+        });
+
+        expect(spec).toEqual({
+            path: 'openspec/changes/**',
+            kind: 'spec',
+            found: true,
+            issues: [],
+            documents: 2,
+        });
+        expect(cm.getRepositoryContentFile).not.toHaveBeenCalled();
+        // A pattern with no document yet still saves: each pull request
+        // brings its own spec.
+        expect(empty).toEqual({
+            path: 'specs',
+            kind: 'spec',
+            found: true,
+            issues: [
+                {
+                    severity: 'warning',
+                    message:
+                        'No document matches specs on main yet; a spec counts once a pull request adds or names it',
+                },
+            ],
+            documents: 0,
+        });
+    });
+
     it('offers detected skills and the docs the repository keeps', async () => {
         const cm = codeManagement({
             'docs/ledger.md': 'x',
@@ -864,6 +922,21 @@ describe('CustomAgentKnowledgeReaderService', () => {
             { path: 'CONTRIBUTING.md', kind: 'doc' },
             { path: 'docs/ledger.md', kind: 'doc' },
         ]);
+    });
+
+    it('fails when the docs cannot be listed, so a failed listing is not an empty repository', async () => {
+        const cm = codeManagement({});
+        cm.getRepositoryAllFiles.mockRejectedValue(
+            new Error('429 rate limited'),
+        );
+        const reader = new CustomAgentKnowledgeReaderService(
+            cm as any,
+            { detect: jest.fn(async () => []) } as any,
+        );
+
+        await expect(
+            reader.discover({ organizationAndTeamData: org, repository }),
+        ).rejects.toThrow('429 rate limited');
     });
 
     it('carries why a detected skill is not valid', async () => {

@@ -72,7 +72,8 @@ function buildJudgeClient() {
             const resp = await anthropic.messages.create({
                 model: "claude-sonnet-4-6",
                 max_tokens: 200,
-                temperature: 0,
+                // No temperature: @anthropic-ai/sdk 1.x sends anthropic-version 2026-10-21,
+                // which rejects temperature/top_p/top_k with a 400 (any value).
                 messages: [{ role: "user", content: prompt }],
             });
             return resp.content[0].text;

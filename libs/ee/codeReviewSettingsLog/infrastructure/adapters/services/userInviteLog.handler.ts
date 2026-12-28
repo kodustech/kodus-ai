@@ -9,9 +9,11 @@ import {
     ConfigLevel,
 } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
 
+import type { IInviteResult } from '@libs/organization/domain/teamMembers/interfaces/teamMembers.interface';
+
 export interface InvitedUser {
     email: string;
-    status: 'invite_sent' | 'user_already_registered_in_other_organization';
+    status: IInviteResult['status'];
 }
 
 export interface UserInviteLogParams extends BaseLogParams {

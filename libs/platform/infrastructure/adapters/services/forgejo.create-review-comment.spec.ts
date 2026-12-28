@@ -113,10 +113,11 @@ describe('ForgejoService — createReviewComment returns the comment id (#2051)'
 
         // The degradation must stay traceable to the tenant: the warn carries
         // the org metadata, not only the review id.
-        const warnCall = (service.logger as unknown as { warn: jest.Mock })
-            .warn.mock.calls.find((c) =>
-                String(c[0]?.message).includes('Could not resolve'),
-            );
+        const warnCall = (
+            service as unknown as { logger: { warn: jest.Mock } }
+        ).logger.warn.mock.calls.find((c) =>
+            String(c[0]?.message).includes('Could not resolve'),
+        );
         expect(warnCall?.[0].metadata).toEqual({
             reviewId: 1,
             organizationAndTeamData: expect.any(Object),

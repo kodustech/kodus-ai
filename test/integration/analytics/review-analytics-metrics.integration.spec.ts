@@ -16,11 +16,14 @@
  * mismatching value.
  *
  * Requires docker. Skips itself when the daemon is unavailable (CI
- * runners without docker, etc.).
+ * runners without docker, etc.) and under SKIP_INTEGRATION=true: the
+ * container has one fixed name and port, so runners in parallel (the mutation
+ * gate) would remove each other's database.
  */
 import { execSync } from 'child_process';
 
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { CockpitReviewAnalyticsService } from '@libs/cockpit/infrastructure/services/cockpit-review-analytics.service';
 import { GetKodyRulesHealthUseCase } from '@libs/cockpit/application/use-cases/get-kody-rules-health.use-case';
@@ -29,6 +32,9 @@ import { PullRequestIngestionService } from '@libs/ee/analytics-warehouse/ingest
 import { InitAnalyticsSchema2026042000000 } from '@libs/ee/analytics-warehouse/migrations/2026042000000-InitAnalyticsSchema';
 import { AddRuleIdsAndPrNumber2026060612000000 } from '@libs/ee/analytics-warehouse/migrations/2026060612000000-AddRuleIdsAndPrNumber';
 import { AddSuggestionFeedback2026060613000000 } from '@libs/ee/analytics-warehouse/migrations/2026060613000000-AddSuggestionFeedback';
+import { AddSuggestionImplementationCheckOutcome2026110700000000 } from '@libs/ee/analytics-warehouse/migrations/2026110700000000-AddSuggestionImplementationCheckOutcome';
+import { AddSuggestionCustomAgentAndCheckVersion2026121012000000 } from '@libs/ee/analytics-warehouse/migrations/2026121012000000-AddSuggestionCustomAgentAndCheckVersion';
+import { IndexAndBackfillSuggestionCustomAgent2026121012100000 } from '@libs/ee/analytics-warehouse/migrations/2026121012100000-IndexAndBackfillSuggestionCustomAgent';
 import { KodyRulesStatus } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 jest.setTimeout(240_000);
@@ -207,7 +213,9 @@ const Q = {
     endDate: '2026-06-01',
 };
 
-(dockerAvailable() ? describe : describe.skip)(
+const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
+
+(!skipIntegration && dockerAvailable() ? describe : describe.skip)(
     'review analytics — real Postgres end-to-end',
     () => {
         let ds: DataSource;
@@ -242,7 +250,7 @@ const Q = {
                 await new Promise((r) => setTimeout(r, 500));
             }
 
-            ds = new DataSource({
+            ds = new KodusDataSource({
                 type: 'postgres',
                 host: '127.0.0.1',
                 port: PORT,
@@ -268,6 +276,15 @@ const Q = {
             await new InitAnalyticsSchema2026042000000().up(qr);
             await new AddRuleIdsAndPrNumber2026060612000000().up(qr);
             await new AddSuggestionFeedback2026060613000000().up(qr);
+            await new AddSuggestionImplementationCheckOutcome2026110700000000().up(
+                qr,
+            );
+            await new AddSuggestionCustomAgentAndCheckVersion2026121012000000().up(
+                qr,
+            );
+            await new IndexAndBackfillSuggestionCustomAgent2026121012100000().up(
+                qr,
+            );
             await qr.release();
 
             // ---- ingest fixtures through the REAL ingestion services ----
@@ -346,9 +363,24 @@ const Q = {
             // week of pr-1: s1..s4 → 4 sent, 2 impl (s1 + s4 partial)
             expect(rows[1]).toMatchObject({ sent: 4, implemented: 2, rate: 0.5 });
             expect(rows[1].bySeverity).toEqual({
-                critical: { sent: 2, implemented: 1, rate: 0.5 },
-                low: { sent: 1, implemented: 0, rate: 0 },
-                medium: { sent: 1, implemented: 1, rate: 1 },
+                critical: {
+                    sent: 2,
+                    implemented: 1,
+                    notMeasured: 0,
+                    rate: 0.5,
+                },
+                low: {
+                    sent: 1,
+                    implemented: 0,
+                    notMeasured: 0,
+                    rate: 0,
+                },
+                medium: {
+                    sent: 1,
+                    implemented: 1,
+                    notMeasured: 0,
+                    rate: 1,
+                },
             });
 
             // week of pr-2: s5,s6,s13,s14,s15 → 5 sent, 1 impl (s7 excluded!)
@@ -461,9 +493,14 @@ const Q = {
                     ],
                 }),
             };
+            // No teams: rule scopes stay unlabelled, which this spec does
+            // not read.
             const useCase = new GetKodyRulesHealthUseCase(
                 service,
                 kodyRulesService as never,
+                { find: jest.fn().mockResolvedValue([]) } as never,
+                {} as never,
+                {} as never,
             );
 
             const rows = await useCase.execute(Q);
@@ -508,6 +545,50 @@ const Q = {
                 negativeRate: 0.63,
             });
             expect(res.previousPeriod.thumbsDown).toBe(0);
+        });
+
+        it('explorer agent filter: offers the agents of the rows it lists, open PRs included', async () => {
+            // s10 sits on the open PR 104: the explorer lists it, the
+            // closed-PR rate chart does not.
+            await ds.query(
+                `UPDATE "analytics"."suggestions_mv"
+                    SET "customAgentId" = 'agent-open', "customAgentName" = 'Open PR agent'
+                  WHERE "suggestion_id" = 's10'`,
+            );
+            try {
+                expect(await service.listExplorerCustomAgents(Q)).toEqual([
+                    { agentId: 'agent-open', agentName: 'Open PR agent' },
+                ]);
+                const listed = await service.searchSuggestions({
+                    ...Q,
+                    customAgentId: 'agent-open',
+                });
+                expect(listed.items.map((i) => i.suggestionId)).toEqual([
+                    's10',
+                ]);
+                expect(
+                    await service.listExplorerCustomAgents({
+                        ...Q,
+                        repository: 'org/web',
+                    }),
+                ).toEqual([]);
+                // Renamed since: the newest suggestion's name wins, not the
+                // alphabetically largest.
+                await ds.query(
+                    `UPDATE "analytics"."suggestions_mv"
+                        SET "customAgentId" = 'agent-open', "customAgentName" = 'Zeta (old name)'
+                      WHERE "suggestion_id" = 's2'`,
+                );
+                expect(await service.listExplorerCustomAgents(Q)).toEqual([
+                    { agentId: 'agent-open', agentName: 'Open PR agent' },
+                ]);
+            } finally {
+                await ds.query(
+                    `UPDATE "analytics"."suggestions_mv"
+                        SET "customAgentId" = NULL, "customAgentName" = NULL
+                      WHERE "suggestion_id" IN ('s10', 's2')`,
+                );
+            }
         });
 
         it('suggestions explorer: filters, pagination and totals against real data', async () => {

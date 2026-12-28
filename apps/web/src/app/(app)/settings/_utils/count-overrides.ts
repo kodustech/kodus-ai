@@ -5,6 +5,26 @@ import {
 } from "../code-review/_types";
 
 const CODE_REVIEW_ROUTE_OVERRIDE_PATH_PREFIXES: Record<string, string[]> = {
+    "approval": [
+        "pullRequestApprovalActive",
+        "approvalPolicies",
+        "approvalLabels",
+        "approvalAuthors",
+        "approvalRiskActive",
+        "approvalRiskInstructions",
+        "approvalSensitivePaths",
+        "humanReviewLabelEnabled",
+        "humanReviewLabelName",
+    ],
+    "risk": ["riskAssessmentActive", "riskCriteria"],
+    "routing": [
+        "reviewMode",
+        "riskReviewRouting",
+        "runtimeEnabled",
+        "runtimePolicy",
+        "byokModelId",
+        "byokModel",
+    ],
     "general": [
         "ignorePaths",
         "baseBranches",
@@ -12,12 +32,6 @@ const CODE_REVIEW_ROUTE_OVERRIDE_PATH_PREFIXES: Record<string, string[]> = {
         "automatedReviewActive",
         "showStatusFeedback",
         "reviewCadence",
-        "pullRequestApprovalActive",
-        "approvalLabels",
-        "approvalAuthors",
-        "approvalRiskActive",
-        "approvalRiskInstructions",
-        "approvalSensitivePaths",
         "kodusConfigFileOverridesWebPreferences",
         "isRequestChangesActive",
         "runOnDraft",

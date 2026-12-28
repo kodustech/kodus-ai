@@ -30,7 +30,7 @@ function main() {
     const result = spawnSync(jest, ['--config', 'jest.config.ts', '--forceExit', '--no-coverage', '--json', `--outputFile=${path.resolve(out)}`, '--runTestsByPath', ...present], {
         cwd: ROOT,
         stdio: 'inherit',
-        env: { ...process.env, API_NODE_ENV: 'test', NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --max-old-space-size=4096`.trim() },
+        env: { ...process.env, API_NODE_ENV: 'test', NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --experimental-vm-modules --max-old-space-size=4096`.trim() },
     });
     if (!fs.existsSync(out)) {
         console.error(`jest wrote no results (exit ${result.status})`);

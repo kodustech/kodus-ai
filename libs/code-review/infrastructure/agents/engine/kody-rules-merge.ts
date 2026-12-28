@@ -4,11 +4,16 @@ import type { CodeSuggestion } from '@libs/core/infrastructure/config/types/gene
  * Merges Kody Rule findings deterministically by rule UUID, without a model:
  * the UUID says which rule each finding belongs to.
  *
- *   - PR-level (no relevantFile): keep the most detailed finding, drop the
- *     rest. A PR-level rule is broken once per PR.
- *   - File-level: keep the most detailed finding and carry the other
- *     locations on `kodyRuleOtherLocations`, rendered as "Also found in"
- *     after the formatter (#2015).
+ *   - PR-level (no file, or a file with no cited line): keep the most
+ *     detailed finding, drop the rest. A PR-level rule is broken once per PR.
+ *   - File-level (a file and a line): keep the most detailed finding and
+ *     carry the other locations on `kodyRuleOtherLocations`, rendered as
+ *     "Also found in" after the formatter (#2015).
+ *
+ * A rule with findings of both shapes gets one of each. The PR-level one is
+ * posted as a PR comment (#2420), which keeps no location of its own: a lined
+ * finding folded under it would live only in the comment's text, out of reach
+ * of the implementation check and of the record of where the rule was broken.
  *
  * Shared by agent-review.stage.ts and evals/review-rounds, so the eval merges
  * what the stage merges.
@@ -47,34 +52,71 @@ export function mergeKodyRuleFindings<T extends Partial<CodeSuggestion>>(
         (b.suggestionContent?.length || 0) - (a.suggestionContent?.length || 0);
 
     for (const [ruleUuid, group] of groupsByRuleUuid) {
-        if (group.length === 1) {
-            result.push(group[0]);
-            continue;
+        // Only a finding posted inline has a location to list. One without a
+        // file, without a line (#2420), or file-anchored outside the diff is
+        // posted PR-level, so it is never folded into an inline one's "Also
+        // found in" nor absorbs one.
+        const lined = new Set(
+            group.filter(
+                (s) =>
+                    !!s.relevantFile &&
+                    !!s.relevantLinesStart &&
+                    !s.fileAnchored,
+            ),
+        );
+        // PR-level findings, three ways:
+        //   - file-anchored: per file, its other lines in "Also found in";
+        //   - a file and no line: one per rule. Every file shard sees the PR
+        //     title, so a title rule scoped to files flags each file; posting
+        //     one comment per file repeated the same claim N times. The other
+        //     files go in "Also found in";
+        //   - no file: one per rule, as before.
+        const LINE_LESS = '\0line-less';
+        const prLevelByFile = new Map<string, T[]>();
+        for (const s of group) {
+            if (lined.has(s)) continue;
+            const key = s.fileAnchored
+                ? (s.relevantFile ?? '')
+                : s.relevantFile
+                  ? LINE_LESS
+                  : '';
+            prLevelByFile.set(key, [...(prLevelByFile.get(key) ?? []), s]);
         }
-
-        if (group.every((s) => !s.relevantFile)) {
-            result.push([...group].sort(byDetail)[0]);
-            onMerge?.({
-                ruleUuid,
-                scope: 'pr',
-                collapsed: group.length,
-                otherLocations: 0,
-            });
-            continue;
-        }
-
-        const sorted = [...group].sort(byDetail);
-        const keep = { ...sorted[0] };
-        const otherLocations: string[] = [];
-        const keptLocation = `${keep.relevantFile}:${keep.relevantLinesStart ?? '?'}-${keep.relevantLinesEnd ?? '?'}`;
-
-        for (let i = 1; i < sorted.length; i++) {
-            const dup = sorted[i];
-            const loc = `${dup.relevantFile}:${dup.relevantLinesStart ?? '?'}-${dup.relevantLinesEnd ?? '?'}`;
-            if (loc !== keptLocation && !otherLocations.includes(loc)) {
-                otherLocations.push(loc);
+        const prLevel = [...prLevelByFile.values()].map((same) => {
+            const [kept, ...rest] = [...same].sort(byDetail);
+            const otherLocations = collectOtherLocations(kept, rest);
+            if (same.length > 1) {
+                onMerge?.({
+                    ruleUuid,
+                    scope: 'pr',
+                    collapsed: same.length,
+                    otherLocations: otherLocations.length,
+                });
             }
+            // Each folded file keeps its claim, for the repeat check of the
+            // next round: the comment itself names only the kept file.
+            const repeatClaims = same.flatMap((s) =>
+                s.relevantFile && s.repeatClaim
+                    ? [{ file: s.relevantFile, claim: s.repeatClaim }]
+                    : [],
+            );
+            return {
+                ...kept,
+                ...(otherLocations.length && {
+                    kodyRuleOtherLocations: otherLocations,
+                }),
+                ...(repeatClaims.length > 1 && { repeatClaims }),
+            };
+        });
+
+        if (lined.size <= 1) {
+            result.push(...lined, ...prLevel);
+            continue;
         }
+
+        const sorted = [...lined].sort(byDetail);
+        const keep = { ...sorted[0] };
+        const otherLocations = collectOtherLocations(keep, sorted.slice(1));
 
         if (otherLocations.length > 0) {
             // Carried on the suggestion instead of written into
@@ -87,14 +129,17 @@ export function mergeKodyRuleFindings<T extends Partial<CodeSuggestion>>(
         onMerge?.({
             ruleUuid,
             scope: 'file',
-            collapsed: group.length,
+            collapsed: lined.size,
             otherLocations: otherLocations.length,
         });
-        result.push(keep);
+        result.push(keep, ...prLevel);
     }
 
     return result;
 }
+
+/** Heads the list of a comment's other locations; the implementation check reads it back. */
+export const OTHER_LOCATIONS_HEADING = '**Also found in:**';
 
 /**
  * The merged locations to render under "Also found in", without the comment's
@@ -112,14 +157,46 @@ export function otherLocationsToRender(
         | 'kodyRuleOtherLocations'
     >,
 ): string[] {
+    const start = suggestion.relevantLinesStart;
+    const end = suggestion.relevantLinesEnd;
     const own = new Set([
-        `${suggestion.relevantFile}:${suggestion.relevantLinesStart}-${suggestion.relevantLinesEnd}`,
-        `${suggestion.relevantFile}:${suggestion.relevantLinesStart ?? '?'}-${suggestion.relevantLinesEnd ?? '?'}`,
+        `${suggestion.relevantFile}:${start}-${end}`,
+        `${suggestion.relevantFile}:${start ?? '?'}-${end ?? '?'}`,
+        // mergeKodyRuleFindings renders a start-only range as `start-start`.
+        ...(start != null
+            ? [`${suggestion.relevantFile}:${start}-${start}`]
+            : []),
     ]);
     return [
         ...new Set([
             ...(suggestion.alsoFoundIn || []),
             ...(suggestion.kodyRuleOtherLocations || []),
         ]),
-    ].filter((location) => !own.has(location));
+    ].filter(
+        (location) =>
+            // A finding with no cited line (#2420 routes those PR-level) has no
+            // location to name: `file:?-?` is noise, not a place to look.
+            !location.endsWith(':?-?') && !own.has(location),
+    );
+}
+
+/** The distinct locations of `others`, other than `kept`'s own. */
+function collectOtherLocations<T extends Partial<CodeSuggestion>>(
+    kept: T,
+    others: T[],
+): string[] {
+    // A line-less finding names its file alone.
+    const locationOf = (s: T) =>
+        !s.relevantFile
+            ? null
+            : s.relevantLinesStart
+              ? `${s.relevantFile}:${s.relevantLinesStart}-${s.relevantLinesEnd ?? s.relevantLinesStart}`
+              : s.relevantFile;
+    const keptLocation = locationOf(kept);
+    const locations = new Set<string>();
+    for (const s of others) {
+        const loc = locationOf(s);
+        if (loc && loc !== keptLocation) locations.add(loc);
+    }
+    return [...locations];
 }

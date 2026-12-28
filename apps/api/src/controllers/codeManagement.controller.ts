@@ -3,16 +3,24 @@ import {
     Body,
     Controller,
     Delete,
+    ForbiddenException,
     Get,
     Inject,
     Post,
+    Put,
     Query,
     UseGuards,
 } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
+import {
+    assertConnectionReadable,
+    readableConnectionIds,
+} from '@libs/identity/infrastructure/adapters/services/permissions/connection-read';
 import { GetAreaRiskMapUseCase } from '../use-cases/get-area-risk-map.use-case';
 import {
+    AppliesConnectionScope,
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
@@ -27,6 +35,7 @@ import {
 import { Repository } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { PullRequestState } from '@libs/core/domain/enums';
 import { GetCodeManagementMemberListUseCase } from '@libs/platform/application/use-cases/codeManagement/get-code-management-members-list.use-case';
+import { GetMemberLabelsUseCase } from '@libs/platform/application/use-cases/codeManagement/get-member-labels.use-case';
 import { CreateIntegrationUseCase } from '@libs/platform/application/use-cases/codeManagement/create-integration.use-case';
 import { CreateRepositoriesUseCase } from '@libs/platform/application/use-cases/codeManagement/create-repositories';
 import { GetRepositoriesUseCase } from '@libs/platform/application/use-cases/codeManagement/get-repositories';
@@ -39,6 +48,11 @@ import { GetRepositoryTreeByDirectoryUseCase } from '@libs/platform/application/
 import { GetPRsByRepoUseCase } from '@libs/platform/application/use-cases/codeManagement/get-prs-repo.use-case';
 import { GetWebhookStatusUseCase } from '@libs/platform/application/use-cases/codeManagement/get-webhook-status.use-case';
 import { GetWebhookCreationFailuresUseCase } from '@libs/platform/application/use-cases/codeManagement/get-webhook-creation-failures.use-case';
+import {
+    GetRepositorySelectionUseCase,
+    PreviewAllRepositoriesUseCase,
+    SetRepositorySelectionUseCase,
+} from '@libs/platform/application/use-cases/codeManagement/repository-selection.use-cases';
 import { SearchCodeManagementUsersUseCase } from '@libs/platform/application/use-cases/codeManagement/search-code-management-users.use-case';
 import { GetCurrentCodeManagementUserUseCase } from '@libs/platform/application/use-cases/codeManagement/get-current-code-management-user.use-case';
 import { FinishOnboardingDTO } from '@libs/platform/dtos/finish-onboarding.dto';
@@ -74,6 +88,7 @@ import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 export class CodeManagementController {
     constructor(
         private readonly getCodeManagementMemberListUseCase: GetCodeManagementMemberListUseCase,
+        private readonly getMemberLabelsUseCase: GetMemberLabelsUseCase,
         private readonly createIntegrationUseCase: CreateIntegrationUseCase,
         private readonly createRepositoriesUseCase: CreateRepositoriesUseCase,
         private readonly getRepositoriesUseCase: GetRepositoriesUseCase,
@@ -92,6 +107,10 @@ export class CodeManagementController {
 
         @Inject(REQUEST)
         private readonly request: UserRequest,
+        private readonly getRepositorySelectionUseCase: GetRepositorySelectionUseCase,
+        private readonly setRepositorySelectionUseCase: SetRepositorySelectionUseCase,
+        private readonly previewAllRepositoriesUseCase: PreviewAllRepositoriesUseCase,
+        private readonly connectionAccess: ConnectionAccessService,
     ) {}
 
     @Get('/area-risk-map')
@@ -119,6 +138,7 @@ export class CodeManagementController {
 
     @Get('/repositories/org')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -139,6 +159,12 @@ export class CodeManagementController {
     @ApiQuery({ name: 'isSelected', required: false, type: Boolean })
     @ApiQuery({ name: 'page', required: false, type: Number })
     @ApiQuery({ name: 'perPage', required: false, type: Number })
+    @ApiQuery({
+        name: 'connectionId',
+        required: false,
+        description:
+            'The Git connection to list; every connection of the workspace when absent.',
+    })
     @ApiOkResponse({ type: CodeManagementRepositoriesResponseDto })
     public async getRepositories(
         @Query()
@@ -148,13 +174,20 @@ export class CodeManagementController {
             isSelected?: boolean;
             page?: number;
             perPage?: number;
+            connectionId?: string;
         },
     ) {
-        return this.getRepositoriesUseCase.execute(query);
+        const restriction = await this.readRestriction();
+        assertConnectionReadable(restriction, query.connectionId);
+        return this.getRepositoriesUseCase.execute({
+            ...query,
+            readableConnectionIds: readableConnectionIds(restriction),
+        });
     }
 
     @Get('/repositories/selected')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -200,9 +233,11 @@ export class CodeManagementController {
     @Post('/repositories')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
+        // The same grant as the other writes of a connection's repository
+        // selection (the selection mode, removing a repository).
         checkPermissions({
             action: Action.Create,
-            resource: ResourceType.CodeReviewSettings,
+            resource: ResourceType.GitSettings,
         }),
     )
     @ApiOperation({
@@ -216,6 +251,8 @@ export class CodeManagementController {
         body: {
             repositories: Repository[];
             teamId: string;
+            /** The Git connection the repositories belong to; required when the workspace has several. */
+            connectionId?: string;
             type?: 'replace' | 'append';
             /**
              * Set by the chunked save on every request but the last, so
@@ -225,7 +262,169 @@ export class CodeManagementController {
             deferWebhooks?: boolean;
         },
     ) {
-        return this.createRepositoriesUseCase.execute(body);
+        // Field by field: the use case also takes options that only callers
+        // inside the API may set.
+        return this.createRepositoriesUseCase.execute({
+            repositories: body?.repositories,
+            teamId: body?.teamId,
+            connectionId: body?.connectionId,
+            type: body?.type,
+            deferWebhooks: body?.deferWebhooks,
+        });
+    }
+
+    @Post('/repositories/remove')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Delete,
+            resource: ResourceType.GitSettings,
+        }),
+    )
+    @ApiOperation({ summary: 'Remove one repository from a manual selection' })
+    public async removeRepository(
+        @Body()
+        body: {
+            teamId: string;
+            connectionId: string;
+            repositoryId: string | number;
+        },
+    ) {
+        const repositoryId =
+            typeof body?.repositoryId === 'string' ||
+            typeof body?.repositoryId === 'number'
+                ? String(body.repositoryId)
+                      .replace(/\p{Cf}/gu, '')
+                      .trim()
+                : '';
+        if (
+            typeof body?.teamId !== 'string' ||
+            !body.teamId ||
+            typeof body.connectionId !== 'string' ||
+            !body.connectionId ||
+            !repositoryId
+        ) {
+            throw new BadRequestException(
+                'Team, connection and repository are required.',
+            );
+        }
+        const connectionId = await this.memberListConnection(body.connectionId);
+        const result = await this.createRepositoriesUseCase.execute(
+            { teamId: body.teamId, connectionId },
+            repositoryId,
+        );
+        if (!result.status) throw new BadRequestException(result.message);
+        return result;
+    }
+
+    @Get('/repository-selection')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.CodeReviewSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Get the repository selection mode',
+        description:
+            'Whether the team picks repositories by hand or reviews every repository its git integration can see, and the progress of the automatic sync.',
+    })
+    @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({ name: 'connectionId', required: false })
+    public async getRepositorySelection(
+        @Query() query: { teamId: string; connectionId?: string },
+    ) {
+        const integrationId = await this.memberListConnection(
+            query.connectionId,
+        );
+        return this.getRepositorySelectionUseCase.execute({
+            organizationAndTeamData: {
+                organizationId: this.request?.user?.organization?.uuid,
+                teamId: query.teamId,
+                ...(integrationId ? { integrationId } : {}),
+            },
+        });
+    }
+
+    @Get('/repository-selection/preview')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Create,
+            resource: ResourceType.GitSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Preview reviewing every repository',
+        description:
+            'How many repositories turning on "review every repository" would add, without changing anything.',
+    })
+    @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({ name: 'connectionId', required: false })
+    @ApiQuery({
+        name: 'includeForksAndMirrors',
+        required: false,
+        type: Boolean,
+    })
+    public async previewRepositorySelection(
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            includeForksAndMirrors?: string;
+        },
+    ) {
+        const integrationId = await this.memberListConnection(
+            query.connectionId,
+        );
+        return this.previewAllRepositoriesUseCase.execute({
+            organizationAndTeamData: {
+                organizationId: this.request?.user?.organization?.uuid,
+                teamId: query.teamId,
+                ...(integrationId ? { integrationId } : {}),
+            },
+            includeForksAndMirrors: query.includeForksAndMirrors === 'true',
+        });
+    }
+
+    @Put('/repository-selection')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Create,
+            resource: ResourceType.GitSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Set the repository selection mode',
+        description:
+            'Switches between manual selection and reviewing every repository the git integration can see. Turning it on starts the first sync in the background.',
+    })
+    public async setRepositorySelection(
+        @Body()
+        body: {
+            teamId: string;
+            connectionId?: string;
+            mode: 'manual' | 'all';
+            includeForksAndMirrors?: boolean;
+        },
+    ) {
+        return this.setRepositorySelectionUseCase.execute({
+            organizationAndTeamData: {
+                organizationId: this.request?.user?.organization?.uuid,
+                teamId: body.teamId,
+                ...(body.connectionId
+                    ? { integrationId: body.connectionId }
+                    : {}),
+            },
+            mode: body.mode,
+            includeForksAndMirrors: body.includeForksAndMirrors,
+            actorUserId: this.request?.user?.uuid,
+        });
     }
 
     @Get('/organization-members')
@@ -242,8 +441,45 @@ export class CodeManagementController {
             'Returns members from the connected code platform. A "unavailable" status means the platform could not be reached and the empty list must not be read as an empty organization.',
     })
     @ApiQuery({ name: 'teamId', required: true })
-    public async getOrganizationMembers(@Query() query: { teamId: string }) {
-        return this.getCodeManagementMemberListUseCase.execute(query.teamId);
+    @ApiQuery({ name: 'connectionId', required: false })
+    public async getOrganizationMembers(
+        @Query() query: { teamId: string; connectionId?: string },
+    ) {
+        return this.getCodeManagementMemberListUseCase.execute(
+            query.teamId,
+            {},
+            await this.memberListConnection(query.connectionId),
+        );
+    }
+
+    @Get('/organization-members/labels')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.UserSettings,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Name seat holders by git id',
+        description:
+            'Maps git ids to the name stored on their pull requests. Ids with no stored pull request are left out.',
+    })
+    @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({
+        name: 'ids',
+        required: true,
+        description: 'Comma-separated git ids',
+    })
+    public async getOrganizationMemberLabels(
+        @Query() query: { teamId: string; ids?: string | string[] },
+    ) {
+        const ids = [query.ids ?? []].flat().join(',');
+
+        return this.getMemberLabelsUseCase.execute(
+            query.teamId,
+            ids.split(','),
+        );
     }
 
     @Post('/organization-members/refresh')
@@ -260,16 +496,38 @@ export class CodeManagementController {
             'Clears the cached members list and re-fetches from the code platform.',
     })
     @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({ name: 'connectionId', required: false })
     public async refreshOrganizationMembers(
-        @Query() query: { teamId: string },
+        @Query() query: { teamId: string; connectionId?: string },
     ) {
         return this.getCodeManagementMemberListUseCase.refreshMembers(
             query.teamId,
+            await this.memberListConnection(query.connectionId),
         );
+    }
+
+    /**
+     * The connection whose members a call reads. A member granted only some
+     * connections reads one at a time; with a single grant that one is implied.
+     */
+    private async memberListConnection(
+        requested?: string,
+    ): Promise<string | undefined> {
+        const restriction = await this.readRestriction();
+        assertConnectionReadable(restriction, requested);
+        if (requested) return requested;
+        if (!restriction) return undefined;
+        if (restriction.connectionIds.size !== 1) {
+            throw new ForbiddenException(
+                'Name one of your Git connections (connectionId).',
+            );
+        }
+        return [...restriction.connectionIds][0];
     }
 
     @Get('/get-prs')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -301,6 +559,26 @@ export class CodeManagementController {
             repository?: string;
         },
     ) {
+        // A member granted some connections names one of their
+        // repositories, and every identifier given has to be one of them.
+        const restriction = await this.readRestriction();
+        const named = [
+            ...(query.repositoryId ? [{ id: query.repositoryId }] : []),
+            ...[query.repositoryName, query.repository]
+                .filter((name): name is string => !!name)
+                .map((name) => ({ name })),
+        ];
+        if (
+            restriction &&
+            (!named.length ||
+                !named.every((repository) =>
+                    restriction.allowsRepository(repository),
+                ))
+        ) {
+            throw new ForbiddenException(
+                'Name a repository of the Git connections you are granted.',
+            );
+        }
         return await this.getPRsUseCase.execute({
             teamId: query.teamId,
             number: query.number,
@@ -314,6 +592,7 @@ export class CodeManagementController {
 
     @Get('/get-prs-repo')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -350,6 +629,15 @@ export class CodeManagementController {
         },
     ) {
         const { teamId, repositoryId, ...filters } = query;
+        const restriction = await this.readRestriction();
+        if (
+            restriction &&
+            !restriction.allowsRepository({ id: repositoryId })
+        ) {
+            throw new ForbiddenException(
+                'You are not granted the Git connection of this repository.',
+            );
+        }
         return await this.getPRsByRepoUseCase.execute({
             teamId,
             repositoryId,
@@ -390,7 +678,26 @@ export class CodeManagementController {
         description: 'Removes a code management integration for the team.',
     })
     @ApiNoContentResponse({ description: 'Integration deleted' })
-    public async deleteIntegration(@Query() query: { teamId: string }) {
+    @ApiQuery({
+        name: 'connectionId',
+        required: false,
+        description:
+            'The Git connection to reset; required when the workspace has several.',
+    })
+    @ApiQuery({
+        name: 'workspacePlanTo',
+        required: false,
+        description:
+            "Where the workspace plan goes when the reset connection holds it and others remain: another connection's id, or `next` (default), the next connection added, held for 30 days.",
+    })
+    public async deleteIntegration(
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            workspacePlanTo?: string;
+        },
+    ) {
         const organizationId = this.request?.user?.organization?.uuid;
 
         if (!organizationId) {
@@ -402,6 +709,8 @@ export class CodeManagementController {
         return await this.deleteIntegrationUseCase.execute({
             organizationId,
             teamId: query.teamId,
+            connectionId: query.connectionId,
+            workspacePlanTo: query.workspacePlanTo,
         });
     }
 
@@ -421,8 +730,25 @@ export class CodeManagementController {
     @ApiNoContentResponse({
         description: 'Integration and repositories deleted',
     })
+    @ApiQuery({
+        name: 'connectionId',
+        required: false,
+        description:
+            'The Git connection to reset; required when the workspace has several.',
+    })
+    @ApiQuery({
+        name: 'workspacePlanTo',
+        required: false,
+        description:
+            "Where the workspace plan goes when the reset connection holds it and others remain: another connection's id, or `next` (default), the next connection added, held for 30 days.",
+    })
     public async deleteIntegrationAndRepositories(
-        @Query() query: { teamId: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            workspacePlanTo?: string;
+        },
     ) {
         const organizationId = this.request?.user?.organization?.uuid;
 
@@ -435,6 +761,8 @@ export class CodeManagementController {
         return await this.deleteIntegrationAndRepositoriesUseCase.execute({
             organizationId,
             teamId: query.teamId,
+            connectionId: query.connectionId,
+            workspacePlanTo: query.workspacePlanTo,
         });
     }
 
@@ -547,6 +875,7 @@ export class CodeManagementController {
     // the webhooks service (see __tests__/webhook-path-routing.spec.ts).
     @Get('/hook-status')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -561,19 +890,34 @@ export class CodeManagementController {
     public async getWebhookStatus(
         @Query() query: WebhookStatusQueryDto,
     ): Promise<{ active: boolean }> {
+        const restriction = await this.readRestriction();
+        if (
+            restriction &&
+            !restriction.allowsRepository({ id: query.repositoryId })
+        ) {
+            throw new ForbiddenException(
+                'You are not granted the Git connection of this repository.',
+            );
+        }
+        // The caller's own organization, never one from the query.
         return this.getWebhookStatusUseCase.execute({
             organizationAndTeamData: {
-                organizationId: query.organizationId,
+                organizationId: this.request?.user?.organization?.uuid,
                 teamId: query.teamId,
             },
             repositoryId: query.repositoryId,
         });
     }
 
+    private readRestriction() {
+        return this.connectionAccess.restrictionFor(this.request?.user);
+    }
+
     // Not `/webhook-*`: in the cloud the load balancer sends `*/webhook*` to
     // the webhooks service (see __tests__/webhook-path-routing.spec.ts).
     @Get('/hook-failures')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -586,16 +930,26 @@ export class CodeManagementController {
             'Repositories whose webhook could not be created during the last repository selection save, with the reason returned by the provider.',
     })
     @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({
+        name: 'connectionId',
+        required: false,
+        description:
+            'The Git connection whose save is read; its own failures only.',
+    })
     @ApiOkResponse({ type: CodeManagementWebhookCreationFailuresResponseDto })
     public async getWebhookCreationFailures(
-        @Query() query: { teamId: string },
+        @Query() query: { teamId: string; connectionId?: string },
     ) {
         const organizationId = this.request?.user?.organization?.uuid;
+        const integrationId = await this.memberListConnection(
+            query.connectionId,
+        );
 
         return this.getWebhookCreationFailuresUseCase.execute({
             organizationAndTeamData: {
                 organizationId,
                 teamId: query.teamId,
+                ...(integrationId ? { integrationId } : {}),
             },
         });
     }

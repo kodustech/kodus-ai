@@ -1,3 +1,7 @@
+import type {
+    SuggestionWrite,
+    UpdateSuggestionOptions,
+} from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
@@ -12,6 +16,25 @@ import {
     ISuggestionByPR,
 } from '../interfaces/pullRequests.interface';
 
+export type SaveDataStructureOptions = {
+    /** The review's save: keep the stored status, merged and closedAt. */
+    keepStoredState?: boolean;
+    filesUnchanged?: boolean;
+    /**
+     * The files and commits could not be read (the code host refused the
+     * credential): the record is marked until an event writes them.
+     */
+    filesPending?: boolean;
+    /**
+     * The event is an explicit reopen (GitHub/Forgejo `reopened`, GitLab
+     * `reopen`): written as open when the provider cannot be read.
+     */
+    reopened?: boolean;
+    /** Told how many file writes the bulk write rejected; the save still
+     *  returns the PR. */
+    onWriteErrors?: (count: number) => void;
+};
+
 export const PULL_REQUESTS_SERVICE_TOKEN = Symbol.for('PullRequestsService');
 
 export interface IPullRequestsService extends IPullRequestsRepository {
@@ -22,6 +45,7 @@ export interface IPullRequestsService extends IPullRequestsRepository {
     findById(uuid: string): Promise<PullRequestsEntity | null>;
     findOne(
         filter?: Partial<IPullRequests>,
+        projection?: Record<string, 0 | 1>,
     ): Promise<PullRequestsEntity | null>;
     find(filter?: Partial<IPullRequests>): Promise<PullRequestsEntity[]>;
 
@@ -29,6 +53,13 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         suggestionId: string,
         updateData: Partial<ISuggestion>,
         organizationAndTeamData: OrganizationAndTeamData,
+        options?: UpdateSuggestionOptions,
+    ): Promise<PullRequestsEntity | null>;
+
+    updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
     ): Promise<PullRequestsEntity | null>;
 
     aggregateAndSaveDataStructure(
@@ -41,9 +72,15 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         organizationAndTeamData: OrganizationAndTeamData,
         commits: ICommit[],
         prLevelSuggestions?: ISuggestionByPR[],
-        /** The review's save: keep the stored status, merged and closedAt. */
-        options?: { keepStoredState?: boolean },
+        options?: SaveDataStructureOptions,
     ): Promise<IPullRequests | null>;
+
+    /** Whether the stored pull request was saved without its files. */
+    hasPendingFiles(
+        pullRequestNumber: number,
+        repository: { id?: string | number; name?: string },
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean>;
 
     extractUser(
         data: any,
@@ -89,6 +126,29 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         organizationId: string,
         repositoryIds?: string[],
     ): Promise<Array<{ number: number; repositoryId: string }>>;
+    findPullRequestAuthorsOpenedSince(
+        since: string,
+        organizationId: string,
+        repositoryIds: string[],
+    ): Promise<Array<{ id: string; name: string; username: string }>>;
+    hasStoredPullRequests(
+        organizationId: string,
+        repositoryIds: string[],
+    ): Promise<boolean>;
+    findPullRequestAuthorLabelsByIds(
+        organizationId: string,
+        userIds: string[],
+    ): Promise<Array<{ id: string; name: string; username: string }>>;
+    // Keys of open PRs, optionally only those with an unresolved delivered
+    // suggestion. `truncated` = more than `limit` exist; the keys are partial.
+    findOpenPullRequestKeys(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+        opts: { unresolvedOnly?: boolean; limit: number },
+    ): Promise<{
+        keys: Array<{ number: number; repositoryId: string }>;
+        truncated: boolean;
+    }>;
     findDistinctAuthorsByRepositoryIds(
         organizationId: string,
         repositoryIds: string[] | undefined,
@@ -111,6 +171,15 @@ export interface IPullRequestsService extends IPullRequestsRepository {
             unresolvedOnly?: boolean;
             openOnly?: boolean;
         },
+    ): Promise<number>;
+    /**
+     * Pull requests an author opened in the organization, counting no further
+     * than `limit`: callers that only tell 0, 1 and "more" apart stop there.
+     */
+    countByAuthor(
+        organizationId: string,
+        authorId: string,
+        limit: number,
     ): Promise<number>;
     /** PR numbers of one repository — see the repository contract. */
     findNumbersByRepositoryId(

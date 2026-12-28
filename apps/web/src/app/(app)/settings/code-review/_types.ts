@@ -1,7 +1,9 @@
+import type { ApprovalPolicy } from "@services/approval-policies/types";
 import type { TeamAutomation } from "@services/automations/types";
 import type { BusinessLogicSettingsValue } from "@services/business-logic/types";
 import type { CustomAgent, KnowledgeItem } from "@services/custom-agents/types";
 import type { LanguageValue } from "@services/parameters/types";
+import type { RiskCriterion } from "@services/risk-assessment/types";
 import type { LiteralUnion } from "react-hook-form";
 import type { SeverityLevel } from "src/core/types";
 
@@ -15,17 +17,6 @@ export enum CodeReviewSummaryOptions {
     REPLACE = "replace",
     CONCATENATE = "concatenate",
     COMPLEMENT = "complement",
-}
-
-export enum LimitationType {
-    FILE = "file",
-    PR = "pr",
-    SEVERITY = "severity",
-}
-
-export enum GroupingModeSuggestions {
-    MINIMAL = "minimal",
-    FULL = "full",
 }
 
 enum ClusteringType {
@@ -63,17 +54,8 @@ export type DeterministicToolId = "secrets" | "dependencies";
 export type DeterministicToolMode = boolean;
 
 type SuggestionControlConfig = {
-    groupingMode: GroupingModeSuggestions;
-    limitationType: LimitationType;
-    maxSuggestions: number;
     severityLevelFilter: SeverityLevel;
     applyFiltersToKodyRules: boolean;
-    severityLimits?: {
-        low: number;
-        medium: number;
-        high: number;
-        critical: number;
-    };
 };
 
 export enum ReviewCadenceType {
@@ -94,16 +76,31 @@ export type CodeReviewGlobalConfig = {
     reviewOptions: CodeReviewOptions;
     ignoredTitleKeywords: string[];
     automatedReviewActive: boolean;
+    runtimeEnabled?: boolean;
+    runtimePolicy?: {
+        mode?: "off" | "manual" | "risk" | "automatic";
+        riskUnavailable?: "off" | "manual";
+    };
+    reviewMode?: "balanced" | "heavy" | "ultra";
+    riskAssessmentActive?: boolean;
+    riskCriteria?: RiskCriterion[];
+    riskReviewRouting?: {
+        noRisk: "balanced" | "heavy" | "ultra";
+        riskFound: "balanced" | "heavy" | "ultra";
+    };
     showStatusFeedback: boolean;
     reviewCadence?: ReviewCadence;
     summary: CodeReviewSummary;
     suggestionControl?: SuggestionControlConfig;
     pullRequestApprovalActive: boolean;
+    approvalPolicies?: ApprovalPolicy[];
     approvalLabels?: string[];
     approvalAuthors?: string[];
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
     approvalSensitivePaths?: string[];
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     kodusConfigFileOverridesWebPreferences: boolean;
     isRequestChangesActive: boolean;
     kodyRulesGeneratorEnabled?: boolean;
@@ -218,6 +215,8 @@ export enum FormattedConfigLevel {
 }
 
 export interface IFormattedConfigProperty<T> {
+    /** Client-only native Undo intent, consumed after a successful save. */
+    inheritanceIntent?: { value: unknown; level: FormattedConfigLevel };
     value: T;
     level: FormattedConfigLevel;
     overriddenValue?: T;

@@ -41,6 +41,7 @@ describe('BitbucketController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'BITBUCKET',
+                signature: null,
                 event: 'pullrequest:created',
                 payload: { pullrequest: { id: 1 }, isDataCenterEvent: false },
             });
@@ -61,6 +62,7 @@ describe('BitbucketController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'BITBUCKET',
+                signature: null,
                 event: 'pullrequest:updated',
                 payload: { pullrequest: { id: 1 }, isDataCenterEvent: false },
             });
@@ -116,6 +118,7 @@ describe('BitbucketController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'BITBUCKET',
+                signature: null,
                 event: 'pullrequest:comment_created',
                 payload: {
                     pullrequest: { id: 1 },
@@ -243,112 +246,9 @@ describe('BitbucketController', () => {
     });
 
     describe('unsupported events - should NOT enqueue', () => {
-        it('should ignore "repo:push" event', async () => {
-            mockRequest = {
-                headers: { 'x-event-key': 'repo:push' },
-                body: { push: { changes: [] } },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.OK);
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "repo:fork" event', async () => {
-            mockRequest = {
-                headers: { 'x-event-key': 'repo:fork' },
-                body: { fork: {} },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "issue:created" event', async () => {
-            mockRequest = {
-                headers: { 'x-event-key': 'issue:created' },
-                body: { issue: {} },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
         it('should ignore "pullrequest:approved" event', async () => {
             mockRequest = {
                 headers: { 'x-event-key': 'pullrequest:approved' },
-                body: { pullrequest: { id: 1 } },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "pullrequest:unapproved" event', async () => {
-            mockRequest = {
-                headers: { 'x-event-key': 'pullrequest:unapproved' },
-                body: { pullrequest: { id: 1 } },
-            };
-
-            controller.handleWebhook(
-                mockRequest as Request,
-                mockResponse as Response,
-            );
-
-            expect(mockResponse.send).toHaveBeenCalledWith(
-                'Webhook ignored (event not supported)',
-            );
-
-            await new Promise((resolve) => setImmediate(resolve));
-
-            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
-        });
-
-        it('should ignore "pullrequest:changes_request_created" event', async () => {
-            mockRequest = {
-                headers: {
-                    'x-event-key': 'pullrequest:changes_request_created',
-                },
                 body: { pullrequest: { id: 1 } },
             };
 

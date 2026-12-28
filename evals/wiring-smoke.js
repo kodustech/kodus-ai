@@ -21,7 +21,7 @@
 // loaded (<dir>/<step>.txt, for evals/nightly-evals.js): the nightly measures
 // each one only when one of its files changed.
 //
-//   node evals/wiring-smoke.js [--only=<step>] [--engine-files=<file>] [--kody-rules-files=<file>] [--eval-files-dir=<dir>] [--results=<file>]
+//   node evals/wiring-smoke.js [--jobs=1|2] [--only=<step>] [--engine-files=<file>] [--kody-rules-files=<file>] [--eval-files-dir=<dir>] [--results=<file>]
 //
 // --results writes one entry per step ({ step, ok, problem, ms, calls }), which
 // evals/stage-signals.js turns into one quality signal per review stage.
@@ -123,9 +123,15 @@ async function main() {
     const resultsOut = (
         process.argv.find((a) => a.startsWith('--results=')) || ''
     ).split('=')[1];
-    const server = await startFakeLlmServer();
+    const jobs = Number(
+        process.argv.find((a) => a.startsWith('--jobs='))?.slice(7) ?? 1,
+    );
+    if (![1, 2].includes(jobs))
+        throw new Error('Expected --jobs=1 or --jobs=2');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-wiring-'));
     const finderOut = path.join(scratch, 'finder-recall-eval-fake.json');
+    const heavyOut = path.join(scratch, 'heavy-recall-eval-fake.json');
+    const heavyDump = path.join(scratch, 'heavy-dump');
     const managedOut = path.join(scratch, 'finder-recall-managed.json');
     const traceDir = path.join(scratch, 'trace');
     const reviewCasesFile = path.join(scratch, 'review-cases.json');
@@ -134,7 +140,7 @@ async function main() {
         JSON.stringify({ cases: require('./review-rounds/cases').cases }),
     );
 
-    const env = {
+    const envFor = (server) => ({
         ...process.env,
         EVAL_FAKE_LLM_URL: server.url,
         EVAL_FAKE_LLM_KEY: 'fake',
@@ -151,7 +157,7 @@ async function main() {
         TRACE_LOADED_DIR: traceDir,
         NODE_OPTIONS:
             `${process.env.NODE_OPTIONS || ''} --require ${path.join(__dirname, 'shared', 'trace-loaded.js')}`.trim(),
-    };
+    });
 
     // `model: true` steps must reach the scripted model at least once — a step
     // that exits 0 without calling it proves nothing about the engine path.
@@ -168,6 +174,17 @@ async function main() {
             result: 'shared',
             model: true,
             args: ['evals/parse/run.js', '--model=eval-fake', '--gate'],
+        },
+        // Every case reaches the scripted model, whose answer yields no finding.
+        {
+            name: 'prose-recovery',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/prose-recovery/run.js',
+                '--model=eval-fake',
+                '--gate',
+            ],
         },
         { name: 'review-chain', args: ['evals/review-chain/run.js', '--gate'] },
         {
@@ -196,7 +213,16 @@ async function main() {
                 '--gate',
             ],
         },
-        { name: 'business-logic-requirements', result: 'shared', model: true, args: ['evals/business-logic-requirements/run.js', '--model=eval-fake', '--gate'] },
+        {
+            name: 'business-logic-requirements',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/business-logic-requirements/run.js',
+                '--model=eval-fake',
+                '--gate',
+            ],
+        },
         {
             name: 'approval-risk',
             result: 'shared',
@@ -208,12 +234,67 @@ async function main() {
                 '--gate',
             ],
         },
+        {
+            name: 'pr-risk',
+            result: 'shared',
+            model: true,
+            args: ['evals/pr-risk/run.js', '--model=eval-fake', '--gate'],
+        },
+        {
+            name: 'approval-risk-shared',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/approval-risk/run.js',
+                '--model=eval-fake',
+                '--set=full-balanced',
+                '--compare-shared',
+                '--ids=pylint-dev/pylint#7537',
+            ],
+        },
         // The cases bring their repository: the scripted model reads it through the local sandbox.
         {
             name: 'memories',
             result: 'shared',
             model: true,
             args: ['evals/memories/run.js', '--model=eval-fake', '--gate'],
+        },
+        // The security scan's engine over a repository written for it: map,
+        // lenses, verify and finalize reach the scripted model; nothing ships.
+        {
+            name: 'security-scan',
+            result: 'shared',
+            model: true,
+            // Exercise CI's key-free startup even on a configured dev machine.
+            env: {
+                API_CRYPTO_KEY: '',
+                DOTENV_CONFIG_PATH:
+                    process.platform === 'win32' ? 'NUL' : '/dev/null',
+            },
+            check: ({ result, verdictPrompts }) => {
+                const droveLenses =
+                    result?.cases?.length &&
+                    result.cases.every(
+                        (c) =>
+                            c.coverage?.done > 0 &&
+                            Object.entries(c.coverage.modelCalls ?? {}).some(
+                                ([name, count]) =>
+                                    /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion)$/.test(
+                                        name,
+                                    ) && count > 0,
+                            ),
+                    );
+                if (!droveLenses)
+                    return `scan reached no completed lens unit: ${JSON.stringify(result?.cases?.map((c) => c.coverage))}`;
+                if (!verdictPrompts.length) return 'scan reached no verifier';
+                return null;
+            },
+            args: [
+                'evals/security-scan/run.js',
+                '--model=eval-fake',
+                '--set=wiring',
+                '--budget=1',
+            ],
         },
         // Each team's custom agents through production's stage on a repository
         // written for it: the gate holds what the review hands every agent (its
@@ -255,6 +336,32 @@ async function main() {
                 '--controls',
             ],
         },
+        // The severity step on two PRs of the severity dataset: one call per PR, each level mapped back.
+        {
+            name: 'severity-levels',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/severity-levels/run.js',
+                '--model=eval-fake',
+                '--gate',
+                '--limit=2',
+                '--concurrency=1',
+            ],
+        },
+        {
+            name: 'suggestion-enrichment',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/suggestion-enrichment/run.js',
+                '--model=eval-fake',
+                '--judge=eval-fake',
+                '--gate',
+                '--limit=2',
+                '--concurrency=1',
+            ],
+        },
         {
             name: 'funnel-verify',
             result: 'shared',
@@ -287,6 +394,36 @@ async function main() {
                     : `expected the scripted finding to reach scoring, got findings=${findings}`;
             },
         },
+        // The same review in heavy mode (evals/heavy-recall): the lenses must run
+        // next to the generalist and the scripted finding still reach scoring.
+        {
+            name: 'heavy-recall',
+            model: true,
+            result: 'finder',
+            env: { RECALL_DUMP: heavyDump },
+            args: [
+                'evals/heavy-recall/run.js',
+                '--model=eval-fake',
+                `--cases=${FINDER_CASE}`,
+                '--concurrency=1',
+                `--output=${heavyOut}`,
+            ],
+            check: () => {
+                const findings =
+                    readJson(heavyOut)?.rows?.[0]?.metadata?.findings;
+                const dump = readJson(
+                    path.join(heavyDump, `${FINDER_CASE}.raw.txt`),
+                );
+                const lenses = (dump?.finderPasses || [])
+                    .flatMap((run) => run.passes || [])
+                    .filter((p) => String(p.label).startsWith('lens-')).length;
+                if (!lenses)
+                    return 'expected the heavy review to run its lenses, got none';
+                return findings >= 1
+                    ? null
+                    : `expected the scripted finding to reach scoring, got findings=${findings}`;
+            },
+        },
         // An org with no model config: the same review on Kodus's default model and
         // key (the managed route, libs/llm/managed-slot.ts), its Fireworks endpoint
         // pointed at the scripted model. The evals measure every model on BYOK
@@ -296,10 +433,10 @@ async function main() {
             model: true,
             result: 'finder',
             // Production's own variables for the managed default: Kodus's key and Fireworks's endpoint.
-            env: {
+            envForServer: (server) => ({
                 API_FIREWORKS_API_KEY: 'fake',
                 API_FIREWORKS_BASE_URL: server.url,
-            },
+            }),
             args: [
                 'evals/investigation/run-recall.js',
                 '--model=kodus-managed',
@@ -334,7 +471,20 @@ async function main() {
                 '--model=eval-fake',
                 '--runs=1',
                 '--cases=typeorm/typeorm#12421::no-any-type',
+                '--quality',
+                '--judge=eval-fake',
             ],
+            // The scripted model never lands a finding on a violation site, so
+            // the judge is not called here: this proves the quality block,
+            // latency and per-run tokens are written, not what the judge says.
+            check: ({ result }) =>
+                result?.quality?.judge === 'eval-fake' &&
+                result.quality.judgeErrors === 0 &&
+                Number.isFinite(result.latency?.stageMsP50) &&
+                Array.isArray(result.tokensByRun) &&
+                result.tokensByRun.length > 0
+                    ? null
+                    : 'expected the quality block for the eval-fake judge with no judge error, the stage latency and the per-run tokens in the result',
         },
         // The finder reads the target branch's CLAUDE.md through
         // readRepoInstruction; the verifier receives that instruction.
@@ -372,6 +522,22 @@ async function main() {
             result: 'shared',
             model: true,
             args: ['evals/pr-summary/run.js', '--model=eval-fake', '--gate'],
+        },
+        {
+            name: 'implementation-check',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/implementation-check/run.js',
+                '--model=eval-fake',
+                '--limit=3',
+            ],
+        },
+        {
+            name: 'reference-detection',
+            result: 'shared',
+            model: true,
+            args: ['evals/reference-detection/run.js', '--model=eval-fake'],
         },
         {
             name: 'reply-addressing',
@@ -412,6 +578,30 @@ async function main() {
             ],
         },
         {
+            name: 'thread-rule-offers',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/thread-actions/run.js',
+                '--model=eval-fake',
+                '--kind=rule',
+                '--metric=offers',
+                '--gate',
+            ],
+        },
+        {
+            name: 'thread-memory-offers',
+            result: 'shared',
+            model: true,
+            args: [
+                'evals/thread-actions/run.js',
+                '--model=eval-fake',
+                '--kind=memory',
+                '--metric=offers',
+                '--gate',
+            ],
+        },
+        {
             name: 'review-rounds',
             result: 'shared',
             model: true,
@@ -437,12 +627,27 @@ async function main() {
             ],
         },
     ].filter((step) => !onlyStep || step.name === onlyStep);
+    // Each worker owns its fake endpoint, so another step cannot satisfy
+    // the model-call assertions or contaminate verdicts and tool results.
     if (!steps.length) {
         throw new Error(`Unknown wiring step: ${onlyStep}`);
     }
 
     const results = [];
-    for (const step of steps) {
+    let next = 0;
+    async function worker() {
+        const server = await startFakeLlmServer();
+        try {
+            const env = envFor(server);
+            while (next < steps.length) {
+                const index = next++;
+                await runStep(steps[index], index, server, env);
+            }
+        } finally {
+            await server.close();
+        }
+    }
+    async function runStep(step, index, server, env) {
         const given = step.args.find((a) => a.startsWith('--output='));
         const resultFile = given
             ? given.slice('--output='.length)
@@ -455,11 +660,15 @@ async function main() {
         const modelsBefore = { ...server.stats.byModel };
         const verdictsBefore = server.stats.verdictPrompts.length;
         const toolResultsBefore = server.stats.finderToolResults.length;
-        // eslint-disable-next-line no-await-in-loop
         const { code, timedOut, output, ms } = await run(
             process.execPath,
             args,
-            { ...env, ...(step.env || {}), TRACE_LOADED_LABEL: step.name },
+            {
+                ...env,
+                ...step.env,
+                ...step.envForServer?.(server),
+                TRACE_LOADED_LABEL: step.name,
+            },
         );
         const calls = server.stats.requests - before;
         const models = Object.fromEntries(
@@ -475,6 +684,7 @@ async function main() {
         else if (step.check) {
             problem = step.check({
                 models,
+                result: readJson(resultFile),
                 verdictPrompts:
                     server.stats.verdictPrompts.slice(verdictsBefore),
                 finderToolResults:
@@ -482,13 +692,15 @@ async function main() {
             });
         }
         if (!problem && step.result) problem = resultProblem(step, resultFile);
-        results.push({ step, problem, calls, ms, output });
+        results[index] = { step, problem, calls, ms, output };
         console.log(
             `${problem ? '❌' : '✅'} ${step.name.padEnd(17)} ${String(Math.round(ms / 1000)).padStart(3)}s${step.model ? `  model calls=${calls}` : ''}${problem ? `  — ${problem}` : ''}`,
         );
     }
 
-    await server.close();
+    await Promise.all(
+        Array.from({ length: Math.min(jobs, steps.length) }, worker),
+    );
 
     // The PR check must fire on every file an eval loads. A step whose trace
     // lacks its own runner was not recorded properly; trusting it would narrow

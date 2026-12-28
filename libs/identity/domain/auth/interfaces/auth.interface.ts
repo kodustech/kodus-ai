@@ -8,6 +8,7 @@ export interface IAuth {
     refreshToken: string;
     used: boolean;
     expiryDate: Date;
+    rotatedAt?: Date | null;
     authDetails?: any;
     authProvider: AuthProvider;
 }

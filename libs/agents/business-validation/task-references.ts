@@ -1,3 +1,4 @@
+import { withoutKodySummary } from '@libs/common/utils/codeManagement/kody-pr-summary';
 import { matchAllWithin } from '@libs/common/utils/match-within';
 
 import type {
@@ -29,32 +30,6 @@ const PART_OF = /\b(?:part\s+of|partially|partial|parte\s+de)\b[\s:]*$/i;
  */
 const MENTIONS =
     /\b(?:refs?|references?|related\s+to|relates\s+to|towards?|see|relacionad[oa]\s+a)\b[\s:]*$/i;
-
-const SUMMARY_START = '<!-- kody-pr-summary:start -->';
-const SUMMARY_END = '<!-- kody-pr-summary:end -->';
-
-/**
- * The description without the PR summary Kody writes into it: generated
- * text, so an id in it (a team's summary template, a task the model mentions)
- * is not a task the author named. One pass over the text; a start with no end
- * is left as it is.
- */
-function withoutKodySummary(body: string): string {
-    let out = '';
-    let at = 0;
-    for (;;) {
-        const start = body.indexOf(SUMMARY_START, at);
-        if (start < 0) {
-            return out + body.slice(at);
-        }
-        const end = body.indexOf(SUMMARY_END, start + SUMMARY_START.length);
-        if (end < 0) {
-            return out + body.slice(at);
-        }
-        out += body.slice(at, start);
-        at = end + SUMMARY_END.length;
-    }
-}
 
 /**
  * Every task a PR could be pointing at, in the order a person would read
@@ -125,7 +100,7 @@ export function extractTaskReferences(
     return references;
 }
 
-function strongerIntent(
+export function strongerIntent(
     a: ReferenceIntent,
     b: ReferenceIntent,
 ): ReferenceIntent {
@@ -133,6 +108,18 @@ function strongerIntent(
         return 'part_of';
     }
     return a === 'closes' || b === 'closes' ? 'closes' : 'mentions';
+}
+
+/** Hosts compare owners and names without case: `Acme/Web` is `acme/web`. */
+export function isSameRepository(
+    a: { owner?: string; name: string },
+    b: { owner?: string; name: string } | undefined,
+): boolean {
+    return (
+        !!b &&
+        `${a.owner}/${a.name}`.toLowerCase() ===
+            `${b.owner}/${b.name}`.toLowerCase()
+    );
 }
 
 /**
@@ -390,6 +377,14 @@ function extractFromText(
     return matches.sort((a, b) => a.index - b.index).map((m) => m.reference);
 }
 
+/** Git hosts whose own paths can end in `/browse/<name>`. */
+const GIT_HOSTS = new Set([
+    'github.com',
+    'gitlab.com',
+    'bitbucket.org',
+    'dev.azure.com',
+]);
+
 function fromUrl(url: string, source: ReferenceSource): Candidate | undefined {
     let parsed: URL;
     try {
@@ -466,8 +461,40 @@ function fromUrl(url: string, source: ReferenceSource): Candidate | undefined {
             : undefined;
     }
 
+    // Jira Server and Data Center live on the company's own host
+    // (`tracker.acme.com`, `acme.com/jira`), where a host rule can't find
+    // them; `/browse/KEY-1` and `/projects/<P>/issues/KEY-1` are Jira's own
+    // paths whatever the host. Left unread, the PR was told it references no
+    // task (#2422) while the same key in prose was read. It is read as that
+    // key, with no host: such a Jira is often connected as a custom plugin,
+    // which a `jira` host would turn away.
+    // A Git host's own `/browse/` (Bitbucket Server's `…/repos/web/browse/…`)
+    // is a file or a branch, not a Jira issue.
+    const gitHost =
+        GIT_HOSTS.has(host) || /\/repos\/[^/]+\/browse\//.test(path);
+    const jiraKey = gitHost
+        ? undefined
+        : (path.match(/\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)\/?$/)?.[1] ??
+          path.match(
+              /\/projects\/[^/]+\/issues\/([A-Za-z][A-Za-z0-9_]*-\d+)\/?$/,
+          )?.[1]);
+    if (jiraKey) {
+        return {
+            kind: 'key',
+            id: jiraKey.toUpperCase(),
+            raw: url,
+            source,
+            url,
+        };
+    }
+
     // GitHub, GitLab (`/-/issues/`), Bitbucket, Forgejo: …/<owner>/<repo>/issues/<n>.
-    const issue = path.match(/^\/(.+?)\/([^/]+)(?:\/-)?\/issues\/(\d+)\/?$/);
+    // GitLab 18 and 19 serve the same issue at `…/-/work_items/<iid>`, and a
+    // group's work items (epics) share that shape under `/groups/`, where
+    // there is no repository to read an issue from.
+    const issue =
+        path.match(/^\/(.+?)\/([^/]+)(?:\/-)?\/issues\/(\d+)\/?$/) ??
+        path.match(/^\/(?!groups\/)(.+?)\/([^/]+)\/-\/work_items\/(\d+)\/?$/);
     if (issue) {
         const owner = issue[1];
         return {

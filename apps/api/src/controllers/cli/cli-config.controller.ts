@@ -212,6 +212,8 @@ export class CliConfigController {
 
         await this.createRepositoriesUseCase.execute({
             organizationId: context.organizationId,
+            // Taken from the provider's listing just above.
+            listedByProvider: true,
             repositories: mergedRepositories,
             teamId: context.teamId,
             type: 'replace',

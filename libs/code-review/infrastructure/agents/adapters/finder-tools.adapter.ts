@@ -29,6 +29,10 @@ import {
     buildAgentTools,
     type DocumentationSearchAdapter,
 } from '@libs/code-review/infrastructure/agents/engine/agent-tools.factory';
+import {
+    isSecretFilePath,
+    secretFileRefusal,
+} from '@libs/code-review/infrastructure/agents/engine/secret-files';
 import type { RemoteCommands } from '@libs/code-review/infrastructure/adapters/services/collectCrossFileContexts.service';
 import type { LinkedRepoAccess } from '@libs/ee/linked-repositories';
 
@@ -74,6 +78,9 @@ export interface FinderToolRegistryOptions {
     outlineFirst?: boolean;
     /** Cross-repo linked-repo access (#1576). When set, tools accept repo=. */
     linkedRepoAccess?: LinkedRepoAccess;
+    /** Repositories the review's skills and docs come from: readReference
+     *  may read them besides the reviewed and linked repositories. */
+    referenceRepositories?: readonly string[];
     /** Tools appended after the finder's own (a custom agent's astGrep and
      *  read-only MCP tools). Not memoized — an MCP server is not repo state.
      *  One whose name is already taken is dropped: it never replaces a
@@ -93,6 +100,7 @@ export function buildFinderToolRegistry(options: FinderToolRegistryOptions): {
         options.documentationSearchOptions,
         options.callGraph,
         options.linkedRepoAccess,
+        options.referenceRepositories,
     );
 
     const tools: AgentTool[] = Object.entries(raw).map(
@@ -133,7 +141,12 @@ export function buildFinderToolRegistry(options: FinderToolRegistryOptions): {
             tool.name === 'readFile' &&
             options.remoteCommands?.read
                 ? new OutlineFirstReadTool(tool, {
-                      readFull: (p) => options.remoteCommands!.read(p, 0, 0),
+                      // A secret file is never read here: the decorator then
+                      // falls back to the guarded readFile, which refuses it.
+                      readFull: (p) =>
+                          isSecretFilePath(p)
+                              ? Promise.reject(new Error(secretFileRefusal(p)))
+                              : options.remoteCommands!.read(p, 0, 0),
                   })
                 : tool;
         return READ_ONLY_NAV_TOOLS.has(tool.name)
@@ -150,5 +163,34 @@ export function buildFinderToolRegistry(options: FinderToolRegistryOptions): {
 
     // Return the cache alongside the registry so the caller (composition root)
     // owns its lifecycle and can surface hit/miss stats for the run.
-    return { registry: new InMemoryToolRegistry(cached), cache };
+    const hold = options.remoteCommands?.hold;
+    return {
+        registry: new InMemoryToolRegistry(
+            hold ? cached.map((tool) => holdingSandbox(tool, hold)) : cached,
+        ),
+        cache,
+    };
+}
+
+/**
+ * The whole call holds the sandbox: a release waits for it, not only for its
+ * commands. A tool may await something else between two commands (astGrep
+ * reads its rules from the target branch, then scans), and an orchestrator
+ * that timed out releases the sandbox while the call is in that gap (#2628).
+ */
+function holdingSandbox(
+    tool: AgentTool,
+    hold: NonNullable<RemoteCommands['hold']>,
+): AgentTool {
+    const held: AgentTool = {
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        ...(tool.strict !== undefined && { strict: tool.strict }),
+        execute: (input, ctx) => hold(() => tool.execute(input, ctx)),
+    };
+    // The tool-schema token estimate serializes the registry's tools, and the
+    // review plan is sized from it: the hold must not change that count.
+    Object.defineProperty(held, 'toJSON', { value: () => tool });
+    return held;
 }

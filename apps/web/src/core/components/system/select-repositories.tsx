@@ -18,6 +18,7 @@ import { useGetRepositories } from "@services/codeManagement/hooks";
 import type { Repository } from "@services/codeManagement/types";
 import { formatDistanceToNow } from "date-fns";
 import { Check, ChevronsUpDown } from "lucide-react";
+import { apiErrorMessage } from "src/core/utils/api-error";
 import { pluralize } from "src/core/utils/string";
 
 const ITEMS_PER_BATCH = 30;
@@ -29,7 +30,7 @@ export const SelectRepositories = (props: {
     selectedRepositories: Repository[];
     onChangeSelectedRepositories: (repositories: Repository[]) => void;
     onFinishLoading?: (hasRepositories: boolean) => void;
-    onError?: (hasError: boolean) => void;
+    onError?: (hasError: boolean, message?: string) => void;
     teamId: string;
     /**
      * Optional predicate to narrow which repositories are OFFERED as choices
@@ -38,13 +39,21 @@ export const SelectRepositories = (props: {
      * previously-picked repo never silently disappears from the list.
      */
     filterRepository?: (repository: Repository) => boolean;
+    /** List one Git connection's repositories; every connection's when absent. */
+    connectionId?: string;
 }) => {
     const {
         data: allRepositories = [],
         isLoading,
         isError,
+        error,
         refetch,
-    } = useGetRepositories(props.teamId);
+    } = useGetRepositories(
+        props.teamId,
+        undefined,
+        undefined,
+        props.connectionId,
+    );
 
     const repositories = useMemo(
         () =>
@@ -59,8 +68,8 @@ export const SelectRepositories = (props: {
     }, [isLoading, repositories.length]);
 
     useEffect(() => {
-        props.onError?.(isError);
-    }, [isError]);
+        props.onError?.(isError, isError ? apiErrorMessage(error) : undefined);
+    }, [isError, error]);
 
     const handleRetry = () => {
         void refetch();
@@ -218,7 +227,9 @@ export const SelectRepositories = (props: {
                 </Button>
             </PopoverTrigger>
 
-            <PopoverContent className="w-[var(--radix-popper-anchor-width)] p-0">
+            <PopoverContent
+                collisionPadding={8}
+                className="max-h-[min(300px,var(--radix-popover-content-available-height))] w-[var(--radix-popper-anchor-width)] p-0">
                 <Command
                     filter={(value, search) => {
                         const repository = sortedRepositories.find(
@@ -298,8 +309,8 @@ export const SelectRepositories = (props: {
                         {isError && (
                             <div className="flex flex-col items-center gap-2 px-4 py-6 text-center">
                                 <span className="text-text-secondary text-sm">
-                                    Failed to load repositories. Please try
-                                    again.
+                                    {apiErrorMessage(error) ??
+                                        "Failed to load repositories. Please try again."}
                                 </span>
                                 <Button
                                     size="sm"

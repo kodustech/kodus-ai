@@ -13,7 +13,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { GitPullRequestIcon } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
-import { PR_ROW_GRID, PrListItem } from "./pr-list-item";
+import { PR_ROW_GRID, PrListItem, type PrRowRuntime } from "./pr-list-item";
 import type { PullRequestExecutionGroup } from "./types";
 
 // How many pages the list may pull by itself, per scroll, to fill the window.
@@ -30,6 +30,12 @@ interface PrDataTableProps {
     fetchNextPageFailed?: boolean;
     hasActiveFilters?: boolean;
     onClearFilters?: () => void;
+    /**
+     * Runtime data for the expanded commit timeline: each row's
+     * state comes from one call per page of PRs, never one per row.
+     */
+    runtime?: { rowOf: (group: PullRequestExecutionGroup) => PrRowRuntime };
+    /** The team the list reads, for the expanded rows' commits. */
 }
 
 export const PrDataTable = ({
@@ -41,6 +47,7 @@ export const PrDataTable = ({
     fetchNextPageFailed,
     hasActiveFilters,
     onClearFilters,
+    runtime,
 }: PrDataTableProps) => {
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -299,7 +306,10 @@ export const PrDataTable = ({
                                 width: "100%",
                                 transform: `translateY(${virtualRow.start}px)`,
                             }}>
-                            <PrListItem group={data[virtualRow.index]} />
+                            <PrListItem
+                                group={data[virtualRow.index]}
+                                runtime={runtime?.rowOf(data[virtualRow.index])}
+                            />
                         </div>
                     ))}
                 </div>

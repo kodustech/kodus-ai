@@ -29,6 +29,10 @@ import {
     type KnowledgeCodeManagementPort,
 } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
 import { locateSkill } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-resolver';
+import {
+    SPEC_DOCUMENT_FILE,
+    specGlob,
+} from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
 import type { SkillRead } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-tools';
 import { RepositorySkillDetectionService } from '@libs/code-review/infrastructure/agents/knowledge/skill-detection.service';
 import { parseSkillMarkdown } from '@libs/code-review/infrastructure/agents/knowledge/skill-validator';
@@ -74,7 +78,7 @@ import {
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 
-import { findingCitation } from './custom-agent-presentation';
+import { findingCitation, type RuleSources } from './custom-agent-presentation';
 import { customAgentSlug, filesInAgentScope } from './custom-agent-scope';
 
 const logger = createLogger('CustomAgentSeams');
@@ -138,7 +142,13 @@ export class CustomAgentKnowledgeReaderService implements ICustomAgentKnowledgeR
             params.items.map((item) =>
                 item.kind === 'skill'
                     ? this.resolveSkill(reader, item.path)
-                    : this.resolveDoc(reader, item.path),
+                    : item.kind === 'spec'
+                      ? this.resolveSpec(
+                            reader,
+                            item.path,
+                            params.repository.branch,
+                        )
+                      : this.resolveDoc(reader, item.path),
             ),
         );
     }
@@ -182,36 +192,29 @@ export class CustomAgentKnowledgeReaderService implements ICustomAgentKnowledgeR
         ];
     }
 
+    /** A failed listing throws: the caller says the files could not be
+     *  listed instead of that the repository has none. */
     private async discoverDocs(
         params: Parameters<ICustomAgentKnowledgeReader['discover']>[0],
     ): Promise<KnowledgeCandidate[]> {
-        try {
-            const port = this
-                .codeManagementService as unknown as KnowledgeCodeManagementPort;
-            const files = await port.getRepositoryAllFiles({
-                organizationAndTeamData: params.organizationAndTeamData,
-                repository: {
-                    id: params.repository.id,
-                    name: params.repository.name,
-                },
-                filters: {
-                    branch: params.repository.branch,
-                    filePatterns: DOC_DISCOVERY_PATTERNS,
-                },
-            });
-            return [...new Set((files ?? []).map((f) => f.path))]
-                .filter((path) => /\.md$/i.test(path))
-                .sort()
-                .slice(0, MAX_DISCOVERED_DOCS)
-                .map((path) => ({ path, kind: 'doc' as const }));
-        } catch (error) {
-            logger.warn({
-                message: 'Could not list repository docs',
-                context: CustomAgentKnowledgeReaderService.name,
-                error,
-            });
-            return [];
-        }
+        const port = this
+            .codeManagementService as unknown as KnowledgeCodeManagementPort;
+        const files = await port.getRepositoryAllFiles({
+            organizationAndTeamData: params.organizationAndTeamData,
+            repository: {
+                id: params.repository.id,
+                name: params.repository.name,
+            },
+            filters: {
+                branch: params.repository.branch,
+                filePatterns: DOC_DISCOVERY_PATTERNS,
+            },
+        });
+        return [...new Set((files ?? []).map((f) => f.path))]
+            .filter((path) => /\.md$/i.test(path))
+            .sort()
+            .slice(0, MAX_DISCOVERED_DOCS)
+            .map((path) => ({ path, kind: 'doc' as const }));
     }
 
     private async resolveSkill(
@@ -287,6 +290,32 @@ export class CustomAgentKnowledgeReaderService implements ICustomAgentKnowledgeR
             }
         }
         return { ...base, found, issues, tokens };
+    }
+
+    /** A spec is a pattern: count the documents under it, read none. Each
+     *  pull request brings its own spec, so none on the branch is no error. */
+    private async resolveSpec(
+        reader: BaseBranchReader,
+        path: string,
+        branch: string,
+    ): Promise<KnowledgeItemResolution> {
+        const documents = (await reader.matchFiles(specGlob(path))).filter(
+            (file) => SPEC_DOCUMENT_FILE.test(file),
+        ).length;
+        return {
+            path,
+            kind: 'spec',
+            found: true,
+            issues: documents
+                ? []
+                : [
+                      {
+                          severity: 'warning',
+                          message: `No document matches ${path} on ${branch} yet; a spec counts once a pull request adds or names it`,
+                      },
+                  ],
+            documents,
+        };
     }
 }
 
@@ -370,6 +399,9 @@ export function buildTryTrace(params: {
     /** The team's "Minimum severity to post", from the review config: the
      *  floor when the agent sets none ("Team minimum"), as in the review. */
     teamMinSeverity?: string;
+    /** Other repositories skills and docs were read from, to cite a rule of
+     *  one of them as the review does. */
+    ruleSources?: RuleSources;
 }): CustomAgentTryTrace {
     const { agent, output, events } = params;
     const toolCalls = events.flatMap((event) => event.toolCalls ?? []);
@@ -446,7 +478,7 @@ export function buildTryTrace(params: {
         // The comment as the review appends to it; the review's formatter,
         // which rewrites the body, does not run here.
         ...(verdict === 'kept' && {
-            comment: `${s.suggestionContent ?? ''}${findingCitation(s, params.cliRuns)}`,
+            comment: `${s.suggestionContent ?? ''}${findingCitation(s, params.cliRuns, params.ruleSources)}`,
         }),
     });
 
@@ -645,6 +677,8 @@ export class CustomAgentTryRunnerService implements ICustomAgentTryRunner {
                 organizationAndTeamData,
                 repository,
                 prNumber,
+                headSha: pr.head?.sha,
+                baseSha: pr.base?.sha,
             })) ?? []) as Array<{ filename: string; patch?: string }>;
         const changedFiles = files.map((file) => ({
             ...file,
@@ -673,6 +707,7 @@ export class CustomAgentTryRunnerService implements ICustomAgentTryRunner {
         const platformType =
             await this.codeManagementService.getTypeIntegration(
                 organizationAndTeamData,
+                { id: repository.id, name: repository.name },
             );
         const reviewRepository = {
             ...repository,
@@ -741,6 +776,8 @@ export class CustomAgentTryRunnerService implements ICustomAgentTryRunner {
                 warnings.push(
                     buildSandboxUnavailableWarning({
                         modelName: agent.models?.run || 'unknown',
+                        reason: context.sandboxUnavailableReason,
+                        cause: context.sandboxUnavailableDetail,
                     }),
                 );
             }
@@ -843,6 +880,16 @@ export class CustomAgentTryRunnerService implements ICustomAgentTryRunner {
                     skills: knowledge.byTarget?.get(agent.id)?.skills,
                     teamMinSeverity:
                         config?.suggestionControl?.severityLevelFilter,
+                    ...(knowledge.sources?.length && {
+                        ruleSources: {
+                            sources: knowledge.sources,
+                            platform: context.platformType,
+                            // Unknown visibility counts as public.
+                            reviewedIsPublic:
+                                knowledge.reviewedRepository?.visibility !==
+                                'private',
+                        },
+                    }),
                 }),
                 warnings: runWarnings,
             };

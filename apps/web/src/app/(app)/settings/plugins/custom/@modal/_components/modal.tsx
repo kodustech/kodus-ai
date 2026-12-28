@@ -531,6 +531,8 @@ export const AddCustomPluginModal = ({
 
     const watchedApiKeyHeader = form.watch("apiKeyHeader");
     const watchedHeaders = form.watch("headers");
+    // Header values are never sent back; an empty one keeps what is stored.
+    const storedHeaderNames = new Set(Object.keys(pluginToEdit?.headers ?? {}));
 
     const manuallyOverriddenHeader = useMemo(() => {
         const authManagedHeaders = new Set<string>();
@@ -1121,7 +1123,15 @@ export const AddCustomPluginModal = ({
                                                 <div className="min-w-0 flex-1">
                                                     <Input
                                                         size="md"
-                                                        placeholder="Header Value"
+                                                        placeholder={
+                                                            storedHeaderNames.has(
+                                                                watchedHeaders?.[
+                                                                    index
+                                                                ]?.key ?? "",
+                                                            )
+                                                                ? "Stored, leave empty to keep it"
+                                                                : "Header Value"
+                                                        }
                                                         disabled={
                                                             !canPerformAction
                                                         }

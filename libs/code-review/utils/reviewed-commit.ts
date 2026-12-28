@@ -19,3 +19,17 @@ export function reviewedCommitIn(
     );
     return match?.sha ? { sha: match.sha } : undefined;
 }
+
+/**
+ * What the last review read the PR against, from its stored execution data:
+ * undefined when it stored neither the branch nor the commit (#2872).
+ */
+export function reviewedBaseOf(
+    lastExecution:
+        { reviewedBaseBranch?: string; reviewedBaseSha?: string } | undefined,
+): { branch?: string; sha?: string } | undefined {
+    const branch = lastExecution?.reviewedBaseBranch || undefined;
+    const sha = lastExecution?.reviewedBaseSha || undefined;
+    if (!branch && !sha) return undefined;
+    return { ...(branch ? { branch } : {}), ...(sha ? { sha } : {}) };
+}

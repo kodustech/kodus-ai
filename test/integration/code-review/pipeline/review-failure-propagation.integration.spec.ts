@@ -1,3 +1,4 @@
+import { PULL_REQUESTS_SERVICE_TOKEN } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 /**
  * Integration test for the seam that decides what a user sees when the review
  * could not actually run: real PipelineExecutor + real stages + real observer,
@@ -32,6 +33,7 @@ import { ObservabilityService } from '@libs/core/log/observability.service';
 import { FeatureGateService } from '@libs/feature-gate';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { PrAuthorRecipientResolver } from '@libs/notifications/application/pr-author-recipient.resolver';
+import { OwnChangeRequestService } from '@libs/code-review/pipeline/services/own-change-request.service';
 import { ORGANIZATION_SERVICE_TOKEN } from '@libs/organization/domain/organization/contracts/organization.service.contract';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { PostTracePrCommentUseCase } from '@libs/cli-review/application/use-cases/post-trace-pr-comment.use-case';
@@ -128,9 +130,14 @@ describe('review failure propagation (agent → summary → approve → check)',
     });
 
     const run = () =>
-        executor.execute(context(), stages, 'CodeReviewPipeline', undefined, undefined, [
-            observer,
-        ]);
+        executor.execute(
+            context(),
+            stages,
+            'CodeReviewPipeline',
+            undefined,
+            undefined,
+            [observer],
+        );
 
     beforeEach(async () => {
         orchestrator = { execute: jest.fn() };
@@ -149,6 +156,7 @@ describe('review failure propagation (agent → summary → approve → check)',
                 .fn()
                 .mockResolvedValue(PullRequestReviewState.PENDING),
             requestChangesPullRequest: jest.fn().mockResolvedValue(undefined),
+            getPullRequestByNumber: jest.fn().mockResolvedValue({}),
         };
 
         checksService = {
@@ -161,6 +169,15 @@ describe('review failure propagation (agent → summary → approve → check)',
                 AgentReviewStage,
                 UpdateCommentsAndGenerateSummaryStage,
                 RequestChangesOrApproveStage,
+                {
+                    provide: PULL_REQUESTS_SERVICE_TOKEN,
+                    useValue: {
+                        findByNumberAndRepositoryId: jest.fn(),
+                        findPullRequestsWithDeliveredSuggestions: jest
+                            .fn()
+                            .mockResolvedValue([]),
+                    },
+                },
                 CodeReviewPipelineObserver,
                 // Real: it short-circuits when the context has no recorded
                 // decisions, which is the case throughout this spec.
@@ -186,6 +203,12 @@ describe('review failure propagation (agent → summary → approve → check)',
                 {
                     provide: PrAuthorRecipientResolver,
                     useValue: { resolve: jest.fn().mockResolvedValue(null) },
+                },
+                {
+                    provide: OwnChangeRequestService,
+                    useValue: {
+                        record: jest.fn().mockResolvedValue(undefined),
+                    },
                 },
                 {
                     provide: ObservabilityService,
@@ -218,7 +241,7 @@ describe('review failure propagation (agent → summary → approve → check)',
                     provide: REPOSITORY_SERVICE_TOKEN,
                     useValue: {
                         findOrCreate: jest.fn(),
-                        findByExternalId: jest.fn(),
+                        findForConnection: jest.fn(),
                         updateStatus: jest.fn(),
                     },
                 },

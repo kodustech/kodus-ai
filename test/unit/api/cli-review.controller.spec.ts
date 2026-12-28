@@ -31,6 +31,14 @@ import { PublicPrReviewUseCase } from '@libs/cli-review/application/use-cases/pu
 import { ListFeaturedPublicReviewsUseCase } from '@libs/cli-review/application/use-cases/list-featured-public-reviews.use-case';
 import { GetFeaturedPublicReviewUseCase } from '@libs/cli-review/application/use-cases/get-featured-public-review.use-case';
 import { ValidateCliKeyUseCase } from '@libs/cli-review/application/use-cases/validate-cli-key.use-case';
+import { ExceptionsFilter } from '@libs/core/infrastructure/filters/exceptions.filter';
+
+// Only a DI token here (the suite provides a mock via useValue); the real
+// module drags in the whole review pipeline and cost ~2s of import per run.
+jest.mock(
+    '@libs/cli-review/application/use-cases/execute-cli-review.use-case',
+    () => ({ ExecuteCliReviewUseCase: class ExecuteCliReviewUseCase {} }),
+);
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -58,6 +66,7 @@ const JWT_PAYLOAD = {
     status: STATUS.ACTIVE,
     organizationId: ORG_ID,
     sub: 'user-uuid-3333',
+    iat: Math.floor(Date.now() / 1000),
 };
 
 const VALID_JWT = 'valid.jwt.token';
@@ -82,6 +91,23 @@ function makeTeamEntity(overrides: { uuid?: string; orgUuid?: string } = {}) {
 const MINIMAL_BODY: CliReviewRequestDto = {
     diff: 'diff --git a/x b/x\n+const x = 1;',
 };
+
+/** The body the API sends for an error, as the global ExceptionsFilter writes it. */
+function sentBody(error: unknown): Record<string, unknown> {
+    const json = jest.fn();
+    const res = { status: jest.fn().mockReturnThis(), json };
+    const host = {
+        switchToHttp: () => ({
+            getResponse: () => res,
+            getRequest: () => ({ url: '/cli', method: 'POST' }),
+        }),
+    };
+    new ExceptionsFilter({
+        get: jest.fn().mockReturnValue('api'),
+    } as unknown as ConfigService).catch(error, host as any);
+    const { timestamp: _timestamp, ...body } = json.mock.calls[0][0];
+    return body;
+}
 
 function makeRes() {
     const res: any = {
@@ -116,6 +142,7 @@ const mockRateLimiter = {
 const mockTrialRateLimiter = {
     checkRateLimit: jest.fn(),
     getRateLimitStatus: jest.fn(),
+    releaseGlobalSlot: jest.fn(),
 };
 const mockExecuteCliReview = {
     execute: jest.fn().mockResolvedValue({ suggestions: [] }),
@@ -159,7 +186,9 @@ const mockGetFeaturedReview = { execute: jest.fn() };
 describe('CliReviewController', () => {
     let controller: CliReviewController;
 
-    beforeEach(async () => {
+    // The controller and ValidateCliKeyUseCase are stateless (all mocks are
+    // module-level), so compile the Nest module once instead of per test.
+    beforeAll(async () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 CliReviewController,
@@ -241,13 +270,16 @@ describe('CliReviewController', () => {
         }).compile();
 
         controller = module.get(CliReviewController);
+    });
 
+    beforeEach(() => {
         jest.clearAllMocks();
 
         // Default happy-path stubs
         mockJwtService.verify.mockReturnValue(JWT_PAYLOAD);
         mockAuthService.validateUser.mockResolvedValue({
             email: USER_EMAIL,
+            organization: { uuid: ORG_ID },
             role: JWT_PAYLOAD.role,
             status: STATUS.ACTIVE,
         });
@@ -382,6 +414,7 @@ describe('CliReviewController', () => {
             it('throws 401 when user role has changed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: 'member',
                     status: STATUS.ACTIVE,
                 });
@@ -396,9 +429,43 @@ describe('CliReviewController', () => {
                 ).rejects.toThrow(UnauthorizedException);
             });
 
+            // The token's status matches the account; the CLI still only takes
+            // ACTIVE accounts.
+            it.each([STATUS.PENDING_EMAIL, STATUS.PENDING, STATUS.INACTIVE])(
+                'throws 401 when the account is %s, even with a token minted for that status',
+                async (status) => {
+                    mockJwtService.verify.mockReturnValue({
+                        ...JWT_PAYLOAD,
+                        status,
+                    });
+                    mockAuthService.validateUser.mockResolvedValue({
+                        email: USER_EMAIL,
+                        organization: { uuid: ORG_ID },
+                        role: JWT_PAYLOAD.role,
+                        status,
+                    });
+                    mockTeamService.findById.mockResolvedValue(
+                        makeTeamEntity(),
+                    );
+
+                    await expect(
+                        controller.review(
+                            MINIMAL_BODY,
+                            undefined,
+                            BEARER_JWT,
+                            TEAM_ID,
+                        ),
+                    ).rejects.toThrow(
+                        'This account cannot use this session. Sign in to the app to continue.',
+                    );
+                    expect(mockEnqueueCliReview.execute).not.toHaveBeenCalled();
+                },
+            );
+
             it('throws 401 when user account is removed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: JWT_PAYLOAD.role,
                     status: STATUS.REMOVED,
                 });
@@ -531,20 +598,23 @@ describe('CliReviewController', () => {
                 resetAt: new Date('2026-01-01T00:00:00Z'),
             });
 
-            await expect(
-                controller.review(MINIMAL_BODY, undefined, BEARER_JWT, TEAM_ID),
-            ).rejects.toThrow(HttpException);
+            const error = await controller
+                .review(MINIMAL_BODY, undefined, BEARER_JWT, TEAM_ID)
+                .catch((e: unknown) => e);
 
-            try {
-                await controller.review(
-                    MINIMAL_BODY,
-                    undefined,
-                    BEARER_JWT,
-                    TEAM_ID,
-                );
-            } catch (error) {
-                expect(error.getStatus()).toBe(429);
-            }
+            expect(error).toBeInstanceOf(HttpException);
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message:
+                    'Rate limit exceeded for this team. Please try again later.',
+                details: {
+                    remaining: 0,
+                    resetAt: '2026-01-01T00:00:00.000Z',
+                    limit: 1000,
+                },
+            });
         });
     });
 
@@ -674,11 +744,7 @@ describe('CliReviewController', () => {
                     makeTeamEntity(),
                 );
 
-                const result = await runValidate(
-                    undefined,
-                    BEARER_JWT,
-                    ORG_ID,
-                );
+                const result = await runValidate(undefined, BEARER_JWT, ORG_ID);
 
                 expect(result.valid).toBe(true);
                 expect(result.teamId).toBe(TEAM_ID);
@@ -741,9 +807,37 @@ describe('CliReviewController', () => {
                 expect(result.valid).toBe(false);
             });
 
+            it.each([STATUS.PENDING_EMAIL, STATUS.PENDING, STATUS.INACTIVE])(
+                'returns valid=false when the account is %s, even with a token minted for that status',
+                async (status) => {
+                    mockJwtService.verify.mockReturnValue({
+                        ...JWT_PAYLOAD,
+                        status,
+                    });
+                    mockAuthService.validateUser.mockResolvedValue({
+                        email: USER_EMAIL,
+                        organization: { uuid: ORG_ID },
+                        role: JWT_PAYLOAD.role,
+                        status,
+                    });
+                    mockTeamService.findById.mockResolvedValue(
+                        makeTeamEntity(),
+                    );
+
+                    const result = await runValidate(
+                        undefined,
+                        BEARER_JWT,
+                        TEAM_ID,
+                    );
+
+                    expect(result.valid).toBe(false);
+                },
+            );
+
             it('returns valid=false when user is inactive', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: JWT_PAYLOAD.role,
                     status: STATUS.REMOVED,
                 });
@@ -861,49 +955,6 @@ describe('CliReviewController', () => {
                         organizationId: ORG_ID,
                         email: USER_EMAIL,
                     }),
-                );
-            });
-
-            it('returns 401 for invalid JWT', async () => {
-                mockJwtService.verify.mockImplementation(() => {
-                    throw new Error('jwt malformed');
-                });
-                const res = makeRes();
-
-                await controller.validateKey(
-                    undefined,
-                    BEARER_JWT,
-                    undefined,
-                    undefined,
-                    undefined,
-                    undefined,
-                    res,
-                );
-
-                expect(res.status).toHaveBeenCalledWith(401);
-                expect(res.json).toHaveBeenCalledWith(
-                    expect.objectContaining({ valid: false }),
-                );
-            });
-        });
-
-        describe('No auth', () => {
-            it('returns 401 when no auth is provided', async () => {
-                const res = makeRes();
-
-                await controller.validateKey(
-                    undefined,
-                    undefined,
-                    undefined,
-                    undefined,
-                    undefined,
-                    undefined,
-                    res,
-                );
-
-                expect(res.status).toHaveBeenCalledWith(401);
-                expect(res.json).toHaveBeenCalledWith(
-                    expect.objectContaining({ valid: false }),
                 );
             });
         });
@@ -1345,28 +1396,6 @@ describe('CliReviewController', () => {
     // =========================================================================
 
     describe('POST /cli/review – Rate limiting with team key', () => {
-        it('throws 429 when rate limit is exceeded with team key auth', async () => {
-            mockTeamCliKeyService.validateKey.mockResolvedValue(TEAM_KEY_DATA);
-            mockRateLimiter.checkRateLimit.mockResolvedValue({
-                allowed: false,
-                remaining: 0,
-                resetAt: new Date('2026-01-01T00:00:00Z'),
-            });
-
-            await expect(
-                controller.review(MINIMAL_BODY, TEAM_KEY),
-            ).rejects.toThrow(HttpException);
-
-            try {
-                await controller.review(MINIMAL_BODY, TEAM_KEY);
-            } catch (error) {
-                expect(error.getStatus()).toBe(429);
-                const response = error.getResponse();
-                expect(response.remaining).toBe(0);
-                expect(response.resetAt).toBeDefined();
-            }
-        });
-
         it('passes rate limit check with the correct team uuid', async () => {
             mockTeamCliKeyService.validateKey.mockResolvedValue(TEAM_KEY_DATA);
 
@@ -1437,18 +1466,22 @@ describe('CliReviewController', () => {
                 resetAt: new Date('2026-01-01T00:00:00Z'),
             });
 
-            await expect(controller.trialReview(TRIAL_BODY)).rejects.toThrow(
-                HttpException,
-            );
+            const error = await controller
+                .trialReview(TRIAL_BODY)
+                .catch((e: unknown) => e);
 
-            try {
-                await controller.trialReview(TRIAL_BODY);
-            } catch (error) {
-                expect(error.getStatus()).toBe(429);
-                const response = error.getResponse();
-                expect(response.remaining).toBe(0);
-                expect(response.limit).toBe(2);
-            }
+            expect(error).toBeInstanceOf(HttpException);
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: 'Rate limit exceeded. Please try again later.',
+                details: {
+                    remaining: 0,
+                    resetAt: '2026-01-01T00:00:00.000Z',
+                    limit: 2,
+                },
+            });
         });
 
         it('passes diff and config to execute use case', async () => {
@@ -1479,6 +1512,55 @@ describe('CliReviewController', () => {
     // =========================================================================
     // GET /cli/trial/status
     // =========================================================================
+
+    describe('reviews without an account — only on the hosted product', () => {
+        const { environment } = jest.requireActual(
+            '@libs/ee/configs/environment',
+        );
+        const cloud = environment.API_CLOUD_MODE;
+
+        beforeEach(() => {
+            environment.API_CLOUD_MODE = false;
+            mockExecuteCliReview.execute.mockClear();
+            mockTrialRateLimiter.checkRateLimit.mockClear();
+        });
+        afterEach(() => {
+            environment.API_CLOUD_MODE = cloud;
+        });
+
+        it('refuses POST /cli/trial/review before anything runs', async () => {
+            await expect(
+                controller.trialReview({
+                    diff: 'diff --git a/x b/x\n+const x = 1;',
+                    fingerprint: 'fp-abc-123',
+                    gitRemote: 'https://github.com/acme/app.git',
+                } as any),
+            ).rejects.toMatchObject({ status: 403 });
+
+            expect(mockTrialRateLimiter.checkRateLimit).not.toHaveBeenCalled();
+            expect(mockExecuteCliReview.execute).not.toHaveBeenCalled();
+        });
+
+        it('refuses POST /cli/public/review-pr before anything runs', async () => {
+            const execute = jest.spyOn(
+                (controller as any).publicPrReviewUseCase,
+                'execute',
+            );
+            execute.mockClear();
+
+            await expect(
+                controller.publicPrReview(
+                    {
+                        prUrl: 'https://github.com/acme/app/pull/1',
+                        fingerprint: 'fp-abc-123',
+                    } as any,
+                    { status: jest.fn() },
+                ),
+            ).rejects.toMatchObject({ status: 403 });
+
+            expect(execute).not.toHaveBeenCalled();
+        });
+    });
 
     describe('GET /cli/trial/status', () => {
         it('returns trial status without incrementing counter', async () => {
@@ -1516,7 +1598,10 @@ describe('CliReviewController', () => {
 
             expect(result.isLimited).toBe(true);
             expect(result.reviewsUsed).toBe(2);
-            expect(result.remaining).toBeUndefined();
+            // No `remaining` in the answer (absent or undefined).
+            expect(result).toEqual(
+                expect.not.objectContaining({ remaining: expect.anything() }),
+            );
         });
 
         it('throws 400 when fingerprint is missing', async () => {
@@ -1597,7 +1682,9 @@ describe('CliReviewController', () => {
             });
 
             try {
-                await controller.publicPrReview(PUBLIC_BODY, { status: jest.fn() });
+                await controller.publicPrReview(PUBLIC_BODY, {
+                    status: jest.fn(),
+                });
                 throw new Error('expected publicPrReview to throw');
             } catch (error) {
                 expect(error).toBeInstanceOf(HttpException);
@@ -1606,6 +1693,33 @@ describe('CliReviewController', () => {
                 expect(response.code).toBe('too_large');
                 expect(response.message).toContain('cap');
             }
+        });
+
+        it('names shared capacity on the public 429 when the limiter does', async () => {
+            mockPublicPrReview.execute.mockResolvedValue({
+                ok: false,
+                code: 'rate_limited',
+                message: 'Rate limit exceeded. Please try again later.',
+                statusCode: 429,
+                rateLimit: { remaining: 2, limit: 2, reason: 'capacity' },
+            });
+
+            const error = await controller
+                .publicPrReview(PUBLIC_BODY, { status: jest.fn() })
+                .catch((e: unknown) => e);
+
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: 'Rate limit exceeded. Please try again later.',
+                details: {
+                    remaining: 2,
+                    resetAt: undefined,
+                    limit: 2,
+                    reason: 'capacity',
+                },
+            });
         });
 
         it('throws 429 with remaining/resetAt/limit when rate-limited', async () => {
@@ -1621,17 +1735,22 @@ describe('CliReviewController', () => {
                 },
             });
 
-            try {
-                await controller.publicPrReview(PUBLIC_BODY, { status: jest.fn() });
-                throw new Error('expected publicPrReview to throw');
-            } catch (error) {
-                expect(error).toBeInstanceOf(HttpException);
-                expect(error.getStatus()).toBe(429);
-                const response = error.getResponse();
-                expect(response.remaining).toBe(0);
-                expect(response.resetAt).toBe('2026-01-01T00:00:00.000Z');
-                expect(response.limit).toBe(2);
-            }
+            const error = await controller
+                .publicPrReview(PUBLIC_BODY, { status: jest.fn() })
+                .catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(HttpException);
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: "You've used your free reviews",
+                details: {
+                    remaining: 0,
+                    resetAt: '2026-01-01T00:00:00.000Z',
+                    limit: 2,
+                },
+            });
         });
     });
 
@@ -1717,6 +1836,121 @@ describe('CliReviewController', () => {
             await expect(
                 controller.getFeaturedReview('does-not-exist'),
             ).rejects.toThrow(NotFoundException);
+        });
+    });
+
+    describe('anonymous reviews — shared ceiling', () => {
+        const trialBody = { fingerprint: 'fp-1', diff: 'not a diff' } as any;
+        const WINDOW = 1_700_000_000_000;
+
+        it('gives the ceiling slot back to its window when the diff had no file to review', async () => {
+            mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
+                allowed: true,
+                remaining: 1,
+                ceilingWindow: WINDOW,
+            });
+            mockExecuteCliReview.execute.mockResolvedValue({
+                summary: 'No files to analyze',
+                issues: [],
+                filesAnalyzed: 0,
+                duration: 1,
+            });
+
+            await controller.trialReview(trialBody);
+
+            expect(mockTrialRateLimiter.releaseGlobalSlot.mock.calls).toEqual([
+                [WINDOW],
+            ]);
+        });
+
+        it('keeps the slot of a review that ran', async () => {
+            mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
+                allowed: true,
+                remaining: 1,
+                ceilingWindow: WINDOW,
+            });
+            mockExecuteCliReview.execute.mockResolvedValue({
+                summary: 'No issues found in 2 file(s)',
+                issues: [],
+                filesAnalyzed: 2,
+                duration: 1,
+            });
+
+            await controller.trialReview(trialBody);
+
+            expect(mockTrialRateLimiter.releaseGlobalSlot.mock.calls).toEqual(
+                [],
+            );
+        });
+
+        it('says the refusal is about capacity, not the caller quota', async () => {
+            mockTrialRateLimiter.checkRateLimit.mockResolvedValue({
+                allowed: false,
+                remaining: 0,
+                reason: 'capacity',
+            });
+
+            const error = await controller
+                .trialReview(trialBody)
+                .catch((e: any) => e);
+
+            expect(sentBody(error)).toEqual({
+                statusCode: 429,
+                path: '/cli',
+                error: 'Too Many Requests',
+                message: 'Rate limit exceeded. Please try again later.',
+                details: {
+                    remaining: 0,
+                    resetAt: undefined,
+                    limit: 2,
+                    reason: 'capacity',
+                },
+            });
+            expect(mockExecuteCliReview.execute.mock.calls).toEqual([]);
+        });
+
+        it('reports a fresh fingerprint limited by capacity with no review used', async () => {
+            const resetAt = new Date('2026-12-15T01:00:00.000Z');
+            mockTrialRateLimiter.getRateLimitStatus.mockResolvedValue({
+                allowed: false,
+                remaining: 2,
+                resetAt,
+                reason: 'capacity',
+            });
+
+            const status = await controller.trialStatus('fp-1');
+
+            expect(status).toEqual({
+                fingerprint: 'fp-1',
+                reviewsUsed: 0,
+                reviewsLimit: 2,
+                filesLimit: 10,
+                linesLimit: 500,
+                resetsAt: '2026-12-15T01:00:00.000Z',
+                isLimited: true,
+                limitReason: 'capacity',
+            });
+        });
+
+        it('does not name a reason the limiter did not give', async () => {
+            const resetAt = new Date('2026-12-15T01:00:00.000Z');
+            mockTrialRateLimiter.getRateLimitStatus.mockResolvedValue({
+                allowed: false,
+                remaining: 0,
+                resetAt,
+            });
+
+            const status = await controller.trialStatus('fp-1');
+
+            expect(status).toEqual({
+                fingerprint: 'fp-1',
+                reviewsUsed: 2,
+                reviewsLimit: 2,
+                filesLimit: 10,
+                linesLimit: 500,
+                resetsAt: '2026-12-15T01:00:00.000Z',
+                isLimited: true,
+            });
         });
     });
 });

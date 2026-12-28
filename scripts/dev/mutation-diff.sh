@@ -35,12 +35,57 @@ while IFS= read -r file; do
     [[ "$file" == apps/* || "$file" == libs/* ]] || continue
     # apps/cli runs its own vitest suite; the root jest Stryker drives can't.
     [[ "$file" == apps/cli/* ]] && continue
+    # apps/web specs need apps/web's own dependencies, which this job does not
+    # install, and pick their environment in a docblock (@jest-environment),
+    # which reports no per-test coverage to Stryker: the dry run fails.
+    [[ "$file" == apps/web/* ]] && continue
     [[ "$file" == *.ts ]] || continue
     [[ "$file" =~ \.(spec|test|integration)\.ts$ ]] && continue
     [[ "$file" == *.d.ts ]] && continue
     [[ "$file" =~ ^(node_modules|dist|coverage|\.stryker-tmp)/ ]] && continue
     [ -f "$file" ] && FILES+=("$file")
 done < <(printf '%s\n' "$changed_paths" | sort -u)
+
+# Both Stryker's --mutate and jest's testMatch read these paths as globs, so a
+# Next.js route segment like `(app)/[repositoryId]` would be a character class
+# and match nothing. Wrap each glob metacharacter in a one-character class
+# (`[` -> `[[]`): a backslash escape doesn't survive Stryker, which normalizes
+# `\` to `/` before matching.
+glob_escape() { printf '%s' "$1" | sed -e 's/[][()*?{}]/[&]/g'; }
+
+# Stryker supports literal-file mutation ranges, but cannot combine ranges with
+# glob syntax. Next.js route paths contain glob characters, so keep those files
+# as whole-file globs; normal paths use each added/changed diff hunk. Deleted-only
+# hunks have no current lines to mutate.
+MUTATE_GLOBS=()
+for f in "${FILES[@]-}"; do
+    [ -n "$f" ] || continue
+    case "$f" in
+        *"["*|*"]"*|*"("*|*")"*|*"*"*|*"?"*|*"{"*|*"}"*)
+            MUTATE_GLOBS+=("$(glob_escape "$f")")
+            continue
+            ;;
+    esac
+
+    patch="$(git diff --no-ext-diff --no-renames --unified=0 "$MERGE_BASE" -- "$f")" || {
+        echo "[mutation:diff] Could not read changed lines for $f." >&2
+        exit 1
+    }
+    ranges="$(printf '%s\n' "$patch" | sed -nE 's/^@@ .* \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p')"
+    while read -r start count; do
+        [ -n "$start" ] || continue
+        count="${count:-1}"
+        [ "$count" -gt 0 ] || continue
+        MUTATE_GLOBS+=("${f}:${start}-$((start + count - 1))")
+    done <<< "$ranges"
+done
+
+# Compute exactly the same file groups as the executor, without installing Jest.
+# Keep the base SHA fixed between planning and execution.
+if [ "${2:-}" = "--plan" ]; then
+    node scripts/dev/mutation-shard.cjs --plan 16 "${MUTATE_GLOBS[@]-}"
+    exit 0
+fi
 
 if [ -z "${FILES[0]-}" ]; then
     echo "[mutation:diff] No changed production .ts files vs ${BASE_REF} — nothing to mutate."
@@ -53,18 +98,11 @@ UNREACHED_PATH="reports/mutation/unreached.json"
 rm -f "$UNREACHED_PATH"
 record_unreached() {
     mkdir -p "${UNREACHED_PATH%/*}"
-    node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)))' "$UNREACHED_PATH" "$@"
+    node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify([...new Set(process.argv.slice(2).filter(Boolean))]))' "$UNREACHED_PATH" "$@"
 }
 
 echo "[mutation:diff] Mutating ${#FILES[@]} changed file(s) vs ${MERGE_BASE}:"
 printf '  - %s\n' "${FILES[@]}"
-
-# Both Stryker's --mutate and jest's testMatch read these paths as globs, so a
-# Next.js route segment like `(app)/[repositoryId]` would be a character class
-# and match nothing. Wrap each glob metacharacter in a one-character class
-# (`[` -> `[[]`): a backslash escape doesn't survive Stryker, which normalizes
-# `\` to `/` before matching.
-glob_escape() { printf '%s' "$1" | sed -e 's/[][()*?{}]/[&]/g'; }
 
 # Scope the dry run to nearby specs of the changed files. Stryker's dry
 # run runs the whole configured testMatch; without this it would run the manual
@@ -73,6 +111,10 @@ glob_escape() { printf '%s' "$1" | sed -e 's/[][()*?{}]/[&]/g'; }
 SPECS=()
 add_spec() {
     [ -f "$1" ] || return 0
+    # A related spec under apps/web needs apps/web's own dependencies, which
+    # this job does not install (as for the changed files above): jest's
+    # dependency graph can still reach one from a shared file.
+    [[ "$1" == apps/web/* ]] && return 0
     local escaped="<rootDir>/$(glob_escape "$1")"
     for existing in "${SPECS[@]-}"; do
         [ "$existing" = "$escaped" ] && return 0
@@ -116,36 +158,17 @@ if [ -z "${SPECS[0]-}" ]; then
     exit 0
 fi
 
+# This job starts no database. Integration specs that need one skip themselves
+# under this opt-out (Postgres: describe.skip; Mongo: resolveMongoTestGate,
+# which otherwise throws on import in CI and fails the dry run), while the ones
+# that need none still run. Forced, not defaulted: Stryker's concurrent runners
+# would share one test database.
+export SKIP_INTEGRATION=true
+
 # Emit the spec list as a JSON array for jest.stryker.config.ts (node does the
 # quoting so a path with odd characters can't corrupt it).
 export STRYKER_JEST_TESTMATCH="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "${SPECS[@]}")"
 echo "[mutation:diff] Scoping tests to ${#SPECS[@]} nearby spec(s)."
-
-# Stryker supports literal-file mutation ranges, but cannot combine ranges with
-# glob syntax. Next.js route paths contain glob characters, so keep those files
-# as whole-file globs; normal paths use each added/changed diff hunk. Deleted-only
-# hunks have no current lines to mutate.
-MUTATE_GLOBS=()
-for f in "${FILES[@]}"; do
-    case "$f" in
-        *"["*|*"]"*|*"("*|*")"*|*"*"*|*"?"*|*"{"*|*"}"*)
-            MUTATE_GLOBS+=("$(glob_escape "$f")")
-            continue
-            ;;
-    esac
-
-    patch="$(git diff --no-ext-diff --no-renames --unified=0 "$MERGE_BASE" -- "$f")" || {
-        echo "[mutation:diff] Could not read changed lines for $f." >&2
-        exit 1
-    }
-    ranges="$(printf '%s\n' "$patch" | sed -nE 's/^@@ .* \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p')"
-    while read -r start count; do
-        [ -n "$start" ] || continue
-        count="${count:-1}"
-        [ "$count" -gt 0 ] || continue
-        MUTATE_GLOBS+=("${f}:${start}-$((start + count - 1))")
-    done <<< "$ranges"
-done
 
 if [ -z "${MUTATE_GLOBS[0]-}" ]; then
     echo "[mutation:diff] Changed files have no current lines to mutate."

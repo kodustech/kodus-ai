@@ -1,3 +1,4 @@
+import type { RepositoryGrepOptions } from '@libs/common/utils/repository-grep';
 /**
  * Cross-file-context shared types.
  *
@@ -21,17 +22,47 @@ import { CrossFileContextPlannerSchemaType } from '@libs/common/utils/prompts/co
  * Abstracts shell commands executed in remote sandbox environments (E2B).
  */
 export interface RemoteCommands {
-    grep: (pattern: string, path: string, glob?: string) => Promise<string>;
-    read: (path: string, start: number, end: number) => Promise<string>;
+    grep: (
+        pattern: string,
+        path: string,
+        glob?: string,
+        options?: RepositoryGrepOptions,
+    ) => Promise<string>;
+    /**
+     * Read a file, or a 1-based line range of it, without following a
+     * symlink or leaving the root. `root` is a linked repository's clone
+     * root from LinkedRepoAccess (never model input); `path` stays relative
+     * to it. Without it, the PR's repository.
+     */
+    read: (
+        path: string,
+        start: number,
+        end: number,
+        root?: string,
+    ) => Promise<string>;
     listDir: (path: string, maxDepth: number) => Promise<string>;
     /**
      * Run an arbitrary read-only shell command in the sandbox.
      * stdout and stderr are returned SEPARATELY (not merged) so consumers can
      * distinguish real output from error/diagnostic text and gate on exitCode.
      */
-    exec?: (
-        command: string,
-    ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+    exec?: (command: string) => Promise<{
+        stdout: string;
+        stderr: string;
+        exitCode: number;
+        /**
+         * The provider stopped the command at its output cap: stdout and
+         * stderr hold only the start, and `exitCode` is the kill's, not the
+         * command's. A caller reads the partial output, never retries.
+         */
+        truncated?: boolean;
+    }>;
+    /**
+     * Run `work` as if it were a command on the sandbox: a release of the
+     * lease waits for it to end. Set by the lease manager; a tool call runs
+     * inside it, so the checkout outlives the call's last command.
+     */
+    hold?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
 export type CrossFileContextSnippet = {

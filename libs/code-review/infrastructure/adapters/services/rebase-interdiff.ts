@@ -15,6 +15,14 @@ import { FileChange } from '@libs/core/infrastructure/config/types/general/codeR
  * What is left reads like a normal push: an already reviewed `+` line stays
  * as context, an already reviewed `-` line is left out, and a hunk with
  * nothing new is dropped.
+ *
+ * #2319: a change line of the previous diff that the current diff no longer
+ * carries cannot be represented here. It is either a revert or an edit (the
+ * push took an added line away or rewrote it) or a change the base branch
+ * absorbed, and the two diffs look the same. Such a file is reviewed whole,
+ * with its current PR patch, and named in `revertedFiles`; the other files
+ * keep their interdiff (#2872). A file the current diff no longer lists has
+ * nothing in the PR left to review, as on a normal push.
  */
 export interface RebaseInterdiffResult {
     /** What is left to review: changed files, each with only its new lines. */
@@ -25,6 +33,28 @@ export interface RebaseInterdiffResult {
     partialFiles: string[];
     /** Files too rewritten to compare within the bound; reviewed whole. */
     uncomparedFiles: string[];
+    /** Files carrying a reviewed change the current diff no longer has. Their
+     *  removals cannot be read from an interdiff, so each one still in the PR
+     *  is reviewed whole. */
+    revertedFiles: string[];
+    /** Files the earlier diff listed with no change lines to read (a binary,
+     *  a pure rename) that the current diff no longer lists: what left the PR
+     *  with them is unknown. */
+    droppedFiles: string[];
+    /** Files the current diff names under another path than the reviewed
+     *  diff did: a rename the review did not see, whatever its lines. */
+    renamedFiles: string[];
+    /** Files the host lists with another status than in the reviewed diff
+     *  (a file added then and modified now, a mode change): the same lines
+     *  do not show the file is the same. */
+    statusChangedFiles: string[];
+    /** Files whose patch, now or in the reviewed diff, has a hunk with fewer
+     *  or more lines than its header counts: a cut patch can hide a change. */
+    incompleteFiles: string[];
+    /** Files whose hunks are not the reviewed ones in full, line numbers
+     *  aside: other context around a change, another scope, other hunk
+     *  bounds. The changes may read as reviewed while they sit elsewhere. */
+    reshapedFiles: string[];
     hunksKept: number;
     hunksDropped: number;
 }
@@ -60,6 +90,39 @@ function splitHunks(patch: string): Hunk[] {
         while (hunk.lines.length && !hunk.lines.at(-1)) hunk.lines.pop();
     }
     return hunks;
+}
+
+const HUNK_COUNTS = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+/**
+ * Every hunk of the patch carries exactly the lines its header counts. A
+ * blank line is context (some hosts strip the leading space); only the empty
+ * element after the patch's final newline is not a line. A file with no patch
+ * has no hunk to check.
+ */
+export function completePatch(patch: string | undefined): boolean {
+    if (!patch) return true;
+    const lines = patch.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    let open: { old: number; new: number } | null = null;
+    const closes = () => !open || (open.old === 0 && open.new === 0);
+    for (const raw of lines) {
+        const line = raw.replace(/\r$/, '');
+        const header = HUNK_COUNTS.exec(line);
+        if (header) {
+            if (!closes()) return false;
+            open = { old: Number(header[1] ?? 1), new: Number(header[2] ?? 1) };
+            continue;
+        }
+        if (!open || line.startsWith('\\')) continue;
+        if (line.startsWith('-')) open.old--;
+        else if (line.startsWith('+')) open.new--;
+        else {
+            open.old--;
+            open.new--;
+        }
+    }
+    return closes();
 }
 
 interface Scope {
@@ -104,10 +167,11 @@ class ScopeStack {
 
 /** Each change line keyed on where it sits: the scope it is in (the nearest
  *  line of the hunk above it that is less indented, else the header's
- *  section, which Git takes from before the hunk), and the context lines
- *  right above and below its run of changes. A change the rebase moved
- *  elsewhere in the file then does not read as reviewed. */
-function changesOf(hunks: Hunk[]): string[] {
+ *  section, which Git takes from before the hunk), and, unless `withContext`
+ *  is off, the context lines right above and below its run of changes. A
+ *  change the rebase moved elsewhere in the file then does not read as
+ *  reviewed. */
+function changesOf(hunks: Hunk[], withContext = true): string[] {
     const changes: string[] = [];
     for (const hunk of hunks) {
         const { lines } = hunk;
@@ -136,7 +200,12 @@ function changesOf(hunks: Hunk[]): string[] {
                 if (!isChange(line)) continue;
                 const side = line.startsWith('+') ? added : removed;
                 const scope = side.enter(line.slice(1));
-                changes.push([scope, above, below, line].join('\u0000'));
+                changes.push(
+                    (withContext
+                        ? [scope, above, below, line]
+                        : [scope, line]
+                    ).join('\u0000'),
+                );
             }
             i = end - 1;
         }
@@ -161,6 +230,29 @@ function reviewedFlags(
         for (let i = 0; i < part.value.length; i++) flags.push(!part.added);
     }
     return flags;
+}
+
+function countsOf(keys: string[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return counts;
+}
+
+/** How many change lines of `previous` the current diff lost. The scope is
+ *  part of the identity, so a line dropped from one function while an
+ *  identical line appears in another is a removal, and the interdiff cannot
+ *  tell it from a move (#2319). The neighbouring context lines are left out on
+ *  purpose: an edit there moves nothing, and counting it would send every
+ *  touch of the lines around a change to a full review. */
+function missingChangeLines(previous: Hunk[], current: Hunk[]): number {
+    const now = countsOf(changesOf(current, false));
+    let missing = 0;
+    for (const [key, count] of countsOf(changesOf(previous, false))) {
+        const left = now.get(key) ?? 0;
+        if (left >= count) continue;
+        missing += count - left;
+    }
+    return missing;
 }
 
 /** The hunk with reviewed lines turned to context (`+`) or left out (`-`);
@@ -193,6 +285,22 @@ function narrow(hunk: Hunk, reviewed: () => boolean): Hunk | null {
     };
 }
 
+/** A hunk as it reads without its line numbers: the scope Git names in the
+ *  header, then every line, context included. */
+const hunkBody = (hunk: Hunk) =>
+    [hunk.header.match(HUNK_HEADER)?.[3]?.trim() ?? '', ...hunk.lines].join(
+        '\n',
+    );
+
+function sameHunks(current: Hunk[], previous: Hunk[]): boolean {
+    return (
+        current.length === previous.length &&
+        current.every(
+            (hunk, i) => hunkBody(hunk) === hunkBody(previous[i] as Hunk),
+        )
+    );
+}
+
 const render = (hunks: Hunk[]) =>
     hunks.map((h) => [h.header, ...h.lines].join('\n')).join('\n');
 
@@ -211,10 +319,17 @@ export function rebaseInterdiff(
         unchangedFiles: [],
         partialFiles: [],
         uncomparedFiles: [],
+        revertedFiles: [],
+        droppedFiles: [],
+        renamedFiles: [],
+        statusChangedFiles: [],
+        incompleteFiles: [],
+        reshapedFiles: [],
         hunksKept: 0,
         hunksDropped: 0,
     };
     const previousByName = new Map(previous.map((f) => [f.filename, f]));
+    const compared = new Set<string>();
 
     for (const file of current) {
         const before =
@@ -222,16 +337,35 @@ export function rebaseInterdiff(
             (file.previous_filename
                 ? previousByName.get(file.previous_filename)
                 : undefined);
+        if (before) compared.add(before.filename);
+        if (before && before.filename !== file.filename)
+            result.renamedFiles.push(file.filename);
+        if (before?.status && file.status && before.status !== file.status)
+            result.statusChangedFiles.push(file.filename);
+        if (!completePatch(file.patch) || !completePatch(before?.patch))
+            result.incompleteFiles.push(file.filename);
         const hunks = file.patch ? splitHunks(file.patch) : [];
-        if (!before?.patch || !hunks.length) {
+        const previousHunks = before?.patch ? splitHunks(before.patch) : [];
+        if (before && !sameHunks(hunks, previousHunks))
+            result.reshapedFiles.push(file.filename);
+        // #2319: a reviewed change line the current diff no longer carries is
+        // either reverted or edited by the push, or absorbed by the base
+        // branch, and the two diffs look alike. An interdiff cannot show the
+        // removal, so the file is reviewed whole (#2872). This runs before the
+        // bounded comparison, so a file whose patch is empty now, or too big
+        // to compare, still reports.
+        if (missingChangeLines(previousHunks, hunks) > 0) {
+            result.revertedFiles.push(file.filename);
+            result.hunksKept += hunks.length;
+            result.files.push(file);
+            continue;
+        }
+        if (!previousHunks.length || !hunks.length) {
             result.files.push(file);
             continue;
         }
 
-        const flags = reviewedFlags(
-            changesOf(hunks),
-            changesOf(splitHunks(before.patch)),
-        );
+        const flags = reviewedFlags(changesOf(hunks), changesOf(previousHunks));
         if (!flags) {
             result.uncomparedFiles.push(file.filename);
             result.files.push(file);
@@ -262,5 +396,16 @@ export function rebaseInterdiff(
             });
         }
     }
+
+    // A file the current diff does not list at all: every change it carried is
+    // gone from the PR (#2319). Named, but there is nothing of it in the PR to
+    // review, as on a normal push.
+    for (const before of previous) {
+        if (compared.has(before.filename)) continue;
+        if (!before.patch || !changesOf(splitHunks(before.patch)).length)
+            result.droppedFiles.push(before.filename);
+        else result.revertedFiles.push(before.filename);
+    }
+
     return result;
 }

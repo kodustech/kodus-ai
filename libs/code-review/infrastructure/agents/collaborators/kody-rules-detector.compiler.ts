@@ -26,12 +26,25 @@
 import { z } from 'zod';
 import {
     IKodyRule,
+    IKodyRuleCompileAttempt,
     IKodyRuleDetector,
     KodyRuleContextNeed,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { ruleAppliesToFile } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
 import { extensionScopeAppliesToFile } from '@libs/common/utils/kody-rules/file-patterns';
+import {
+    isCosmeticRule,
+    mentionsFormatting,
+} from '@libs/common/utils/kody-rules/is-cosmetic-rule';
+import { wasDeclinedByLegacyCosmeticGate } from '@libs/common/utils/kody-rules/compile-hash';
+import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
+import { createLogger } from '@libs/core/log/logger';
+export { DETECTOR_COMPILER_VERSION } from './kody-rules-detector.compiler-version';
+
+export { isCosmeticRule };
+
+const detectorLogger = createLogger('KodyRulesDetector');
 
 // ── the LLM side of the compiler (runs once at authoring) ────────────────────
 
@@ -42,6 +55,10 @@ import { extensionScopeAppliesToFile } from '@libs/common/utils/kody-rules/file-
  * once the contract was made explicit). Making it explicit removes the
  * model-dependence, which matters because on self-hosted the compiler runs on
  * the customer's BYOK model.
+ *
+ * Changing what this prompt or the output schema produces? Bump
+ * DETECTOR_COMPILER_VERSION (./kody-rules-detector.compiler-version.ts), or
+ * rules already attempted never see the change.
  */
 export const COMPILER_SYSTEM_PROMPT = `You compile a team code-review rule into a deterministic detector, or decline.
 
@@ -137,7 +154,26 @@ export function buildCompilerUserPrompt(rule: Partial<IKodyRule>): string {
         ``,
         `Compile this rule or decline. Return ONLY the JSON.`,
     );
+    if (wasDeclinedByLegacyCosmeticGate(rule)) {
+        parts.push(
+            'This rule was previously declined as formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
+        );
+    } else if (mentionsFormatting(rule)) {
+        parts.push(
+            'This rule mentions formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
+        );
+    }
     return parts.join('\n');
+}
+
+/**
+ * The system prompt's mechanical template has no `cosmetic` key, so an
+ * omitted verdict cannot clear a rule the local gate only half recognizes.
+ */
+export function needsExplicitCosmeticVerdict(
+    rule: Partial<IKodyRule>,
+): boolean {
+    return wasDeclinedByLegacyCosmeticGate(rule) || mentionsFormatting(rule);
 }
 
 /**
@@ -195,6 +231,7 @@ export interface CompileOptions {
 export interface CompileResult {
     /** the safe-to-ship detector, or null when the rule stays semantic. */
     detector: DetectorPlan | null;
+    cosmeticSource?: IKodyRuleCompileAttempt['cosmeticSource'];
     /** why it was declined/downgraded (for observability). */
     declineReason?:
         | 'not-mechanical'
@@ -205,43 +242,6 @@ export interface CompileResult {
         | 'over-matches-corpus'
         | 'no-usable-examples'
         | 'cosmetic';
-}
-
-/**
- * Formatting rules a linter/formatter owns. Compiling these into a detector is
- * a bad trade even when the regex is perfect: the hit is cosmetic, so its value
- * is near zero, while its cost — a review comment on someone's PR — is the
- * same as any other comment. Issue #1831 measured one such rule ("Ruby does not
- * require semicolons") producing 614 comments over 40 real PRs with not one
- * true violation among them.
- *
- * The compiler prompt asks the model to decline these itself; this list is the
- * deterministic backstop, because "is this cosmetic?" is exactly the kind of
- * judgment a weak BYOK model gets wrong, and the whole T0 safety argument rests
- * on the gate not trusting the model.
- */
-const COSMETIC_RULE_PATTERNS: RegExp[] = [
-    /\bsemi-?colons?\b/i,
-    /\b(single|double)[- ]quot/i,
-    /\bquote (style|marks)\b/i,
-    /\bblank lines?\b/i,
-    /\bempty lines?\b/i,
-    /\btrailing (whitespace|space|comma)\b/i,
-    /\bindent(ation|ing)?\b/i,
-    /\bline length\b/i,
-    /\bmax(imum)?[- ]len\b/i,
-    /\bbrace (style|placement)\b/i,
-    /\bstatements? per line\b/i,
-    /\btabs? (vs\.?|or) spaces?\b/i,
-];
-
-/**
- * True when the rule is linter-owned formatting. Reads title + body: the title
- * alone is often too terse ("Semicolons"), the body alone too discursive.
- */
-export function isCosmeticRule(rule: Partial<IKodyRule>): boolean {
-    const text = `${rule.title ?? ''}\n${rule.rule ?? ''}`;
-    return COSMETIC_RULE_PATTERNS.some((rx) => rx.test(text));
 }
 
 /**
@@ -265,7 +265,11 @@ export function normalizeDetectorExtensions(
         // template's punctuation and can never be part of an extension, so
         // stripping them recovers a correct answer without loosening what
         // counts as one: the pattern below still rejects globs and paths.
-        const e = raw.trim().toLowerCase().replace(/^<+|>+$/g, '').trim();
+        const e = raw
+            .trim()
+            .toLowerCase()
+            .replace(/^<+|>+$/g, '')
+            .trim();
         if (!e) continue;
         const dotted = e.startsWith('.') ? e : `.${e}`;
         // A real extension: one or more dot-prefixed alphanumeric segments.
@@ -342,12 +346,25 @@ export async function compileRuleDetector(
     // LLM call so a linter-owned rule costs nothing to reject, and independently
     // of whether the model remembered to set `cosmetic`.
     if (isCosmeticRule(rule)) {
-        return { detector: null, declineReason: 'cosmetic' };
+        return {
+            detector: null,
+            declineReason: 'cosmetic',
+            cosmeticSource: 'gate',
+        };
     }
 
     const out = await runCompiler(rule);
-    if (out?.cosmetic === true) {
-        return { detector: null, declineReason: 'cosmetic' };
+    // A model can omit cosmetic on mechanical answers. A legacy decline or a
+    // rule mentioning formatting needs an explicit non-cosmetic verdict.
+    if (
+        out?.cosmetic === true ||
+        (out?.cosmetic !== false && needsExplicitCosmeticVerdict(rule))
+    ) {
+        return {
+            detector: null,
+            declineReason: 'cosmetic',
+            ...(out && { cosmeticSource: 'model' as const }),
+        };
     }
     if (!out || out.mechanical !== true || !out.pattern) {
         return { detector: null, declineReason: 'not-mechanical' };
@@ -424,6 +441,10 @@ export async function compileRuleDetector(
             reason: out.reason,
             extensions: normalizeDetectorExtensions(out.extensions),
         },
+        // Reaching here past the verdict check means the model said false.
+        ...(needsExplicitCosmeticVerdict(rule) && {
+            cosmeticSource: 'model' as const,
+        }),
     };
 }
 
@@ -439,6 +460,32 @@ export interface DetectorHit {
 }
 
 /**
+ * CPU a single detector may spend on one review. A compiled detector is an
+ * LLM-written regex that runs synchronously on the worker's event loop, on
+ * every added line; the compile-time guard only rejects nested quantifiers, so
+ * a polynomial shape (`.*X[^/]*Y`, unanchored) still ships and costs ~1s per
+ * 2000-char line (MAX_MATCH_LINE_LEN bounds one line, not their number).
+ *
+ * Past this budget the detector stops for the review and the lines it did not
+ * reach are NOT checked: a mechanical rule reaches the judge only for files
+ * where its detector fired, so in this review the rule stays silent on them.
+ * The warning names the pattern so the rule can be recompiled.
+ */
+export const DETECTOR_REVIEW_BUDGET_MS = 250;
+
+export interface RunDetectorOptions {
+    budgetMs?: number;
+    /** Clock, injectable in tests. */
+    now?: () => number;
+    /** Called once when the budget runs out (which lines were left out). */
+    onBudgetExceeded?: (info: {
+        elapsedMs: number;
+        linesChecked: number;
+        filesLeft: number;
+    }) => void;
+}
+
+/**
  * REVIEW-TIME execution: run a compiled detector over the ADDED lines of the
  * changed files. Pure code, no LLM. The hits are candidates — a cheap
  * confirm-on-hits LLM pass filters false positives and writes the comment.
@@ -450,6 +497,7 @@ export function runDetector(
         patchWithLinesStr?: string;
         patch?: string;
     }>,
+    opts: RunDetectorOptions = {},
 ): DetectorHit[] {
     let rx: RegExp;
     try {
@@ -457,8 +505,13 @@ export function runDetector(
     } catch {
         return [];
     }
+    const budgetMs = opts.budgetMs ?? DETECTOR_REVIEW_BUDGET_MS;
+    const now = opts.now ?? Date.now;
+    const started = now();
+    let linesChecked = 0;
     const hits: DetectorHit[] = [];
-    for (const f of changedFiles) {
+    for (let fi = 0; fi < changedFiles.length; fi++) {
+        const f = changedFiles[fi];
         const diff = f.patchWithLinesStr ?? f.patch ?? '';
         for (const raw of diff.split('\n')) {
             const m = raw.match(/^\s*(\d+)\s*\+(.*)$/);
@@ -473,17 +526,30 @@ export function runDetector(
             if (Number.isFinite(line) && rx.test(code)) {
                 hits.push({ filename: f.filename, line, code });
             }
+            linesChecked++;
+            const elapsedMs = now() - started;
+            if (elapsedMs > budgetMs) {
+                opts.onBudgetExceeded?.({
+                    elapsedMs,
+                    linesChecked,
+                    filesLeft: changedFiles.length - fi - 1,
+                });
+                return hits;
+            }
         }
     }
     return hits;
 }
 
 /**
- * Where a compiled detector fired: ruleUuid → filename → ascending line numbers.
- * This is the whole T0 review-time output now (issue #1831). It answers both
- * questions the judge needs: which files a mechanical rule must be judged on
- * (only the ones its regex fired in — everything else stays free), and which
+ * Where a compiled detector fired: review unit key → filename → ascending line
+ * numbers. This is the whole T0 review-time output now (issue #1831). It answers
+ * both questions the judge needs: which files a mechanical rule must be judged
+ * on (only the ones its regex fired in — everything else stays free), and which
  * lines to put in front of the model as candidates.
+ *
+ * Keyed by `reviewUnitKey`, not by `uuid`: a long rule reaches review as one
+ * unit per atom, all carrying the parent's `uuid` (#2509).
  */
 export type DetectorHitIndex = Map<string, Map<string, number[]>>;
 
@@ -538,15 +604,31 @@ export function buildDetectorCandidates(
 ): DetectorHitIndex {
     const index: DetectorHitIndex = new Map();
     for (const rule of rules) {
-        if (!rule.detector || !rule.uuid) continue;
+        if (!rule.detector) continue;
+        const key = reviewUnitKey(rule);
+        if (!key) continue;
         const files = changedFiles.filter(
             (f) =>
                 ruleAppliesToFile(f.filename, rule.path) &&
                 detectorAppliesToFile(f.filename, rule.detector!),
         );
-        for (const h of runDetector(rule.detector, files)) {
-            let perFile = index.get(rule.uuid);
-            if (!perFile) index.set(rule.uuid, (perFile = new Map()));
+        const hits = runDetector(rule.detector, files, {
+            onBudgetExceeded: (info) =>
+                detectorLogger.warn({
+                    message: `Kody rule detector ${key} exceeded its ${DETECTOR_REVIEW_BUDGET_MS}ms review budget; stopped early (the regex backtracks: recompile it)`,
+                    context: 'KodyRulesDetector',
+                    metadata: {
+                        ruleUuid: rule.uuid,
+                        reviewUnitKey: key,
+                        pattern: rule.detector!.pattern,
+                        flags: rule.detector!.flags,
+                        ...info,
+                    },
+                }),
+        });
+        for (const h of hits) {
+            let perFile = index.get(key);
+            if (!perFile) index.set(key, (perFile = new Map()));
             const lines = perFile.get(h.filename);
             if (lines) lines.push(h.line);
             else perFile.set(h.filename, [h.line]);
@@ -556,7 +638,10 @@ export function buildDetectorCandidates(
     // and the prompt should list each candidate once, in file order.
     for (const perFile of index.values()) {
         for (const [filename, lines] of perFile) {
-            perFile.set(filename, [...new Set(lines)].sort((a, b) => a - b));
+            perFile.set(
+                filename,
+                [...new Set(lines)].sort((a, b) => a - b),
+            );
         }
     }
     return index;

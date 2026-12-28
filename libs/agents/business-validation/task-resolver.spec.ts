@@ -5,7 +5,27 @@ import {
     repositoryForLookup,
     resolveTasks,
 } from './task-resolver';
+import { sameResult } from './runs/run-mapping';
+import { GitIssuesTracker } from './trackers/git-issues.tracker';
+import {
+    TrackerConnectionError,
+    type McpToolSession,
+} from './trackers/mcp-tool-session';
 import type { TaskTracker } from './trackers/tracker';
+
+const warnings: Array<{ message: string; metadata?: Record<string, unknown> }> =
+    [];
+jest.mock('@libs/core/log/logger', () => ({
+    createLogger: () => ({
+        warn: (entry: {
+            message: string;
+            metadata?: Record<string, unknown>;
+        }) => warnings.push(entry),
+        log: () => undefined,
+        error: () => undefined,
+        debug: () => undefined,
+    }),
+}));
 
 const context = { organizationAndTeamData: { organizationId: 'org-1' } };
 
@@ -261,6 +281,62 @@ describe('resolveTasks', () => {
         expect(result.kind).toBe('tracker_unavailable');
     });
 
+    it('asks a tracker whose connection failed once per run, however many keys the PR has', async () => {
+        let asked = 0;
+        warnings.length = 0;
+        const linear = {
+            ...tracker('Linear', {}, { down: true }),
+            ownsReference: async () => {
+                asked += 1;
+                throw new TrackerConnectionError(
+                    'Failed to connect to any MCP server',
+                );
+            },
+        };
+        const result = await resolveTasks(
+            refs(
+                'Compares opus-5 with fable-5 over round-1 and round-2',
+                'feat(kod-10): sticky notes',
+            ),
+            [linear],
+            context,
+        );
+        expect(asked).toBe(1);
+        expect(result.kind).toBe('tracker_unavailable');
+        const kept = warnings.filter((w) =>
+            w.message.includes('could not list its keys'),
+        );
+        expect(kept).toHaveLength(1);
+        expect(kept[0].metadata).toMatchObject({
+            tracker: 'Linear',
+            keptKeys: 5,
+        });
+    });
+
+    it('still drops version strings and reads the real task when one team lookup fails', async () => {
+        const linear = {
+            ...tracker('Linear', { 'KOD-10': 'Sticky notes' }),
+            ownsReference: async (r: { id: string }) => {
+                const prefix = r.id.split('-')[0];
+                if (prefix === 'GPT') {
+                    throw new Error('503 Service Unavailable');
+                }
+                return prefix === 'KOD';
+            },
+        };
+        const result = await resolveTasks(
+            refs(
+                '',
+                'compare gpt-5, node-22, python-3 and openssl-3 for kod-10',
+            ),
+            [linear],
+            context,
+        );
+        expect(result.kind).toBe('found');
+        expect(linear.reads).toContain('KOD-10');
+        expect(linear.reads).not.toContain('NODE-22');
+    });
+
     it('still reports the miss when the typo check cannot list the keys', async () => {
         const linear = {
             ...tracker('Linear', {}),
@@ -387,5 +463,109 @@ describe('repositoryForLookup', () => {
                 owner: 'Acme Corp',
             }),
         ).toEqual({ owner: 'acme.dev', name: 'notes' });
+    });
+});
+
+// The QA check of #1941: a dispute re-check reads the task back by its URL,
+// and the same verdict must still be the same result.
+describe('an issue of the PR repository, named by number or by URL', () => {
+    const repository = { owner: 'acme', name: 'web' };
+    const issueUrl = 'https://github.com/acme/web/issues/31';
+    const gitIssues = () =>
+        new GitIssuesTracker({
+            called: [],
+            call: async () => ({
+                success: true,
+                data: {
+                    number: 31,
+                    title: 'Export',
+                    body: '- AC1',
+                    url: issueUrl,
+                },
+            }),
+        } as unknown as McpToolSession);
+    const runOf = async (text: string) => {
+        const resolution = await resolveTasks(
+            extractTaskReferences({ command: text }),
+            [gitIssues()],
+            { ...context, repository },
+        );
+        if (resolution.kind !== 'found') {
+            throw new Error(`${text}: ${resolution.kind}`);
+        }
+        return {
+            outcome: 'validated' as const,
+            passed: false,
+            unseenFiles: [],
+            references: [],
+            attempts: resolution.attempts,
+            tasks: resolution.tasks.map(({ task }) => ({
+                tracker: task.tracker,
+                id: task.id,
+                passed: false,
+                requirements: [{ requirement: 'AC1', state: 'missing' }],
+                outOfScope: [],
+            })),
+        } as any;
+    };
+
+    it('is looked up and stored as #31 either way', async () => {
+        for (const text of ['#31', issueUrl]) {
+            const run = await runOf(text);
+            expect(run.attempts.map((a: any) => a.reference)).toEqual(['#31']);
+            expect(run.tasks.map((t: any) => t.id)).toEqual(['#31']);
+        }
+    });
+
+    it('is the same result when the verdict is the same', async () => {
+        expect(sameResult(await runOf('#31'), await runOf(issueUrl))).toBe(
+            true,
+        );
+    });
+
+    it('judges one issue named in the title and by URL in the body once, as closed', async () => {
+        const resolution = await resolveTasks(
+            extractTaskReferences({
+                title: 'feat: export (#31)',
+                body: `Closes ${issueUrl}`,
+            }),
+            [gitIssues()],
+            { ...context, repository },
+        );
+        expect(resolution.kind).toBe('found');
+        const tasks = resolution.kind === 'found' ? resolution.tasks : [];
+        expect(tasks.map((t) => t.task.id)).toEqual(['#31']);
+        expect(tasks[0].reference?.intent).toBe('closes');
+    });
+
+    it("keeps #31 and another repository's #31 as two tasks", async () => {
+        const resolution = await resolveTasks(
+            extractTaskReferences({ body: 'Closes #31, closes acme/specs#31' }),
+            [gitIssues()],
+            {
+                ...context,
+                repository,
+                // The workspace selected both repositories.
+                referableRepositories: [
+                    repository,
+                    { owner: 'acme', name: 'specs' },
+                ],
+            },
+        );
+        expect(
+            resolution.kind === 'found' &&
+                resolution.tasks.map((t) => t.task.id),
+        ).toEqual(['#31', 'acme/specs#31']);
+    });
+
+    it("keeps another repository's issue apart from the PR's own", async () => {
+        const resolution = await resolveTasks(
+            extractTaskReferences({ command: 'acme/specs#31' }),
+            [gitIssues()],
+            { ...context, repository },
+        );
+        expect(resolution.attempts.map((a) => a.reference)).toEqual([
+            'acme/specs#31',
+        ]);
     });
 });

@@ -1,6 +1,11 @@
 import axios, { AxiosInstance } from 'axios';
 
 import { MCP_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('AxiosMCPManagerService');
 
 export class AxiosMCPManagerService {
     private axiosInstance: AxiosInstance;
@@ -21,7 +26,11 @@ export class AxiosMCPManagerService {
             const { data } = await this.axiosInstance.get(url, config);
             return data;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'get failed',
+                context: 'AxiosMCPManagerService',
+                error,
+            });
         }
     }
 

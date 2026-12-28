@@ -1,0 +1,443 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { Alert, AlertDescription } from "@components/ui/alert";
+import { Badge } from "@components/ui/badge";
+import { Button } from "@components/ui/button";
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from "@components/ui/dialog";
+import { FormControl } from "@components/ui/form-control";
+import { Input } from "@components/ui/input";
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from "@components/ui/select";
+import { toast } from "@components/ui/toaster/use-toast";
+import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
+import {
+    securityScansPath,
+    startSecurityScan,
+} from "@services/security-scans/fetch";
+import type { SecurityScanMode } from "@services/security-scans/types";
+import { useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
+import { ShieldIcon, XCircleIcon } from "lucide-react";
+import { useAuth } from "src/core/providers/auth.provider";
+import { usePermissions } from "src/core/providers/permissions.provider";
+import { useSelectedTeamId } from "src/core/providers/selected-team-context";
+import { extractRejectionMessage } from "src/core/utils/extract-error-message";
+import { hasPermission } from "src/core/utils/permission-map";
+
+import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
+import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
+import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
+import {
+    formatTokenCount,
+    isNoKnownPriceMessage,
+    parseScanLimit,
+} from "./format";
+
+type LimitBy = "usd" | "tokens";
+
+/** The Deep scan routing's model: no pick. */
+const ROUTING_MODEL = "__routing";
+
+/**
+ * "Run deep scan" button and its dialog. Starting a scan is its own
+ * permission, granted per repository, so the button hides without it and the
+ * picker lists only the repositories it covers.
+ */
+export const RunSecurityScanButton = () => {
+    const canStartScan = usePermission(
+        Action.Create,
+        ResourceType.SecurityScan,
+    );
+    const [open, setOpen] = useState(false);
+
+    if (!canStartScan) return null;
+
+    return (
+        <>
+            <Button
+                size="sm"
+                variant="primary"
+                leftIcon={<ShieldIcon />}
+                onClick={() => setOpen(true)}>
+                Run deep scan
+            </Button>
+
+            {open && <RunSecurityScanDialog onClose={() => setOpen(false)} />}
+        </>
+    );
+};
+
+const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
+    const queryClient = useQueryClient();
+    const { teamId } = useSelectedTeamId();
+    const { organizationId } = useAuth();
+    const permissions = usePermissions();
+
+    const { data: allRepositories, isLoading: isLoadingRepositories } =
+        useGetSelectedRepositories(teamId);
+
+    const repositories = useMemo(() => {
+        if (!organizationId || !Array.isArray(allRepositories)) return [];
+
+        return allRepositories.filter((repo) =>
+            hasPermission({
+                permissions,
+                organizationId,
+                action: Action.Create,
+                resource: ResourceType.SecurityScan,
+                repoId: String(repo.id),
+            }),
+        );
+    }, [allRepositories, organizationId, permissions]);
+
+    const [repositoryId, setRepositoryId] = useState("");
+    const [mode, setMode] = useState<SecurityScanMode>("incremental");
+    const [includeLinkedRepositories, setIncludeLinkedRepositories] =
+        useState(false);
+    const [modelId, setModelId] = useState(ROUTING_MODEL);
+    const scanModels = useScanModels();
+    const [limitBy, setLimitBy] = useState<LimitBy>("usd");
+    // Both optional: left empty, the scan covers the whole repository.
+    const [maxUsd, setMaxUsd] = useState("");
+    const [maxTokens, setMaxTokens] = useState("");
+    const [apiError, setApiError] = useState<string>();
+    const [submitting, setSubmitting] = useState(false);
+
+    // Text inputs read strictly: a number input reports what it cannot parse
+    // ("20usd", "1e") as empty, which would start the scan with no limit.
+    const limit = limitBy === "usd" ? maxUsd.trim() : maxTokens.trim();
+    const { value: limitValue, error: limitError } = parseScanLimit(
+        limit,
+        limitBy,
+    );
+
+    const canSubmit =
+        !!teamId &&
+        !!repositoryId &&
+        !limitError &&
+        (!limit || limitValue !== undefined) &&
+        !submitting;
+
+    const submit = async () => {
+        if (!canSubmit) return;
+
+        setSubmitting(true);
+        setApiError(undefined);
+
+        try {
+            await startSecurityScan({
+                teamId,
+                repositoryId,
+                mode,
+                includeLinkedRepositories,
+                ...(modelId === ROUTING_MODEL ? {} : { modelId }),
+                ...(limitValue === undefined
+                    ? {}
+                    : limitBy === "usd"
+                      ? { maxUsd: limitValue }
+                      : { maxTokens: limitValue }),
+            });
+
+            await queryClient.invalidateQueries({
+                queryKey: [securityScansPath()],
+            });
+
+            toast({
+                variant: "success",
+                title: "Security scan started",
+                description:
+                    "Findings appear on this page as the scan stores them.",
+            });
+
+            onClose();
+        } catch (error) {
+            const message =
+                extractRejectionMessage(error) ??
+                "We couldn't start the scan. Try again.";
+
+            // The org's model has no known price: a USD cap can't be enforced,
+            // so move the form to tokens and keep the API's explanation.
+            if (
+                isAxiosError(error) &&
+                error.response?.status === 400 &&
+                isNoKnownPriceMessage(message)
+            ) {
+                setLimitBy("tokens");
+            }
+
+            setApiError(message);
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    return (
+        <Dialog open onOpenChange={(next) => !next && onClose()}>
+            <DialogContent className="max-w-lg">
+                <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                        Run deep scan <Badge>Alpha</Badge>
+                    </DialogTitle>
+                    <DialogDescription>
+                        Kody reads the repository&apos;s default branch with
+                        your organization&apos;s own model, and stops at a spend
+                        limit only if you set one. Findings appear below as the
+                        scan stores them. By default it reads only what changed
+                        since earlier scans, or what no scan read yet, so a
+                        limit picks up where the last scan stopped. Experimental
+                        alpha: check each finding before acting on it.
+                    </DialogDescription>
+                </DialogHeader>
+
+                <form
+                    id="run-security-scan"
+                    className="flex flex-col gap-5"
+                    onSubmit={(ev) => {
+                        ev.preventDefault();
+                        submit();
+                    }}>
+                    <FormControl.Root>
+                        <FormControl.Label htmlFor="security-scan-repository">
+                            Repository
+                        </FormControl.Label>
+                        <FormControl.Input>
+                            <RepositoryCombobox
+                                id="security-scan-repository"
+                                options={repositories.map((repo) => ({
+                                    id: String(repo.id),
+                                    fullName: `${repo.organizationName}/${repo.name}`,
+                                }))}
+                                value={repositoryId}
+                                disabled={submitting}
+                                loading={isLoadingRepositories}
+                                placeholder="Choose a repository"
+                                className="w-full"
+                                onChange={(v) => {
+                                    setRepositoryId(v);
+                                    setApiError(undefined);
+                                }}
+                            />
+                        </FormControl.Input>
+                        {!isLoadingRepositories &&
+                            repositories.length === 0 && (
+                                <FormControl.Helper>
+                                    No repositories you can scan in this team.
+                                </FormControl.Helper>
+                            )}
+                    </FormControl.Root>
+
+                    <IncludeLinkedRepositories
+                        checked={includeLinkedRepositories}
+                        disabled={submitting}
+                        onChange={setIncludeLinkedRepositories}
+                    />
+
+                    <FormControl.Root>
+                        <FormControl.Label htmlFor="security-scan-mode">
+                            What to read
+                        </FormControl.Label>
+                        <FormControl.Input>
+                            <Select
+                                value={mode}
+                                disabled={submitting}
+                                onValueChange={(v) =>
+                                    setMode(v as SecurityScanMode)
+                                }>
+                                <SelectTrigger
+                                    id="security-scan-mode"
+                                    size="md">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="incremental">
+                                        Only what changed or was never read
+                                    </SelectItem>
+                                    <SelectItem value="full">
+                                        The whole repository again
+                                    </SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </FormControl.Input>
+                        <FormControl.Helper>
+                            {mode === "incremental"
+                                ? "A file is read again when it, or a file its last reading leaned on, changed."
+                                : "Use it after switching to a stronger model, or to start over."}
+                        </FormControl.Helper>
+                    </FormControl.Root>
+
+                    <FormControl.Root>
+                        <FormControl.Label htmlFor="security-scan-model">
+                            Model
+                        </FormControl.Label>
+                        <FormControl.Input>
+                            <Select
+                                value={modelId}
+                                disabled={submitting}
+                                onValueChange={(v) => {
+                                    setModelId(v);
+                                    setApiError(undefined);
+                                }}>
+                                <SelectTrigger
+                                    id="security-scan-model"
+                                    size="md"
+                                    loading={scanModels.isLoading}>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value={ROUTING_MODEL}>
+                                        {scanModels.routingLabel}
+                                    </SelectItem>
+                                    {scanModels.models.map((model) => (
+                                        <SelectItem
+                                            key={model.id}
+                                            value={model.id}>
+                                            {model.label}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </FormControl.Input>
+                        <FormControl.Helper>
+                            Only for this scan; the routing in AI providers
+                            stays as it is.
+                        </FormControl.Helper>
+                    </FormControl.Root>
+
+                    {limitBy === "usd" ? (
+                        <FormControl.Root>
+                            <FormControl.Label htmlFor="security-scan-max-usd">
+                                Spend limit (USD, optional)
+                            </FormControl.Label>
+                            <FormControl.Input>
+                                <Input
+                                    id="security-scan-max-usd"
+                                    size="md"
+                                    type="text"
+                                    inputMode="decimal"
+                                    min={1}
+                                    step="any"
+                                    placeholder="No limit"
+                                    value={maxUsd}
+                                    disabled={submitting}
+                                    error={limitError}
+                                    leftIcon={
+                                        <span className="text-text-secondary text-sm">
+                                            $
+                                        </span>
+                                    }
+                                    onChange={(ev) =>
+                                        setMaxUsd(ev.target.value)
+                                    }
+                                />
+                            </FormControl.Input>
+                            {limitError ? (
+                                <FormControl.Error>
+                                    {limitError}
+                                </FormControl.Error>
+                            ) : (
+                                <FormControl.Helper>
+                                    Leave it empty to scan the whole repository.
+                                </FormControl.Helper>
+                            )}
+                            <LimitToggle
+                                label="Limit by tokens instead"
+                                onClick={() => setLimitBy("tokens")}
+                            />
+                        </FormControl.Root>
+                    ) : (
+                        <FormControl.Root>
+                            <FormControl.Label htmlFor="security-scan-max-tokens">
+                                Token limit (optional)
+                            </FormControl.Label>
+                            <FormControl.Input>
+                                <Input
+                                    id="security-scan-max-tokens"
+                                    size="md"
+                                    type="text"
+                                    inputMode="numeric"
+                                    min={1}
+                                    step={1}
+                                    placeholder="No limit"
+                                    value={maxTokens}
+                                    disabled={submitting}
+                                    error={limitError}
+                                    onChange={(ev) =>
+                                        setMaxTokens(ev.target.value)
+                                    }
+                                />
+                            </FormControl.Input>
+                            {limitError ? (
+                                <FormControl.Error>
+                                    {limitError}
+                                </FormControl.Error>
+                            ) : (
+                                <FormControl.Helper>
+                                    {limit
+                                        ? `${formatTokenCount(limitValue ?? 0)} input and output tokens.`
+                                        : "Leave it empty to scan the whole repository."}
+                                </FormControl.Helper>
+                            )}
+                            <LimitToggle
+                                label="Limit by USD instead"
+                                onClick={() => setLimitBy("usd")}
+                            />
+                        </FormControl.Root>
+                    )}
+
+                    {apiError && (
+                        <Alert variant="danger">
+                            <XCircleIcon />
+                            <AlertDescription>{apiError}</AlertDescription>
+                        </Alert>
+                    )}
+                </form>
+
+                <DialogFooter>
+                    <Button size="md" variant="cancel" onClick={onClose}>
+                        Cancel
+                    </Button>
+                    <Button
+                        size="md"
+                        variant="primary"
+                        type="submit"
+                        form="run-security-scan"
+                        leftIcon={<ShieldIcon />}
+                        loading={submitting}
+                        disabled={!canSubmit}>
+                        Start scan
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+};
+
+const LimitToggle = ({
+    label,
+    onClick,
+}: {
+    label: string;
+    onClick: () => void;
+}) => (
+    <button
+        type="button"
+        onClick={onClick}
+        className="text-primary-light mt-2 w-fit text-xs underline-offset-2 hover:underline">
+        {label}
+    </button>
+);

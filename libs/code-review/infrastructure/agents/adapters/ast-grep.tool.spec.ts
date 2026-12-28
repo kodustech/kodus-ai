@@ -45,11 +45,20 @@ function match(
 }
 
 function setup(overrides: Partial<AstGrepToolDeps> = {}) {
-    const exec = jest.fn(async (_command: string) => ({
-        stdout: '',
-        stderr: '',
-        exitCode: 1,
-    }));
+    const exec = jest.fn(
+        async (
+            _command: string,
+        ): Promise<{
+            stdout: string;
+            stderr: string;
+            exitCode: number;
+            truncated?: boolean;
+        }> => ({
+            stdout: '',
+            stderr: '',
+            exitCode: 1,
+        }),
+    );
     const writeFile = jest.fn(async (_path: string, _content: string) => {});
     const readTargetFile = jest.fn(async (_path: string) => null as any);
     const deps: AstGrepToolDeps = {
@@ -168,6 +177,7 @@ describe('astGrep tool', () => {
             exec.mockRejectedValueOnce(new Error('sandbox gone'));
             const r = await tool.execute({ pattern: 'a', language: 'ts' }, ctx);
             expect(r.isError).toBe(true);
+            expect(r.output).toContain('sandbox gone');
             expect(removeDir).toHaveBeenCalledWith(WORK_DIR);
         });
 
@@ -248,8 +258,11 @@ describe('astGrep tool', () => {
 
         const r = await tool.execute({ pattern: '$F()', language: 'ts' }, ctx);
         expect(r.output).toContain(`${MAX_AST_GREP_MATCHES + 7} matches`);
-        expect(r.output).toContain('7 more not shown');
+        expect(r.output).toMatch(/\.\.\. 7 more not shown/);
         expect(r.output).not.toContain(`call${MAX_AST_GREP_MATCHES}()`);
+        // A whole output is a total, not a lower bound.
+        expect(r.output).not.toMatch(/at least|output was cut/i);
+        expect(r.meta).not.toHaveProperty('truncated');
     });
 
     it('keeps the matches it can parse when the stream was cut mid-line', async () => {
@@ -270,6 +283,58 @@ describe('astGrep tool', () => {
         expect(r.output).toContain('src/orders/cart.ts:4:5');
     });
 
+    // The sandbox stops a command past its output cap (#2744): what was read
+    // is a lower bound, and the model must not take it as the total.
+    describe('when the sandbox cut the output', () => {
+        it('gives the count it read as a lower bound', async () => {
+            const { tool, exec } = setup();
+            const lines = Array.from(
+                { length: MAX_AST_GREP_MATCHES + 7 },
+                (_, i) => match('src/orders/checkout.ts', i + 1, `call${i}()`),
+            );
+            exec.mockResolvedValueOnce({
+                stdout: lines.join('\n') + '\n{"text":"cal',
+                stderr: '',
+                exitCode: -1,
+                truncated: true,
+            });
+
+            const r = await tool.execute(
+                { pattern: '$F()', language: 'ts' },
+                ctx,
+            );
+            expect(r.isError).toBeFalsy();
+            expect(r.output).toContain(
+                `At least ${MAX_AST_GREP_MATCHES + 7} matches`,
+            );
+            expect(r.output).toMatch(/output was cut/i);
+            expect(r.meta).toMatchObject({ truncated: true });
+        });
+
+        it('does not answer "no matches" when nothing could be read', async () => {
+            const { tool, exec } = setup();
+            exec.mockResolvedValueOnce({
+                stdout: '{"text":"cal',
+                stderr: '',
+                exitCode: -1,
+                truncated: true,
+            });
+
+            const r = await tool.execute(
+                { pattern: '$F()', language: 'ts' },
+                ctx,
+            );
+            expect(r.output).not.toMatch(/no matches/i);
+            expect(r.output).toMatch(/output was cut/i);
+            expect(r.isError).toBeFalsy();
+            expect(r.meta).toEqual({
+                mode: 'pattern',
+                matches: 0,
+                truncated: true,
+            });
+        });
+    });
+
     it('reports no matches as a plain answer, not an error', async () => {
         const { tool } = setup();
         const r = await tool.execute({ pattern: 'zzz()', language: 'ts' }, ctx);
@@ -287,14 +352,6 @@ describe('astGrep tool', () => {
         const r = await tool.execute({ pattern: 'x', language: 'cobol' }, ctx);
         expect(r.isError).toBe(true);
         expect(r.output).toContain('invalid value');
-    });
-
-    it('returns a thrown exec as an error result instead of throwing', async () => {
-        const { tool, exec } = setup();
-        exec.mockRejectedValueOnce(new Error('sandbox gone'));
-        const r = await tool.execute({ pattern: 'x', language: 'ts' }, ctx);
-        expect(r.isError).toBe(true);
-        expect(r.output).toContain('sandbox gone');
     });
 
     it('logs a thrown exec with the review identifiers', async () => {
@@ -458,14 +515,6 @@ describe('astGrep tool', () => {
                 'ast-grep warnings: Warning: src/legacy.ts could not be parsed',
             );
             expect(r.output).not.toContain('error(s) found');
-        });
-
-        it('teaches the citation that makes a rule match proof, in rules mode only', () => {
-            expect(setup().tool.description).not.toContain('ast-grep:<ruleId>');
-            const { tool } = setup({ rules: RULES });
-            expect(tool.description).toContain('kind "convention"');
-            expect(tool.description).toContain('"ast-grep:<ruleId>"');
-            expect(tool.description).toContain("rule's message");
         });
 
         it('ends a rules run with the citation of each matched rule, which the proof check accepts', async () => {

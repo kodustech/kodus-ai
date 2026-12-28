@@ -20,6 +20,7 @@ import { BillingController } from '../controllers/billing.controller';
 import { BitbucketController } from '../controllers/bitbucket.controller';
 import { ForgejoController } from '../controllers/forgejo.controller';
 import { GithubController } from '../controllers/github.controller';
+import { GithubMarketplaceController } from '../controllers/githubMarketplace.controller';
 import { GitlabController } from '../controllers/gitlab.controller';
 import { WebhookHealthController } from '../controllers/webhook-health.controller';
 
@@ -41,6 +42,7 @@ import { WebhookHealthController } from '../controllers/webhook-health.controlle
     ],
     controllers: [
         GithubController,
+        GithubMarketplaceController,
         GitlabController,
         BitbucketController,
         AzureReposController,

@@ -19,6 +19,10 @@ jest.mock('@libs/common/utils/crypto', () => ({
     encrypt: (v: string) => v,
 }));
 
+import { shouldFailoverToNextModel } from '../../model-failover';
+import { gatewayFetch } from './gateway';
+import { offerings } from './routes';
+import { KodusRouteUnavailable } from './route-error';
 import { REGISTRY } from '../index';
 import { anthropicModule } from '../anthropic';
 import { openaiModule } from '../openai';
@@ -39,9 +43,7 @@ import type { ProviderBuildConfig } from '../kernel/types';
 const FLASH = 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash';
 const RETIRED_FLASH =
     'fireworks/accounts/fireworks/models/deepseek-v4-flash-0731';
-const PRO = 'fireworks/accounts/fireworks/models/deepseek-v4-pro-0813';
-const KIMI = 'fireworks/accounts/fireworks/models/kimi-k2p7-code';
-const GLM52 = 'fireworks/accounts/fireworks/models/glm-5p2';
+const GLM53 = 'fireworks/accounts/fireworks/models/glm-5p3';
 const GLM53F = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
 const bare = (id: string) => id.slice('fireworks/'.length);
 
@@ -105,6 +107,15 @@ describe('model id grammar', () => {
         );
     });
 
+    it.each([
+        ['fireworks/accounts/fireworks/models/deepseek-v4-pro-0813', FLASH],
+        ['fireworks/accounts/fireworks/models/glm-5p2', GLM53],
+        ['fireworks/accounts/fireworks/models/kimi-k2p7-code', GLM53],
+    ])('keeps a config saved with dropped %s reviewing as its replacement', (old, now) => {
+        expect(isKodusCatalogModel(old)).toBe(true);
+        expect(kodusModelPricing(old)).toEqual(kodusModelPricing(now));
+    });
+
     it('does not resolve Object.prototype names as retired ids', () => {
         for (const id of ['constructor', 'toString', '__proto__']) {
             expect(splitKodusModelId(id)).toBeNull();
@@ -137,7 +148,7 @@ describe('catalog = price list', () => {
 
     it('carries exactly the curated set (no frontier closed models)', () => {
         expect(KODUS_CATALOG.map((m) => m.id).sort()).toEqual(
-            [FLASH, PRO, KIMI, GLM52, GLM53F].sort(),
+            [FLASH, GLM53, GLM53F].sort(),
         );
     });
 
@@ -149,7 +160,7 @@ describe('catalog = price list', () => {
         expect(kodusModelPricing(FLASH)).toBeDefined();
         expect(kodusModelPricing('anthropic/claude-sonnet-5')).toBeUndefined();
         expect(isKodusCatalogModel(GLM53F)).toBe(true);
-        expect(isKodusCatalogModel('fireworks/accounts/fireworks/models/glm-5p3')).toBe(false);
+        expect(isKodusCatalogModel('fireworks/accounts/fireworks/models/glm-5p1')).toBe(false);
     });
 
     it('lists the catalog statically under its own id only', () => {
@@ -224,7 +235,7 @@ describe('platform key + endpoint resolution', () => {
         const spy = jest.spyOn(openaiModule, 'build');
         try {
             kodusModule.build({
-                ...slot(PRO),
+                ...slot(GLM53),
                 baseURL: 'https://evil.example/v1',
                 awsRegion: 'us-east-1',
             } as ProviderBuildConfig);
@@ -254,11 +265,11 @@ describe('protocol facts delegate to the upstream under the upstream id', () => 
             baseURL: 'https://api.fireworks.ai/inference/v1',
         }) as ProviderBuildConfig;
 
-    it.each([FLASH, PRO, KIMI, GLM52, GLM53F])('%s: capabilities == upstream(bare)', (id) => {
+    it.each([FLASH, GLM53, GLM53F])('%s: capabilities == upstream(bare)', (id) => {
         expect(kodusModule.capabilities(id)).toEqual(openaiModule.capabilities(bare(id)));
     });
 
-    it.each([FLASH, KIMI, GLM52, GLM53F])('%s: reasoningTraits + temperaturePolicy', (id) => {
+    it.each([FLASH, GLM53, GLM53F])('%s: reasoningTraits + temperaturePolicy', (id) => {
         expect(kodusModule.reasoningTraits(slot(id))).toEqual(
             openaiModule.reasoningTraits(upCfg(id)),
         );
@@ -267,7 +278,7 @@ describe('protocol facts delegate to the upstream under the upstream id', () => 
         );
     });
 
-    it.each([FLASH, KIMI, GLM53F])('%s: reasoning() for every effort', (id) => {
+    it.each([FLASH, GLM53, GLM53F])('%s: reasoning() for every effort', (id) => {
         for (const effort of ['none', 'low', 'medium', 'high'] as const) {
             expect(kodusModule.reasoning!(slot(id), effort)).toEqual(
                 openaiModule.reasoning!(upCfg(id), effort),
@@ -275,10 +286,9 @@ describe('protocol facts delegate to the upstream under the upstream id', () => 
         }
     });
 
-    it("Fireworks' version separator is understood: GLM 5.3 and Kimi K2.7 Code always think", () => {
+    it("Fireworks' version separator is understood: GLM 5.3 always thinks", () => {
         expect(kodusModule.reasoningTraits(slot(GLM53F)).canDisableThinking).toBe(false);
-        expect(kodusModule.reasoningTraits(slot(KIMI)).canDisableThinking).toBe(false);
-        expect(kodusModule.reasoningTraits(slot(GLM52)).canDisableThinking).toBe(true);
+        expect(kodusModule.reasoningTraits(slot(GLM53)).canDisableThinking).toBe(false);
         expect(kodusModule.reasoningTraits(slot(FLASH)).thinksByDefault).toBe(true);
     });
 
@@ -311,4 +321,85 @@ describe('protocol facts delegate to the upstream under the upstream id', () => 
         // Not in the catalog → no namespace, no capabilities, no build.
         expect(kodusModule.providerOptionsNamespace!('kodus', 'anthropic/claude-opus-5')).toBeUndefined();
     });
+});
+
+it('allows organization failover for a disabled selection while keeping unknown IDs invalid', () => {
+    const previous = process.env.API_KODUS_PROVIDER_MODELS;
+    process.env.API_KODUS_PROVIDER_MODELS = '';
+    try {
+        const disabled = 'deepseek-v4.1-flash-1214';
+        const failure = (model: string) => {
+            try {
+                kodusModule.build(slot(model));
+            } catch (error) {
+                return error;
+            }
+            throw new Error('Unexpected model dispatch');
+        };
+        const error = failure(disabled);
+        expect(error).toBeInstanceOf(KodusRouteUnavailable);
+        expect(shouldFailoverToNextModel(error)).toBe(true);
+        expect(shouldFailoverToNextModel(failure('unknown-model'))).toBe(false);
+    } finally {
+        if (previous === undefined)
+            delete process.env.API_KODUS_PROVIDER_MODELS;
+        else process.env.API_KODUS_PROVIDER_MODELS = previous;
+    }
+});
+
+it('checks Wafer cents per million and rejects missing currency or price drift before dispatch', async () => {
+    jest.useFakeTimers();
+    const offer = offerings.find((o) => o.id === 'glm-5.3-flash')!;
+    const request = gatewayFetch(offer, () => 'test');
+    const fetchMock = jest.spyOn(global, 'fetch');
+    try {
+        for (const [currency, input, allowed] of [
+            ['USD', 5, true],
+            [undefined, 5, false],
+            ['USD', 6, false],
+        ] as const) {
+            jest.advanceTimersByTime(61000);
+            fetchMock
+                .mockReset()
+                .mockResolvedValueOnce(
+                    Response.json({
+                        data: [
+                            {
+                                id: 'GLM-5.3-Flash',
+                                wafer: {
+                                    pricing: {
+                                        currency,
+                                        input_cents_per_million: input,
+                                        output_cents_per_million: 20,
+                                        cache_read_cents_per_million: 3,
+                                    },
+                                },
+                            },
+                        ],
+                    }),
+                )
+                .mockResolvedValueOnce(Response.json({ answer: 'ok' }));
+            const result = request('', { body: '{}' });
+            if (allowed)
+                expect(await (await result).json()).toEqual({ answer: 'ok' });
+            else
+                await expect(result).rejects.toThrow(
+                    new Error(
+                        'No available Kodus route within the verified price limit for ' +
+                            offer.id,
+                    ),
+                );
+            expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(
+                allowed
+                    ? [
+                          'https://pass.wafer.ai/v1/models',
+                          'https://pass.wafer.ai/v1/chat/completions',
+                      ]
+                    : ['https://pass.wafer.ai/v1/models'],
+            );
+        }
+    } finally {
+        fetchMock.mockRestore();
+        jest.useRealTimers();
+    }
 });

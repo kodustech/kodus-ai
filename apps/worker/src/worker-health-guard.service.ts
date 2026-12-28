@@ -1,6 +1,12 @@
 import * as os from 'os';
 import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import { createLogger } from '@libs/core/log/logger';
+import { countAmqpConsumersByChannel } from '@libs/core/infrastructure/queue/amqp-consumers';
+import {
+    INBOX_RELEASE_TIMEOUT_MS,
+    parseDrainTimeoutMs,
+} from '@libs/core/workflow/infrastructure/drain-timeout';
+import { SHUTDOWN_AFTER_DRAIN_MS } from './worker-drain.service';
 import {
     Injectable,
     OnApplicationBootstrap,
@@ -33,6 +39,19 @@ import {
  * 3. **Periodic health check** — safety net that polls channel state
  *    in case events were missed.
  */
+/**
+ * The whole bounded shutdown chain: job drain, consumer cancels and the
+ * connection close (SHUTDOWN_AFTER_DRAIN_MS), and the inbox release. The
+ * force-exit must not fire before any of them could have finished.
+ */
+export function forceExitAfterMs(): number {
+    return (
+        parseDrainTimeoutMs() +
+        SHUTDOWN_AFTER_DRAIN_MS +
+        INBOX_RELEASE_TIMEOUT_MS
+    );
+}
+
 @Injectable()
 export class WorkerHealthGuardService
     implements OnApplicationBootstrap, OnApplicationShutdown
@@ -161,11 +180,13 @@ export class WorkerHealthGuardService
                 this.handleChannelDeath(name);
             });
 
-            wrapper.on('error', (err: Error, info?: { name?: string }) => {
+            wrapper.on('error', (err: unknown, info?: { name?: string }) => {
+                const error =
+                    err instanceof Error ? err : new Error(String(err));
                 this.logger.error({
-                    message: `Channel "${name}" error: ${err?.message}`,
+                    message: `Channel "${name}" error: ${error.message}`,
                     context: WorkerHealthGuardService.name,
-                    error: err,
+                    error,
                     metadata: {
                         instanceId: this.instanceId,
                         channel: name,
@@ -379,21 +400,12 @@ export class WorkerHealthGuardService
         const dead: string[] = [];
         const consumers: Record<string, number> = {};
 
-        // @golevelup v9: consumers live on AmqpConnection._consumers (Record
-        // keyed by consumerTag), not on each ChannelWrapper. The named channel
-        // lives at msgOptions.queueOptions.channel (same path the lib itself
-        // uses to dispatch — see selectManagedChannel call site).
-        const consumersMap =
-            (this.amqpConnection as unknown as { _consumers?: Record<string, unknown> })._consumers ?? {};
-        const consumerCountByChannel: Record<string, number> = {};
-        type ConsumerOpts = { queueOptions?: { channel?: string }; channel?: string };
-        for (const c of Object.values(consumersMap)) {
-            const opts = (c as { msgOptions?: ConsumerOpts })?.msgOptions;
-            const channelName: string =
-                opts?.queueOptions?.channel ?? opts?.channel ?? '__default__';
-            consumerCountByChannel[channelName] =
-                (consumerCountByChannel[channelName] ?? 0) + 1;
-        }
+        // @golevelup keeps consumers on AmqpConnection._consumers, not on each
+        // ChannelWrapper, and the shape of that store changed in 9.2 (Record ->
+        // Map of Maps). countAmqpConsumersByChannel reads both.
+        const consumerCountByChannel = countAmqpConsumersByChannel(
+            this.amqpConnection,
+        );
 
         for (const name of expectedChannels) {
             const wrapper = managedChannels[name] as any;
@@ -424,21 +436,31 @@ export class WorkerHealthGuardService
             metadata: { instanceId: this.instanceId, exitCode: code },
         });
 
-        // Give shutdown hooks 30s to run, then force exit.
-        // This must be longer than the WorkerDrainService timeout (default 25s).
+        // Give the shutdown hooks the job drain budget plus room to cancel
+        // consumers, release inbox locks and close the connection, then force
+        // exit. A fixed 30s killed the process mid-drain whenever
+        // API_WORKER_DRAIN_TIMEOUT_MS was longer (prod uses 240s), before the
+        // inbox locks were released.
+        const forceExitMs = forceExitAfterMs();
         const forceExitTimer = setTimeout(() => {
             this.logger.error({
                 message: 'Graceful shutdown timed out. Force exiting.',
                 context: WorkerHealthGuardService.name,
-                metadata: { instanceId: this.instanceId },
+                metadata: {
+                    instanceId: this.instanceId,
+                    exitCode: code,
+                    timeoutMs: forceExitMs,
+                    drainTimeoutMs: parseDrainTimeoutMs(),
+                },
             });
             process.exit(code);
-        }, 30_000);
+        }, forceExitMs);
 
         // process.kill(process.pid, 'SIGTERM') triggers NestJS shutdown hooks
         // (enableShutdownHooks is called in main.ts), which runs:
-        // - WorkerDrainService.onApplicationShutdown (close consumers)
-        // - WorkflowJobConsumer.onApplicationShutdown (release inbox locks)
+        // - WorkerDrainService.onModuleDestroy (cancel consumers)
+        // - WorkflowJobConsumer.beforeApplicationShutdown (drain, release inbox locks)
+        // - WorkerDrainService.onApplicationShutdown (close connection)
         // - This service's onApplicationShutdown (cleanup timer)
         process.kill(process.pid, 'SIGTERM');
 

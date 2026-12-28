@@ -28,6 +28,10 @@ const KNOWN_FLAGS = new Set([
     'gate',
     'no-judge',
     'team-config',
+    'call-graph',
+    'call-graph-expectations',
+    'call-graph-capture',
+    'targets',
 ]);
 
 function parseArgs(argv) {
@@ -48,6 +52,10 @@ function parseArgs(argv) {
         noJudge: process.env.RECALL_NO_JUDGE === '1',
         gate: process.env.RECALL_GATE === '1',
         teamConfig: '',
+        callGraph: process.env.RECALL_CALL_GRAPH || 'captured',
+        callGraphExpectations: process.env.RECALL_CALL_GRAPH_EXPECTATIONS || '',
+        callGraphCapture: process.env.RECALL_CALL_GRAPH_CAPTURE || '',
+        targets: '',
     };
 
     for (let i = 2; i < argv.length; i += 1) {
@@ -103,6 +111,18 @@ function parseArgs(argv) {
             out.gate = true;
         } else if (key === 'team-config') {
             out.teamConfig = value || '';
+            if (consumesNext) i += 1;
+        } else if (key === 'call-graph') {
+            out.callGraph = value || out.callGraph;
+            if (consumesNext) i += 1;
+        } else if (key === 'call-graph-capture') {
+            out.callGraphCapture = value || '';
+            if (consumesNext) i += 1;
+        } else if (key === 'call-graph-expectations') {
+            out.callGraphExpectations = value || '';
+            if (consumesNext) i += 1;
+        } else if (key === 'targets') {
+            out.targets = value || '';
             if (consumesNext) i += 1;
         }
     }
@@ -195,23 +215,23 @@ function runMetaOf(args) {
         // The team config saved over each case's (--team-config), by its hash.
         teamConfig: args.team ? args.team.hash : null,
         model: {
-            // id publico = modelo real; sufixo (@sub, @nvidia) e so roteamento
-            id:
-                (TIER0[args.model] &&
-                    (TIER0[args.model].codexModel ||
-                        TIER0[args.model].doModel)) ||
-                args.model,
+            // id publico = modelo real; sufixo (@nvidia) e so roteamento
+            id: (TIER0[args.model] && TIER0[args.model].doModel) || args.model,
             provider:
                 (TIER0[args.model] && TIER0[args.model].provider) || 'unknown',
             // How the finder reached it (model-route.js resolveRoute): a BYOK
             // config, or none for `kodus-managed`.
-            // A subscription model never runs (main exits 2 before it).
             accessPath: TIER0[args.model] && TIER0[args.model].managed ? 'managed' : 'byok',
         },
         // Production's tools over the repository at the PR's head.
         executionMode: 'live',
-        // heavy = passadas de resample ativadas. Eixo de regime: não comparar
-        // entrada heavy com entrada normal sem rotular.
+        // RECALL_SANDBOX=none: no sandbox, so no tools (self-contained).
+        sandbox: process.env.RECALL_SANDBOX === 'none' ? 'none' : 'alive',
+        callGraphVariant: args.callGraph,
+        callGraphExpectations: Boolean(args.callGraphExpectations),
+        callGraphCapture: Boolean(args.callGraphCapture),
+        // heavy = generalist plus the M3 lenses. A regime axis: never compare a
+        // heavy entry with a normal one unlabelled.
         heavy: process.env.RECALL_HEAVY === '1',
         // RECALL_REASONING_EFFORT reaches the finder as the BYOK model's
         // reasoningEffort (agent-provider.js resolveRoute), which production
@@ -273,19 +293,11 @@ async function main() {
         try {
             args.team = readTeamConfig(args.teamConfig);
         } catch (error) {
-            console.error(`finder-recall on ${args.model}: not measured: ${error instanceof Error ? error.message : String(error)}`);
+            console.error(
+                `finder-recall on ${args.model}: not measured: ${error instanceof Error ? error.message : String(error)}`,
+            );
             process.exit(2);
         }
-    }
-
-    // A subscription model has no production route: the finder would run
-    // another model under its name (agent-provider.js resolveRoute).
-    if (TIER0[args.model]?.provider === 'codex_subscription') {
-        console.error(
-            `not measured: ${args.model} runs on a ChatGPT subscription, which production has no route for ` +
-                '(libs/llm/codex-subscription-model.ts is used only by evals). Run its API model instead.',
-        );
-        process.exit(2);
     }
 
     // --no-judge: run the finder and SAVE its findings, score nothing. The finder
@@ -366,12 +378,80 @@ async function main() {
         tests = await buildTests();
     } catch (error) {
         // An unknown set, or a set naming a case with no dataset: nothing to measure.
-        console.error(`finder-recall on ${args.model}, set ${args.set}: not measured: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(
+            `finder-recall on ${args.model}, set ${args.set}: not measured: ${error instanceof Error ? error.message : String(error)}`,
+        );
         process.exit(2);
     }
     let selectedTests = Number.isFinite(args.limit)
         ? tests.slice(0, args.limit)
         : tests;
+
+    const {
+        applyCallGraphVariant,
+        effectiveCallGraphVariant,
+        mergeCapturedCallGraphs,
+    } = require('./callgraph-context');
+    const { auditCallGraphCases } = require('./callgraph-evidence');
+    if (args.callGraphCapture) {
+        // The private cohort's graphs live in the capture file
+        // (capture-private-callgraphs.js --out), keyed by caseId.
+        try {
+            const capture = JSON.parse(
+                fs.readFileSync(args.callGraphCapture, 'utf8'),
+            );
+            const { tests, merged } = mergeCapturedCallGraphs(
+                selectedTests,
+                capture,
+            );
+            selectedTests = tests;
+            console.log(
+                `call graph capture: ${merged}/${selectedTests.length} cases have a captured graph`,
+            );
+        } catch (error) {
+            console.error(
+                `call graph capture cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            process.exit(2);
+        }
+    }
+    const capturedCallGraphCases = selectedTests.filter(
+        (test) =>
+            typeof test.vars?.callGraph === 'string' &&
+            test.vars.callGraph.includes('<CallGraph>'),
+    ).length;
+    let callGraphEvidence = null;
+    if (args.callGraphExpectations) {
+        try {
+            const manifest = JSON.parse(
+                fs.readFileSync(args.callGraphExpectations, 'utf8'),
+            );
+            // Audit the captured graph before the `off` control removes it.
+            callGraphEvidence = auditCallGraphCases(selectedTests, manifest);
+        } catch (error) {
+            console.error(
+                `call graph expectations cannot be measured: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            process.exit(2);
+        }
+    }
+    try {
+        // Without a sandbox the review reads no graph: the artifact must say
+        // so instead of the variant that was asked for.
+        args.callGraph = effectiveCallGraphVariant(args.callGraph, {
+            sandbox: process.env.RECALL_SANDBOX === 'none' ? 'none' : 'alive',
+            capturedCases: capturedCallGraphCases,
+        });
+        selectedTests = selectedTests.map((test) => ({
+            ...test,
+            vars: applyCallGraphVariant(test.vars || {}, args.callGraph),
+        }));
+    } catch (error) {
+        console.error(
+            `call graph variant ${args.callGraph} cannot be measured: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(2);
+    }
 
     if (!selectedTests.length) {
         console.error('No finder-recall cases selected.');
@@ -397,7 +477,7 @@ async function main() {
     const startedAt = new Date().toISOString();
 
     console.log(
-        `════ finder-recall · model=${args.model} · set=${args.all ? 'all' : args.cases ? 'custom' : args.set} · cases=${selectedTests.length} · threshold=${process.env.RECALL_THRESHOLD || 0} ════`,
+        `════ finder-recall · model=${args.model} · set=${args.all ? 'all' : args.cases ? 'custom' : args.set} · call-graph=${args.callGraph} · cases=${selectedTests.length} · threshold=${process.env.RECALL_THRESHOLD || 0} ════`,
     );
 
     const submissionResults = [];
@@ -417,10 +497,15 @@ async function main() {
         const caseId = test.vars?.caseId || test.description || 'unknown-case';
         const prompt = JSON.stringify(test.vars || {});
         let apiResult;
+        let caseUse = null;
 
         try {
             // eslint-disable-next-line no-await-in-loop
-            apiResult = await provider.callApi(prompt, { vars: test.vars }, {});
+            global.__EVAL_CASE_ALS = global.__EVAL_CASE_ALS || new (require('async_hooks').AsyncLocalStorage)();
+            caseUse = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, byTask: {}, rescueRequests: 0 };
+            const t0 = Date.now();
+            apiResult = await global.__EVAL_CASE_ALS.run(caseUse, () => provider.callApi(prompt, { vars: test.vars }, {}));
+            caseUse.wallMs = Date.now() - t0;
         } catch (error) {
             infraFailures += 1;
             const row = {
@@ -467,6 +552,11 @@ async function main() {
                 apiResult.output,
                 apiResult.tokenUsage,
             );
+            saved.baselineUse = caseUse;
+            if (process.env.RECALL_DUMP) {
+                fs.mkdirSync(process.env.RECALL_DUMP, { recursive: true });
+                fs.writeFileSync(path.join(process.env.RECALL_DUMP, `${caseId}.raw.txt`), typeof apiResult.output === 'string' ? apiResult.output : JSON.stringify(apiResult.output));
+            }
             submissionResults.push(saved);
             writeJson(checkpointPath, {
                 benchmarkVersion: `${args.all ? 'all50' : args.cases ? 'custom' : args.set}-v1`,
@@ -602,6 +692,11 @@ async function main() {
         finishedAt: new Date().toISOString(),
         tokens,
         usage: tokensUsed(),
+        callGraph: {
+            variant: args.callGraph,
+            capturedCases: capturedCallGraphCases,
+            evidence: callGraphEvidence,
+        },
         cases: rows.length,
         // The model that scored every case: a number holds only under its judge.
         judge: NO_JUDGE ? null : JUDGE_MODEL,
@@ -617,6 +712,9 @@ async function main() {
         // Which coding-agent instructions the cases carried (recall-tests.js);
         // null = none, the nightly default.
         repoInstructions: process.env.RECALL_REPO_INSTRUCTIONS || null,
+        // The floors file the run was gated with (--targets), null for the
+        // default: confirm-gate.js re-gates against the same one.
+        targets: args.targets || null,
         metrics: {
             recall_mean: avg(rows.map((row) => row.metadata?.recall)),
             precision_mean: avg(rows.map((row) => row.metadata?.precision)),
@@ -630,7 +728,7 @@ async function main() {
 
     const setName = args.all ? 'all' : args.cases ? 'custom' : args.set;
     const gate = args.gate
-        ? evaluateGate(summary, rows, args.model, setName)
+        ? evaluateGate(summary, rows, args.model, setName, args.targets || undefined)
         : { status: 'off' };
     summary.gate = gate;
 
@@ -657,7 +755,9 @@ async function main() {
     console.log(`cases: ${summary.cases}`);
     console.log(`recall_mean: ${fmtPct(summary.metrics.recall_mean)}`);
     console.log(`precision_mean: ${fmtPct(summary.metrics.precision_mean)}`);
-    console.log(`loop_recall_mean: ${fmtPct(summary.metrics.loop_recall_mean)}`);
+    console.log(
+        `loop_recall_mean: ${fmtPct(summary.metrics.loop_recall_mean)}`,
+    );
     console.log(`artifact: ${path.relative(process.cwd(), outputPath)}`);
     if (NO_JUDGE) {
         // The percentages above are empty by construction, not a result. Say so

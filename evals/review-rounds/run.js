@@ -76,6 +76,7 @@ try {
             .digest('hex');
     } else {
         cases = require('./cases').cases;
+        casesSourceDigest = crypto.createHash('sha256').update(JSON.stringify(cases)).digest('hex');
     }
     if (!Array.isArray(cases))
         throw new Error('Expected a JSON object with a cases array');
@@ -277,18 +278,37 @@ function instrumentVerifier() {
     };
 }
 
-// The repeat check's own verdict, read where the stage calls it: a check whose
-// model call failed posts what it had to judge (fail-open), which is not a
-// measurement of the repeat drop.
+// Read the repeat check where the stage calls it. An unresolved comparison
+// exercises the timeout fallback, covered by the stage contract. It does not
+// measure the model's ability to identify a repeat.
 let repeatChecks;
+// `repeatCheckFault` on a case: every repeat-check model call fails the way
+// production's did on #2676 — `timeout` aborts, `parse` answers nothing
+// usable. Only that call; the finder and the verifier run normally.
+const repeatFaults = new AsyncLocalStorage();
+function failRepeatCheckCalls() {
+    const { LLM } = require('../../libs/llm/llm.ts');
+    const real = LLM.run.bind(LLM);
+    LLM.run = async (params, ...rest) => {
+        const fault = repeatFaults.getStore();
+        if (fault && params?.runName === 'code-review-repeat-check') {
+            if (fault === 'timeout') {
+                throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'AbortError' });
+            }
+            throw new Error('No object generated: could not parse the response.');
+        }
+        return real(params, ...rest);
+    };
+}
 function observeRepeatCheck() {
     if (repeatChecks) return;
+    failRepeatCheckCalls();
     repeatChecks = new AsyncLocalStorage();
     const mod = require('../../libs/code-review/infrastructure/agents/engine/repeat-check.ts');
     const real = mod.checkRepeats;
     mod.checkRepeats = async (...a) => {
         const out = await real(...a);
-        repeatChecks.getStore()?.push(out);
+        repeatChecks.getStore()?.push({ ...out, input: a[0] });
         return out;
     };
 }
@@ -336,14 +356,14 @@ async function once(c, judgeKey) {
     phase.verify = false;
     phase.verdicts = [];
     const counter = { calls: 0, failed: 0 };
-    const t0 = Date.now();
     const { route, permissionService } = orgRoute();
     const checks = [];
     // The PR through production's review (evals/shared/review-stage.js):
     // the changed files, the earlier decisions loaded from the PR's decision
     // store, both agents, the anchoring, the repeat drop, dedup, severity, the
     // formatter, and what the stage hands to posting.
-    const review = await repeatChecks.run(checks, () =>
+    const t0 = Date.now();
+    const review = await repeatFaults.run(c.repeatCheckFault, () => repeatChecks.run(checks, () =>
         reviewPullRequest({
             pr: prOf(c),
             team: teamOf(c),
@@ -357,7 +377,8 @@ async function once(c, judgeKey) {
                     ? undefined
                     : dyingSandbox(c.sandbox || 'alive', counter),
         }),
-    );
+    ));
+    const reviewMs = Date.now() - t0;
     if (review.skipped) {
         throw new Error(`INFRA: production skipped the review: ${review.skipped}`);
     }
@@ -374,8 +395,14 @@ async function once(c, judgeKey) {
         }
         for (const out of review.ruleReviews) assertCompleteRuleReview(out.warnings);
     }
-    if (checks.some((r) => r.model === 'failed')) {
+    if (!c.repeatCheckFault && checks.some((r) => r.model === 'failed')) {
         throw new Error('INFRA: the repeat check call failed');
+    }
+    // A faulted case measures the no-verdict path only when a failed check
+    // judged something: with no check (the finder raised nothing to compare)
+    // or a check that did not take the fault, it passes without measuring.
+    if (c.repeatCheckFault && !checks.some((r) => r.model === 'failed')) {
+        throw new Error('INFRA: not measured, the injected repeat-check fault never reached a check');
     }
 
     // What reaches the PR: each comment the stage hands to posting, at its
@@ -409,6 +436,78 @@ async function once(c, judgeKey) {
         ];
     });
 
+    const scoringStarted = Date.now();
+    const claims = await scoreDeliveredClaims(c, delivered, judgeKey, SET !== 'review-quality-2597');
+    const scoringMs = Date.now() - scoringStarted;
+    const { PriorityStatus } = require('../../libs/platformData/domain/pullRequests/enums/priorityStatus.enum.ts');
+    const repeats = review.discarded.filter((s) => s.priorityStatus === PriorityStatus.DISCARDED_BY_REPEAT);
+    const loop = review.loops[0]?.result;
+    return {
+        case: c.id,
+        family: c.family,
+        sandbox: c.sandbox,
+        ms: Date.now() - t0,
+        reviewMs,
+        scoringMs,
+        // #2039: a delivered finding pointed at an earlier one by its prompt index
+        // ("previous decision #3"), which means nothing to the reader.
+        indexRefs: delivered.filter(
+            (d) => !d.alsoFoundIn && INDEX_REF.test(d.text),
+        ).length,
+        verificationEvidence: phase.verdicts,
+        // What the repeat drop kept off the PR.
+        alreadyPosted: repeats.map((r) => ({
+            file: r.relevantFile,
+            line: r.relevantLinesStart,
+            label: r.label,
+            revisesSuggestionId: r.revisesSuggestionId ?? null,
+        })),
+        repeatCheck: {
+            model: checks.map((r) => r.model).join(',') || null,
+            // What the check judged and how: replayable offline.
+            calls: checks.map((r) => {
+                const brief = (f) => ({
+                    label: f.label,
+                    relevantFile: f.relevantFile,
+                    relevantLinesStart: f.relevantLinesStart,
+                    relevantLinesEnd: f.relevantLinesEnd,
+                    suggestionContent: f.suggestionContent,
+                    oneSentenceSummary: f.oneSentenceSummary,
+                    existingCode: f.existingCode,
+                    revisesSuggestionId: f.revisesSuggestionId,
+                    brokenKodyRulesIds: f.brokenKodyRulesIds,
+                });
+                const tagOf = (f) =>
+                    r.repeats?.some((x) => x.finding === f) ? 'repeat'
+                        : r.reversals?.some((x) => x.finding === f) ? 'reversal'
+                            : r.withheld?.includes(f) ? 'withheld'
+                                : r.revisions?.some((x) => x.finding === f) ? 'kept-linked'
+                                    : 'kept';
+                return (r.input || []).map((f) => ({ verdict: tagOf(f), ...brief(f) }));
+            }),
+        },
+        discarded: review.discarded.length,
+        sandboxCalls: counter.calls,
+        sandboxFailed: counter.failed,
+        anomalies: loop?.anomalies,
+        warnings: (loop?.warnings || []).length,
+        verification: loop?.verification && {
+            before: loop.verification.beforeCount,
+            after: loop.verification.afterCount,
+        },
+        delivered,
+        // What posting saves, for a later round's decision store (lifecycle.js).
+        posted: {
+            onFiles: review.shippedOnFiles.map(postedFields),
+            onPR: review.shippedOnPR.map(postedFields),
+        },
+        claims,
+    };
+}
+
+// A team rule eval attributes a finding to its rule. For whole-review quality,
+// a user receives the same useful (or incorrect) comment from any agent.
+async function scoreDeliveredClaims(c, delivered, judgeKey, ruleSpecific) {
     const claims = [];
     // A delivered comment answers one claim at most: two claims on the same
     // rule read alike, and one comment must not count as both.
@@ -417,6 +516,7 @@ async function once(c, judgeKey) {
         let match = null;
         for (const d of delivered) {
             if (taken.has(d)) continue;
+            if (ruleSpecific && claim.ruleId && !d.brokenKodyRulesIds?.includes(claim.ruleId)) continue;
             // `at` pins a claim to a region when two claims read alike. The
             // two lines of slack around it never reach into another claim's
             // region: a comment on the next function answers that one.
@@ -465,45 +565,7 @@ async function once(c, judgeKey) {
             pass,
         });
     }
-    const { PriorityStatus } = require('../../libs/platformData/domain/pullRequests/enums/priorityStatus.enum.ts');
-    const repeats = review.discarded.filter((s) => s.priorityStatus === PriorityStatus.DISCARDED_BY_REPEAT);
-    const loop = review.loops[0]?.result;
-    return {
-        case: c.id,
-        family: c.family,
-        sandbox: c.sandbox,
-        ms: Date.now() - t0,
-        // #2039: a delivered finding pointed at an earlier one by its prompt index
-        // ("previous decision #3"), which means nothing to the reader.
-        indexRefs: delivered.filter(
-            (d) => !d.alsoFoundIn && INDEX_REF.test(d.text),
-        ).length,
-        verificationEvidence: phase.verdicts,
-        // What the repeat drop kept off the PR.
-        alreadyPosted: repeats.map((r) => ({
-            file: r.relevantFile,
-            line: r.relevantLinesStart,
-            label: r.label,
-            revisesSuggestionId: r.revisesSuggestionId ?? null,
-        })),
-        repeatCheck: { model: checks.map((r) => r.model).join(',') || null },
-        discarded: review.discarded.length,
-        sandboxCalls: counter.calls,
-        sandboxFailed: counter.failed,
-        anomalies: loop?.anomalies,
-        warnings: (loop?.warnings || []).length,
-        verification: loop?.verification && {
-            before: loop.verification.beforeCount,
-            after: loop.verification.afterCount,
-        },
-        delivered,
-        // What posting saves, for a later round's decision store (lifecycle.js).
-        posted: {
-            onFiles: review.shippedOnFiles.map(postedFields),
-            onPR: review.shippedOnPR.map(postedFields),
-        },
-        claims,
-    };
+    return claims;
 }
 
 // The fields of a posted suggestion its decision record is read from
@@ -672,6 +734,7 @@ async function main() {
                     startedAt: STARTED_AT,
                     updatedAt: new Date().toISOString(),
                     complete,
+                    ...(SET === 'review-quality-2597' && { deliveryScope: 'all-agents' }),
                     selectedCases: selected.map((c) => c.id),
                     casesSourceDigest,
                     summary: summarize(rows),
@@ -816,7 +879,7 @@ function sharedResult(rows, selected) {
     };
 }
 
-module.exports = { once, instrumentVerifier, engineSnapshot, orgRoute };
+module.exports = { once, instrumentVerifier, engineSnapshot, orgRoute, scoreDeliveredClaims };
 if (require.main === module)
     main().catch((error) => {
         console.error(`INFRA: ${error.stack || error}`);

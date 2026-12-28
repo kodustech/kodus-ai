@@ -3,7 +3,9 @@ import type {
     TaskReference,
     TrackerLookup,
 } from '../business-validation.types';
+import { isSameRepository } from '../task-references';
 import { asRecord } from '../value-utils';
+import { artifactContext } from './github-issue-artifacts';
 import { McpToolSession } from './mcp-tool-session';
 import { McpTaskTracker, TrackerReadContext } from './tracker';
 
@@ -43,6 +45,7 @@ export class GitIssuesTracker extends McpTaskTracker {
     protected async lookup(
         reference: TaskReference,
         context: TrackerReadContext,
+        options?: { asParent?: boolean },
     ): Promise<TrackerLookup> {
         // A parent is read by its bare number here, whatever the source.
         if (
@@ -51,9 +54,24 @@ export class GitIssuesTracker extends McpTaskTracker {
         ) {
             return { status: 'not_found' };
         }
-        const repository =
-            (reference.kind === 'git_issue' && reference.repository) ||
-            context.repository;
+        // An issue of another repository is read only from a repository
+        // the workspace selected, named as it is stored; any other is a
+        // reference nothing answers.
+        const named =
+            reference.kind === 'git_issue' ? reference.repository : undefined;
+        const elsewhere =
+            !!named && !isSameRepository(named, context.repository);
+        const repository = elsewhere
+            ? context.referableRepositories?.find((candidate) =>
+                  isSameRepository(named, candidate),
+              )
+            : context.repository;
+        if (
+            (elsewhere && !repository) ||
+            (!elsewhere && context.repositoryOutsideSelection)
+        ) {
+            return { status: 'not_found' };
+        }
         if (!repository?.owner || !repository.name) {
             return {
                 status: 'error',
@@ -67,6 +85,8 @@ export class GitIssuesTracker extends McpTaskTracker {
                 teamId: context.organizationAndTeamData.teamId,
                 repository: { owner: repository.owner, name: repository.name },
                 issueNumber: Number(reference.id),
+                // Artifacts are the spec of the linked issue, not of its parent.
+                ...(options?.asParent ? {} : { includeArtifacts: true }),
             }),
         );
         if (payload.success === false) {
@@ -88,20 +108,34 @@ export class GitIssuesTracker extends McpTaskTracker {
             return { status: 'not_found' };
         }
 
+        const artifacts = artifactContext(issue);
+        const body = typeof issue.body === 'string' ? issue.body : undefined;
+        const links = hierarchy(issue, repository);
         return {
             status: 'found',
             task: {
                 tracker: this.name,
-                id:
-                    reference.kind === 'git_issue' && reference.repository
-                        ? `${repository.owner}/${repository.name}#${reference.id}`
-                        : `#${reference.id}`,
+                // One id per issue, however the PR names it: a re-check reads
+                // the task back by its URL, and `acme/web#12` there next to
+                // `#12` in the run before was another task to the run's
+                // comparison and to what a reviewer accepted (#1941).
+                id: isSameRepository(repository, context.repository)
+                    ? `#${reference.id}`
+                    : `${repository.owner}/${repository.name}#${reference.id}`,
                 title:
                     typeof issue.title === 'string' ? issue.title : undefined,
-                description:
-                    typeof issue.body === 'string' ? issue.body : undefined,
+                description: body,
                 url: typeof issue.url === 'string' ? issue.url : undefined,
-                links: hierarchy(issue, repository),
+                ...(artifacts?.sourceTexts.length
+                    ? { sourceTexts: artifacts.sourceTexts }
+                    : {}),
+                ...(artifacts?.hasArtifacts ? { hasArtifacts: true } : {}),
+                ...(artifacts?.unreadDocuments
+                    ? { unreadDocuments: artifacts.unreadDocuments }
+                    : {}),
+                links: artifacts?.documents.length
+                    ? { ...links, documents: artifacts.documents }
+                    : links,
             },
         };
     }

@@ -13,6 +13,8 @@ export type SpendLimitThreshold = (typeof SPEND_LIMIT_THRESHOLDS)[number];
 
 /** Spend attributed to a single BYOK model over a period, in US$. */
 export interface ModelSpend {
+    /** Portion of spentUsd billed by Kodus. */
+    kodusSpentUsd?: number;
     model: string;
     spentUsd: number;
 }

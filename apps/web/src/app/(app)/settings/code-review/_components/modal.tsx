@@ -31,10 +31,7 @@ import {
     PopoverContent,
     PopoverTrigger,
 } from "@components/ui/popover";
-import {
-    RichTextEditorWithMentions,
-    type RichTextEditorWithMentionsRef,
-} from "@components/ui/rich-text-editor-with-mentions";
+import type { RichTextEditorWithMentionsRef } from "@components/ui/rich-text-editor-with-mentions";
 import { Separator } from "@components/ui/separator";
 import { SliderWithMarkers } from "@components/ui/slider-with-markers";
 import { Switch } from "@components/ui/switch";
@@ -80,11 +77,33 @@ import {
 import { Controller, useForm } from "react-hook-form";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 
 import type { FormattedDirectoryCodeReviewConfig } from "../_types";
 import { getCentralizedPrToastPayload } from "../_utils/centralized-pr-feedback";
 import { ExternalReferencesDisplay } from "../[repositoryId]/pr-summary/_components/external-references-display";
+
+// Tiptap + ProseMirror are ~400 KB raw and only render once this dialog is
+// open, so they load with the dialog instead of with every page that can
+// open it. The fallback keeps the editor's min height; editorRef calls
+// already use optional chaining while the chunk loads.
+const LazyRichTextEditorWithMentions = React.lazy(() =>
+    import("@components/ui/rich-text-editor-with-mentions").then((m) => ({
+        default: m.RichTextEditorWithMentions,
+    })),
+);
+
+const RichTextEditorWithMentions = (
+    props: React.ComponentProps<typeof LazyRichTextEditorWithMentions>,
+) => (
+    <React.Suspense fallback={<div className={props.className} />}>
+        <LazyRichTextEditorWithMentions {...props} />
+    </React.Suspense>
+);
 
 const severityOptions: {
     value: KodyRule["severity"];
@@ -468,7 +487,9 @@ export const KodyRuleAddOrUpdateItemModal = ({
 
             toast({
                 title: "Error",
-                description: `An error occurred while ${rule?.uuid ? "updating" : "creating"} the ${entityLabel.toLowerCase()}. Please try again later.`,
+                description: isBlockedBeforeApi(error)
+                    ? BLOCKED_BEFORE_API_MESSAGE
+                    : `An error occurred while ${rule?.uuid ? "updating" : "creating"} the ${entityLabel.toLowerCase()}. Please try again later.`,
                 variant: "alert",
             });
 

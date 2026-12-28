@@ -6,6 +6,7 @@ const ledgerSlot = {
     env: 'LEDGER_TOKEN',
 };
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import * as yaml from 'js-yaml';
 
 import { CLI_SECRET_MASK } from '@libs/code-review/domain/custom-agents/cli-secrets';
 import { customAgentsRevisionsAtLevel } from '@libs/code-review/domain/custom-agents/revision';
@@ -46,12 +47,23 @@ const buildUseCase = (
         otherRepositoryConfigs?: Record<string, unknown>;
         directoryConfigs?: Record<string, unknown>;
         license?: Record<string, unknown>;
+        byok?: unknown;
+        /** On the Ultra review alpha; on unless a test says otherwise. */
+        ultraEnabled?: boolean;
+        centralizedConfigPrService?: Record<string, unknown>;
     } = {},
 ) => {
     const createOrUpdateParametersUseCase = {
         execute: jest.fn().mockResolvedValue(true),
     };
     const eventEmitter = { emit: jest.fn() };
+    const validateOrganizationLicense = jest.fn().mockResolvedValue(
+        stored.license ?? {
+            valid: true,
+            subscriptionStatus: 'active',
+            planType: 'teams_byok',
+        },
+    );
     const useCase = new UpdateOrCreateCodeReviewParameterUseCase(
         {
             findByKey: jest.fn().mockResolvedValue({
@@ -106,7 +118,7 @@ const buildUseCase = (
         { ensure: jest.fn() } as any,
         { detectAndSaveReferences: jest.fn() } as any,
         { buildConfigKey: jest.fn().mockReturnValue('config-key') } as any,
-        {
+        (stored.centralizedConfigPrService ?? {
             getCentralizedRepositoryIfEnabled: jest
                 .fn()
                 .mockResolvedValue(null),
@@ -114,20 +126,21 @@ const buildUseCase = (
             createMutationPullRequestIfEnabled: jest
                 .fn()
                 .mockResolvedValue({ mode: 'direct' }),
-        } as any,
+        }) as any,
         { find: jest.fn().mockResolvedValue([]) } as any,
-        { getBYOKConfig: jest.fn(), getSubscriptionStatus: jest.fn() } as any,
-        { execute: jest.fn().mockResolvedValue(undefined) } as any,
         {
-            validateOrganizationLicense: jest.fn().mockResolvedValue(
-                stored.license ?? {
-                    valid: true,
-                    subscriptionStatus: 'active',
-                    planType: 'teams_byok',
-                },
-            ),
+            getBYOKConfig: jest.fn().mockResolvedValue(stored.byok ?? null),
+            getSubscriptionStatus: jest.fn(),
         } as any,
+        { execute: jest.fn().mockResolvedValue(undefined) } as any,
+        { validateOrganizationLicense } as any,
         { codeReviewSettingsUpdated: jest.fn() } as any,
+        undefined,
+        {
+            isEnabledFor: jest
+                .fn()
+                .mockResolvedValue(stored.ultraEnabled ?? true),
+        } as any,
     );
 
     const save = async (
@@ -162,7 +175,13 @@ const buildUseCase = (
             : repository.configs;
     };
 
-    return { save, eventEmitter, useCase, createOrUpdateParametersUseCase };
+    return {
+        save,
+        eventEmitter,
+        useCase,
+        createOrUpdateParametersUseCase,
+        validateOrganizationLicense,
+    };
 };
 
 describe('UpdateOrCreateCodeReviewParameterUseCase — custom agents', () => {
@@ -588,5 +607,341 @@ describe('UpdateOrCreateCodeReviewParameterUseCase — custom agents', () => {
             expect(configs.customAgents ?? []).toEqual([]);
             expect(configs.knowledge ?? []).toEqual([]);
         });
+    });
+});
+
+describe('UpdateOrCreateCodeReviewParameterUseCase — custom agents and kodus-config.yml', () => {
+    const storedAgents = {
+        customAgents: [ledgerAgent([])],
+        knowledge: [
+            {
+                path: 'docs/ledger.md',
+                kind: 'doc',
+                linkedTo: [{ agentId: 'ledger-agent' }],
+            },
+        ],
+    };
+
+    it('a sync of a repository keeps its stored agents and knowledge and drops what the file no longer has', async () => {
+        const configs = await buildUseCase({
+            ...storedAgents,
+            ignorePaths: ['legacy/**'],
+        }).save({ summary: { generatePRSummary: false } }, { source: 'sync' });
+
+        expect(configs.customAgents).toEqual(storedAgents.customAgents);
+        expect(configs.knowledge).toEqual(storedAgents.knowledge);
+        expect(configs.summary).toEqual({ generatePRSummary: false });
+        expect(configs.ignorePaths).toBeUndefined();
+    });
+
+    it('a sync of the global config keeps its stored agents and knowledge', async () => {
+        const { useCase, createOrUpdateParametersUseCase } = buildUseCase(
+            {},
+            { globalConfigs: storedAgents },
+        );
+
+        await useCase.execute({
+            actor: {
+                source: 'sync',
+                organizationId: 'org-1',
+                userId: 'kody',
+                userEmail: 'kody@kodus.io',
+            },
+            configValue: { summary: { generatePRSummary: false } },
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            skipAuthorization: true,
+        } as any);
+
+        const saved = createOrUpdateParametersUseCase.execute.mock.calls[0][1];
+        expect(saved.configs.customAgents).toEqual(storedAgents.customAgents);
+        expect(saved.configs.knowledge).toEqual(storedAgents.knowledge);
+        expect(saved.configs.summary).toEqual({ generatePRSummary: false });
+    });
+
+    it('a save in centralized mode stores the agents and leaves them out of the proposed kodus-config.yml', async () => {
+        const centralizedConfigPrService = {
+            getCentralizedRepositoryIfEnabled: jest.fn().mockResolvedValue({
+                id: 'central-repo-1',
+                name: 'centralized-config',
+            }),
+            getScopedKodusConfigFileContent: jest.fn().mockResolvedValue(null),
+            createMutationPullRequestIfEnabled: jest.fn().mockResolvedValue({
+                mode: 'centralized-pr',
+                prUrl: 'https://example.test/pr/1',
+                pending: true,
+            }),
+            buildCentralizedPath: jest
+                .fn()
+                .mockImplementation(({ repositoryFolder, relativePath }) =>
+                    repositoryFolder === 'global'
+                        ? relativePath
+                        : `${repositoryFolder}/${relativePath}`,
+                ),
+        };
+
+        const configs = await buildUseCase(
+            {},
+            { centralizedConfigPrService },
+        ).save(
+            {
+                ...storedAgents,
+                ignorePaths: ['src/generated/**'],
+            },
+            { source: 'web' },
+        );
+
+        expect(configs.customAgents).toEqual(storedAgents.customAgents);
+
+        const mutationRequest =
+            centralizedConfigPrService.createMutationPullRequestIfEnabled.mock
+                .calls[0][0];
+        const files = mutationRequest.files({ repositoryFolder: 'ledger' });
+        const parsedFile = yaml.load(files[0]?.content) as Record<string, any>;
+        expect(parsedFile.ignorePaths).toEqual(['src/generated/**']);
+        expect(parsedFile.customAgents).toBeUndefined();
+        expect(parsedFile.knowledge).toBeUndefined();
+    });
+});
+
+describe('UpdateOrCreateCodeReviewParameterUseCase — heavy review mode', () => {
+    const FREE = {
+        valid: true,
+        subscriptionStatus: 'active',
+        planType: 'free_byok',
+    };
+
+    it.each(['web', 'cli', 'sync'])(
+        'saves heavy on Teams from a %s save',
+        async (source) => {
+            const configs = await buildUseCase().save(
+                { reviewMode: 'heavy' },
+                { source },
+            );
+
+            expect(configs.reviewMode).toBe('heavy');
+        },
+    );
+
+    it.each(['web', 'cli'])(
+        'on free, refuses a %s save asking for heavy, saying why',
+        async (source) => {
+            await expect(
+                buildUseCase({}, { license: FREE }).save(
+                    { reviewMode: 'heavy' },
+                    { source },
+                ),
+            ).rejects.toThrow(
+                'Heavy mode is available on the Teams and Enterprise plans',
+            );
+        },
+    );
+
+    it('on free, a kodus-config.yml sync leaves heavy out and keeps the stored mode and the other settings', async () => {
+        const configs = await buildUseCase(
+            { reviewMode: 'balanced' },
+            { license: FREE },
+        ).save(
+            { reviewMode: 'heavy', summary: { generatePRSummary: false } },
+            { source: 'sync' },
+        );
+
+        // Balanced is the default, so it is stored as no override.
+        expect(configs.reviewMode).toBeUndefined();
+        expect(configs.summary).toEqual({ generatePRSummary: false });
+    });
+
+    it('a sync replaces the stored config, so on free a stored heavy becomes Balanced', async () => {
+        const configs = await buildUseCase(
+            { reviewMode: 'heavy' },
+            { license: FREE },
+        ).save({ reviewMode: 'heavy' }, { source: 'sync' });
+
+        expect(configs.reviewMode).toBeUndefined();
+    });
+
+    it('on free, saves Balanced', async () => {
+        const configs = await buildUseCase(
+            { reviewMode: 'heavy' },
+            { license: FREE },
+        ).save({ reviewMode: 'balanced' }, { source: 'web' });
+
+        // Balanced is the default, so the save stores it as no override.
+        expect(configs.reviewMode ?? 'balanced').toBe('balanced');
+    });
+});
+
+describe('UpdateOrCreateCodeReviewParameterUseCase — locked review modes', () => {
+    const FREE = {
+        valid: true,
+        subscriptionStatus: 'active',
+        planType: 'free_byok',
+    };
+    const TRIAL = {
+        valid: true,
+        subscriptionStatus: 'trial',
+        planType: 'teams_managed',
+    };
+    const trioConfig = (ultraModelIds?: string[]) => ({
+        version: 2,
+        credentials: [
+            { id: 'c1', provider: 'openai', apiKey: 'cipher' },
+            { id: 'c2', provider: 'anthropic', apiKey: 'cipher' },
+        ],
+        models: [
+            { id: 'm1', credentialId: 'c1', model: 'gpt-6.1-sol' },
+            { id: 'm2', credentialId: 'c2', model: 'claude-opus-5-5' },
+            { id: 'm3', credentialId: 'c2', model: 'claude-sonnet-5-5' },
+        ],
+        routing: { defaultModelId: 'm1', ultraModelIds },
+    });
+
+    it('saves Ultra on Teams with three models set for it', async () => {
+        const configs = await buildUseCase(
+            {},
+            { byok: trioConfig(['m1', 'm2', 'm3']) },
+        ).save({ reviewMode: 'ultra' }, { source: 'web' });
+        expect(configs.reviewMode).toBe('ultra');
+    });
+
+    it("saves Ultra on a trial with three of the team's own models", async () => {
+        const configs = await buildUseCase(
+            {},
+            { license: TRIAL, byok: trioConfig(['m1', 'm2', 'm3']) },
+        ).save(
+            { riskReviewRouting: { riskFound: 'ultra' } },
+            { source: 'web' },
+        );
+        expect(configs.riskReviewRouting?.riskFound).toBe('ultra');
+    });
+
+    it('refuses Ultra outside its alpha, from the mode or a risk route, before reading the plan', async () => {
+        for (const configValue of [
+            { reviewMode: 'ultra' },
+            { riskReviewRouting: { riskFound: 'ultra' } },
+        ]) {
+            const { save, validateOrganizationLicense } = buildUseCase(
+                {},
+                {
+                    ultraEnabled: false,
+                    byok: trioConfig(['m1', 'm2', 'm3']),
+                },
+            );
+            await expect(save(configValue, { source: 'web' })).rejects.toThrow(
+                'Ultra review is not available for this organization yet',
+            );
+            expect(validateOrganizationLicense).not.toHaveBeenCalled();
+        }
+    });
+
+    it('refuses Ultra on free, from the mode or a risk route', async () => {
+        for (const configValue of [
+            { reviewMode: 'ultra' },
+            { riskReviewRouting: { noRisk: 'ultra' } },
+        ]) {
+            await expect(
+                buildUseCase(
+                    {},
+                    { license: FREE, byok: trioConfig(['m1', 'm2', 'm3']) },
+                ).save(configValue, { source: 'web' }),
+            ).rejects.toThrow(
+                'Ultra review is available on the Teams and Enterprise plans',
+            );
+        }
+    });
+
+    it('refuses Ultra when the plan cannot be read, saying so rather than that the plan lacks it', async () => {
+        await expect(
+            buildUseCase(
+                {},
+                {
+                    license: { valid: false, unavailable: true },
+                    byok: trioConfig(['m1', 'm2', 'm3']),
+                },
+            ).save({ reviewMode: 'ultra' }, { source: 'web' }),
+        ).rejects.toThrow("Kody could not read this organization's plan");
+    });
+
+    it('refuses Ultra with no three models set for it, saying why', async () => {
+        await expect(
+            buildUseCase({}, { byok: trioConfig(['m1', 'm2']) }).save(
+                { reviewMode: 'ultra' },
+                { source: 'web' },
+            ),
+        ).rejects.toThrow('three different models set under Ultra models');
+        await expect(
+            buildUseCase({}, { byok: null }).save(
+                { reviewMode: 'ultra' },
+                { source: 'web' },
+            ),
+        ).rejects.toThrow(
+            'needs three of your own models, and this organization has 0',
+        );
+    });
+
+    it('a scope already on Ultra saves its other settings while a model of the three is unavailable', async () => {
+        const configs = await buildUseCase(
+            { reviewMode: 'ultra' },
+            { byok: trioConfig(['m1', 'm2']) },
+        ).save(
+            { reviewMode: 'ultra', summary: { generatePRSummary: false } },
+            { source: 'web' },
+        );
+        expect(configs.reviewMode).toBe('ultra');
+        expect(configs.summary).toEqual({ generatePRSummary: false });
+    });
+
+    it('a risk route changed to Ultra is still refused while a model of the three is unavailable', async () => {
+        await expect(
+            buildUseCase(
+                { reviewMode: 'ultra' },
+                { byok: trioConfig(['m1', 'm2']) },
+            ).save(
+                {
+                    reviewMode: 'ultra',
+                    riskReviewRouting: { riskFound: 'ultra' },
+                },
+                { source: 'web' },
+            ),
+        ).rejects.toThrow('three different models set under Ultra models');
+    });
+
+    it('on free, an undo of a risk route that sends the inherited Heavy saves: nothing is stored for it', async () => {
+        const configs = await buildUseCase(
+            { riskReviewRouting: { riskFound: 'balanced' } },
+            { license: FREE },
+        ).save(
+            { riskReviewRouting: { riskFound: 'heavy' } },
+            {
+                source: 'web',
+                inheritFields: ['riskReviewRouting.riskFound'],
+            },
+        );
+        expect(configs.riskReviewRouting?.riskFound).toBeUndefined();
+    });
+
+    it('refuses heavy on free when it comes through a risk route too', async () => {
+        await expect(
+            buildUseCase({}, { license: FREE }).save(
+                { riskReviewRouting: { riskFound: 'heavy' } },
+                { source: 'web' },
+            ),
+        ).rejects.toThrow(
+            'Heavy mode is available on the Teams and Enterprise plans',
+        );
+    });
+
+    it('a kodus-config.yml sync on free leaves the locked routes out and keeps the rest', async () => {
+        const configs = await buildUseCase({}, { license: FREE }).save(
+            {
+                riskReviewRouting: { noRisk: 'balanced', riskFound: 'ultra' },
+                summary: { generatePRSummary: false },
+            },
+            { source: 'sync' },
+        );
+        expect(configs.riskReviewRouting?.riskFound).toBeUndefined();
+        expect(configs.summary).toEqual({ generatePRSummary: false });
     });
 });

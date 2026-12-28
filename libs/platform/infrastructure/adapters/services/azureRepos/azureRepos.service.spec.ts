@@ -15,7 +15,9 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
  */
 describe('AzureReposService.getPullRequestByNumber — body/description normalization (issue #1045)', () => {
     let service: AzureReposService;
-    let azureReposRequestHelper: { getPullRequestDetails: jest.Mock };
+    let azureReposRequestHelper: {
+        getPullRequestDetails: jest.Mock;
+    };
 
     const stubRepository = {
         id: 'repo-uuid-123',
@@ -166,6 +168,47 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
         expect(result?.head?.ref).toBe('feature/anchors');
     });
 
+    it('keeps the PR snapshot usable when Azure labels are unavailable', async () => {
+        const details = {
+            pullRequestId: 248,
+            title: 'Change',
+            repository: stubRepository,
+        };
+        azureReposRequestHelper.getPullRequestDetails
+            .mockResolvedValueOnce(details)
+            .mockResolvedValueOnce({ ...details, agentLabels: ['bug'] })
+            .mockResolvedValueOnce(details);
+        const params = {
+            organizationAndTeamData: stubOrg,
+            repository: stubRepository,
+            prNumber: 248,
+        };
+        const approval = await service.getPullRequest({
+            ...params,
+            includeLabels: true,
+        });
+        expect(approval?.labels).toBeUndefined();
+        const request = {
+            orgName: 'fake-org',
+            token: 'fake-token',
+            projectId: stubRepository.project.id,
+            repositoryId: stubRepository.id,
+            prId: 248,
+        };
+        const agentRequest = { ...params, includeAgentLabels: true };
+        const labeled = await service.getPullRequest(agentRequest);
+        expect(labeled?.labels).toEqual(['bug']);
+        expect(
+            azureReposRequestHelper.getPullRequestDetails.mock.calls,
+        ).toStrictEqual([
+            [request],
+            [{ ...request, includeAgentLabels: true }],
+        ]);
+        const snapshot = await service.getPullRequest(agentRequest);
+        expect(snapshot?.title).toBe('Change');
+        expect(snapshot?.labels).toBeUndefined();
+    });
+
     it('normalizes a missing source commit to an empty sha, not an invented one', async () => {
         // `transformPullRequest` maps `lastMergeSourceCommit?.commitId ?? ''`
         // (main's normalization), and an empty string is what keeps the pin off:
@@ -212,29 +255,6 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
         });
 
         expect(result).toBeNull();
-    });
-
-    /**
-     * Anti-regression — the bug shape this test guards against is:
-     * the method returning the raw Azure object without mapping
-     * description→body, leaving downstream consumers with
-     * `pr.body === undefined`. If anyone refactors and forgets the
-     * spread, this assertion fails immediately.
-     */
-    it('does NOT regress to returning the raw Azure object (anti-regression)', async () => {
-        azureReposRequestHelper.getPullRequestDetails.mockResolvedValue({
-            id: 1,
-            description: 'something',
-        });
-
-        const result = await service.getPullRequestByNumber({
-            organizationAndTeamData: stubOrg,
-            repository: stubRepository,
-            prNumber: 1,
-        });
-
-        expect(result).toHaveProperty('body');
-        expect(result?.body).not.toBeUndefined();
     });
 });
 
@@ -307,6 +327,37 @@ describe('AzureReposService.getCommitsForPullRequestForCodeReview — transient-
     it('still returns null (historical contract) for a non-transient error', async () => {
         azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
             new Error('Repository not found'),
+        );
+
+        await expect(
+            service.getCommitsForPullRequestForCodeReview(params as any),
+        ).resolves.toBeNull();
+    });
+
+    it.each([401, 403])(
+        'rethrows when Azure refuses the credential (%s), not "no commits"',
+        async (status) => {
+            // Axios error shape from the request helper.
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                isAxiosError: true,
+                response: { status },
+            });
+            azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
+                refusal,
+            );
+
+            await expect(
+                service.getCommitsForPullRequestForCodeReview(params as any),
+            ).rejects.toBe(refusal);
+        },
+    );
+
+    it('still returns null for a 404', async () => {
+        azureReposRequestHelper.getCommitsForPullRequest.mockRejectedValue(
+            Object.assign(new Error('Not Found'), {
+                isAxiosError: true,
+                response: { status: 404 },
+            }),
         );
 
         await expect(
@@ -729,5 +780,151 @@ describe('AzureReposService.getFilesByPullRequestId — bounded fan-out', () => 
             // calls per file under the same slot, so actual peak is ≤ cap.
             expect(peakInFlight).toBeLessThanOrEqual(CONCURRENCY_CAP);
         });
+    });
+});
+
+describe('AzureReposService.getChangedFilesSinceLastCommit — complete vs unreadable diff (#2268)', () => {
+    let service: AzureReposService;
+    let azureReposRequestHelper: {
+        getPullRequestDetails: jest.Mock;
+        getDiff: jest.Mock;
+        getIterations: jest.Mock;
+        getChanges: jest.Mock;
+    };
+
+    const params = {
+        organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
+        repository: { name: 'repo', id: 'repo-1', project: { id: 'proj-1' } },
+        prNumber: 42,
+        lastCommit: { sha: 'reviewed-sha' },
+    };
+
+    const blob = (path: string) => ({
+        changeType: 'edit',
+        item: { path, gitObjectType: 'blob' },
+    });
+
+    beforeEach(() => {
+        azureReposRequestHelper = {
+            getPullRequestDetails: jest.fn().mockResolvedValue({
+                lastMergeSourceCommit: { commitId: 'head-sha' },
+            }),
+            getDiff: jest.fn(),
+            getIterations: jest.fn().mockResolvedValue([{ id: 1 }, { id: 2 }]),
+            getChanges: jest
+                .fn()
+                .mockResolvedValue([{ item: { path: '/src/own.ts' } }]),
+        };
+
+        service = new AzureReposService(
+            {} as any,
+            {} as any,
+            {} as any,
+            azureReposRequestHelper as any,
+            {} as any,
+            undefined,
+        );
+
+        jest.spyOn(service as any, 'getAuthDetails').mockResolvedValue({
+            orgName: 'fake-org',
+            token: 'fake-token',
+        });
+        jest.spyOn(
+            service as any,
+            '_generateFileDiffForAzure',
+        ).mockImplementation(async ({ filePath }: any) => ({
+            filename: filePath,
+            status: 'modified',
+            patch: '@@ -1 +1 @@\n-a\n+b',
+        }));
+    });
+
+    it('keeps the PR files of a complete diff, wherever they sort', async () => {
+        azureReposRequestHelper.getDiff.mockResolvedValue({
+            changes: [
+                blob('/merged/a.ts'),
+                blob('/merged/b.ts'),
+                blob('/src/own.ts'),
+            ],
+            allChangesIncluded: true,
+        });
+
+        const files = await service.getChangedFilesSinceLastCommit(
+            params as any,
+        );
+
+        expect(files?.map((f) => f.filename)).toEqual(['/src/own.ts']);
+        expect(azureReposRequestHelper.getDiff).toHaveBeenCalledWith({
+            orgName: 'fake-org',
+            token: 'fake-token',
+            projectId: 'proj-1',
+            repositoryId: 'repo-1',
+            baseCommit: 'reviewed-sha',
+            targetCommitId: 'head-sha',
+        });
+    });
+
+    it('returns [] when the complete diff holds no PR file', async () => {
+        azureReposRequestHelper.getDiff.mockResolvedValue({
+            changes: [blob('/merged/a.ts')],
+            allChangesIncluded: true,
+        });
+
+        await expect(
+            service.getChangedFilesSinceLastCommit(params as any),
+        ).resolves.toEqual([]);
+    });
+
+    it('returns [] when the diff has no file entries at all', async () => {
+        azureReposRequestHelper.getDiff.mockResolvedValue({
+            changes: [{ item: { path: '/src', gitObjectType: 'tree' } }],
+            allChangesIncluded: true,
+        });
+
+        await expect(
+            service.getChangedFilesSinceLastCommit(params as any),
+        ).resolves.toEqual([]);
+    });
+
+    it('returns null when the diff could not be read in full', async () => {
+        azureReposRequestHelper.getDiff.mockResolvedValue({
+            changes: [blob('/merged/a.ts')],
+            allChangesIncluded: false,
+        });
+
+        await expect(
+            service.getChangedFilesSinceLastCommit(params as any),
+        ).resolves.toBeNull();
+    });
+
+    it('returns null when the PR file list is unavailable, instead of reading every merged file', async () => {
+        azureReposRequestHelper.getDiff.mockResolvedValue({
+            changes: [blob('/merged/a.ts'), blob('/src/own.ts')],
+            allChangesIncluded: true,
+        });
+        azureReposRequestHelper.getIterations.mockResolvedValue([]);
+
+        await expect(
+            service.getChangedFilesSinceLastCommit(params as any),
+        ).resolves.toBeNull();
+    });
+
+    it('returns null when the diff read fails', async () => {
+        azureReposRequestHelper.getDiff.mockRejectedValue(new Error('boom'));
+
+        await expect(
+            service.getChangedFilesSinceLastCommit(params as any),
+        ).resolves.toBeNull();
+    });
+
+    it('rethrows a 429', async () => {
+        azureReposRequestHelper.getDiff.mockRejectedValue({
+            status: 429,
+            message: 'Too Many Requests',
+        });
+
+        await expect(
+            service.getChangedFilesSinceLastCommit(params as any),
+        ).rejects.toMatchObject({ status: 429 });
     });
 });

@@ -30,6 +30,12 @@ import type {
     BYOKConfig,
     LlmTask,
 } from '@libs/llm/byok-config';
+import { LlmErrorCategory } from './error-classifier';
+import { KodusRouteUnavailable } from './providers/kodus/route-error';
+import { reportRateLimitOnlyIfFinal } from './rate-limit-window';
+import { timeoutSignal } from '@libs/llm/llm-call';
+import { enabledOffering } from '@libs/llm/providers/kodus/routes';
+import { RATE_LIMIT_WINDOW_BUDGET_MS } from '@libs/llm/retry-policy';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
 import { asServedSlot } from '@libs/llm/served-slot';
 import type { RequestContext } from '@libs/llm/routing-strategy';
@@ -40,6 +46,7 @@ import {
 } from '@libs/llm/structured-review-call';
 import {
     runAgentLoopCall,
+    type AgentLoopParams,
     type AgentLoopSeams,
 } from '@libs/llm/agent-loop-call';
 import {
@@ -50,7 +57,10 @@ import {
 /** The raw AI SDK result an agent-loop call returns (steps / usage / text). */
 export type AgentLoopResult = Awaited<ReturnType<typeof generateText>>;
 
-export interface LlmRequest extends Omit<BaseReviewCallParams, 'byokConfig' | 'user'> {
+export interface LlmRequest extends Omit<
+    BaseReviewCallParams,
+    'byokConfig' | 'user'
+> {
     /** A pre-resolved slot — the caller already routed task → slot. */
     byokConfig?: NormalizedModel;
     /** OR route here: the org's stored BYOK config + the task. Pure routing. */
@@ -69,7 +79,9 @@ export interface LlmRequest extends Omit<BaseReviewCallParams, 'byokConfig' | 'u
     loop?: AgentLoopSeams;
     /** The conversation array for the loop path (the runner assembles it). */
     messages?: ModelMessage[];
-    /** Cancellation / hard-timeout signal (loop path; the caller composes it). */
+    /** Cancellation / hard-timeout signal. The loop composes it with its own
+     *  deadline; a one-shot call aborts its requests and its rate-limit waits
+     *  on it. */
     signal?: AbortSignal;
     /** BYOK failure reporter (byok-error-counter hook). */
     reporter?: (input: {
@@ -126,7 +138,6 @@ function toExecutorParams(
         // loop-only fields never reach the one-shot executor
         loop: _loop,
         messages: _messages,
-        signal: _signal,
         reporter: _reporter,
         // a pre-resolved slot is re-injected per attempt by `run`, not here
         byokConfig: _byokConfig,
@@ -182,6 +193,7 @@ export class LLM {
         const slot = resolveSlot(req);
         const attempts = [slot, slot?.fallback];
         const failoverOpts = {
+            signal: req.signal,
             runName: req.runName,
             organizationId: req.organizationId,
         };
@@ -191,29 +203,82 @@ export class LLM {
         // loop seams. Returns the raw result for the runner to map onto RunState.
         if (req.loop) {
             const loop = req.loop;
-            return runWithModelFailover(
-                attempts,
-                (attemptSlot, control) =>
-                    runAgentLoopCall({
-                        byokConfig: attemptSlot,
-                        system: req.system,
-                        messages: req.messages ?? [],
-                        loop: loopWithFailoverGuard(loop, control),
-                        runName: req.runName,
-                        spanName: req.spanName,
-                        attrs: req.attrs,
-                        organizationId: req.organizationId,
-                        reporter: req.reporter,
-                        queueTimeoutMs: req.queueTimeoutMs,
-                        provider: req.provider,
-                        providerOptions: req.providerOptions,
-                        telemetryMetadata: req.telemetryMetadata,
-                        signal: req.signal,
-                        maxOutputTokens: req.maxOutputTokens,
-                        temperature: req.temperature,
-                    }),
-                failoverOpts,
-            );
+            const { reporter } = req;
+            let fallbackReported = false;
+            let fallbackQueueExpired = false;
+            const attempt = (
+                attemptSlot: NormalizedModel | undefined,
+                control: FailoverAttemptControl,
+            ) => {
+                // A sibling's failure may be the abort reason, including a
+                // status that would otherwise trigger another model attempt.
+                req.signal?.throwIfAborted();
+                let report = reporter;
+                let fallback: AgentLoopParams['fallback'];
+                if (
+                    attemptSlot &&
+                    attemptSlot !== slot &&
+                    reporter &&
+                    slot?.provider === 'kodus'
+                ) {
+                    report = (failure) => {
+                        fallbackReported = true;
+                        reporter(failure);
+                    };
+                    fallback = {
+                        onInitialQueueTimeout: () => {
+                            fallbackQueueExpired = true;
+                        },
+                        onSetupError: (error) => {
+                            // Builder errors can contain credentials. Only
+                            // report the affected provider and a safe message.
+                            const unavailable =
+                                error instanceof KodusRouteUnavailable;
+                            const failure = {
+                                organizationId: req.organizationId,
+                                provider: attemptSlot.provider,
+                                category: unavailable
+                                    ? LlmErrorCategory.GATEWAY_UNAVAILABLE
+                                    : LlmErrorCategory.CONFIG_INVALID,
+                                errorMessage: unavailable
+                                    ? 'The fallback Kodus route is unavailable.'
+                                    : 'Could not initialize the fallback model. Check its configuration and credentials.',
+                            };
+                            report?.(failure);
+                        },
+                    };
+                }
+                return runAgentLoopCall({
+                    byokConfig: attemptSlot,
+                    system: req.system,
+                    messages: req.messages ?? [],
+                    loop: loopWithFailoverGuard(loop, control),
+                    runName: req.runName,
+                    spanName: req.spanName,
+                    attrs: req.attrs,
+                    organizationId: req.organizationId,
+                    reporter: report,
+                    fallback,
+                    queueTimeoutMs: req.queueTimeoutMs,
+                    provider:
+                        attemptSlot === slot
+                            ? req.provider
+                            : attemptSlot?.provider,
+                    providerOptions: req.providerOptions,
+                    telemetryMetadata: req.telemetryMetadata,
+                    signal: req.signal,
+                    maxOutputTokens: req.maxOutputTokens,
+                    temperature: req.temperature,
+                });
+            };
+            const execute = () =>
+                runWithModelFailover(attempts, attempt, failoverOpts);
+            return slot?.provider === 'kodus' && slot.fallback && reporter
+                ? reportRateLimitOnlyIfFinal(
+                      execute,
+                      () => fallbackQueueExpired && !fallbackReported,
+                  )
+                : execute();
         }
 
         // Pull the schema out first so a text call can never carry a stray
@@ -221,18 +286,41 @@ export class LLM {
         // never veto failover — a primary failure re-issues cleanly on the fallback.
         const { schema, ...rest } = req;
         const baseParams = toExecutorParams(rest);
-        return runWithModelFailover(
-            attempts,
-            (attemptSlot) => {
-                const params: BaseReviewCallParams = {
-                    ...baseParams,
-                    byokConfig: attemptSlot,
-                };
-                return schema
-                    ? runStructuredReviewCall({ ...params, schema })
-                    : runTextReviewCall(params);
-            },
-            failoverOpts,
-        );
+        const execute = () =>
+            runWithModelFailover(
+                attempts,
+                (attemptSlot) => {
+                    const params: BaseReviewCallParams = {
+                        ...baseParams,
+                        byokConfig: attemptSlot,
+                    };
+                    return schema
+                        ? runStructuredReviewCall({ ...params, schema })
+                        : runTextReviewCall(params);
+                },
+                failoverOpts,
+            );
+        if (
+            !slot?.fallback ||
+            slot.provider !== 'kodus' ||
+            !enabledOffering(slot.model) ||
+            req.timeoutMs == null
+        )
+            return execute();
+
+        // Each executor owns its active timeout. A slow provider failure must
+        // leave the fallback its own attempt, bounded by the original wall.
+        const shared = AbortSignal.any([
+            timeoutSignal(req.timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS),
+            ...(req.signal ? [req.signal] : []),
+        ]);
+        baseParams.signal = shared;
+        return execute().catch((error) => {
+            // Retry delays reject with AbortError even for a timed-out
+            // signal. Preserve the caller's cancellation if it won the race.
+            if (shared.aborted && error?.name === 'AbortError')
+                throw shared.reason;
+            throw error;
+        });
     }
 }

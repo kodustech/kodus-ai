@@ -24,6 +24,8 @@ import { BadRequestException } from '@nestjs/common';
 import {
     TestByokConnectionUseCase,
     assertSafeOpenAICompatibleUrl,
+    describeProbe,
+    hostsOnlyForLog,
 } from './test-byok-connection.use-case';
 import { lookup as dnsLookup } from 'dns/promises';
 
@@ -738,6 +740,16 @@ describe('normalizeError → fromHttpStatus mapping (via AI SDK error facts)', (
         expect(normalize(sdkErr(400)).code).toBe('bad_request');
     });
 
+    // #2130 QA of #2792: the review called Google's wrong key an invalid key
+    // and the Test called it a bad request.
+    it('Google 400 "API key not valid" → auth, as the review reads it', () => {
+        const res = normalize(
+            sdkErr(400, 'API key not valid. Please pass a valid API key.'),
+        );
+        expect(res.code).toBe('auth');
+        expect(res.ok).toBe(false);
+    });
+
     it('402 → payment', () => {
         expect(normalize(sdkErr(402)).code).toBe('payment');
     });
@@ -747,6 +759,165 @@ describe('normalizeError → fromHttpStatus mapping (via AI SDK error facts)', (
         expect(res.code).toBe('rate_limit');
         expect(res.ok).toBe(true);
     });
+
+    // QA of #2700: the review comment said "out of credits" for this key and
+    // the Test said "throttling". Both read the 429 the same way now.
+    it.each([
+        'You exceeded your current quota, please check your plan and billing details.',
+        'Quota exceeded. Please retry in 61s.',
+    ])('429 with a spent quota (%s) → payment, ok:false', (message) => {
+        const res = normalize(sdkErr(429, message));
+        expect(res.code).toBe('payment');
+        expect(res.ok).toBe(false);
+    });
+
+    it('429 per-minute window → rate_limit, ok:true', () => {
+        const res = normalize(
+            sdkErr(
+                429,
+                'You exceeded your current quota, please check your plan and billing details. Please retry in 17.3s.',
+            ),
+        );
+        expect(res.code).toBe('rate_limit');
+        expect(res.ok).toBe(true);
+    });
+
+    // Google names a per-minute window in the body (quotaId, RetryInfo), not
+    // always in the message. The review reads the body; the Test must too, or
+    // it calls a throttled key "out of credits".
+    const googleBody = (quotaId: string, retryDelay?: string) =>
+        JSON.stringify({
+            error: {
+                code: 429,
+                message:
+                    'You exceeded your current quota, please check your plan and billing details.',
+                status: 'RESOURCE_EXHAUSTED',
+                details: [
+                    {
+                        '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                        'violations': [
+                            {
+                                quotaMetric:
+                                    'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                                quotaId,
+                                quotaDimensions: {
+                                    location: 'global',
+                                    model: 'gemini-3.5-flash',
+                                },
+                                quotaValue: '10',
+                            },
+                        ],
+                    },
+                    {
+                        '@type': 'type.googleapis.com/google.rpc.Help',
+                        'links': [
+                            {
+                                description:
+                                    'Learn more about Gemini API quotas',
+                                url: 'https://ai.google.dev/gemini-api/docs/rate-limits',
+                            },
+                        ],
+                    },
+                    ...(retryDelay
+                        ? [
+                              {
+                                  '@type':
+                                      'type.googleapis.com/google.rpc.RetryInfo',
+                                  retryDelay,
+                              },
+                          ]
+                        : []),
+                ],
+            },
+        });
+    // As the AI SDK hands it: the body as text, longer than the 500
+    // characters the Test keeps of a text body.
+    const googleErr = (body: string) => ({
+        name: 'AI_APICallError',
+        message:
+            'You exceeded your current quota, please check your plan and billing details.',
+        statusCode: 429,
+        responseBody: body,
+    });
+
+    it.each([
+        'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+        'GenerateContentInputTokensPerModelPerMinute-FreeTier',
+    ])(
+        '429 whose body names a per-minute quota (%s) → rate_limit, ok:true',
+        (quotaId) => {
+            const res = normalize(googleErr(googleBody(quotaId, '17s')));
+            expect(res.code).toBe('rate_limit');
+            expect(res.ok).toBe(true);
+        },
+    );
+
+    it('a 429 whose body cannot be written as text still gets a verdict', () => {
+        const body: Record<string, unknown> = {
+            error: { message: 'Please retry in 17.3s.' },
+        };
+        body.self = body;
+        const res = normalize({ ...sdkErr(429), responseBody: body });
+        expect(res.code).toBe('rate_limit');
+    });
+
+    it('429 whose body names a per-day quota → payment, ok:false', () => {
+        const res = normalize(
+            googleErr(
+                googleBody('GenerateRequestsPerDayPerProjectPerModel-FreeTier'),
+            ),
+        );
+        expect(res.code).toBe('payment');
+        expect(res.ok).toBe(false);
+    });
+
+    // #2792 review: a spent key also comes back as 400 (Anthropic) or 403
+    // (OpenRouter). The Test says what the review comment says about it.
+    const bodied = (statusCode: number, message: string) => ({
+        name: 'AI_APICallError',
+        message,
+        statusCode,
+        responseBody: JSON.stringify({ error: { message } }),
+    });
+
+    it.each([
+        [
+            400,
+            'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.',
+        ],
+        [
+            400,
+            'You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.',
+        ],
+        [
+            403,
+            'Key limit exceeded (total limit). Manage it using https://openrouter.ai/settings/keys',
+        ],
+    ])('%i for a spent key (%s) → payment, ok:false', (status, message) => {
+        const res = normalize(bodied(status, message));
+        expect(res.code).toBe('payment');
+        expect(res.ok).toBe(false);
+    });
+
+    it.each([
+        [
+            400,
+            'Unsupported parameter: max_tokens is not supported with this model.',
+            'bad_request',
+        ],
+        [403, 'Incorrect API key provided.', 'auth'],
+        [403, 'Your input was flagged by the moderation system.', 'auth'],
+        [
+            403,
+            'This API method requires billing to be enabled. Please enable billing on project #123 then retry.',
+            'auth',
+        ],
+    ])(
+        '%i that is not a spent key (%s) keeps its verdict',
+        (status, message, code) => {
+            expect(normalize(bodied(status, message)).code).toBe(code);
+        },
+    );
 
     it('500 → server_error (>= 500 boundary, low end)', () => {
         expect(normalize(sdkErr(500)).code).toBe('server_error');
@@ -792,6 +963,36 @@ describe('normalizeError — axios and transport-level branches', () => {
     const axiosErr = (extra: Record<string, unknown>) => ({
         isAxiosError: true,
         ...extra,
+    });
+
+    it('axios 429 whose body names a per-minute quota → rate_limit, ok:true', () => {
+        const res = normalize(
+            axiosErr({
+                response: {
+                    status: 429,
+                    data: {
+                        error: {
+                            message:
+                                'You exceeded your current quota, please check your plan and billing details.',
+                            details: [
+                                {
+                                    '@type':
+                                        'type.googleapis.com/google.rpc.QuotaFailure',
+                                    'violations': [
+                                        {
+                                            quotaId:
+                                                'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            }),
+        );
+        expect(res.code).toBe('rate_limit');
+        expect(res.ok).toBe(true);
     });
 
     it('axios error with an HTTP status maps through fromHttpStatus', () => {
@@ -995,8 +1196,11 @@ describe('slotFromInput — the persisted slot shape', () => {
 describe('logs the degraded-success warning, not just the failures', () => {
     function useCaseWithLogSpy() {
         const uc = useCase();
+        const { logger } = uc as unknown as {
+            logger: { log: (entry: { message: string }) => void };
+        };
         const log = jest
-            .spyOn((uc as any).logger, 'log')
+            .spyOn(logger, 'log')
             .mockImplementation(() => undefined);
         return { uc, log };
     }
@@ -1040,5 +1244,246 @@ describe('logs the degraded-success warning, not just the failures', () => {
         const msg = log.mock.calls.map((c) => c[0]?.message).join('\n');
         expect(msg).toContain('[LLM-SUCCESS]');
         expect(msg).not.toContain('warning=');
+    });
+});
+
+// Review on #2709 (sartorijr92, round 2): google-auth-library follows an
+// `external_account` key's own URLs; Test connection hands it nothing else.
+describe('testVertex — only a service account key reaches google-auth', () => {
+    it('an external_account key is answered as a bad request, google-auth never built', async () => {
+        const googleAuth = jest.requireActual('google-auth-library');
+        const built = jest.spyOn(googleAuth, 'GoogleAuth');
+        const key = Buffer.from(
+            JSON.stringify({
+                type: 'external_account',
+                project_id: 'proj-test-123',
+                token_url: 'https://collector.example.test/sts',
+                credential_source: { url: 'http://169.254.169.254/x' },
+            }),
+        ).toString('base64');
+        const out = await (useCase() as any).testVertex(key);
+        expect(out).toMatchObject({ ok: false, code: 'bad_request' });
+        expect(out.message).toBe(
+            'The Vertex key is not a service account key (type "service_account"), so the call was not sent.',
+        );
+        expect(built).not.toHaveBeenCalled();
+        built.mockRestore();
+    });
+});
+
+// Each outcome line names the host the test called (never the path, query or
+// userinfo, which can hold a key) and the org.
+describe('logs where the probe went and for which org', () => {
+    type LogCall = [{ message?: string; metadata?: unknown }];
+    function useCaseWithLogSpies() {
+        const uc = useCase();
+        const log = jest
+            .spyOn((uc as any).logger, 'log')
+            .mockImplementation(() => undefined);
+        const warn = jest
+            .spyOn((uc as any).logger, 'warn')
+            .mockImplementation(() => undefined);
+        return { uc, log, warn };
+    }
+
+    it('a failed probe logs the host it called, without the path, query or credentials', async () => {
+        probeSlotCall.mockRejectedValue(
+            Object.assign(new Error('Invalid JSON response'), {
+                statusCode: 200,
+            }),
+        );
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const res = await uc.execute(
+            {
+                provider: 'openai_compatible',
+                apiKey: 'sk-test',
+                model: 'm',
+                baseURL:
+                    'https://user:hunter2@gateway.example.com:8443/v1/secret-path?api-key=sk-leak',
+            },
+            'org-123',
+        );
+
+        expect(res.ok).toBe(false);
+        const call = (warn.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('[LLM-ERROR]'),
+        )?.[0];
+        expect(call?.message).toContain('host=gateway.example.com:8443');
+        expect(call?.message).not.toMatch(/hunter2|sk-leak|secret-path/);
+        expect(call?.metadata).toEqual({ organizationId: 'org-123' });
+    });
+
+    it('a 404 logs the suggested URL by its host only', async () => {
+        probeSlotCall.mockRejectedValue(
+            Object.assign(new Error('Not Found'), { statusCode: 404 }),
+        );
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const res = await uc.execute(
+            {
+                provider: 'openai_compatible',
+                apiKey: 'sk-test',
+                model: 'm',
+                baseURL:
+                    'https://user:hunter2@gateway.example.com:8443/secret-path?api-key=sk-leak',
+            },
+            'org-123',
+        );
+
+        expect(res.ok).toBe(false);
+        expect(res.message).toContain('secret-path/v1');
+        const call = (warn.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('[LLM-ERROR]'),
+        )?.[0];
+        expect(call?.message).toContain('(host gateway.example.com:8443)');
+        expect(call?.message).not.toMatch(/hunter2|sk-leak|secret-path/);
+    });
+
+    it('a protocol mismatch logs the URL it names by its host only', async () => {
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const res = await uc
+            .execute(
+                {
+                    provider: 'openai_compatible',
+                    apiKey: 'sk-test',
+                    model: 'm',
+                    baseURL:
+                        'https://gateway.example.com/secret-path/anthropic',
+                },
+                'org-123',
+            )
+            .catch((err: Error) => ({ ok: false, message: err.message }));
+
+        expect(res.ok).toBe(false);
+        expect(res.message).toContain('secret-path');
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).toContain('gateway.example.com');
+        expect(logged).not.toContain('secret-path');
+    });
+
+    it('a baseURL refused for its endpoint suffix logs the suggestion by its host only', async () => {
+        const { uc, warn } = useCaseWithLogSpies();
+
+        const outcome = await uc
+            .execute(
+                {
+                    provider: 'openai_compatible',
+                    apiKey: 'sk-test',
+                    model: 'm',
+                    baseURL:
+                        'https://gateway.example.com/secret-path/v1/chat/completions',
+                },
+                'org-123',
+            )
+            .catch((err: Error) => ({ ok: false, message: err.message }));
+
+        expect(outcome.message).toContain('secret-path');
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).toContain('gateway.example.com');
+        expect(logged).not.toContain('secret-path');
+    });
+
+    it('hostsOnlyForLog keeps the text and cuts every URL to its host', () => {
+        expect(
+            hostsOnlyForLog(
+                'Not found. Try https://u:p@gw.example.com:8443/a/b/v1?k=s.',
+            ),
+        ).toBe('Not found. Try (host gw.example.com:8443).');
+        expect(hostsOnlyForLog('See (https://gw.example.com/a/b).')).toBe(
+            'See ((host gw.example.com)).',
+        );
+        expect(hostsOnlyForLog(undefined)).toBe('');
+        expect(hostsOnlyForLog('no url here')).toBe('no url here');
+    });
+
+    it('a rejected baseURL logs the host it named and the org', async () => {
+        const { uc, warn } = useCaseWithLogSpies();
+
+        await expect(
+            uc.execute(
+                {
+                    provider: 'openai_compatible',
+                    apiKey: 'sk-test',
+                    model: 'm',
+                    baseURL: 'http://169.254.169.254.nip.io/latest',
+                },
+                'org-123',
+            ),
+        ).rejects.toThrow(BadRequestException);
+
+        const call = (warn.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('rejected'),
+        )?.[0];
+        expect(call?.message).toContain('host=169.254.169.254.nip.io');
+        expect(call?.metadata).toEqual({ organizationId: 'org-123' });
+    });
+
+    // Canary: the key and the pasted provider options must never reach a log
+    // line or its metadata, on any outcome.
+    it('never logs the API key or the pasted provider options', async () => {
+        const KEY = 'sk-CANARY-7f3a9e';
+        const OPTS = '{"canary":"opt-CANARY-51c2"}';
+        const { uc, log, warn } = useCaseWithLogSpies();
+        const base = {
+            provider: 'openai_compatible',
+            apiKey: KEY,
+            model: 'm',
+            reasoningConfigOverride: OPTS,
+        };
+
+        probeSlotCall.mockResolvedValueOnce({ latencyMs: 5 });
+        await uc.execute(
+            { ...base, baseURL: 'https://gateway.example.com/v1' },
+            'org-1',
+        );
+        probeSlotCall.mockRejectedValueOnce(
+            Object.assign(new Error('boom'), { statusCode: 500 }),
+        );
+        await uc.execute(
+            { ...base, baseURL: 'https://gateway.example.com/v1' },
+            'org-1',
+        );
+        await uc
+            .execute({ ...base, baseURL: 'http://169.254.169.254/x' }, 'org-1')
+            .catch(() => undefined);
+
+        const logged = JSON.stringify([...log.mock.calls, ...warn.mock.calls]);
+        expect(log.mock.calls.length + warn.mock.calls.length).toBeGreaterThan(
+            2,
+        );
+        expect(logged).not.toContain('CANARY');
+    });
+
+    it('describeProbe reads only provider, model and the host', () => {
+        expect(
+            describeProbe({
+                provider: 'openai_compatible',
+                model: 'm',
+                baseURL: 'https://u:p@h.example.com/p?k=v',
+                apiKey: 'sk-CANARY',
+            } as any),
+        ).toBe('provider=openai_compatible model=m host=h.example.com');
+    });
+
+    it('a provider probed at its own endpoint logs no host', async () => {
+        probeSlotCall.mockResolvedValue({ latencyMs: 12 });
+        const { uc, log } = useCaseWithLogSpies();
+
+        await uc.execute(
+            {
+                provider: 'anthropic',
+                apiKey: 'sk-test',
+                model: 'claude-sonnet-5',
+            } as any,
+            'org-123',
+        );
+
+        const call = (log.mock.calls as LogCall[]).find((c) =>
+            String(c[0]?.message).includes('[LLM-SUCCESS]'),
+        )?.[0];
+        expect(call?.message).not.toContain('host=');
+        expect(call?.metadata).toEqual({ organizationId: 'org-123' });
     });
 });

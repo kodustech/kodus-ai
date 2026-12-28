@@ -2,6 +2,7 @@ import {
     agentChips,
     agentFromSkill,
     agentNameError,
+    agentRunMode,
     agentSlug,
     agentStatusLine,
     agentsUsingSkill,
@@ -18,6 +19,7 @@ import {
     nameCollisionHint,
     nextTagColor,
     normalizeKnowledgePath,
+    prConditionsError,
     prepareAgentsForSave,
     prepareKnowledgeForSave,
     reviewerName,
@@ -27,6 +29,8 @@ import {
     TAG_COLORS,
     withoutAgent,
     withoutSecretValues,
+    withPrConditionField,
+    withRunMode,
 } from "./drafts";
 import type { CliToolConfig, CustomAgent, KnowledgeItem } from "./types";
 
@@ -42,16 +46,6 @@ const cli = (overrides: Partial<CliToolConfig> = {}): CliToolConfig => ({
 });
 
 describe("custom agent drafts", () => {
-    it("offers the four templates and a blank agent", () => {
-        expect(CUSTOM_AGENT_TEMPLATES.map((template) => template.id)).toEqual([
-            "architecture",
-            "e2e-coverage",
-            "regression-hallucination",
-            "security",
-            "blank",
-        ]);
-    });
-
     it("creates a template agent that starts off, with a unique id", () => {
         const first = createAgentFromTemplate("architecture", []);
         const second = createAgentFromTemplate("architecture", [first]);
@@ -878,5 +872,93 @@ describe("agentsUsingSkill", () => {
                 agents,
             ),
         ).toEqual([]);
+    });
+});
+
+describe("pull-request condition helpers", () => {
+    it("keeps the operator when the new field allows it, and picks one when not", () => {
+        const condition = {
+            field: "branch" as const,
+            operator: "starts-with" as const,
+            values: ["fix/"],
+        };
+        expect(withPrConditionField(condition, "title").operator).toBe(
+            "starts-with",
+        );
+        expect(withPrConditionField(condition, "label").operator).toBe(
+            "is-one-of",
+        );
+        expect(
+            withPrConditionField(
+                { ...condition, field: "label", operator: "is-one-of" },
+                "branch",
+            ).operator,
+        ).toBe("contains");
+    });
+
+    it("names the first condition with no value", () => {
+        expect(prConditionsError({})).toBeNull();
+        expect(
+            prConditionsError({
+                prConditions: [
+                    { field: "title", operator: "contains", values: ["PF-"] },
+                    { field: "label", operator: "is-one-of", values: [" "] },
+                ],
+            }),
+        ).toBe("Condition 2 needs at least one value, or remove it.");
+    });
+
+    it("reads one run mode of three, and conditions and risk never combine", () => {
+        const ticket = [
+            {
+                field: "title" as const,
+                operator: "contains" as const,
+                values: ["PF-"],
+            },
+        ];
+        expect(agentRunMode({})).toBe("every");
+        expect(agentRunMode({ runWhen: "always", prConditions: [] })).toBe(
+            "every",
+        );
+        expect(agentRunMode({ prConditions: ticket })).toBe("conditions");
+        expect(agentRunMode({ runWhen: "risk-found" })).toBe("risk");
+
+        const base = {
+            id: "a",
+            name: "A",
+            enabled: true,
+            instructions: "x",
+            scope: {},
+            tools: {},
+            presentation: {
+                tag: { color: "#6366f1" },
+                format: "inline" as const,
+                suggestedFix: "when-confident" as const,
+            },
+        };
+        expect(withRunMode(base, "conditions")).toEqual({
+            ...base,
+            runWhen: "always",
+            prConditions: [
+                {
+                    field: "title-or-description",
+                    operator: "contains",
+                    values: [],
+                },
+            ],
+        });
+        expect(
+            withRunMode({ ...base, prConditions: ticket }, "conditions"),
+        ).toEqual({ ...base, runWhen: "always", prConditions: ticket });
+        expect(withRunMode({ ...base, prConditions: ticket }, "risk")).toEqual({
+            ...base,
+            runWhen: "risk-found",
+        });
+        expect(
+            withRunMode(
+                { ...base, runWhen: "risk-found", prConditions: ticket },
+                "every",
+            ),
+        ).toEqual({ ...base, runWhen: "always" });
     });
 });

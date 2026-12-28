@@ -1,5 +1,9 @@
-import { evaluateCatalogGate } from "@libs/feature-gate/domain/decision";
-import { FEATURE_KEYS } from "@libs/feature-gate/domain/feature-keys";
+import {
+    evaluateCatalogGate,
+    isAlphaFeaturesEnabled,
+    isBetaFeaturesEnabled,
+} from "@libs/feature-gate/domain/decision";
+import { isReleaseTrackOnlyFeature } from "@libs/feature-gate/domain/feature-keys";
 import type { ReleaseTrack } from "@libs/feature-gate/domain/release-track";
 import { PostHog } from "posthog-node";
 import { auth } from "src/core/config/auth";
@@ -45,8 +49,9 @@ function getPostHog(): PostHog | null {
 
 /**
  * Next.js adapter around the pure `evaluateCatalogGate` decision in
- * `libs/feature-gate/domain/decision.ts`. Self-hosted uses BETA_FEATURES;
- * cloud beta uses the org's release track; other cloud stages use PostHog.
+ * `libs/feature-gate/domain/decision.ts`. Self-hosted uses BETA_FEATURES and
+ * ALPHA_FEATURES; cloud beta uses the org's release track; other cloud
+ * stages use PostHog.
  *
  * The lib mirror at `libs/feature-gate/application/feature-gate.service.ts`
  * calls the same `evaluateCatalogGate` — there's exactly one source of
@@ -60,23 +65,30 @@ export const isFeatureEnabled = async ({
     try {
         const entry = findFeature(feature);
         const selfHosted = process.env.WEB_NODE_ENV === "self-hosted";
-        const releaseTrackBeta = feature === FEATURE_KEYS.conditionalPrApproval;
+        const releaseTrackOnly = isReleaseTrackOnlyFeature(feature);
         const decision = evaluateCatalogGate({
             entry,
             audience: selfHosted ? "self-hosted" : "cloud",
             track:
-                entry?.stage === "beta" && !releaseTrackBeta
+                entry?.stage === "beta" && !releaseTrackOnly
                     ? "beta"
                     : releaseTrack,
-            selfHostedBetaEnabled:
-                releaseTrackBeta || entry?.stage !== "beta"
-                    ? process.env.BETA_FEATURES === "true"
-                    : true,
+            // Self-hosted beta stays behind BETA_FEATURES whatever the
+            // feature: the release track only decides CLOUD beta, since the
+            // `track` input is ignored for a self-hosted audience (#2425).
+            // Read per call through the shared parser, so a flip of the env
+            // takes effect here and in the lib adapter at the same moment.
+            selfHostedBetaEnabled: isBetaFeaturesEnabled(
+                process.env.BETA_FEATURES,
+            ),
+            selfHostedAlphaEnabled: isAlphaFeaturesEnabled(
+                process.env.ALPHA_FEATURES,
+            ),
         });
 
         if (decision === "deny") return false;
         if (selfHosted) return true;
-        if (entry?.stage === "beta" && releaseTrackBeta) return true;
+        if (entry && releaseTrackOnly) return true;
 
         // Keep the existing cloud behavior when PostHog is unconfigured.
         const posthog = getPostHog();

@@ -35,6 +35,8 @@ import { IntegrationCategory } from "src/core/types";
 export const SelectRepositoriesModal = (props: {
     platformName: string;
     selectedRepositories: Repository[];
+    /** The Git connection whose repositories are picked. */
+    connectionId?: string;
 }) => {
     const router = useRouter();
     const { teamId } = useSelectedTeamId();
@@ -44,6 +46,8 @@ export const SelectRepositoriesModal = (props: {
 
     const [isLoadingRepositories, setIsLoadingRepositories] = useState(true);
     const [repositoryListError, setRepositoryListError] = useState(false);
+    const [repositoryListErrorMessage, setRepositoryListErrorMessage] =
+        useState<string>();
     const [uploadProgress, setUploadProgress] = useState({
         current: 0,
         total: 0,
@@ -62,6 +66,7 @@ export const SelectRepositoriesModal = (props: {
             selectedRepositories,
             teamId,
             (current, total) => setUploadProgress({ current, total }),
+            props.connectionId,
         );
 
         const codeReview: {
@@ -82,7 +87,9 @@ export const SelectRepositoriesModal = (props: {
             toast({
                 variant: "warning",
                 title: `${result.success} repositories saved, ${result.failed} failed`,
-                description: "Some repositories could not be saved. Try again.",
+                description: result.refusals.length
+                    ? result.refusals.join(" ")
+                    : "Some repositories could not be saved. Try again.",
             });
         } else {
             toast({
@@ -164,12 +171,16 @@ export const SelectRepositoriesModal = (props: {
                             <SelectRepositories
                                 open={open}
                                 teamId={teamId}
+                                connectionId={props.connectionId}
                                 onOpenChange={setOpen}
                                 selectedRepositories={selectedRepositories}
                                 onFinishLoading={() =>
                                     setIsLoadingRepositories(false)
                                 }
-                                onError={setRepositoryListError}
+                                onError={(hasError, message) => {
+                                    setRepositoryListError(hasError);
+                                    setRepositoryListErrorMessage(message);
+                                }}
                                 onChangeSelectedRepositories={
                                     setSelectedRepositories
                                 }
@@ -179,8 +190,8 @@ export const SelectRepositoriesModal = (props: {
 
                     {repositoryListError && (
                         <p className="text-danger text-sm">
-                            Failed to load repositories. Check your token
-                            permissions and try again.
+                            {repositoryListErrorMessage ??
+                                "Failed to load repositories. Check your token permissions and try again."}
                         </p>
                     )}
 

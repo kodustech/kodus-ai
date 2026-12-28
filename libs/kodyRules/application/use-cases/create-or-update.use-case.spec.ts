@@ -3,9 +3,9 @@ import { CreateOrUpdateKodyRulesUseCase } from './create-or-update.use-case';
 /**
  * Deterministic-logic tests for CreateOrUpdateKodyRulesUseCase.
  *
- * The three methods under test are pure and side-effect free, so the class is
+ * The methods under test are pure and side-effect free, so the class is
  * constructed with inert stub dependencies ({} as any) — none of them are
- * touched by getInheritanceOnlyToggledIds / isInternalSyncActor / normalizeError.
+ * touched by getInheritanceOnlyToggledIds / isInternalSyncActor.
  * Private methods are reached via (instance as any).
  */
 function makeUseCase(): CreateOrUpdateKodyRulesUseCase {
@@ -215,47 +215,230 @@ describe('CreateOrUpdateKodyRulesUseCase — isInternalSyncActor', () => {
             false,
         );
     });
+});
 
-    it('is false when both fields differ', () => {
-        expect(call({ userId: 'alice', userEmail: 'alice@kodus.io' })).toBe(
-            false,
+describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
+    it('does not load a rule when the scheduler lacks a tenant', async () => {
+        const useCase = makeUseCase();
+        const findById = jest.fn();
+        (useCase as any).kodyRulesService.findById = findById;
+        await useCase.scheduleDetectorCompile('', 'r');
+        expect(findById).not.toHaveBeenCalled();
+    });
+    it('keeps rule content and provider details out of save failure diagnostics', async () => {
+        const canary = 'SYNTHETIC_SAVE_CONTENT_CANARY';
+        class MongoServerError extends Error {
+            code = 11000;
+        }
+        const failure = new MongoServerError(canary);
+        const useCase = makeUseCase();
+        (useCase as any).kodyRulesService.createOrUpdate = jest
+            .fn()
+            .mockRejectedValue(failure);
+        const log = jest
+            .spyOn((useCase as any).logger, 'error')
+            .mockImplementation(() => undefined);
+        try {
+            await expect(
+                useCase.execute(
+                    {
+                        uuid: 'r',
+                        rule: canary,
+                        examples: [{ snippet: canary, isCorrect: false }],
+                    } as any,
+                    'org',
+                    { userId: 'kody', userEmail: 'kody@kodus.io' },
+                ),
+            ).rejects.toBe(failure);
+            expect(log.mock.calls).toStrictEqual([
+                [
+                    {
+                        message: 'Could not create or update Kody rules',
+                        context: CreateOrUpdateKodyRulesUseCase.name,
+                        serviceName: 'CreateOrUpdateKodyRulesUseCase',
+                        metadata: {
+                            organizationId: 'org',
+                            ruleId: 'r',
+                            errorType: 'MongoServerError',
+                            errorCode: 11000,
+                        },
+                    },
+                ],
+            ]);
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it('logs only identifiers and the error class if the compiler rejects with free-form content', async () => {
+        const canary = 'SYNTHETIC_COMPILER_ERROR_CANARY';
+        const useCase = makeUseCase();
+        const stored = { uuid: 'r', repositoryId: 'repo', rule: 'Rule' };
+        (useCase as any).kodyRulesService.findById = jest
+            .fn()
+            .mockResolvedValue(stored);
+        (useCase as any).detectorCompiler.compileAndSave = jest
+            .fn()
+            .mockRejectedValue(
+                Object.assign(new Error(canary), {
+                    name: canary,
+                    code: 4242,
+                }),
+            );
+        const log = jest
+            .spyOn((useCase as any).logger, 'error')
+            .mockImplementation(() => undefined);
+        try {
+            await useCase.scheduleDetectorCompile('org', 'r');
+            expect(log.mock.calls).toStrictEqual([
+                [
+                    {
+                        message: 'Background detector compile failed',
+                        context: CreateOrUpdateKodyRulesUseCase.name,
+                        metadata: {
+                            organizationId: 'org',
+                            ruleId: 'r',
+                            errorType: 'Error',
+                        },
+                    },
+                ],
+            ]);
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it('omits an unlisted error class and code from compile failure diagnostics', async () => {
+        class SYNTHETIC_CLASS_CANARY extends Error {
+            code = 'ECANARY';
+        }
+        const useCase = makeUseCase();
+        (useCase as any).kodyRulesService.findById = jest
+            .fn()
+            .mockResolvedValue({ uuid: 'r', repositoryId: 'repo', rule: 'R' });
+        (useCase as any).detectorCompiler.compileAndSave = jest
+            .fn()
+            .mockRejectedValue(new SYNTHETIC_CLASS_CANARY('x'));
+        const log = jest
+            .spyOn((useCase as any).logger, 'error')
+            .mockImplementation(() => undefined);
+        try {
+            await useCase.scheduleDetectorCompile('org', 'r');
+            expect((log.mock.calls[0][0] as any).metadata).toStrictEqual({
+                organizationId: 'org',
+                ruleId: 'r',
+            });
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it('passes the stored compileAttempt and contextNeed to compileAndSave so unchanged rules are skipped', async () => {
+        const compileAttempt = {
+            sourceHash: 'hash-1',
+            attemptedAt: new Date('2026-01-01'),
+            declineReason: 'not mechanical',
+        };
+        const contextNeed = { need: 'none', promptVersion: 1 };
+        const stored = {
+            uuid: 'rule-1',
+            rule: 'r',
+            repositoryId: 'repo-1',
+            detector: undefined,
+            compileAttempt,
+            contextNeed,
+        };
+        const compileAndSave = jest.fn().mockResolvedValue({});
+        const findById = jest.fn().mockResolvedValue(stored);
+        const useCase = new CreateOrUpdateKodyRulesUseCase(
+            {
+                createOrUpdate: jest.fn().mockResolvedValue(stored),
+                findById,
+            } as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            { compileAndSave } as any,
+            { kodyRuleChanged: jest.fn() } as any,
         );
+
+        const schedule = jest.spyOn(useCase, 'scheduleDetectorCompile');
+        await useCase.execute(
+            {
+                uuid: 'rule-1',
+                title: 't',
+                rule: 'SYNTHETIC_CLI_RULE_CONTENT_CANARY',
+                repositoryId: 'repo-1',
+            } as any,
+            'org-1',
+            { userId: 'kody', userEmail: 'kody@kodus.io' },
+        );
+
+        expect(schedule).not.toHaveBeenCalled();
+        expect(findById).not.toHaveBeenCalled();
+        expect(compileAndSave.mock.calls).toStrictEqual([
+            [{ organizationId: 'org-1', teamId: undefined }, 'rule-1', stored],
+        ]);
     });
 });
 
-describe('CreateOrUpdateKodyRulesUseCase — normalizeError', () => {
-    let useCase: CreateOrUpdateKodyRulesUseCase;
-    const call = (error: unknown) =>
-        (useCase as any).normalizeError(error) as Error;
-    beforeEach(() => {
-        useCase = makeUseCase();
+describe('CreateOrUpdateKodyRulesUseCase — the repositories an update is authorized on', () => {
+    const scopeOf = (stored: any, incoming: any) => {
+        const useCase = new CreateOrUpdateKodyRulesUseCase(
+            { findById: jest.fn().mockResolvedValue(stored) } as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+        );
+        return (useCase as any).resolveAuthorizationRepoIds(
+            incoming,
+            'org-1',
+        ) as Promise<string[] | undefined>;
+    };
+    const inheritance = (exclude: string[]) => ({
+        inheritable: true,
+        exclude,
+        include: [],
     });
 
-    it('returns the same Error instance untouched', () => {
-        const err = new Error('original');
-        expect(call(err)).toBe(err);
+    it('asks only for the toggled repository when a global rule is switched off for it', async () => {
+        await expect(
+            scopeOf(
+                { repositoryId: 'global', inheritance: inheritance([]) },
+                { uuid: 'rule-1', inheritance: inheritance(['repo-a']) },
+            ),
+        ).resolves.toEqual(['repo-a']);
     });
 
-    it('preserves Error subclass instances by identity', () => {
-        const err = new TypeError('typed');
-        expect(call(err)).toBe(err);
+    it("asks for the rule's own repository when a rule kept in a repository is toggled", async () => {
+        await expect(
+            scopeOf(
+                { repositoryId: 'repo-b', inheritance: inheritance([]) },
+                { uuid: 'rule-1', inheritance: inheritance(['repo-a']) },
+            ),
+        ).resolves.toEqual(['repo-b']);
     });
 
-    it('wraps a string into an Error with that exact message', () => {
-        const result = call('boom');
-        expect(result).toBeInstanceOf(Error);
-        expect(result.message).toBe('boom');
+    it("asks for the rule's own repository when one of its directories is toggled", async () => {
+        await expect(
+            scopeOf(
+                { repositoryId: 'repo-b', inheritance: inheritance(['dir-1']) },
+                { uuid: 'rule-1', inheritance: inheritance([]) },
+            ),
+        ).resolves.toEqual(['repo-b']);
     });
 
-    it('stringifies a number payload', () => {
-        expect(call(42).message).toBe('42');
-    });
-
-    it('stringifies null as "null"', () => {
-        expect(call(null).message).toBe('null');
-    });
-
-    it('stringifies a plain object as "[object Object]"', () => {
-        expect(call({}).message).toBe('[object Object]');
+    it('asks for the stored and the named repository when anything else changes', async () => {
+        const scope = await scopeOf(
+            { repositoryId: 'repo-b', title: 'old' },
+            { uuid: 'rule-1', title: 'new', repositoryId: 'repo-a' },
+        );
+        expect(scope?.sort()).toEqual(['repo-a', 'repo-b']);
     });
 });

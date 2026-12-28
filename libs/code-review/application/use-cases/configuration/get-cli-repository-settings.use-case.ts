@@ -2,8 +2,8 @@ import { ForbiddenException, Injectable } from '@nestjs/common';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     FormattedGlobalCodeReviewConfig,
+    FormattedRepositoryCodeReviewConfig,
     IFormattedConfigProperty,
-    RepositoryCodeReviewConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReviewConfig.type';
 import { UpdateCodeReviewParameterRepositoriesUseCase } from './update-code-review-parameter-repositories-use-case';
 import {
@@ -93,7 +93,7 @@ export class GetCliRepositorySettingsUseCase {
     }
 
     private toCliRepositorySettings(
-        repository: RepositoryCodeReviewConfig,
+        repository: FormattedRepositoryCodeReviewConfig,
     ): CliRepositorySettings {
         const severityLevelFilter =
             repository.configs?.suggestionControl?.severityLevelFilter;

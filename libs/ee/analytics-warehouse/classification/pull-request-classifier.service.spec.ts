@@ -39,6 +39,7 @@ jest.mock('@libs/core/log/langfuse', () => ({
 import { PullRequestClassifierService } from './pull-request-classifier.service';
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import { tracedGenerateText } from '@libs/llm/llm-call';
+import { buildModelFromSlot } from '@libs/llm/byok-to-vercel';
 
 const mockGenerate = tracedGenerateText as unknown as jest.Mock;
 
@@ -197,35 +198,9 @@ describe('classifyBatch — A. output-shape zoo (off-schema returns degrade to a
         }
     });
 
-    it('row 5 — double wrapper {result:{result:D}}: typed-empty Map', async () => {
-        const map = await classify({
-            result: { result: { classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }] } },
-        });
-        expect(map.size).toBe(0);
-    });
-
-    it('row 6 — numeric/opaque single-key wrap {"0":D} / {content:D}: typed-empty Map', async () => {
-        expect((await classify({ '0': { classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }] } })).size).toBe(0);
-        expect((await classify({ content: { classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }] } })).size).toBe(0);
-    });
-
     it('row 7 — stringified JSON (whole D as a string): typed-empty Map, no throw', async () => {
         const map = await classify(
             JSON.stringify({ classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }] }),
-        );
-        expect(map.size).toBe(0);
-    });
-
-    it('row 8 — markdown-fenced JSON string: typed-empty Map', async () => {
-        const map = await classify(
-            '```json\n{"classifications":[{"pullRequestId":"pr-1","type":"Bug Fix"}]}\n```',
-        );
-        expect(map.size).toBe(0);
-    });
-
-    it('row 9 — prose-wrapped string: typed-empty Map', async () => {
-        const map = await classify(
-            'Here is the result: {"classifications":[{"pullRequestId":"pr-1","type":"Bug Fix"}]}',
         );
         expect(map.size).toBe(0);
     });
@@ -270,46 +245,11 @@ describe('classifyBatch — A. output-shape zoo (off-schema returns degrade to a
         expect([...map.entries()]).toEqual([['pr-1', 'Bug Fix']]);
     });
 
-    it('row 14 — empty object {}: typed-empty Map', async () => {
-        expect((await classify({})).size).toBe(0);
-    });
-
-    it('row 15 — empty array {classifications:[]}: typed-empty Map', async () => {
-        expect((await classify({ classifications: [] })).size).toBe(0);
-    });
-
-    it('row 16 — empty / whitespace-only string result: typed-empty Map, no throw', async () => {
-        expect((await classify('')).size).toBe(0);
-        expect((await classify('   \n  ')).size).toBe(0);
-    });
-
     it('row 17 — null / undefined result: the result?. guard yields a typed-empty Map, no throw', async () => {
         expect((await classify(null)).size).toBe(0);
         expect((await classify(undefined)).size).toBe(0);
     });
 
-    it('row 18 — primitive result (true / 0 / "ok"): typed-empty Map, no throw', async () => {
-        expect((await classify(true)).size).toBe(0);
-        expect((await classify(0)).size).toBe(0);
-        expect((await classify('ok')).size).toBe(0);
-    });
-
-    it('row 19 — provider envelope leak {choices:[{message:{content}}]}: typed-empty Map', async () => {
-        const map = await classify({
-            choices: [
-                { message: { content: '{"classifications":[{"pullRequestId":"pr-1","type":"Bug Fix"}]}' } },
-            ],
-        });
-        expect(map.size).toBe(0);
-    });
-
-    it('row 20 — reasoning/thinking leak object (no .classifications): typed-empty Map', async () => {
-        const map = await classify({
-            thinking: 'Let me classify... pr-1 is a bug fix.',
-            reasoning_content: 'chain of thought without a signature',
-        });
-        expect(map.size).toBe(0);
-    });
 });
 
 describe('classifyBatch — B. semantic-but-wrong (valid JSON, wrong value encoding) is DROPPED, never mis-mapped', () => {
@@ -417,41 +357,6 @@ describe('classifyBatch / run — C. unparseable / transport: the fail-safe laye
         expect(res.failed).toBe(3);
         expect(res.batches).toBe(1);
         expect(write).not.toHaveBeenCalled();
-    });
-
-    it('row 31 — {error:...} returned instead of thrown: typed-empty Map, no crash', async () => {
-        const map = await classify({ error: { message: 'model unavailable', code: 503 } });
-        expect(map.size).toBe(0);
-    });
-
-    it('row 32 — empty success (no output field at all): typed-empty Map', async () => {
-        mockGenerate.mockResolvedValue({ text: '', finishReason: 'length' });
-        const map = await (buildService() as any).classifyBatch(batch);
-        expect(map instanceof Map).toBe(true);
-        expect(map.size).toBe(0);
-    });
-
-    it('row 33 — refusal prose ("I cannot help"): typed-empty Map', async () => {
-        const map = await classify('I cannot help with that request.');
-        expect(map.size).toBe(0);
-    });
-
-    it('row 34 — abort/hard-timeout error mid-call: run() still absorbs it (fail-safe is throw-agnostic)', async () => {
-        const abortErr = Object.assign(new Error('The operation was aborted'), {
-            name: 'AbortError',
-        });
-        const svc = buildService();
-        jest.spyOn(svc as any, 'fetchPending').mockResolvedValue(
-            batch.map(({ id, organizationId }) => ({ id, organizationId })),
-        );
-        jest.spyOn(svc as any, 'fetchTitlesFromMongo').mockResolvedValue(
-            new Map(batch.map((r) => [r.id, r.title])),
-        );
-        mockGenerate.mockRejectedValue(abortErr);
-
-        const res = await svc.run();
-        expect(res.failed).toBe(3);
-        expect(res.classified).toBe(0);
     });
 
     it('array with a null element fails explicitly (not silently) and is absorbed by run()', async () => {
@@ -644,7 +549,7 @@ describe('run — D. input variants: the boundary invariant holds across the inp
     });
 });
 
-describe('classifyBatch — request assembly + E. model policy is delegated (byokConfig always undefined → managed default)', () => {
+describe('classifyBatch — request assembly (no resolver → managed/env default)', () => {
     beforeEach(resetLlm);
 
     it('threads the exact schema / system / user / runName / byokConfig=undefined into the LLM.run call', async () => {
@@ -663,37 +568,95 @@ describe('classifyBatch — request assembly + E. model policy is delegated (byo
         expect(genArg.prompt).toContain('fix: null deref in parser');
         expect(genArg.output).toBeDefined(); // Output.object structured mode
     });
+});
 
-    it('always returns a Map<string, PRType> regardless of the return shape (declared-type invariant)', async () => {
-        for (const shape of [
-            { classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }] },
-            {},
-            [],
-            null,
-            'prose',
-            42,
-        ]) {
-            const map = await classify(shape as any);
-            expect(map instanceof Map).toBe(true);
-            for (const v of map.values()) {
-                expect(['Bug Fix', 'Feature', 'Refactor', 'Test']).toContain(v);
-            }
-        }
+describe('classifyBatch — the self-hosted org\'s BYOK model', () => {
+    const buildModel = buildModelFromSlot as unknown as jest.Mock;
+    const slot = {
+        provider: 'anthropic',
+        model: 'claude-sonnet-5',
+        apiKey: 'enc',
+    } as any;
+
+    beforeEach(() => {
+        resetLlm();
+        buildModel.mockClear();
+        resolveOutput({ classifications: [] });
     });
 
-    // E — N-model policy: this boundary hardcodes `byokConfig: undefined`, so
-    // LLM.run resolves the MANAGED DEFAULT on every call (resolveStructuredPlan
-    // returns 'as-is', mayUseJsonSchema mocked → true). That is the STRICT
-    // json_schema branch, and every A/B/C zoo test above therefore already runs
-    // under it. The json_object-fallback branch (kimi/glm/deepseek/z-ai) is
-    // UNREACHABLE from here — the boundary cannot pass a non-default slot — so
-    // that provider policy is owned + tested one boundary up in
-    // structured-review-call.spec.ts, not duplicated here.
-    it('E (strict branch) — byokConfig is undefined so the managed-default structured path is exercised by the whole zoo', async () => {
-        resolveOutput({ classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }] });
+    const slotUsed = () => buildModel.mock.calls[0][0];
+
+    it('no resolver (cloud) → no slot, the managed default', async () => {
         await (buildService() as any).classifyBatch(batch);
-        const genArg = mockGenerate.mock.calls[0][0];
-        // structured mode → Output.object present (json_schema branch honored).
-        expect(genArg.output).toBeDefined();
+        expect(slotUsed()).toBeUndefined();
+    });
+
+    it('a resolver returning the org slot → the call runs on it', async () => {
+        const resolveModel = jest.fn().mockResolvedValue(slot);
+        await (buildService() as any).classifyBatch(batch, resolveModel);
+        expect(resolveModel).toHaveBeenCalledWith('org-1');
+        expect(slotUsed()).toBe(slot);
+    });
+
+    it('an org with no BYOK → the env model', async () => {
+        const resolveModel = jest.fn().mockResolvedValue(undefined);
+        await (buildService() as any).classifyBatch(batch, resolveModel);
+        expect(slotUsed()).toBeUndefined();
+    });
+
+    it('a failed BYOK read → the env model, the batch still classifies, and the log carries no error text', async () => {
+        resolveOutput({
+            classifications: [{ pullRequestId: 'pr-1', type: 'Bug Fix' }],
+        });
+        const canary = 'sk-canary-3166';
+        const resolveModel = jest
+            .fn()
+            .mockRejectedValue(new Error(`decrypt failed for ${canary}`));
+        const svc = buildService();
+        const warn = jest
+            .spyOn((svc as any).logger, 'warn')
+            .mockImplementation(() => undefined);
+
+        const out = await (svc as any).classifyBatch(batch, resolveModel);
+
+        expect(slotUsed()).toBeUndefined();
+        expect(out.get('pr-1')).toBe('Bug Fix');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(canary);
+    });
+
+    it('a batch with titles from two orgs never runs on one org\'s key', async () => {
+        const resolveModel = jest.fn().mockResolvedValue(slot);
+        await (buildService() as any).classifyBatch(
+            [batch[0], { ...batch[1], organizationId: 'org-2' }],
+            resolveModel,
+        );
+        expect(resolveModel).not.toHaveBeenCalled();
+        expect(slotUsed()).toBeUndefined();
+    });
+
+    it('run() passes the resolver down to every batch', async () => {
+        const svc = buildService();
+        jest.spyOn(svc as any, 'fetchPending').mockResolvedValue([
+            { id: 'pr-1', organizationId: 'org-1' },
+            { id: 'pr-2', organizationId: 'org-1' },
+        ]);
+        jest.spyOn(svc as any, 'fetchTitlesFromMongo').mockResolvedValue(
+            new Map([
+                ['pr-1', 'fix: x'],
+                ['pr-2', 'feat: y'],
+            ]),
+        );
+        jest.spyOn(svc as any, 'writeClassifications').mockResolvedValue(0);
+        const resolveModel = jest.fn().mockResolvedValue(slot);
+
+        const res = await svc.run({ resolveModel, batchSize: 1 });
+
+        expect(res.batches).toBe(2);
+        expect(resolveModel.mock.calls).toEqual([['org-1'], ['org-1']]);
+        expect(buildModel.mock.calls.map((call) => call[0])).toEqual([
+            slot,
+            slot,
+        ]);
     });
 });

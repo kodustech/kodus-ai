@@ -57,6 +57,8 @@ import {
     useKodusCreditBalance,
 } from "../_hooks/use-kodus-credit-balance";
 
+import { AutoTopUpMonthlyLimit } from "./auto-topup-monthly-limit";
+
 const usd = (n: number | undefined | null, digits = 2) =>
     `$${(n ?? 0).toLocaleString("en-US", {
         minimumFractionDigits: digits,
@@ -123,7 +125,7 @@ export const CreditsWalletStrip = () => {
     const router = useRouter();
     const searchParams = useSearchParams();
     const queryClient = useQueryClient();
-    const credits = useKodusCreditBalance();
+    const credits = useKodusCreditBalance({ quote: true });
     const canEdit = usePermission(Action.Update, ResourceType.Billing);
     const [customAmount, setCustomAmount] = useState("");
     // Which amount is selected. The packs and "Other" are values of ONE
@@ -202,7 +204,7 @@ export const CreditsWalletStrip = () => {
     const custom = Number(customAmount);
     const customValid =
         customAmount.trim() !== "" &&
-        Number.isFinite(custom) &&
+        Number.isInteger(custom) &&
         custom >= min &&
         custom <= max;
     // The pre-selected amount: the smallest pack on a first funding, the
@@ -226,21 +228,23 @@ export const CreditsWalletStrip = () => {
     // labelled with what lands in the wallet; this is what leaves the account,
     // and until now it appeared on screen only for custom amounts — so the
     // one-click path was the one path that never showed its price.
-    const charged = (amount: number) => usd(amount * (1 + markup / 100));
+    const charged = (amount: number, fee: number) =>
+        usd(amount * (1 + fee / 100));
     // Nothing is buyable while the balance is unknown: topping up blind is how
-    // someone double-funds an account that was already full.
-    const canBuy = canEdit && known;
+    // someone double-funds an account that was already full. Nor while the
+    // fee is unknown: the button states the price, and only billing knows it.
+    const priced = markup !== undefined;
+    const canBuy = canEdit && known && priced;
 
     return (
         <div
             id="kodus-credits"
             data-testid="kodus-credits-wallet"
-            /* No surface of its own: this sits inside the provider group's
-               card, and the notices inside it carry surfaces too, so a tinted
-               panel here made three nested boxes. A rule and space separate it
-               just as well — what AutoTopUpRow already does below. */
-            className="border-card-lv3/60 mb-3 flex flex-col gap-3 border-b px-1 pb-4">
-            {credits.neverFunded && (
+            className="flex flex-col gap-3">
+            {/* The wallet now loads for orgs with no Kodus model too (it
+                quotes the fee and funds Runtime), and this banner claims one
+                is set up. */}
+            {credits.neverFunded && credits.usesKodusProvider && (
                 <div
                     className="bg-primary-light/10 text-text-primary flex items-start gap-2 rounded-md px-3 py-2 text-sm"
                     data-testid="kodus-credits-never-funded">
@@ -264,7 +268,7 @@ export const CreditsWalletStrip = () => {
                 <div className="flex min-w-0 flex-col gap-1">
                     <span className="text-text-secondary flex items-center gap-2 text-xs">
                         <CoinsIcon size={13} />
-                        Kodus credits
+                        Prepaid balance
                         {!known && !credits.loading ? (
                             <Badge variant="helper" size="xs">
                                 Unavailable
@@ -310,9 +314,10 @@ export const CreditsWalletStrip = () => {
                     <span className="text-text-tertiary max-w-md text-xs text-pretty">
                         {known || credits.loading ? (
                             <>
-                                Pays for the models below, per token at the list
-                                price shown on each model. A {markup}% platform
-                                fee is added when you top up.
+                                Covers Kodus-routed AI models and Runtime
+                                compute above your monthly allowance. A{" "}
+                                {priced ? `${markup}%` : ""} platform fee is
+                                added when you top up.
                             </>
                         ) : (
                             <>
@@ -396,7 +401,7 @@ export const CreditsWalletStrip = () => {
                                     autoFocus
                                     size="md"
                                     className="w-full pl-7 tabular-nums"
-                                    inputMode="decimal"
+                                    inputMode="numeric"
                                     placeholder={`${min}–${max}`}
                                     aria-label={`Custom amount, ${usd(min, 0)} to ${usd(max, 0)}`}
                                     value={customAmount}
@@ -420,17 +425,21 @@ export const CreditsWalletStrip = () => {
                                 pendingAmount === amount
                             }
                             onClick={() => amount && topUp(amount)}>
-                            {amountValid
-                                ? `Top up ${charged(amount as number)}`
+                            {amountValid && priced
+                                ? `Top up ${charged(amount as number, markup)}`
                                 : "Top up"}
                         </Button>
 
                         <span className="text-text-tertiary text-right text-xs tabular-nums">
-                            {selectedOption === "other" && !amountValid
-                                ? `Enter ${usd(min, 0)}–${usd(max, 0)}`
-                                : amountValid
-                                  ? `Adds ${usd(amount as number, 2)} in credits · ${markup}% fee included`
-                                  : `${markup}% fee added at checkout`}
+                            {!priced
+                                ? credits.quoteLoading
+                                    ? "Loading price…"
+                                    : "Price unavailable"
+                                : selectedOption === "other" && !amountValid
+                                  ? `Enter ${usd(min, 0)}–${usd(max, 0)}`
+                                  : amountValid
+                                    ? `Adds ${usd(amount as number, 2)} in credits · ${markup}% fee included`
+                                    : `${markup}% fee added at checkout`}
                         </span>
                     </div>
                 </div>
@@ -500,7 +509,11 @@ const AutoTopUpRow = ({
     const [save, { loading: saving }] = useAsyncAction(
         async (
             enabled: boolean,
-            next?: { thresholdUsd?: number; amountUsd?: number },
+            next?: {
+                thresholdUsd?: number;
+                amountUsd?: number;
+                monthlyLimitUsd?: number | null;
+            },
         ) => {
             const thresholdUsd = next?.thresholdUsd ?? effectiveThreshold;
             const amountUsd = next?.amountUsd ?? effectiveAmount;
@@ -510,7 +523,19 @@ const AutoTopUpRow = ({
                     enabled,
                     thresholdUsd,
                     amountUsd,
+                    ...(next?.monthlyLimitUsd !== undefined
+                        ? { monthlyLimitUsd: next.monthlyLimitUsd }
+                        : {}),
                 });
+                if (saved && "saveError" in saved) {
+                    // Snap the selects back to the saved values. A refused
+                    // amount left in local state would ride along on every
+                    // later save (even a limit-only one) and be refused again.
+                    setAmount(null);
+                    setThreshold(null);
+                    toast({variant: "warning", title: "Previous top-up pending", description: saved.saveError});
+                    return;
+                }
                 // The switch is driven by server state, so writing the
                 // mutation's OWN answer into the cache is what moves it. This
                 // used to discard `saved` and rely on the refetch below, which
@@ -550,8 +575,14 @@ const AutoTopUpRow = ({
                 const savedThreshold = saved?.thresholdUsd ?? thresholdUsd;
                 toast({
                     variant: "success",
-                    title: nowOn ? "Auto top-up on" : "Auto top-up off",
-                    description: nowOn
+                    title: next?.monthlyLimitUsd !== undefined
+                        ? "Monthly auto top-up limit saved"
+                        : nowOn ? "Auto top-up on" : "Auto top-up off",
+                    description: next?.monthlyLimitUsd !== undefined
+                        ? next.monthlyLimitUsd === null
+                            ? "Automatic purchases have no monthly limit."
+                            : `Automatic purchases are limited to ${usd(next.monthlyLimitUsd, 0)} of credits per UTC month, before fees.`
+                        : nowOn
                         ? `We'll add ${usd(savedAmount, 0)} whenever the balance drops below ${usd(savedThreshold, 0)}.`
                         : undefined,
                 });
@@ -585,7 +616,11 @@ const AutoTopUpRow = ({
     });
 
     const [removeCard, { loading: removingCard }] = useAsyncAction(async () => {
-        await removeCreditPaymentMethodAction({ teamId });
+        const removed = await removeCreditPaymentMethodAction({ teamId });
+        if (removed && "saveError" in removed) {
+            toast({variant: "warning", title: "Previous top-up pending", description: removed.saveError});
+            return;
+        }
         toast({ variant: "info", title: "Card removed" });
         onChanged();
     });
@@ -702,6 +737,13 @@ const AutoTopUpRow = ({
                 )}
             </span>
 
+            <AutoTopUpMonthlyLimit
+                key={teamId}
+                auto={auto}
+                disabled={!canEdit || busy}
+                onSave={(monthlyLimitUsd) => save(enabled, { monthlyLimitUsd })}
+            />
+
             {auto.lastError && (
                 <span
                     className="text-danger flex w-full items-center gap-1.5"
@@ -721,6 +763,7 @@ type RunRow = {
     prNumber?: number;
     startedAt: string;
     models: string[];
+    rates: string[];
     tokens: number;
     cost: number;
     pending: boolean;
@@ -742,7 +785,7 @@ export const CreditsLedgerDrawer = ({
     onOpenChange: (open: boolean) => void;
 }) => {
     const { teamId } = useSelectedTeamId();
-    const credits = useKodusCreditBalance();
+    const credits = useKodusCreditBalance({ quote: true });
     const [expanded, setExpanded] = useState(false);
 
     const ledgerQuery = useQuery<CreditLedgerEntry[]>({
@@ -763,23 +806,32 @@ export const CreditsLedgerDrawer = ({
         for (const c of chargesQuery.data ?? []) {
             const key = c.correlationId ?? c.spanId;
             const existing = byRun.get(key);
+            const served = c.upstream ? `${c.model} (${c.upstream})` : c.model;
+            const p = c.pricing;
+            const rates = p
+                ? [
+                      `${served} · $${c.amountUsd.toFixed(6)} · tokens × USD per 1M · input ${Math.max(0, c.tokens.input - c.tokens.cacheRead - c.tokens.cacheWrite)} × ${p.inputPerMillion} · cache read ${c.tokens.cacheRead} × ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${c.tokens.cacheWrite} × ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${c.tokens.output} × ${p.outputPerMillion}`,
+                  ]
+                : [];
             const tokens = c.tokens.input + c.tokens.output;
             if (!existing) {
                 byRun.set(key, {
                     key,
                     prNumber: c.prNumber,
                     startedAt: c.spanAt,
-                    models: [c.model],
+                    models: [served],
+                    rates,
                     tokens,
                     cost: c.amountUsd,
                     pending: c.status === "pending",
                 });
             } else {
+                existing.rates.push(...rates);
                 existing.tokens += tokens;
                 existing.cost += c.amountUsd;
                 existing.pending = existing.pending || c.status === "pending";
-                if (!existing.models.includes(c.model))
-                    existing.models.push(c.model);
+                if (!existing.models.includes(served))
+                    existing.models.push(served);
                 if (c.spanAt < existing.startedAt)
                     existing.startedAt = c.spanAt;
             }
@@ -811,8 +863,9 @@ export const CreditsLedgerDrawer = ({
                                 : "—"}
                         </span>
                         . Debits are per token at the provider&apos;s list
-                        price; top-ups include the {credits.markupPct}% platform
-                        fee.
+                        price.
+                        {credits.markupPct !== undefined &&
+                            ` Top-ups include the ${credits.markupPct}% platform fee.`}
                     </SheetDescription>
                 </SheetHeader>
 
@@ -934,6 +987,14 @@ export const CreditsLedgerDrawer = ({
                                                 </td>
                                                 <td className="text-text-secondary max-w-48 truncate py-2 pr-4">
                                                     {run.models.join(", ")}
+                                                    {run.rates.length > 0 && (
+                                                        <details className="text-xs whitespace-normal">
+                                                            <summary className="cursor-pointer">Rates</summary>
+                                                            {run.rates.map((rate, i) => (
+                                                                <div key={i}>{rate}</div>
+                                                            ))}
+                                                        </details>
+                                                    )}
                                                 </td>
                                                 <td className="text-text-primary py-2 pr-4 text-right font-mono">
                                                     {formatTokens(run.tokens)}

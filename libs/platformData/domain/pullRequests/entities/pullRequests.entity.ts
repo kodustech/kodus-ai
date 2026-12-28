@@ -16,6 +16,8 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     private readonly _title: string;
     private readonly _status: string;
     private readonly _merged: boolean;
+    private readonly _heavy?: boolean;
+    private readonly _filesPending?: boolean;
     private readonly _number: number;
     private readonly _url: string;
     private readonly _baseBranchRef: string;
@@ -54,6 +56,8 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
         this._title = pullRequest.title;
         this._status = pullRequest.status;
         this._merged = pullRequest.merged;
+        this._heavy = pullRequest.heavy;
+        this._filesPending = pullRequest.filesPending;
         this._number = pullRequest.number;
         this._url = pullRequest.url;
         this._baseBranchRef = pullRequest.baseBranchRef;
@@ -89,6 +93,8 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
             title: this._title,
             status: this._status,
             merged: this._merged,
+            heavy: this._heavy,
+            filesPending: this._filesPending,
             number: this._number,
             url: this._url,
             baseBranchRef: this._baseBranchRef,
@@ -124,6 +130,8 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
             title: this._title,
             status: this._status,
             merged: this._merged,
+            heavy: this._heavy,
+            filesPending: this._filesPending,
             number: this._number,
             url: this._url,
             baseBranchRef: this._baseBranchRef,
@@ -177,6 +185,14 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
         return this._merged;
     }
 
+    get heavy(): boolean | undefined {
+        return this._heavy;
+    }
+
+    get filesPending(): boolean | undefined {
+        return this._filesPending;
+    }
+
     get number(): number {
         return this._number;
     }
@@ -198,11 +214,11 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     }
 
     get files(): Array<IFile> {
-        return [...this._files];
+        return [...(this._files ?? [])];
     }
 
     get prLevelSuggestions(): Array<ISuggestionByPR> {
-        return [...this._prLevelSuggestions];
+        return [...(this._prLevelSuggestions ?? [])];
     }
 
     get openedAt(): string {
@@ -234,11 +250,11 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     }
 
     get reviewers(): Array<IPullRequestUser> {
-        return [...this._reviewers];
+        return [...(this._reviewers ?? [])];
     }
 
     get assignees(): Array<IPullRequestUser> {
-        return [...this._assignees];
+        return [...(this._assignees ?? [])];
     }
 
     get organizationId(): string {
@@ -246,7 +262,7 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     }
 
     get commits(): Array<ICommit> {
-        return [...this._commits];
+        return [...(this._commits ?? [])];
     }
 
     get syncedEmbeddedSuggestions(): boolean {

@@ -19,10 +19,15 @@ import {
     CircleSlashIcon,
     CircleXIcon,
 } from "lucide-react";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 import { Chip } from "./field";
 
 const errorMessage = (error: unknown) => {
+    if (isBlockedBeforeApi(error)) return BLOCKED_BEFORE_API_MESSAGE;
     const message =
         (error as { response?: { data?: { message?: unknown } } })?.response
             ?.data?.message ?? (error as Error)?.message;

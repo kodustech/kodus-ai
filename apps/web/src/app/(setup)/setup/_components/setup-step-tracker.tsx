@@ -5,12 +5,8 @@ import { usePathname } from "next/navigation";
 import { setCookie } from "cookies-next/client";
 import { useAuth } from "src/core/providers/auth.provider";
 
+import { getSetupCookieName } from "../_config/setup-progress-cookie";
 import { getStepByPath } from "../_config/setup-steps";
-
-export const SETUP_LAST_STEP_PREFIX = "setup-last-step";
-
-export const getSetupCookieName = (userId: string) =>
-    `${SETUP_LAST_STEP_PREFIX}-${userId}`;
 
 export const SetupProgressSaver = () => {
     const pathname = usePathname();

@@ -1,4 +1,6 @@
+import { CustomAgentRunsModule } from '@libs/code-review/modules/custom-agent-runs.module';
 import { CloneParamsResolverService } from './services/clone-params-resolver.service';
+import { IntegrationConfigCoreModule } from '@libs/integrations/modules/config-core.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
 import { PromptsModule } from '../modules/prompts.module';
@@ -11,17 +13,28 @@ import { CreatePrLevelCommentsStage } from './stages/create-pr-level-comments.st
 import { FetchChangedFilesStage } from './stages/fetch-changed-files.stage';
 import { UpdateCommentsAndGenerateSummaryStage } from './stages/finish-comments.stage';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
+import { IntegrationCoreModule } from '@libs/integrations/modules/integrations-core.module';
+import { CodeHostCredentialAlertService } from '../infrastructure/adapters/services/code-host-credential-alert.service';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 
 import { RequestChangesOrApproveStage } from './stages/finish-process-review.stage';
 import { DecidePrApprovalStage } from './stages/decide-pr-approval.stage';
+import { AssessPrRiskStage } from './stages/assess-pr-risk.stage';
+import { PrRiskAssessmentService } from './services/pr-risk-assessment.service';
+import { ApprovalPoliciesService } from './services/approval-policies.service';
+import { OwnChangeRequestService } from './services/own-change-request.service';
+import { ResolveRiskRoutingStage } from './stages/resolve-risk-routing.stage';
 import { ConditionalApprovalAccessService } from '@libs/code-review/infrastructure/approval/conditional-approval-access.service';
 import { CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN } from '@libs/code-review/domain/approval/conditional-approval-access.contract';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
 import { InitialCommentStage } from './stages/initial-comment.stage';
-import { BusinessLogicValidationStage } from './stages/business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from './stages/business-logic-validation.stage';
 import { ResolveConfigStage } from './stages/resolve-config.stage';
 import { ValidateConfigStage } from './stages/validate-config.stage';
+import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { ValidateNewCommitsStage } from './stages/validate-new-commits.stage';
 import { ValidatePrerequisitesStage } from './stages/validate-prerequisites.stage';
 
@@ -81,6 +94,7 @@ import { ANALYZER_TOOLS_TOKEN } from '@libs/code-review/infrastructure/analyzers
 import { SecretScanTool } from '@libs/code-review/infrastructure/analyzers/tools/secret-scan.tool';
 import { DependencyScanTool } from '@libs/code-review/infrastructure/analyzers/tools/dependency-scan.tool';
 import { AgentReviewStage } from './stages/agent-review.stage';
+import { KodyRulesReuseService } from './services/kody-rules-reuse.service';
 import { BugAgentProvider } from '../infrastructure/agents/providers/bug-agent.provider';
 import { SecurityAgentProvider } from '../infrastructure/agents/providers/security-agent.provider';
 import { PerformanceAgentProvider } from '../infrastructure/agents/providers/performance-agent.provider';
@@ -92,6 +106,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
 
 @Module({
     imports: [
+        CustomAgentRunsModule,
         // Explicit even though FeatureGateModule is @Global(): the pipeline
         // (AgentReviewStage) injects FeatureGateService, so declaring it here
         // guarantees availability for any consumer instead of relying on a
@@ -110,6 +125,8 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         forwardRef(() => AIEngineModule),
         forwardRef(() => PlatformModule),
         forwardRef(() => PlatformDataModule),
+        // CloneParamsResolverService reads the workspace's selected repositories.
+        forwardRef(() => IntegrationConfigCoreModule),
         forwardRef(() => AutomationModule),
         forwardRef(() => GithubModule),
         forwardRef(() => ForgejoModule),
@@ -124,6 +141,8 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         WorkflowCoreModule,
         SandboxModule,
         NotificationModule,
+        // CodeHostCredentialAlertService resolves the refused connection.
+        forwardRef(() => IntegrationCoreModule),
         UserCoreModule,
         // Owns and exports the single LoadExternalContextStage instance,
         // including its Trace decision reader dependency.
@@ -138,6 +157,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         },
         // Strategy
         CodeReviewPipelineStrategy,
+        KodyRulesReuseService,
 
         // Job Processor
         CodeReviewJobProcessorService,
@@ -157,15 +177,18 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
 
         // Services
         CloneParamsResolverService,
+        CodeHostCredentialAlertService,
 
         // Stages
         ValidateNewCommitsStage,
         ValidatePrerequisitesStage,
         ResolveConfigStage,
         ValidateConfigStage,
+        UltraReviewGate,
         FetchChangedFilesStage,
         InitialCommentStage,
         BusinessLogicValidationStage,
+        AwaitBusinessLogicValidationStage,
         SandboxSyntaxValidator,
         GraphContentFormatter,
         SuggestionLLMValidator,
@@ -173,6 +196,11 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         CreateFileCommentsStage,
         AggregateResultsStage,
         DecidePrApprovalStage,
+        AssessPrRiskStage,
+        PrRiskAssessmentService,
+        ApprovalPoliciesService,
+        OwnChangeRequestService,
+        ResolveRiskRoutingStage,
         UpdateCommentsAndGenerateSummaryStage,
         RequestChangesOrApproveStage,
         ValidateSuggestionsStage,
@@ -222,6 +250,9 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         CodeReviewPipelineObserver,
     ],
     exports: [
+        ApprovalPoliciesService,
+        OwnChangeRequestService,
+        PrRiskAssessmentService,
         CodeReviewPipelineStrategy,
 
         CodeReviewJobProcessorService,
@@ -231,6 +262,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         CreatePrLevelCommentsStage,
         UpdateCommentsAndGenerateSummaryStage,
         BusinessLogicValidationStage,
+        AwaitBusinessLogicValidationStage,
         ResolveConfigStage,
         ValidateConfigStage,
         ValidateNewCommitsStage,

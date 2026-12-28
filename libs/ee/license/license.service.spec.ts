@@ -265,6 +265,135 @@ describe('LicenseService.unassignLicenses', () => {
         });
         expect(post).not.toHaveBeenCalled();
     });
+
+    it('warns with the reason billing gave for each seat it kept', async () => {
+        const post = jest.fn().mockResolvedValue({
+            successful: [{ git_id: 'a' }],
+            failed: [
+                {
+                    user: { gitId: 'b', gitTool: 'forgejo' },
+                    error: 'invalid input value for enum',
+                },
+            ],
+        });
+        const service = makeService(post);
+        const warn = jest.fn();
+        (service as any).logger = { warn, error: jest.fn(), log: jest.fn() };
+
+        expect(
+            await service.unassignLicenses(orgTeam, ['a', 'b'], 'FORGEJO'),
+        ).toEqual({ revoked: ['a'], failed: ['b'] });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith({
+            message: 'Billing refused to release the seats',
+            context: 'LicenseService',
+            serviceName: 'LicenseService unassignLicenses',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                gitTool: 'forgejo',
+                failedGitIds: ['b'],
+                refusals: [
+                    {
+                        gitId: 'b',
+                        reason: 'invalid input value for enum',
+                    },
+                ],
+            },
+        });
+    });
+
+    it('does not warn when billing releases every seat', async () => {
+        const post = jest.fn().mockResolvedValue({
+            successful: [{ git_id: 'a' }],
+            failed: [],
+        });
+        const service = makeService(post);
+        const warn = jest.fn();
+        (service as any).logger = { warn, error: jest.fn(), log: jest.fn() };
+
+        await service.unassignLicenses(orgTeam, ['a'], 'github');
+
+        expect(warn).not.toHaveBeenCalled();
+    });
+});
+
+/**
+ * Billing answers a refused seat inside a 201, as `failed: [{ user, error }]`.
+ * Auto-assign only sees `false`, so the reason has to be logged here or it is
+ * lost: an unknown git tool and a full seat pool look the same otherwise.
+ */
+describe('LicenseService.assignLicense', () => {
+    const orgTeam = {
+        organizationId: 'org-1',
+        teamId: 'team-1',
+        integrationId: 'conn-1',
+    } as any;
+
+    const makeService = (post: jest.Mock) => {
+        const service = new LicenseService();
+        const warn = jest.fn();
+        (service as any).licenseRequest = { post };
+        (service as any).logger = { warn, error: jest.fn(), log: jest.fn() };
+        return { service, warn };
+    };
+
+    it('assigns the seat with the provider as a lowercased gitTool', async () => {
+        const post = jest
+            .fn()
+            .mockResolvedValue({ successful: [{ git_id: '7' }], failed: [] });
+        const { service, warn } = makeService(post);
+
+        expect(await service.assignLicense(orgTeam, '7', 'FORGEJO')).toBe(true);
+        expect(post.mock.calls[0][1].users).toEqual([
+            { gitId: '7', gitTool: 'forgejo', licenseStatus: 'active' },
+        ]);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('returns false and warns with the reason when billing refuses the seat', async () => {
+        const post = jest.fn().mockResolvedValue({
+            successful: [],
+            failed: [
+                {
+                    user: { gitId: '7', gitTool: 'forgejo' },
+                    error: 'invalid input value for enum billing.user_licenses_git_tool_enum: "forgejo"',
+                },
+            ],
+        });
+        const { service, warn } = makeService(post);
+
+        expect(await service.assignLicense(orgTeam, '7', 'FORGEJO')).toBe(
+            false,
+        );
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith({
+            message: 'Billing refused the seat',
+            context: 'LicenseService',
+            serviceName: 'LicenseService assignLicense',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'conn-1',
+                userGitId: '7',
+                gitTool: 'forgejo',
+                refusals: [
+                    {
+                        gitId: '7',
+                        reason: 'invalid input value for enum billing.user_licenses_git_tool_enum: "forgejo"',
+                    },
+                ],
+            },
+        });
+    });
+
+    it('returns false without a refusal warn when the billing call throws', async () => {
+        const post = jest.fn().mockRejectedValue(new Error('network down'));
+        const { service, warn } = makeService(post);
+
+        expect(await service.assignLicense(orgTeam, '7', 'github')).toBe(false);
+        expect(warn).not.toHaveBeenCalled();
+    });
 });
 
 describe('LicenseService.getAllUsersEverWithLicense', () => {
@@ -359,5 +488,63 @@ describe('LicenseService — prepaid credits', () => {
 
         const failing = makeService(jest.fn(), jest.fn().mockRejectedValue(new Error('400')));
         await expect(failing.createCreditCheckout(orgTeam, 100)).resolves.toBeNull();
+    });
+});
+
+/**
+ * A failed license read must not look like "this org has no license": the
+ * pipeline turns `{ valid: false }` into the trial-ended comment. Transient
+ * failures (5xx, transport timeouts, rate limits, no answer at all) are marked
+ * `unavailable` so the caller can say "the subscription check is unavailable,
+ * retry", while a real client-error answer keeps the old contract.
+ *
+ * The boundary assertions sit in the same case as the fix on purpose: a test
+ * added with a fix must fail on the previous revision, where every failure
+ * collapsed to `{ valid: false }`.
+ */
+describe('LicenseService.validateOrganizationLicense', () => {
+    const orgTeam = { organizationId: 'org-1', teamId: 'team-1' } as any;
+
+    const makeService = (get: jest.Mock) => {
+        const service = new LicenseService();
+        (service as any).licenseRequest = { get };
+        return service;
+    };
+
+    const validate = (error: unknown) =>
+        makeService(jest.fn().mockRejectedValue(error)).validateOrganizationLicense(
+            orgTeam,
+        );
+
+    it('marks an unanswered read as unavailable while an answered failure stays invalid', async () => {
+        const unanswered = [
+            { response: { status: 500 } },
+            { response: { status: 503 } },
+            { response: { status: 408 } },
+            { response: { status: 425 } },
+            { response: { status: 499 } },
+            { response: { status: 429 } },
+            new Error('socket hang up'),
+        ];
+
+        for (const error of unanswered) {
+            await expect(validate(error)).resolves.toEqual({
+                valid: false,
+                unavailable: true,
+            });
+        }
+
+        for (const error of [
+            { response: { status: 401 } },
+            { response: { status: 404 } },
+        ]) {
+            await expect(validate(error)).resolves.toEqual({ valid: false });
+        }
+
+        const body = { valid: true, subscriptionStatus: 'trial' };
+        await expect(
+            makeService(jest.fn().mockResolvedValue(body))
+                .validateOrganizationLicense(orgTeam),
+        ).resolves.toEqual(body);
     });
 });

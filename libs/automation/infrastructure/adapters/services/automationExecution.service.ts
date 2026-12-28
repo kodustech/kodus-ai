@@ -5,18 +5,22 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
     AUTOMATION_EXECUTION_REPOSITORY_TOKEN,
+    type LatestExecutionOptions,
     IAutomationExecutionRepository,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { IAutomationExecutionService } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
+import {
     CODE_REVIEW_EXECUTION_SERVICE,
     ICodeReviewExecutionService,
 } from '@libs/automation/domain/codeReviewExecutions/contracts/codeReviewExecution.service.contract';
 import { CodeReviewExecutionEntity } from '@libs/automation/domain/codeReviewExecutions/entities/codeReviewExecution.entity';
 import { CodeReviewExecution } from '@libs/automation/domain/codeReviewExecutions/interfaces/codeReviewExecution.interface';
-import { CacheService } from '@libs/core/cache/cache.service';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 export const PR_EXECUTION_UPDATED_EVENT = 'pr-execution.updated';
@@ -29,7 +33,6 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         private readonly automationExecutionRepository: IAutomationExecutionRepository,
         @Inject(CODE_REVIEW_EXECUTION_SERVICE)
         private readonly codeReviewExecutionService: ICodeReviewExecutionService<IAutomationExecution>,
-        private readonly cacheService: CacheService,
         private readonly eventEmitter: EventEmitter2,
     ) {}
 
@@ -45,6 +48,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 this.eventEmitter.emit(PR_EXECUTION_UPDATED_EVENT, {
                     organizationId: orgId,
                     executionUuid: execution.uuid,
+                    repositoryId: execution.repositoryId,
                     status: execution.status,
                     timestamp: new Date().toISOString(),
                 });
@@ -56,9 +60,34 @@ export class AutomationExecutionService implements IAutomationExecutionService {
 
     findLatestExecutionByFilters(
         filters?: Partial<any>,
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null> {
         return this.automationExecutionRepository.findLatestExecutionByFilters(
             filters,
+            options,
+        );
+    }
+
+    findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null> {
+        return this.automationExecutionRepository.findPreviousPullRequestExecution(
+            params,
+        );
+    }
+
+    hasPullRequestExecutionWithDataKey(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        key: string;
+    }): Promise<boolean> {
+        return this.automationExecutionRepository.hasPullRequestExecutionWithDataKey(
+            params,
         );
     }
 
@@ -82,26 +111,6 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             await this.automationExecutionRepository.create(
                 automationExecution,
             );
-
-        try {
-            await this.cacheService.deleteByKeyPattern(
-                '/pull-requests/executions*',
-            );
-            this.logger.log({
-                message:
-                    'Cache invalidated after automation execution creation',
-                context: AutomationExecutionService.name,
-                metadata: { executionUuid: result?.uuid },
-            });
-        } catch (error) {
-            this.logger.warn({
-                message:
-                    'Failed to invalidate cache after automation execution creation',
-                context: AutomationExecutionService.name,
-                error,
-                metadata: { executionUuid: result?.uuid },
-            });
-        }
 
         if (result) {
             this.emitExecutionUpdate(result);
@@ -147,6 +156,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]> {
+        return this.automationExecutionRepository.findUnconcludedChecks(filter);
+    }
+
+    isCheckRunSuperseded(uuid: string): Promise<boolean> {
+        return this.automationExecutionRepository.isCheckRunSuperseded(uuid);
+    }
+
+    mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean> {
+        return this.automationExecutionRepository.mergeCheckRun(uuid, patch);
+    }
+
     findById(uuid: string): Promise<AutomationExecutionEntity> {
         return this.automationExecutionRepository.findById(uuid);
     }
@@ -171,11 +197,13 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         cursor?: { createdAt: string | Date; uuid: string };
         take?: number;
         order?: 'ASC' | 'DESC';
-        includeTotal?: boolean;
+        countOnly?: boolean;
+        teamAutomationIds?: string[];
     }): Promise<{
         data: AutomationExecutionEntity[];
         total: number;
         distinctPrTotal: number;
+        teamAutomationIds?: string[];
     }> {
         return this.automationExecutionRepository.findPullRequestExecutionsByOrganizationAndTeam(
             params,
@@ -223,6 +251,16 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    findStandingApprovalDecisions(
+        params: Parameters<
+            IAutomationExecutionRepository['findStandingApprovalDecisions']
+        >[0],
+    ) {
+        return this.automationExecutionRepository.findStandingApprovalDecisions(
+            params,
+        );
+    }
+
     findByPeriodAndTeamAutomationId(
         startDate: Date,
         endDate: Date,
@@ -246,6 +284,8 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             repositoryId: string;
             pullRequestNumber: number;
             mayAllowNoComments: boolean;
+            /** A run in the window recorded an approval of Kody's own (#3101). */
+            kodyApproved: boolean;
         }>
     > {
         return this.automationExecutionRepository.findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId(
@@ -467,6 +507,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 metadata: { uuid, data },
             });
         }
+    }
+
+    /** The execution's finished stage rows of one name, newest first. */
+    async findSuccessfulStageLogs(
+        executionId: string,
+        stageName: string,
+    ): Promise<CodeReviewExecutionEntity<IAutomationExecution>[]> {
+        const found = await this.codeReviewExecutionService.find({
+            automationExecution: { uuid: executionId } as any,
+            stageName,
+            status: AutomationStatus.SUCCESS,
+        });
+        return [...(found ?? [])].sort(
+            (a, b) =>
+                new Date(b.createdAt).getTime() -
+                new Date(a.createdAt).getTime(),
+        );
     }
 
     async findLatestStageLog(

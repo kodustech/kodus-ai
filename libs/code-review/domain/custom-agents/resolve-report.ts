@@ -82,13 +82,23 @@ export type KnowledgeTargetBudget = {
 /**
  * What each target (the main review, or one agent) loads, against the
  * per-target limits. Doc tokens count only the docs the reader could size.
+ * A spec loads nothing, so it is not counted here.
  */
 export function knowledgeBudgets(
     items: KnowledgeItem[],
-    resolutions: KnowledgeItemResolution[],
+    resolutions: Array<KnowledgeItemResolution & { repository?: string }>,
 ): KnowledgeTargetBudget[] {
+    // The same path in two repositories is two docs.
+    // Only a string names a repository; anything else reads as this one.
+    const sourceKey = (entry: { path: string; repository?: unknown }) => {
+        const repository = entry.repository;
+        return `${typeof repository === 'string' ? repository.toLowerCase() : ''}|${entry.path}`;
+    };
+    // Only a doc is loaded: a spec of the same path costs nothing.
     const tokensByPath = new Map(
-        resolutions.map((resolution) => [resolution.path, resolution.tokens]),
+        resolutions
+            .filter((resolution) => resolution.kind === 'doc')
+            .map((resolution) => [sourceKey(resolution), resolution.tokens]),
     );
     const budgets = new Map<string, KnowledgeTargetBudget>();
 
@@ -104,9 +114,9 @@ export function knowledgeBudgets(
             };
             if (item.kind === 'skill') {
                 budget.skills += 1;
-            } else {
+            } else if (item.kind === 'doc') {
                 budget.docs += 1;
-                budget.docTokens += tokensByPath.get(item.path) ?? 0;
+                budget.docTokens += tokensByPath.get(sourceKey(item)) ?? 0;
             }
             budgets.set(key, budget);
         }

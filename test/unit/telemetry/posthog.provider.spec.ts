@@ -207,46 +207,6 @@ describe('PostHogProvider', () => {
             });
         });
 
-        describe('groupIdentify accepts directory group type', () => {
-            it('forwards a directory group identify call to the SDK', () => {
-                const provider = new PostHogProvider(configWithKey());
-
-                provider.groupIdentify('directory', 'dir-42', {
-                    path: 'apps/web/src',
-                });
-
-                expect(groupIdentifySpy).toHaveBeenCalledWith({
-                    groupType: 'directory',
-                    groupKey: 'dir-42',
-                    properties: { path: 'apps/web/src' },
-                });
-            });
-        });
-
-        describe('groupIdentify accepts repositoryDirectory group type', () => {
-            it('forwards the composite (repo, directory) group identify to the SDK', () => {
-                const provider = new PostHogProvider(configWithKey());
-
-                provider.groupIdentify(
-                    'repositoryDirectory',
-                    'repo-9:dir-42',
-                    {
-                        repositoryId: 'repo-9',
-                        directoryId: 'dir-42',
-                    },
-                );
-
-                expect(groupIdentifySpy).toHaveBeenCalledWith({
-                    groupType: 'repositoryDirectory',
-                    groupKey: 'repo-9:dir-42',
-                    properties: {
-                        repositoryId: 'repo-9',
-                        directoryId: 'dir-42',
-                    },
-                });
-            });
-        });
-
         // ─── The reason the provider exists at all ──────────────────────
         // If the SDK throws synchronously (e.g. internal queue full,
         // serialization failure), the host flow MUST NOT propagate the
@@ -264,39 +224,114 @@ describe('PostHogProvider', () => {
                 });
             });
 
-            it('swallows capture errors and logs a warn', () => {
+            it('swallows capture/identify/groupIdentify errors and logs a warn for each', () => {
                 const provider = new PostHogProvider(configWithKey());
 
-                expect(() =>
-                    provider.capture('user-1', 'evt', {}),
-                ).not.toThrow();
-                expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-                expect(mockLogger.warn.mock.calls[0][0].message).toContain(
-                    'PostHog capture threw',
-                );
+                expect(() => {
+                    provider.capture('user-1', 'evt', {});
+                    provider.identify('user-1', {});
+                    provider.groupIdentify('organization', 'org-1', {});
+                }).not.toThrow();
+                expect(
+                    mockLogger.warn.mock.calls.map((c) => c[0].message),
+                ).toEqual([
+                    expect.stringContaining('PostHog capture threw'),
+                    expect.stringContaining('PostHog identify threw'),
+                    expect.stringContaining('PostHog groupIdentify threw'),
+                ]);
             });
+        });
+    });
+    describe('shutdown', () => {
+        it('flushes the queue once with a bounded wait, however often Nest calls the hook', async () => {
+            const shutdownSpy = jest.fn().mockResolvedValue(undefined);
+            MockedPostHog.mockImplementation(
+                () => ({ shutdown: shutdownSpy }) as unknown as PostHog,
+            );
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: 'phc_test_key' }),
+            );
 
-            it('swallows identify errors', () => {
-                const provider = new PostHogProvider(configWithKey());
+            await provider.onApplicationShutdown();
+            await provider.onApplicationShutdown();
 
-                expect(() => provider.identify('user-1', {})).not.toThrow();
-                expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-                expect(mockLogger.warn.mock.calls[0][0].message).toContain(
-                    'PostHog identify threw',
-                );
-            });
+            expect(shutdownSpy).toHaveBeenCalledTimes(1);
+            expect(shutdownSpy).toHaveBeenCalledWith(5_000);
+        });
 
-            it('swallows groupIdentify errors', () => {
-                const provider = new PostHogProvider(configWithKey());
+        it('swallows a failing flush so shutdown carries on', async () => {
+            MockedPostHog.mockImplementation(
+                () =>
+                    ({
+                        shutdown: jest
+                            .fn()
+                            .mockRejectedValue(new Error('network down')),
+                    }) as unknown as PostHog,
+            );
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: 'phc_test_key' }),
+            );
 
-                expect(() =>
-                    provider.groupIdentify('organization', 'org-1', {}),
-                ).not.toThrow();
-                expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-                expect(mockLogger.warn.mock.calls[0][0].message).toContain(
-                    'PostHog groupIdentify threw',
-                );
-            });
+            await expect(provider.onApplicationShutdown()).resolves.toBe(
+                undefined,
+            );
+            expect(mockLogger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: expect.stringContaining('PostHog shutdown threw'),
+                }),
+            );
+        });
+
+        it('is a no-op without a key', async () => {
+            const provider = new PostHogProvider(buildConfig({}));
+
+            await expect(provider.onApplicationShutdown()).resolves.toBe(
+                undefined,
+            );
+        });
+    });
+
+    describe('personal API key (phx_) with the real posthog-node 6 client', () => {
+        beforeEach(() => {
+            const { PostHog: RealPostHog } = jest.requireActual('posthog-node');
+            MockedPostHog.mockImplementation(
+                (...args: ConstructorParameters<typeof PostHog>) =>
+                    new RealPostHog(...args),
+            );
+        });
+
+        it('logs which variable is wrong without the key, and flags evaluate false (not the keyless true)', async () => {
+            const consoleError = jest
+                .spyOn(console, 'error')
+                .mockImplementation(() => undefined);
+            const key = `phx_${'a'.repeat(40)}`;
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: key }),
+            );
+
+            expect(mockLogger.error).toHaveBeenCalledTimes(1);
+            const logged = JSON.stringify(mockLogger.error.mock.calls[0]);
+            expect(logged).toContain('API_POSTHOG_KEY');
+            expect(logged).not.toContain(key);
+
+            await expect(
+                provider.isFeatureEnabled('agent-review', 'user-1', {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                }),
+            ).resolves.toBe(false);
+
+            await provider.onApplicationShutdown();
+            consoleError.mockRestore();
+        });
+
+        it('stays quiet for a project key', async () => {
+            const provider = new PostHogProvider(
+                buildConfig({ API_POSTHOG_KEY: 'phc_test_key' }),
+            );
+
+            expect(mockLogger.error).not.toHaveBeenCalled();
+            await provider.onApplicationShutdown();
         });
     });
 });

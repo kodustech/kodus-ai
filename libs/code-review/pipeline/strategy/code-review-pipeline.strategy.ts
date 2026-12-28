@@ -10,7 +10,10 @@ import { PipelineStage } from '@libs/core/infrastructure/pipeline/interfaces/pip
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { AggregateResultsStage } from '../stages/aggregate-result.stage';
 import { AgentReviewStage } from '../stages/agent-review.stage';
-import { BusinessLogicValidationStage } from '../stages/business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from '../stages/business-logic-validation.stage';
 import {
     ILoadExternalContextStage,
     LOAD_EXTERNAL_CONTEXT_STAGE_TOKEN,
@@ -22,6 +25,8 @@ import { FetchChangedFilesStage } from '../stages/fetch-changed-files.stage';
 import { UpdateCommentsAndGenerateSummaryStage } from '../stages/finish-comments.stage';
 import { RequestChangesOrApproveStage } from '../stages/finish-process-review.stage';
 import { DecidePrApprovalStage } from '../stages/decide-pr-approval.stage';
+import { AssessPrRiskStage } from '../stages/assess-pr-risk.stage';
+import { ResolveRiskRoutingStage } from '../stages/resolve-risk-routing.stage';
 import { InitialCommentStage } from '../stages/initial-comment.stage';
 import { LoadCiEvidenceStage } from '../stages/load-ci-evidence.stage';
 import { RunAnalyzersStage } from '../stages/run-analyzers.stage';
@@ -53,6 +58,7 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
         private readonly loadCiEvidenceStage: LoadCiEvidenceStage,
         private readonly initialCommentStage: InitialCommentStage,
         private readonly businessLogicValidationStage: BusinessLogicValidationStage,
+        private readonly awaitBusinessLogicValidationStage: AwaitBusinessLogicValidationStage,
         private readonly createSandboxStage: CreateSandboxStage,
         private readonly runAnalyzersStage: RunAnalyzersStage,
         private readonly agentReviewStage: AgentReviewStage,
@@ -63,6 +69,8 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
         private readonly decidePrApprovalStage: DecidePrApprovalStage,
         private readonly updateCommentsAndGenerateSummaryStage: UpdateCommentsAndGenerateSummaryStage,
         private readonly requestChangesOrApproveStage: RequestChangesOrApproveStage,
+        private readonly assessPrRiskStage: AssessPrRiskStage,
+        private readonly resolveRiskRoutingStage: ResolveRiskRoutingStage,
     ) {}
 
     getPipelineName(): string {
@@ -73,6 +81,8 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
         return [
             ...this.sharedEarlyStages(),
             // Agent is the only engine now: no branch, no engine-selection gate.
+            // Business logic starts here and runs beside the review (#2747);
+            // its outcome is collected before the PR-level comments.
             this.businessLogicValidationStage,
             this.createSandboxStage,
             this.runAnalyzersStage,
@@ -91,6 +101,8 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
             this.validateNewCommitsStage,
             this.resolveConfigStage,
             this.validateConfigStage,
+            this.assessPrRiskStage,
+            this.resolveRiskRoutingStage,
             this.fetchChangedFilesStage,
             this.loadExternalContextStage,
             this.loadCiEvidenceStage,
@@ -101,12 +113,13 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
     /** Shared post-processing — runs for every PR. */
     private sharedPostStages(): PipelineStage<CodeReviewPipelineContext>[] {
         return [
+            this.awaitBusinessLogicValidationStage,
             this.createPrLevelCommentsStage,
             this.validateSuggestionsStage,
             this.createFileCommentsStage,
             this.aggregateResultsStage,
-            this.decidePrApprovalStage,
             this.updateCommentsAndGenerateSummaryStage,
+            this.decidePrApprovalStage,
             this.requestChangesOrApproveStage,
         ];
     }

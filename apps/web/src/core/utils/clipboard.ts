@@ -1,20 +1,20 @@
 export const ClipboardHelpers = {
     copyTextToClipboard: (text: string): boolean => {
-        if (selectAndExec(text)) {
+        if (copySelectedText(text)) {
             return true;
         }
 
         const clipboard = (globalThis as { navigator?: Navigator }).navigator
             ?.clipboard;
         if (clipboard?.writeText) {
-            void clipboard.writeText(text).catch(() => {});
+            clipboard.writeText(text).catch(() => undefined);
         }
 
         return false;
     },
 };
 
-function selectAndExec(text: string): boolean {
+export function copySelectedText(text: string): boolean {
     const doc = (globalThis as { document?: Document }).document;
     const win = (globalThis as { getSelection?: () => Selection | null })
         .getSelection

@@ -25,7 +25,10 @@ describe('TeamCliKeyService', () => {
     });
 
     it('stores default config when generating a CLI key without explicit config', async () => {
-        jest.spyOn(crypto, 'randomBytes').mockReturnValue(Buffer.from('seed'));
+        // The synchronous overload: the key is derived from these bytes.
+        jest.spyOn(crypto, 'randomBytes').mockImplementation(() =>
+            Buffer.from('seed'),
+        );
         jest.spyOn(bcrypt, 'hash').mockResolvedValue('hashed-secret' as never);
         repository.create.mockResolvedValue(
             TeamCliKeyEntity.create({
@@ -87,5 +90,19 @@ describe('TeamCliKeyService', () => {
             }),
         );
         expect(updatePayload).not.toHaveProperty('config');
+    });
+
+    it('keeps the repositories the key reaches when its config is written', async () => {
+        await service.update(
+            { uuid: 'key-1' },
+            { config: { capabilities: ['runs:read'], repositoryIds: ['repo-1', 'repo-2'] } },
+        );
+        expect(repository.update).toHaveBeenCalledWith(
+            { uuid: 'key-1' },
+            { config: { capabilities: ['runs:read'], repositoryIds: ['repo-1', 'repo-2'] } },
+        );
+
+        await service.update({ uuid: 'key-1' }, { config: { capabilities: [] } });
+        expect(repository.update).toHaveBeenLastCalledWith({ uuid: 'key-1' }, { config: { capabilities: [] } });
     });
 });

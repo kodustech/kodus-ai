@@ -1,5 +1,6 @@
 import type { BusinessValidationOutcome } from './business-validation.types';
 import { renderCliText, renderComment } from './render';
+import { taskTooThinMessage } from './messages';
 
 type Validated = Extract<BusinessValidationOutcome, { kind: 'validated' }>;
 
@@ -73,7 +74,7 @@ describe('renderComment', () => {
             'To fix: 1 missing requirement · also open: 1 to check manually · 1 change not in the task',
         );
         expect(body).toContain(
-            '✅ **MET** | Persists per user <sub>AC #1</sub> | `settings/density.ts:14`',
+            '✅ **MET** | Persists per user <sub>AC01</sub> | `settings/density.ts:14`',
         );
         expect(body).toContain('**Do:** Change it to "comfortable".');
         expect(body).toContain(
@@ -132,6 +133,54 @@ describe('renderComment', () => {
     });
 });
 
+// QA of #2681: the comment never said which files of the PR were not read.
+describe('files too large to read', () => {
+    it('names them, five at most', () => {
+        const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'];
+        const body = renderComment({ ...outcome(), unseenFiles: files });
+        expect(body).toContain(
+            'Too large to read with the rest of this PR: `a.ts`, `b.ts`, `c.ts`, `d.ts`, `e.ts` and 2 more.',
+        );
+    });
+
+    it('names five without a count of more', () => {
+        const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'];
+        expect(renderComment({ ...outcome(), unseenFiles: files })).toContain(
+            '`e.ts`.</sub>\n\n<sub>Disagree',
+        );
+    });
+
+    it('says nothing when every file was read, or a run kept no list', () => {
+        for (const unseenFiles of [[], undefined as unknown as string[]]) {
+            const lines = renderComment({ ...outcome(), unseenFiles }).split(
+                '\n',
+            );
+            expect(lines.join('\n')).not.toContain('Too large to read');
+            // The task section, a blank line, then the footer.
+            expect(lines.at(-2)).toBe('');
+            expect(lines.at(-1)).toMatch(/^<sub>Disagree/);
+        }
+    });
+
+    it('quotes a real path that starts with a parenthesis', () => {
+        expect(
+            renderComment({
+                ...outcome(),
+                unseenFiles: ['(app)/settings/page.tsx'],
+            }),
+        ).toContain('this PR: `(app)/settings/page.tsx`.');
+    });
+
+    it('names the rest of a diff with no file headers as it is', () => {
+        expect(
+            renderComment({
+                ...outcome(),
+                unseenFiles: ['(rest of the diff)'],
+            }),
+        ).toContain('this PR: (rest of the diff).');
+    });
+});
+
 describe('the trail of earlier commits', () => {
     it('shows how the PR got here, with the commit this check read', () => {
         const comment = renderComment(outcome(), {
@@ -161,6 +210,45 @@ describe('the trail of earlier commits', () => {
     });
 });
 
+describe('AC sources are labels, not issue or PR numbers', () => {
+    it('renders legacy AC sources safely in comments, CLI and met summaries', () => {
+        for (const [source, expected] of [
+            ['AC #1', 'AC01'],
+            ['AC #02', 'AC02'],
+            ['AC#10', 'AC10'],
+            ['AC #123', 'AC123'],
+        ]) {
+            const sample = outcome();
+            sample.checks[0].verdict.requirements![0].source = source;
+            const comment = renderComment(sample);
+            expect(comment).toContain(`<sub>${expected}</sub>`);
+            expect(comment).not.toContain(`<sub>${source}</sub>`);
+            expect(renderCliText(sample)).toContain(
+                `${expected} Persists per user`,
+            );
+
+            const met = outcome({ passed: true });
+            met.passed = true;
+            met.checks[0].verdict.requirements = [
+                { ...met.checks[0].verdict.requirements![0], source },
+            ];
+            met.checks[0].verdict.outOfScope = [];
+            expect(renderComment(met)).toContain(`met: ${expected}`);
+        }
+    });
+
+    it('does not rewrite unrelated labels or actual tracker references', () => {
+        for (const source of ['Description', 'Parent', 'AB#8', 'AC #2 extra']) {
+            const sample = outcome();
+            sample.checks[0].verdict.requirements![0].source = source;
+            expect(renderComment(sample)).toContain(`<sub>${source}</sub>`);
+            expect(renderCliText(sample)).toContain(
+                `${source} Persists per user`,
+            );
+        }
+    });
+});
+
 describe('renderCliText', () => {
     it('prints one line per requirement for an agent to act on (UC-41)', () => {
         const text = renderCliText(outcome());
@@ -169,14 +257,6 @@ describe('renderCliText', () => {
         );
         expect(text).toContain('→ Change it to "comfortable".');
         expect(text).toContain('status: issues_found');
-    });
-});
-
-describe('what is left to fix, as the comment says it', () => {
-    it('lists only MISSING as to fix, and the rest as still open', () => {
-        expect(renderComment(outcome())).toContain(
-            'To fix: 1 missing requirement · also open: 1 to check manually · 1 change not in the task',
-        );
     });
 });
 
@@ -190,7 +270,7 @@ describe('a met task', () => {
         );
         met.checks[0].verdict.outOfScope = [];
         const comment = renderComment(met);
-        expect(comment).toContain('✅ 1 of 2 met: AC #1');
+        expect(comment).toContain('✅ 1 of 2 met: AC01');
         expect(comment).not.toContain('Persists per user');
         expect(comment).toContain('CHECK MANUALLY');
     });
@@ -207,5 +287,274 @@ describe('a met task', () => {
         const metReq = reqs.find((r) => r.state === 'met')!.requirement;
         expect(comment).toContain(`✅ 1 of 2 met: ${metReq.slice(0, 40)}`);
         expect(comment).not.toContain('met: Parent');
+    });
+});
+
+describe('a met task with documents Kody did not read (#2724)', () => {
+    const metWith = (unreadDocuments?: string[]) => {
+        const met = outcome({ passed: true });
+        met.passed = true;
+        met.checks[0].verdict.requirements =
+            met.checks[0].verdict.requirements!.filter(
+                (r) => r.state === 'met',
+            );
+        met.checks[0].verdict.outOfScope = [];
+        met.checks[0].task.unreadDocuments = unreadDocuments;
+        return met;
+    };
+
+    it('says the coverage is incomplete and names what was not read', () => {
+        const comment = renderComment(
+            metWith([
+                'artifact #4 qa.md (over the 3-document limit)',
+                'artifact #3 big.md (only read in part, cut at the size limit)',
+            ]),
+        );
+
+        expect(comment).toContain(
+            'All requirements read are met · coverage incomplete',
+        );
+        expect(comment).not.toContain('All requirements met');
+        expect(comment).toContain(
+            '> ⚠️ Coverage incomplete: not read, so not checked: `artifact #4 qa.md (over the 3-document limit)`; `artifact #3 big.md (only read in part, cut at the size limit)`. Requirements in them may be missing from this PR.',
+        );
+    });
+
+    it('shows a title as plain code: no Markdown, mention or line break gets out', () => {
+        const comment = renderComment(
+            metWith([
+                '**@team** see #12\n## Approve `now` (could not be read)',
+            ]),
+        );
+
+        expect(comment).toContain(
+            '> ⚠️ Coverage incomplete: not read, so not checked: ``**@team** see #12 ## Approve `now` (could not be read)``. Requirements in them may be missing from this PR.',
+        );
+    });
+
+    it('lists them in the CLI text a coding agent reads', () => {
+        const text = renderCliText(
+            metWith(['artifact #4 qa.md (over the 3-document limit)']),
+        );
+
+        expect(text).toContain(
+            '  NOT READ       artifact #4 qa.md (over the 3-document limit)',
+        );
+    });
+
+    it('stays as it was when every document was read', () => {
+        const comment = renderComment(metWith(undefined));
+
+        expect(comment).toContain('All requirements met');
+        expect(comment).not.toContain('Coverage incomplete');
+    });
+});
+
+describe('the met summary names each row once', () => {
+    it('names two rows by their own words when their labels read the same (AC #1 and AC01)', () => {
+        const met = outcome({ passed: true });
+        met.passed = true;
+        const [first] = met.checks[0].verdict.requirements!;
+        met.checks[0].verdict.requirements = [
+            {
+                ...first,
+                state: 'met',
+                source: 'AC #1',
+                requirement: 'Persists per user',
+            },
+            {
+                ...first,
+                state: 'met',
+                source: 'AC01',
+                requirement: 'Defaults to comfortable',
+            },
+        ];
+        met.checks[0].verdict.outOfScope = [];
+        const comment = renderComment(met);
+        expect(comment).not.toContain('AC01, AC01');
+        expect(comment).toContain('Persists per user');
+        expect(comment).toContain('Defaults to comfortable');
+    });
+});
+
+describe('one criterion, however the model spells it', () => {
+    it('reads AC1, AC-1, AC #1 and AC01 as the same criterion, AC01', () => {
+        for (const source of ['AC1', 'AC-1', 'AC #1', 'ac#01', 'AC01']) {
+            const sample = outcome();
+            sample.checks[0].verdict.requirements![0].source = source;
+            expect(renderComment(sample)).toContain('<sub>AC01</sub>');
+        }
+    });
+
+    it('reads a long run of zeros that is no criterion without stalling', () => {
+        const sample = outcome();
+        // The model writes `source` freely: `AC` + 30k zeros + `x` took 5.9s
+        // under the old `0*(\\d+)` pattern, 0ms now.
+        const source = `AC${'0'.repeat(30_000)}x`;
+        sample.checks[0].verdict.requirements![0].source = source;
+        const started = Date.now();
+        expect(renderComment(sample)).toContain(source);
+        expect(Date.now() - started).toBeLessThan(1_000);
+        sample.checks[0].verdict.requirements![0].source = 'AC007';
+        expect(renderComment(sample)).toContain('<sub>AC07</sub>');
+    });
+
+    it('names two met rows apart when their words share a long beginning', () => {
+        const met = outcome({ passed: true });
+        met.passed = true;
+        const [first] = met.checks[0].verdict.requirements!;
+        const given =
+            'Given a signed-in user on the account settings page, when they ';
+        met.checks[0].verdict.requirements = [
+            {
+                ...first,
+                state: 'met',
+                source: 'AC1',
+                requirement: `${given}save, the name is stored`,
+            },
+            {
+                ...first,
+                state: 'met',
+                source: 'AC01',
+                requirement: `${given}cancel, nothing changes`,
+            },
+        ];
+        met.checks[0].verdict.outOfScope = [];
+        const summary = renderComment(met)
+            .split('\n')
+            .find((line) => line.includes(' met: '))!;
+        expect(
+            summary.split('Given a signed-in user').length - 1,
+        ).toBeLessThanOrEqual(1);
+        expect(summary).toContain('save');
+        expect(summary).toContain('cancel');
+    });
+
+    it('names three met rows apart when two of them differ only late', () => {
+        const met = outcome({ passed: true });
+        met.passed = true;
+        const [first] = met.checks[0].verdict.requirements!;
+        const page =
+            'Given a signed-in user on the account settings page when they ';
+        const save = `${page}save their profile after validating the submitted fields then the `;
+        met.checks[0].verdict.requirements = [
+            `${save}display name is persisted`,
+            `${save}timezone is persisted`,
+            `${page}cancel the edit then no changes are persisted`,
+        ].map((requirement) => ({
+            ...first,
+            state: 'met' as const,
+            source: 'Parent',
+            requirement,
+        }));
+        met.checks[0].verdict.outOfScope = [];
+        const summary = renderComment(met)
+            .split('\n')
+            .find((line) => line.includes(' met: '))!;
+        const names = summary
+            .slice(summary.indexOf(' met: ') + 6)
+            .split(/, (?=…)/);
+        expect(names).toHaveLength(3);
+        expect(new Set(names).size).toBe(3);
+    });
+});
+
+describe('a task the judge returned nothing for, beside a checked one (#2747)', () => {
+    const kod2 = {
+        tracker: 'Linear',
+        id: 'KOD-2',
+        title: 'Refund partial orders',
+    };
+    const withNotJudged = (timeout?: {
+        model?: string;
+        seconds: number;
+        overridden?: boolean;
+    }): Validated => ({
+        ...outcome(),
+        notJudged: [{ task: kod2, ...(timeout ? { timeout } : {}) }],
+    });
+
+    it('names the task, the model and the limit in the comment', () => {
+        expect(
+            renderComment(
+                withNotJudged({
+                    model: 'gpt-5.5',
+                    seconds: 300,
+                    overridden: true,
+                }),
+            ),
+        ).toContain(
+            "**KOD-2 · Refund partial orders**: `gpt-5.5`, the model this repository's (or directory's) code review settings use, didn't answer within 300 seconds, so this task wasn't checked against the PR. That model wins over Routing, so pick a faster one in the repository's (or directory's) code review settings. Then run `@kody -v business-logic`.",
+        );
+    });
+
+    it('says first that not every task was checked, before any task headline', () => {
+        const comment = renderComment(
+            withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+        );
+        const warning =
+            "> ⚠️ Not every task was checked: **KOD-2** wasn't, so this PR isn't confirmed against it. Why is below.";
+
+        // First thing under the title, before any task's own headline.
+        expect(
+            comment.startsWith(`## Kody · Business Logic\n\n${warning}\n`),
+        ).toBe(true);
+        expect(renderComment(outcome())).not.toContain(
+            'Not every task was checked',
+        );
+    });
+
+    it('says the answer could not be used when the judge failed', () => {
+        expect(renderComment(withNotJudged())).toContain(
+            "**KOD-2 · Refund partial orders** wasn't checked: the model's answer couldn't be used. Run `@kody -v business-logic` to check it again.",
+        );
+    });
+
+    it('lists it in the CLI text', () => {
+        const text = renderCliText(
+            withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+        );
+
+        expect(text).toContain(
+            "KOD-2 · Refund partial orders (Linear)\n  NOT CHECKED    gpt-5.5 didn't answer within 300 seconds",
+        );
+        // Not compliant while a task went unchecked, whatever the others did.
+        const passing = renderCliText({
+            ...withNotJudged({ model: 'gpt-5.5', seconds: 300 }),
+            passed: true,
+        });
+        expect(passing).toContain(
+            'status: incomplete (--format json for the full verdict)',
+        );
+    });
+});
+
+describe('a task too thin to check, with documents Kody did not read (#2724)', () => {
+    const thin = {
+        tracker: 'GitHub',
+        id: '#81',
+        title: 'Signup',
+        unreadDocuments: ['artifact #4 qa.md (over the 3-document limit)'],
+    };
+
+    it('names the unread document in the reply, where the criteria may be', () => {
+        expect(taskTooThinMessage([thin])).toContain(
+            "and comment `@kody -v business-logic`. Kody didn't read `artifact #4 qa.md (over the 3-document limit)`: if the criteria are there, move them into the task.",
+        );
+    });
+
+    it('names it beside a checked task, in the comment and the CLI', () => {
+        const withThin: Validated = { ...outcome(), thinTasks: [thin] };
+
+        expect(renderComment(withThin)).toContain(
+            "**#81 · Signup** has too little in it to check against. Add acceptance criteria and comment `@kody -v business-logic`. Kody didn't read `artifact #4 qa.md (over the 3-document limit)`: if the criteria are there, move them into the task.",
+        );
+        expect(renderCliText(withThin)).toContain(
+            '#81 · Signup (GitHub)\n  TOO THIN       no acceptance criteria to check against\n  NOT READ       artifact #4 qa.md (over the 3-document limit)',
+        );
+        // Not compliant while a task went unchecked, whatever the others did.
+        expect(renderCliText({ ...withThin, passed: true })).toContain(
+            'status: incomplete (--format json for the full verdict)',
+        );
     });
 });

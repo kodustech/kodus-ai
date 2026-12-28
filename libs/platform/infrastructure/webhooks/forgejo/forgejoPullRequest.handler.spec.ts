@@ -57,6 +57,7 @@ describe('ForgejoPullRequestHandler push events', () => {
                 id: 12345,
                 name: 'test-repo',
                 full_name: 'org/test-repo',
+                html_url: 'https://git.example.com/org/test-repo',
             },
             pusher: {
                 name: 'Pusher',
@@ -188,6 +189,20 @@ describe('ForgejoPullRequestHandler push events', () => {
         expect(outboxRepository.create).not.toHaveBeenCalled();
     });
 
+    it('resolves the context on the Forgejo instance that sent the push', async () => {
+        await handler.execute({
+            event: 'push',
+            platformType: PlatformType.FORGEJO,
+            payload: makeForgejoPushPayload(),
+        } as any);
+
+        expect(webhookContextService.getContext).toHaveBeenCalledWith(
+            PlatformType.FORGEJO,
+            '12345',
+            { host: 'git.example.com', repositoryFullName: 'org/test-repo' },
+        );
+    });
+
     it('does not evaluate force pushes when context is missing', async () => {
         webhookContextService.getContext.mockResolvedValue(null);
 
@@ -289,5 +304,21 @@ describe('ForgejoPullRequestHandler push events', () => {
             codeManagementService.getCommitsForPullRequestForCodeReview,
         ).not.toHaveBeenCalled();
         expect(outboxRepository.create).not.toHaveBeenCalled();
+    });
+
+    it('hands the signature the delivery carried to the context lookup', async () => {
+        const signature = { kind: 'hmac', digest: 'ab', rawBody: 'e30=' };
+
+        await handler.execute({
+            event: 'push',
+            platformType: PlatformType.FORGEJO,
+            payload: makeForgejoPushPayload(),
+            signature,
+        } as any);
+
+        expect(webhookContextService.getContext).toHaveBeenCalled();
+        for (const call of webhookContextService.getContext.mock.calls) {
+            expect(call[2]).toEqual(expect.objectContaining({ signature }));
+        }
     });
 });

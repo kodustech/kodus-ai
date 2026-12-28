@@ -9,84 +9,59 @@ import type {
     CreditCheckoutResult,
     CreditLedgerEntry,
     OrganizationLicense,
+    OrganizationWideLicense,
     Plan,
     PlanType,
     TrialExtensionRequest,
     TrialExtensionRequestResult,
+    TrialTerms,
     TrialUnlock,
     TrialUnlockSignals,
 } from "./types";
 import { billingFetch, billingRequest } from "./utils";
 
-type OrganizationMember = {
-    id: string | number;
-    name?: string | null;
-    login?: string | null;
-    username?: string | null;
-    displayName?: string | null;
-    /** Absent on responses from an API older than the bot-aware member list. */
-    type?: "user" | "bot";
-};
-
-export type OrganizationMemberListResult =
-    | { status: "ok"; members: Array<OrganizationMember> }
-    | { status: "unavailable"; members: [] };
+export {
+    getOrganizationMembers,
+    MEMBERS_UNAVAILABLE,
+    getOrganizationMemberLabels,
+    refreshOrganizationMembers,
+    type OrganizationMemberListResult,
+} from "./members";
 
 /**
- * Use as the fallback whenever the member list can't be fetched. Never treat an
- * `unavailable` result as "the organization is empty" — that is what made a
- * failed lookup look like everyone had left the git org.
+ * Length and Kodus-paid reviews of a trial started now, so onboarding shows
+ * billing's config instead of numbers of its own.
+ *
+ * `null` only for definite answers: self-hosted (no billing), a billing build
+ * without the route (404), or a payload missing either number. Anything else
+ * (5xx, timeout, network) throws, so the query retries instead of caching a
+ * transient failure as "no terms".
  */
-export const MEMBERS_UNAVAILABLE: OrganizationMemberListResult = {
-    status: "unavailable",
-    members: [],
-};
+export const getTrialTerms = async (): Promise<TrialTerms | null> => {
+    if (isSelfHosted) return null;
 
-/**
- * Tolerates the pre-status response shape so a rolling deploy where the web app
- * is ahead of the API does not report every member as removed from the org.
- */
-const toMemberListResult = (
-    response: unknown,
-): OrganizationMemberListResult => {
-    if (Array.isArray(response)) {
-        return response.length > 0
-            ? { status: "ok", members: response as Array<OrganizationMember> }
-            : { status: "unavailable", members: [] };
+    let terms: Partial<TrialTerms> | null | undefined;
+    try {
+        terms = await billingFetch<Partial<TrialTerms> | null | undefined>(
+            `trial-terms`,
+        );
+    } catch (error) {
+        if ((error as { statusCode?: number } | null)?.statusCode === 404) {
+            return null;
+        }
+        throw error;
     }
 
-    const result = response as OrganizationMemberListResult | undefined;
-
-    if (result?.status === "ok" && Array.isArray(result.members)) {
-        return { status: "ok", members: result.members };
+    if (
+        typeof terms?.trialDays !== "number" ||
+        typeof terms.trialReviewCreditsIncluded !== "number"
+    ) {
+        return null;
     }
-
-    return { status: "unavailable", members: [] };
-};
-
-export const getOrganizationMembers = async (params: { teamId: string }) => {
-    const response = await authorizedFetch<unknown>(
-        pathToApiUrl("/code-management/organization-members"),
-        {
-            params: { teamId: params.teamId },
-        },
-    );
-
-    return toMemberListResult(response);
-};
-
-export const refreshOrganizationMembers = async (params: {
-    teamId: string;
-}) => {
-    const response = await authorizedFetch<unknown>(
-        pathToApiUrl("/code-management/organization-members/refresh"),
-        {
-            method: "POST",
-            params: { teamId: params.teamId },
-        },
-    );
-
-    return toMemberListResult(response);
+    return {
+        trialDays: terms.trialDays,
+        trialReviewCreditsIncluded: terms.trialReviewCreditsIncluded,
+    };
 };
 
 export const startTeamTrial = async (params: {
@@ -127,6 +102,7 @@ export const createCheckoutSession = async (params: {
     teamId: string;
     quantity: number;
     planId: string;
+    connectionId?: string;
 }) => {
     const organizationId = await getOrganizationId();
 
@@ -137,6 +113,7 @@ export const createCheckoutSession = async (params: {
             teamId: params.teamId,
             quantity: params.quantity,
             planType: params.planId,
+            connectionId: params.connectionId,
         }),
     });
 };
@@ -155,13 +132,20 @@ export type UserWithLicense = {
     status?: "active" | "inactive";
 };
 
-export const getUsersWithLicense = async (
-    params: { teamId: string },
-): Promise<Array<UserWithLicense>> => {
+export const getUsersWithLicense = async (params: {
+    teamId: string;
+    connectionId?: string;
+    /** Bounds the read where the seats are optional to the page. */
+    signal?: AbortSignal;
+}): Promise<Array<UserWithLicense>> => {
     if (isSelfHosted) {
         try {
             return await authorizedFetch<Array<UserWithLicense>>(
                 pathToApiUrl("/license/users"),
+                {
+                    params: { connectionId: params.connectionId },
+                    signal: params.signal,
+                },
             );
         } catch {
             return [];
@@ -170,7 +154,31 @@ export const getUsersWithLicense = async (
 
     const organizationId = await getOrganizationId();
     return billingFetch<Array<UserWithLicense>>(`users-with-license`, {
+        params: {
+            organizationId,
+            teamId: params.teamId,
+            connectionId: params.connectionId,
+        },
+        signal: params.signal,
+    });
+};
+
+/**
+ * The Git connections a workspace holds a licence row for in billing, and its
+ * primary. One billing read, with no call to the Git providers. Server-side
+ * only: billing's `/connections` takes the service token.
+ */
+export const getWorkspaceConnectionLicenses = async (params: {
+    teamId: string;
+    signal?: AbortSignal;
+}): Promise<{
+    primaryConnectionId: string | null;
+    connections: Array<{ connectionId: string }>;
+}> => {
+    const organizationId = await getOrganizationId();
+    return billingFetch(`connections`, {
         params: { organizationId, teamId: params.teamId },
+        signal: params.signal,
     });
 };
 
@@ -181,16 +189,25 @@ export type PruneSeatsResult = {
     failed: string[];
 };
 
-export const getRemovableSeats = async (params: { teamId: string }) => {
+export const getRemovableSeats = async (params: {
+    teamId: string;
+    connectionId?: string;
+}) => {
     return authorizedFetch<PruneSeatsResult>(
         pathToApiUrl("/license/removable-seats"),
-        { params: { teamId: params.teamId } },
+        {
+            params: {
+                teamId: params.teamId,
+                connectionId: params.connectionId,
+            },
+        },
     );
 };
 
 export const pruneRemovedSeats = async (params: {
     teamId: string;
     gitIds?: string[];
+    connectionId?: string;
 }) => {
     return authorizedFetch<PruneSeatsResult>(
         pathToApiUrl("/license/prune-seats"),
@@ -199,6 +216,7 @@ export const pruneRemovedSeats = async (params: {
             body: JSON.stringify({
                 teamId: params.teamId,
                 gitIds: params.gitIds,
+                connectionId: params.connectionId,
             }),
         },
     );
@@ -211,6 +229,7 @@ export const getPlans = () =>
 
 export const assignOrDeassignUserLicense = async (params: {
     teamId: string;
+    connectionId?: string;
     user: {
         gitId: string;
         gitTool: string;
@@ -230,6 +249,7 @@ export const assignOrDeassignUserLicense = async (params: {
             method: "POST",
             body: JSON.stringify({
                 teamId: params.teamId,
+                connectionId: params.connectionId,
                 users: [params.user],
                 editedBy: params.currentUser,
                 userName: params.userName,
@@ -247,6 +267,7 @@ export const assignOrDeassignUserLicense = async (params: {
         body: JSON.stringify({
             organizationId,
             teamId: params.teamId,
+            connectionId: params.connectionId,
             users: [params.user],
             editedBy: params.currentUser,
             userName: params.userName,
@@ -254,8 +275,34 @@ export const assignOrDeassignUserLicense = async (params: {
     });
 };
 
-export const validateOrganizationLicense = async (params: {
+/**
+ * The plan of one workspace: its primary Git connection's, or with
+ * `connectionId` that connection's. What a review in that scope runs on.
+ */
+export const validateOrganizationLicense = (params: {
     teamId: string;
+    signal?: AbortSignal;
+    connectionId?: string;
+}): Promise<OrganizationLicense> => readOrganizationLicense(params);
+
+/**
+ * The organization's plan, read org-wide: with no team, billing answers with
+ * the best valid plan among the organization's workspaces and their Git
+ * connections, so a plan bought for any connection counts. Organization-level
+ * gates (Cockpit, SSO, activity logs) read it, like the API's
+ * `CockpitTierGuard` and `EnterpriseTierGuard`. Self-hosted has one license
+ * for the install, so both reads give the same answer there.
+ */
+export const validateOrganizationWideLicense = (options?: {
+    /** Bounds the read where the plan is optional to the page. */
+    signal?: AbortSignal;
+}): Promise<OrganizationWideLicense> =>
+    readOrganizationLicense({ signal: options?.signal });
+
+const readOrganizationLicense = async (params: {
+    teamId?: string;
+    connectionId?: string;
+    signal?: AbortSignal;
 }): Promise<OrganizationLicense> => {
     if (isSelfHosted) {
         // Check if there's a self-hosted license key activated
@@ -267,7 +314,10 @@ export const validateOrganizationLicense = async (params: {
                 planType?: string;
                 numberOfLicenses?: number;
                 expiresAt?: string;
-            }>(pathToApiUrl("/license/org-status"));
+            }>(
+                pathToApiUrl("/license/org-status"),
+                params.signal ? { signal: params.signal } : undefined,
+            );
 
             if (
                 result?.valid &&
@@ -282,6 +332,7 @@ export const validateOrganizationLicense = async (params: {
                 };
             }
         } catch {
+            params.signal?.throwIfAborted();
             // License endpoint not available or failed, fall back to default
         }
 
@@ -291,7 +342,12 @@ export const validateOrganizationLicense = async (params: {
     const organizationId = await getOrganizationId();
     return billingFetch<OrganizationLicense>(`validate-org-license`, {
         method: "GET",
-        params: { organizationId, teamId: params.teamId },
+        params: {
+            organizationId,
+            teamId: params.teamId,
+            connectionId: params.connectionId,
+        },
+        signal: params.signal,
     });
 };
 
@@ -402,6 +458,7 @@ export const updateCreditAutoTopUp = async (params: {
     enabled: boolean;
     thresholdUsd?: number;
     amountUsd?: number;
+    monthlyLimitUsd?: number | null;
 }): Promise<CreditAutoTopUp> => {
     const organizationId = await getOrganizationId();
     return billingRequest<CreditAutoTopUp>(`credits/auto-topup`, {

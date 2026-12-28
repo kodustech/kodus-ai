@@ -1,10 +1,15 @@
 import { JwtService } from '@nestjs/jwt';
+import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import {
     KODUS_ISSUES_INTEGRATION_ID,
     KODUS_MCP_INTEGRATION_ID,
     MCPManagerService,
 } from '../mcp-manager.service';
+import {
+    MCP_MANAGER_TOKEN_AUDIENCE,
+    MCP_MANAGER_TOKEN_ISSUER,
+} from '../../utils/mcp-auth.constants';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
@@ -26,6 +31,7 @@ describe('MCPManagerService', () => {
         const service = new MCPManagerService(
             jwtService as unknown as JwtService,
             permissionValidationService as any,
+            { pluginChanged: jest.fn() } as unknown as TelemetryService,
         );
 
         const axiosGet = jest.fn().mockResolvedValue({
@@ -82,6 +88,8 @@ describe('MCPManagerService', () => {
             permissionValidationService.shouldLimitResources,
         ).toHaveBeenCalled();
         expect(jwtService.sign).toHaveBeenCalled();
+        // Signed here, not issued by the MCP Manager: nothing to report there.
+        expect(connections[0].onCredentialRejected).toBeUndefined();
         expect(axiosGet).toHaveBeenCalledWith(
             'mcp/connections',
             expect.objectContaining({
@@ -96,6 +104,13 @@ describe('MCPManagerService', () => {
                 audience: 'kodus-mcp-server',
                 issuer: 'kodus-mcp-server',
                 expiresIn: '1h',
+            }),
+        );
+        expect(jwtService.sign).toHaveBeenCalledWith(
+            { organizationId: 'org-123' },
+            expect.objectContaining({
+                audience: MCP_MANAGER_TOKEN_AUDIENCE,
+                issuer: MCP_MANAGER_TOKEN_ISSUER,
             }),
         );
         expect(connections).toEqual([
@@ -114,6 +129,7 @@ describe('MCPManagerService', () => {
         const service = new MCPManagerService(
             jwtService as unknown as JwtService,
             permissionValidationService as any,
+            { pluginChanged: jest.fn() } as unknown as TelemetryService,
         );
 
         const axiosGet = jest.fn().mockImplementation((path: string) => {
@@ -179,6 +195,7 @@ describe('MCPManagerService', () => {
         const service = new MCPManagerService(
             jwtService as unknown as JwtService,
             permissionValidationService as any,
+            { pluginChanged: jest.fn() } as unknown as TelemetryService,
         );
 
         const axiosGet = jest.fn().mockImplementation((path: string) => {
@@ -278,6 +295,19 @@ describe('Kodus MCP credential destination', () => {
             );
         },
     );
+
+    it('signs the first-party credential for the repositories it is asked for', async () => {
+        const repositories = [{ id: '42', names: ['api', 'acme/api'] }];
+        await (service as any).formatConnection(
+            connection,
+            'org-1',
+            repositories,
+        );
+        expect(sign).toHaveBeenLastCalledWith(
+            { organizationId: 'org-1', repositories },
+            expect.objectContaining({ audience: 'kodus-mcp-server' }),
+        );
+    });
 
     it.each([
         ['https://api.kodus.io', 'https://api.kodus.io/mcp'],

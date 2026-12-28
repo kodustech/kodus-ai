@@ -208,7 +208,9 @@ export const TaskBreakdown = ({
             if (task === "") continue;
             const info = pricing[row.model];
             const cost = rowCost(row, info).total;
-            const priced = !!info?.pricing;
+            const priced = row.kodusPricingMissing
+                ? cost > 0
+                : !!row.kodusCost || !!info?.pricing;
             const e =
                 acc.get(task) ??
                 {

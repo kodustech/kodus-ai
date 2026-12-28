@@ -2,6 +2,16 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
+import {
+    type IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    selectedRepositoriesByFullName,
+    selectedRepositoriesOf,
+    selectedRepositoryById,
+    storedFullNameOf,
+} from '@libs/integrations/domain/integrations/utils/selected-repositories';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     pullRequestSessionId,
@@ -13,6 +23,12 @@ import {
     ValidationErrorType,
 } from '@libs/ee/shared/services/permissionValidation.service';
 import { LLM_TASK, type NormalizedModel } from '@libs/llm/byok-config';
+import {
+    envManagedReasoningDescriptor,
+    getModelId,
+} from '@libs/llm/managed-slot';
+import { overrideContext } from '@libs/llm/routing-strategy';
+import { estimateTextTokens } from '@libs/llm/token-estimate';
 import type { MCPServerConfig } from '@libs/mcp-server/mcp-adapter';
 import { MCPManagerService } from '@libs/mcp-server/services/mcp-manager.service';
 import { ByokErrorCounter } from '@libs/notifications/application/byok-error-counter.service';
@@ -30,6 +46,7 @@ import type {
     BusinessValidationRequest,
     BusinessValidationResult,
     FoundTask,
+    NotJudgedTask,
     ResolutionAttempt,
     Task,
     TaskCheck,
@@ -39,12 +56,22 @@ import type {
 import { taskPasses } from './check-policy';
 import { IntentJudge, JudgePolicy } from './judge/intent-judge';
 import {
+    analyzerOutputTokens,
+    judgeWindow,
+    reservedOutputTokens,
+} from './judge/model-window';
+import { buildBusinessRulesAnalysisPrompt } from './judge/analysis-prompt.builder';
+import {
     classifyReply,
     type OpenFinding,
     type ReplyIntent,
 } from './judge/reply-classifier';
 import { settleVerdict } from './judge/settle-verdict';
-import { createGapCheck, type GapCheck } from './judge/gap-check';
+import {
+    createGapCheck,
+    GAP_CHECK_ANSWER,
+    type GapCheck,
+} from './judge/gap-check';
 import { deriveStatus } from './judge/validation-verdict';
 import type {
     RequirementVerdict,
@@ -52,12 +79,18 @@ import type {
 } from './judge/validation.types';
 import { inlineTask } from './command';
 import * as messages from './messages';
+import type { JudgeTimeout } from './messages';
 import {
     BUSINESS_LOGIC_COMMENT_MARKER,
     type RenderContext,
     renderComment,
 } from './render';
-import { fitDiff } from './pull-request-diff';
+import {
+    changedFileNames,
+    DIFF_BUDGET_CHARS,
+    diffTokenBudget,
+    fitDiff,
+} from './pull-request-diff';
 import {
     AUTO_TASK_SOURCE,
     type BusinessLogicSettings,
@@ -156,6 +189,13 @@ function needsSecondLook(requirement: RequirementVerdict): boolean {
 
 export const BUSINESS_VALIDATION_SKILL = 'business-rules-validation';
 const DEFAULT_LANGUAGE = 'en-US';
+/**
+ * How long the judge's model may take to answer. Five minutes: the judge
+ * runs beside the review (#2747), so a slow model no longer holds it up.
+ */
+const DEFAULT_ANALYZER_TIMEOUT_MS = 300_000;
+/** After the judge: the gap checks across the repository, and the comment. */
+const GAP_CHECKS_AND_PUBLISH_MS = 300_000;
 
 /**
  * The author's dispute (UC-38), for the judge's instructions. The claim is
@@ -209,6 +249,9 @@ export class BusinessValidationService {
         @Optional() private readonly byokErrorCounter?: ByokErrorCounter,
         @Optional() private readonly notifications?: NotificationService,
         @Optional() private readonly rateLimiter?: NotificationRateLimiter,
+        @Optional()
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService?: IIntegrationConfigService,
     ) {}
 
     async validate(
@@ -236,8 +279,22 @@ export class BusinessValidationService {
                             : undefined,
                     door: request.door,
                 },
+                input: {
+                    door: request.door,
+                    pullRequestId,
+                    taskInput: request.taskInput,
+                },
             },
             () => this.run(request),
+            (result) => ({
+                outcome: result.outcome.kind,
+                passed:
+                    result.outcome.kind === 'validated'
+                        ? result.outcome.passed
+                        : undefined,
+                references: result.references.length,
+                trackers: result.trackers,
+            }),
         );
     }
 
@@ -303,7 +360,15 @@ export class BusinessValidationService {
             try {
                 resolution = await resolveTasks(wanted, trackers, {
                     organizationAndTeamData: request.organizationAndTeamData,
-                    repository: this.repositoryOf(request),
+                    ...(await this.repositoryToRead(
+                        request.organizationAndTeamData,
+                        request.repository,
+                    )),
+                    referableRepositories: await this.referableRepositories(
+                        wanted,
+                        request.organizationAndTeamData,
+                        request.repository,
+                    ),
                     signal: request.signal,
                 });
             } finally {
@@ -358,11 +423,15 @@ export class BusinessValidationService {
                 { kind: 'skipped' }
             >['reason'],
             message: string,
+            timeout?: JudgeTimeout,
         ): Promise<BusinessValidationOutcome> => ({
             kind: 'skipped',
             reason,
             // Only a door that answers needs the text in the team's language.
             message: this.answers(request) ? await translate(message) : message,
+            // The PR page names a timeout's model and limit too: the
+            // automatic review posts nothing on the PR (#2747).
+            ...(timeout ? { timeout } : {}),
         });
 
         // A bot's PR (a dependency bump) has no task to name.
@@ -437,12 +506,15 @@ export class BusinessValidationService {
                     };
                 }
                 // `UTF-8` in a title names no task: a team that requires one
-                // still has none.
+                // still has none. The message names what was looked for, so a
+                // real key its tracker can't see (#2422) isn't told it is absent.
                 if (askForTask) {
                     return {
                         kind: 'task_required',
                         message: await translate(
-                            messages.taskRequiredMessage(),
+                            messages.taskRequiredNotFoundMessage(
+                                resolution.attempts,
+                            ),
                         ),
                     };
                 }
@@ -479,7 +551,63 @@ export class BusinessValidationService {
         if (!fullDiff.trim()) {
             return skip('diff_unavailable', messages.diffUnavailableMessage());
         }
-        const { diff, unseenFiles } = fitDiff(fullDiff);
+        const slot = (await judge()).modelSlot;
+        const contextWindowTokens = judgeWindow(slot);
+        // Everything that is not the diff, counted at its worst like the diff:
+        // a PR description or a task can carry a base64 image or a log too.
+        const promptTokens =
+            estimateTextTokens(this.instructions(request), {
+                worstCase: true,
+            }) +
+            Math.max(
+                ...judgeable.map((f) =>
+                    estimateTextTokens(
+                        buildBusinessRulesAnalysisPrompt({
+                            task: f.task,
+                            taskText: formatTaskForJudge(f.task),
+                            taskQuality: gradeTask(f.task),
+                            diff: '',
+                            unseenFiles: changedFileNames(fullDiff),
+                            pullRequestBody: request.pullRequest?.body,
+                            userLanguage: language,
+                            teamGuidance: settings.teamGuidance,
+                        }),
+                        { worstCase: true },
+                    ),
+                ),
+            );
+        const answer = await analyzerOutputTokens(slot);
+        const fitBeside = (outputTokens: number) => {
+            const tokens = diffTokenBudget({
+                contextWindowTokens,
+                promptTokens,
+                outputTokens,
+            });
+            return {
+                tokens,
+                ...fitDiff(fullDiff, { chars: DIFF_BUDGET_CHARS, tokens }),
+            };
+        };
+        const fitted = fitBeside(answer.reserved);
+        const { diff, unseenFiles } = fitted;
+        // The window, not the cost cap, left no code beside the task and the
+        // answer: a judge that reads none says nothing, and the provider may
+        // reject the call outright. Files over the cost cap alone still go to
+        // the judge by name, as CHECK MANUALLY.
+        if (!diff.trim() && (fitted.cutByTokens || fitted.tokens <= 0)) {
+            // The answer the slot declares is the cause only when the code
+            // would fit beside the answer the judge itself asks for.
+            const answerIsCause =
+                answer.reserved > answer.requested &&
+                !!fitBeside(answer.requested).diff.trim();
+            return skip(
+                'too_large_for_model',
+                messages.tooLargeForModelMessage(
+                    contextWindowTokens,
+                    answerIsCause ? answer.reserved : undefined,
+                ),
+            );
+        }
 
         const judged = await Promise.all(
             judgeable.map((f) =>
@@ -495,33 +623,49 @@ export class BusinessValidationService {
             ),
         );
         const checks = judged.filter(
-            (c): c is TaskCheck => !!c && !('thin' in c),
+            (c): c is TaskCheck => !!c && 'verdict' in c,
         );
         const thinAfterJudge = judged
             .filter((c): c is { thin: Task } => !!c && 'thin' in c)
             .map((c) => c.thin);
+        // A task the judge failed or ran out of time on stays named beside
+        // the others, or a multi-task PR reads as fully checked (#2747).
+        const notJudged: NotJudgedTask[] = judged.flatMap((c, i) =>
+            !c
+                ? [{ task: judgeable[i].task }]
+                : 'timedOut' in c
+                  ? [{ task: judgeable[i].task, timeout: c.timedOut }]
+                  : [],
+        );
+        const allThin = [...thinAfterJudge, ...thin];
+        if (!checks.length && allThin.length) {
+            return {
+                kind: 'task_too_thin',
+                tasks: allThin,
+                message: await translate(
+                    messages.taskTooThinMessage(allThin, notJudged),
+                ),
+                ...(notJudged.length ? { notJudged } : {}),
+            };
+        }
         if (!checks.length) {
-            if (thinAfterJudge.length) {
-                return {
-                    kind: 'task_too_thin',
-                    tasks: [...thinAfterJudge, ...thin],
-                    message: await translate(
-                        messages.taskTooThinMessage([
-                            ...thinAfterJudge,
-                            ...thin,
-                        ]),
-                    ),
-                };
-            }
-            return skip('judge_failed', messages.judgeFailedMessage());
+            const timedOut = notJudged.find((n) => n.timeout)?.timeout;
+            return timedOut
+                ? skip(
+                      'judge_timeout',
+                      messages.judgeTimeoutMessage(timedOut),
+                      timedOut,
+                  )
+                : skip('judge_failed', messages.judgeFailedMessage());
         }
 
         return {
             kind: 'validated',
             checks,
-            thinTasks: [...thinAfterJudge, ...thin],
+            thinTasks: allThin,
             passed: checks.every((c) => c.passed),
             unseenFiles,
+            ...(notJudged.length ? { notJudged } : {}),
         };
     }
 
@@ -534,11 +678,12 @@ export class BusinessValidationService {
         unseenFiles: string[],
         language: string,
         judge: () => Promise<IntentJudge>,
-    ): Promise<TaskCheck | { thin: Task } | undefined> {
+    ): Promise<
+        TaskCheck | { thin: Task } | { timedOut: JudgeTimeout } | undefined
+    > {
         const readAt = new Date().toISOString();
-        const verdict = await (
-            await judge()
-        ).judge({
+        const judging = await judge();
+        const verdict = await judging.judge({
             instructions: this.instructions(request),
             task: found.task,
             taskText: formatTaskForJudge(found.task),
@@ -552,7 +697,11 @@ export class BusinessValidationService {
 
         if (verdict.needsMoreInfo) {
             const { reason } = verdict;
-            if (reason === 'analyzer_failure' || reason === 'parser_fallback') {
+            if (
+                reason === 'analyzer_failure' ||
+                reason === 'analyzer_timeout' ||
+                reason === 'parser_fallback'
+            ) {
                 // The run only records `judge_failed`; the cause lives here.
                 this.logger.warn({
                     message: `[BUSINESS-LOGIC] Could not judge ${found.task.id} (${reason})`,
@@ -564,8 +713,33 @@ export class BusinessValidationService {
                         pullRequest: request.pullRequest?.number,
                         tracker: found.task.tracker,
                         cause: verdict.missingInfo,
+                        // Which model failed: the parse failures and
+                        // timeouts are per model, and the log said nothing.
+                        // Without a slot, the env or managed model.
+                        provider:
+                            judging.modelSlot?.provider ??
+                            envManagedReasoningDescriptor()?.provider,
+                        model: getModelId(judging.modelSlot),
                     },
                 });
+                if (reason === 'analyzer_timeout') {
+                    return {
+                        timedOut: {
+                            // Only a team's own model can be swapped for a
+                            // faster one; Kodus's is retried.
+                            model: judging.modelSlot?.model,
+                            seconds: Math.round(
+                                this.policy().analyzerTimeoutMs / 1000,
+                            ),
+                            // A repository or directory model wins over the
+                            // Business Rules routing: point there instead.
+                            overridden: !!(
+                                request.byokModelId?.trim() ||
+                                request.byokModel?.trim()
+                            ),
+                        },
+                    };
+                }
                 return undefined;
             }
             return { thin: found.task };
@@ -586,6 +760,7 @@ export class BusinessValidationService {
             diff,
             language,
             judge,
+            unseenFiles,
         );
         return {
             task: found.task,
@@ -611,6 +786,8 @@ export class BusinessValidationService {
         diff: string,
         language: string,
         judge: () => Promise<IntentJudge>,
+        /** Files of this PR the judge's diff left out. */
+        unseenFiles: string[] = [],
     ): Promise<ValidationResult> {
         const reader = request.repositoryReader;
         const open = (verdict.requirements ?? [])
@@ -626,7 +803,12 @@ export class BusinessValidationService {
         if (!reader || !open.length || request.signal?.aborted) {
             return verdict;
         }
-        const check = this.gapCheck((await judge()).modelSlot, request);
+        const slot = (await judge()).modelSlot;
+        const check = this.gapCheck(
+            slot,
+            request,
+            await reservedOutputTokens(slot, GAP_CHECK_ANSWER),
+        );
         const results = await Promise.all(
             open.map(({ requirement }) =>
                 check({
@@ -670,6 +852,12 @@ export class BusinessValidationService {
             return verdict;
         }
         const requirements = [...(verdict.requirements ?? [])];
+        // A file the judge left out is still this PR's: code found there is
+        // not "outside this PR's diff" (#2233 QA).
+        const pullRequestFiles = new Set([
+            ...changedFileNames(diff),
+            ...unseenFiles,
+        ]);
         open.forEach(({ requirement, index }, i) => {
             const settled = results[i];
             if (!settled) {
@@ -684,7 +872,8 @@ export class BusinessValidationService {
                 // What the judge said before the runtime moved it.
                 judgedState: requirement.judgedState ?? requirement.state,
                 downgraded: undefined,
-                ...(settled.state === 'missing'
+                ...(settled.state === 'missing' ||
+                settled.evidence.some((at) => pullRequestFiles.has(at.file))
                     ? {}
                     : { foundOutsideDiff: true as const }),
             };
@@ -700,6 +889,8 @@ export class BusinessValidationService {
     protected gapCheck(
         model: NormalizedModel | undefined,
         request: BusinessValidationRequest,
+        /** The answer its calls declare: `reservedOutputTokens`. */
+        outputTokens?: number,
     ): GapCheck {
         return createGapCheck(
             aiSdkAgentRun(
@@ -711,6 +902,10 @@ export class BusinessValidationService {
                 },
                 request.signal,
             ),
+            {
+                contextWindowTokens: judgeWindow(model),
+                outputTokens,
+            },
         );
     }
 
@@ -818,6 +1013,11 @@ export class BusinessValidationService {
             resolution = await resolveTasks(references.slice(0, 1), trackers, {
                 organizationAndTeamData,
                 ...(repository ? { repository } : {}),
+                referableRepositories: await this.referableRepositories(
+                    references.slice(0, 1),
+                    organizationAndTeamData,
+                    repository,
+                ),
             });
         } finally {
             await this.release(
@@ -1045,10 +1245,143 @@ export class BusinessValidationService {
         }
     }
 
-    private repositoryOf(request: BusinessValidationRequest) {
-        return request.repository
-            ? repositoryForLookup(request.repository)
-            : undefined;
+    /**
+     * The repositories a reference to another repository may be read from:
+     * those the workspace selected on the Git connection of the PR's own
+     * repository, or every selected one when no repository is given. Read
+     * only when a reference names a repository; none when the selection
+     * cannot be read or does not hold the PR's repository.
+     */
+    private async referableRepositories(
+        references: TaskReference[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        own?: { id?: string; owner?: string; name: string; fullName?: string },
+    ): Promise<Array<{ owner: string; name: string }>> {
+        if (
+            !this.integrationConfigService ||
+            !references.some(
+                (reference) =>
+                    reference.kind === 'git_issue' && reference.repository,
+            )
+        ) {
+            return [];
+        }
+        try {
+            const selected = await selectedRepositoriesOf(
+                this.integrationConfigService,
+                organizationAndTeamData,
+            );
+            let pool = selected;
+            if (own) {
+                const lookup = repositoryForLookup(own);
+                const named = selectedRepositoriesByFullName(
+                    selected,
+                    `${lookup.owner}/${lookup.name}`,
+                );
+                const entry = own.id
+                    ? selectedRepositoryById(selected, own.id)
+                    : named.length === 1
+                      ? named[0]
+                      : undefined;
+                pool = entry
+                    ? selected.filter(
+                          (candidate) =>
+                              candidate.integrationId === entry.integrationId,
+                      )
+                    : [];
+            }
+            return pool.flatMap((candidate) => {
+                const full = storedFullNameOf(candidate.repository);
+                const cut = full?.lastIndexOf('/') ?? -1;
+                return full && cut > 0
+                    ? [{ owner: full.slice(0, cut), name: full.slice(cut + 1) }]
+                    : [];
+            });
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Business validation could not read the selected repositories',
+                context: BusinessValidationService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                },
+            });
+            return [];
+        }
+    }
+
+    /**
+     * The repository a bare issue number (`#12`) is read from: the one the
+     * run is about, when the workspace selected it. A run can be asked about
+     * a repository by what a request says of it; one the workspace did not
+     * select has no issue read, with the name the request gave or any other.
+     * Selected under its id with another name, it is read as it is stored.
+     */
+    private async repositoryToRead(
+        organizationAndTeamData: OrganizationAndTeamData,
+        own?: { id?: string; owner?: string; name: string; fullName?: string },
+    ): Promise<{
+        repository?: { owner?: string; name: string };
+        repositoryOutsideSelection?: true;
+    }> {
+        if (!own) return {};
+        const lookup = repositoryForLookup(own);
+        // Not wired (a module that never reads a selection): as given.
+        if (!this.integrationConfigService) return { repository: lookup };
+        try {
+            const selected = await selectedRepositoriesOf(
+                this.integrationConfigService,
+                organizationAndTeamData,
+            );
+            const named = lookup.owner
+                ? selectedRepositoriesByFullName(
+                      selected,
+                      `${lookup.owner}/${lookup.name}`,
+                  )
+                : [];
+            const byId =
+                own.id !== undefined && own.id !== null && own.id !== ''
+                    ? selected.filter(
+                          (entry) =>
+                              String(entry.repository.id) === String(own.id),
+                      )
+                    : [];
+            if (named.length || (byId.length && !lookup.owner)) {
+                return { repository: lookup };
+            }
+            if (byId.length === 1) {
+                const stored = byId[0].repository;
+                const full = storedFullNameOf(stored);
+                const cut = full?.lastIndexOf('/') ?? -1;
+                if (full && cut > 0) {
+                    return {
+                        repository: {
+                            owner: full.slice(0, cut),
+                            name: full.slice(cut + 1),
+                        },
+                    };
+                }
+                // Stored without its owner: there is none to compare with.
+                return {
+                    repository:
+                        stored.name.toLowerCase() === lookup.name.toLowerCase()
+                            ? lookup
+                            : { name: stored.name },
+                };
+            }
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Business validation could not read the selected repositories',
+                context: BusinessValidationService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                },
+            });
+        }
+        return { repositoryOutsideSelection: true };
     }
 
     private async loadDiff(
@@ -1077,16 +1410,15 @@ export class BusinessValidationService {
     private async judge(
         request: BusinessValidationRequest,
     ): Promise<IntentJudge> {
-        const overrideRef =
-            request.byokModelId?.trim() || request.byokModel?.trim();
         const model =
             (await this.permissionValidationService.resolveTaskSlot(
                 request.organizationAndTeamData,
                 LLM_TASK.businessValidation,
                 {
-                    ctx: overrideRef
-                        ? { override: { modelId: overrideRef } }
-                        : {},
+                    ctx: overrideContext(
+                        request.byokModelId,
+                        request.byokModel,
+                    ),
                 },
             )) ?? undefined;
 
@@ -1106,6 +1438,15 @@ export class BusinessValidationService {
         );
     }
 
+    /**
+     * How long a whole check may take: the judge's limit, then room for the
+     * gap checks and the comment. The stage stops the check past it, so it
+     * follows the judge's limit wherever an operator sets it (#2747).
+     */
+    timeLimitMs(): number {
+        return this.policy().analyzerTimeoutMs + GAP_CHECKS_AND_PUBLISH_MS;
+    }
+
     private policy(): JudgePolicy {
         const meta =
             this.skillLoaderService.loadSkillMetaFromFilesystem(
@@ -1113,7 +1454,8 @@ export class BusinessValidationService {
             ) ?? {};
         const policy = meta.executionPolicy ?? {};
         return {
-            analyzerTimeoutMs: policy.analyzerTimeoutMs ?? 120_000,
+            analyzerTimeoutMs:
+                policy.analyzerTimeoutMs ?? DEFAULT_ANALYZER_TIMEOUT_MS,
             analyzerMaxIterations: policy.analyzerMaxIterations ?? 1,
             verifyAnalyzerResult: policy.verifyAnalyzerResult,
         };
@@ -1254,6 +1596,9 @@ export class BusinessValidationService {
                     ? {
                           verdicts: outcome.checks.map(verdictLine),
                           thinTasks: outcome.thinTasks.map((t) => t.id),
+                          notJudged: (outcome.notJudged ?? []).map(
+                              (n) => n.task.id,
+                          ),
                           unseenFiles: outcome.unseenFiles.length,
                       }
                     : {}),
@@ -1299,7 +1644,9 @@ export function legacyOutcomeLabels(outcome: BusinessValidationOutcome): {
                 mode: 'limitation_response',
                 taskContextStatus:
                     outcome.reason === 'diff_unavailable' ||
-                    outcome.reason === 'judge_failed'
+                    outcome.reason === 'judge_failed' ||
+                    outcome.reason === 'judge_timeout' ||
+                    outcome.reason === 'too_large_for_model'
                         ? 'unknown'
                         : 'missing',
                 prDiffStatus:

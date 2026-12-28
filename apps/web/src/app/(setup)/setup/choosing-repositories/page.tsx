@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { redirect, useRouter } from "next/navigation";
 import { SelectRepositories } from "@components/system/select-repositories";
 import { Alert, AlertDescription, AlertTitle } from "@components/ui/alert";
-import { Avatar, AvatarImage } from "@components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@components/ui/avatar";
 import { Button } from "@components/ui/button";
 import { FormControl } from "@components/ui/form-control";
 import { Heading } from "@components/ui/heading";
@@ -38,7 +38,6 @@ import {
     AlertTriangle,
     FolderX,
     HatGlasses,
-    InfoIcon,
     KeyRound,
     PowerIcon,
     Sparkles,
@@ -46,13 +45,11 @@ import {
 import { useAuth } from "src/core/providers/auth.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { IntegrationCategory } from "src/core/types";
+import { apiErrorMessage } from "src/core/utils/api-error";
 import { generateQueryKey } from "src/core/utils/reactQuery";
 import { safeArray } from "src/core/utils/safe-array";
 import { pluralize } from "src/core/utils/string";
-import {
-    TRIAL_DAYS,
-    TRIAL_MANAGED_REVIEW_CREDITS_INCLUDED,
-} from "src/features/ee/subscription/_constants/trial";
+import { TrialTermsAlert } from "src/features/ee/subscription/_components/trial-terms-alert";
 
 import { StepIndicators } from "../_components/step-indicators";
 
@@ -79,6 +76,9 @@ export default function App() {
         data: repositories = [],
         isLoading: isLoadingRepositories,
         isFetching,
+        isError: isRepositoriesError,
+        error: repositoriesError,
+        refetch: refetchRepositories,
     } = useGetRepositories(teamId);
 
     useEffect(() => {
@@ -241,7 +241,7 @@ export default function App() {
 
     return (
         <Page.Root className="mx-auto flex min-h-full w-full flex-row p-6">
-            <div className="bg-card-lv1 flex flex-10 flex-col justify-center gap-10 rounded-3xl p-12">
+            <div className="bg-card-lv1 hidden flex-10 flex-col justify-center gap-10 rounded-3xl p-12 md:flex">
                 <div className="text-text-secondary flex flex-1 flex-col justify-center gap-8 text-[15px]">
                     <div className="flex flex-col gap-4">
                         <svg
@@ -271,9 +271,14 @@ export default function App() {
                         </p>
                     </div>
 
-                    <div className="flex flex-row gap-4">
-                        <Avatar>
-                            <AvatarImage src="https://t5y4w6q9.rocketcdn.me/wp-content/uploads/2025/04/Jonathan-Georgeu-1-1.jpeg" />
+                    <div className="flex flex-row items-center gap-4">
+                        <Avatar className="size-12">
+                            <AvatarImage
+                                src="/assets/images/testimonials/jonathan-georgeu.jpg"
+                                alt="Jonathan Georgeu"
+                                className="object-cover"
+                            />
+                            <AvatarFallback>JG</AvatarFallback>
                         </Avatar>
 
                         <div>
@@ -284,8 +289,8 @@ export default function App() {
                 </div>
             </div>
 
-            <div className="flex flex-14 flex-col items-center justify-center gap-10 p-10">
-                <div className="flex w-150 flex-1 flex-col justify-center gap-10">
+            <div className="flex min-w-0 flex-14 flex-col items-center justify-center gap-10 py-6 md:p-10">
+                <div className="flex w-full max-w-150 flex-1 flex-col justify-center gap-10">
                     <StepIndicators.Auto />
 
                     {hasRepositories === null ? (
@@ -294,6 +299,24 @@ export default function App() {
                             <p className="text-text-secondary text-sm">
                                 Loading repositories...
                             </p>
+                        </div>
+                    ) : isRepositoriesError ? (
+                        <div className="flex flex-col items-center gap-4 text-center">
+                            <Heading variant="h2">
+                                Couldn&apos;t load repositories
+                            </Heading>
+                            <p className="text-text-secondary max-w-md text-sm">
+                                {apiErrorMessage(repositoriesError) ??
+                                    "Something went wrong while loading your repositories."}
+                            </p>
+                            <Button
+                                size="lg"
+                                variant="primary"
+                                onClick={() => {
+                                    refetchRepositories();
+                                }}>
+                                Try again
+                            </Button>
                         </div>
                     ) : hasRepositories === false ? (
                         <>
@@ -342,27 +365,7 @@ export default function App() {
                             </div>
 
                             <div className="flex flex-col gap-4">
-                                <Alert variant="info">
-                                    <InfoIcon />
-                                    <AlertTitle>
-                                        Your first{" "}
-                                        {TRIAL_MANAGED_REVIEW_CREDITS_INCLUDED}{" "}
-                                        PR reviews are on us
-                                    </AlertTitle>
-                                    <AlertDescription>
-                                        <p>
-                                            During your {TRIAL_DAYS}-day trial
-                                            we cover your first{" "}
-                                            {
-                                                TRIAL_MANAGED_REVIEW_CREDITS_INCLUDED
-                                            }{" "}
-                                            PR reviews — no AI key needed. After
-                                            that, connect your AI key for
-                                            unlimited reviews (free, on any
-                                            plan).
-                                        </p>
-                                    </AlertDescription>
-                                </Alert>
+                                <TrialTermsAlert variant="repositories" />
 
                                 <FormControl.Root>
                                     <FormControl.Label htmlFor="select-repositories">
@@ -396,7 +399,7 @@ export default function App() {
                                                     <AlertTitle className="text-alert text-sm">
                                                         Low recent activity{" "}
                                                     </AlertTitle>
-                                                    <AlertDescription className="text-text-secondary text-xs">
+                                                    <AlertDescription className="text-text-secondary text-xs [overflow-wrap:anywhere]">
                                                         {`Selected repos had no PRs in the last 14 days: ${staleRepositories
                                                             .map(
                                                                 (r) =>
@@ -434,9 +437,7 @@ export default function App() {
                                                 }
                                                 size="md"
                                                 className={`w-full justify-center gap-2 rounded-lg border transition-all`}>
-                                                <HatGlasses
-                                                    className={`size-4`}
-                                                />
+                                                <HatGlasses className="size-4 shrink-0" />
                                                 <span>PRs opened by me</span>
                                             </Button>
                                         </ToggleGroup.ToggleGroupItem>
@@ -452,9 +453,7 @@ export default function App() {
                                                 }
                                                 size="md"
                                                 className={`w-full justify-center gap-3 rounded-lg border transition-all`}>
-                                                <Sparkles
-                                                    className={`size-4`}
-                                                />
+                                                <Sparkles className="size-4 shrink-0" />
                                                 All PRs in selected repos
                                             </Button>
                                         </ToggleGroup.ToggleGroupItem>

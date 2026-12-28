@@ -1,9 +1,19 @@
+import { kodusUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
+import {
+    kodusCall,
+    legacyReceipt,
+    type CallScope,
+} from '@libs/llm/providers/kodus/receipt';
 import {
     getObservability,
     IdGenerator,
     StorageEnum,
 } from '@libs/core/observability';
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import {
+    BeforeApplicationShutdown,
+    Injectable,
+    OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ConnectionString } from 'connection-string';
 
@@ -14,9 +24,10 @@ import { withLangfuseObservation } from './langfuse';
 import { deriveTu } from './token-usage-tu';
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import {
+    failedCallUsage,
     readAiSdkUsage,
-    readAiSdkUsageFromError,
     type AiSdkUsage,
+    type AiSdkUsageInput,
 } from '@libs/llm/ai-sdk-usage';
 
 export type TokenUsage = {
@@ -147,7 +158,9 @@ function buildUsageSpanAttributes(p: UsageSpanInput): Record<string, any> {
 }
 
 @Injectable()
-export class ObservabilityService implements OnModuleInit {
+export class ObservabilityService
+    implements OnModuleInit, BeforeApplicationShutdown
+{
     private readonly instances = new Map<
         string,
         ReturnType<typeof getObservability>
@@ -193,6 +206,30 @@ export class ObservabilityService implements OnModuleInit {
     async onModuleInit() {
         const serviceName = process.env.COMPONENT_TYPE || 'unknown';
         await this.init(serviceName);
+    }
+
+    /**
+     * NestJS lifecycle hook - Flush observability before Nest re-sends the
+     * shutdown signal. Nest awaits this hook; the process-level SIGTERM/SIGINT
+     * listener does not hold the process, so without it the exit could cut off
+     * telemetry and MongoDB buffer writes. `shutdown()` is idempotent, so the
+     * signal listener and this hook share one run.
+     */
+    async beforeApplicationShutdown(): Promise<void> {
+        const entries = [...this.instances.entries()];
+        const results = await Promise.allSettled(
+            entries.map(([, obs]) => obs.shutdown()),
+        );
+        results.forEach((result, index) => {
+            if (result.status === 'rejected') {
+                this.logger.error({
+                    message: 'Error shutting down observability',
+                    context: ObservabilityService.name,
+                    error: this.safeErrorForLog(result.reason),
+                    metadata: { instance: entries[index][0] },
+                });
+            }
+        });
     }
 
     /**
@@ -426,6 +463,15 @@ export class ObservabilityService implements OnModuleInit {
         traced?: boolean;
         attrs?: Record<string, any>;
         exec: () => Promise<T>;
+        /** On a throw, the usage the caller measured itself (an agent loop's
+         *  finished steps), recorded when it covers more than the error's own:
+         *  an abort carries none, and an output error only the last step's. */
+        usageOnError?: () => AiSdkUsageInput;
+        signal?: AbortSignal;
+        /** On a throw, attributes to stamp on the span besides usage (an
+         *  in-flight abort and its estimated input). Not part of `tu`, so
+         *  never billed. */
+        attrsOnError?: (err: unknown) => Record<string, unknown> | undefined;
     }): Promise<T> {
         // agentName/phase: prefer explicit attrs (the agent-loop path sets them so
         // the phase column is exact, e.g. 'conversation' not 'conversationAgent');
@@ -435,8 +481,43 @@ export class ObservabilityService implements OnModuleInit {
         // Measure the call duration here (parity with the old recordAgentRunUsage
         // durationMs, which the agent loop used to record by hand).
         const startedAt = Date.now();
-        const usageAttrs = (usage: AiSdkUsage, finishReason?: string) =>
-            buildUsageSpanAttributes({
+        const scope: CallScope = {
+            receipt: legacyReceipt(params.model),
+            requests: 0,
+            durationMs: 0,
+        };
+        const exec = () =>
+            params.model?.startsWith('kodus:')
+                ? kodusCall.run(scope, params.exec)
+                : params.exec();
+        const usageAttrs = (usage: AiSdkUsage, finishReason?: string) => ({
+            ...(scope.receipt && {
+                kodusReceipt: scope.receipt,
+                ...(usage.inputTokens != null &&
+                    usage.outputTokens != null && {
+                        kodusAmountUsd: kodusUsageCostUsd(
+                            {
+                                input: usage.inputTokens,
+                                output: usage.outputTokens,
+                                cacheRead: usage.cacheReadTokens,
+                                cacheWrite: usage.cacheWriteTokens,
+                            },
+                            scope.receipt.pricing,
+                        ),
+                    }),
+                kodusRequests: scope.requests,
+                kodusResponseMs: scope.durationMs,
+                ...(scope.firstTokenMs != null && {
+                    kodusFirstTokenMs: scope.firstTokenMs,
+                }),
+                ...(scope.durationMs > 0 &&
+                    usage.outputTokens != null && {
+                        kodusOutputTokensPerSecond: Math.round(
+                            (usage.outputTokens * 1000) / scope.durationMs,
+                        ),
+                    }),
+            }),
+            ...buildUsageSpanAttributes({
                 runName: params.runName,
                 model: params.model,
                 byokModelId: params.byokModelId,
@@ -453,7 +534,8 @@ export class ObservabilityService implements OnModuleInit {
                 durationMs: Date.now() - startedAt,
                 finishReason,
                 usage,
-            });
+            }),
+        });
         return this.runInSpan(
             params.spanName,
             async (span) => {
@@ -469,7 +551,7 @@ export class ObservabilityService implements OnModuleInit {
                                           externalTraceId: traceId,
                                       });
                                   }
-                                  return params.exec();
+                                  return exec();
                               },
                               {
                                   correlationId:
@@ -481,7 +563,7 @@ export class ObservabilityService implements OnModuleInit {
                                   prNumber: a.prNumber as number | undefined,
                               },
                           )
-                        : params.exec());
+                        : exec());
                     span?.setAttributes?.(
                         // Single shared reader — same mapping the agent harness
                         // uses, so cache-read/write + reasoning can't be captured
@@ -496,11 +578,19 @@ export class ObservabilityService implements OnModuleInit {
                     // rethrowing, else the span lands in Mongo with the error
                     // flag and zero tokens while Langfuse shows the real spend.
                     // runInSpan's own catch still stamps `error`/`exception.*`.
-                    const failed = readAiSdkUsageFromError(err);
+                    const failed = failedCallUsage(
+                        err,
+                        params.usageOnError?.(),
+                        params.signal,
+                    );
                     if (failed) {
                         span?.setAttributes?.(
                             usageAttrs(failed.usage, failed.finishReason),
                         );
+                    }
+                    const extra = params.attrsOnError?.(err);
+                    if (extra) {
+                        span?.setAttributes?.(extra);
                     }
                     throw err;
                 }
@@ -747,50 +837,6 @@ export class ObservabilityService implements OnModuleInit {
             type: StorageEnum.MONGODB,
             connectionString: this.getConnectionString(),
             database: mongoConfig.database,
-        };
-    }
-
-    private summarize(usages: TokenUsage[]) {
-        const acc = {
-            totalTokens: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            reasoningTokens: 0,
-            models: new Set<string>(),
-            runIds: new Set<string>(),
-            parentRunIds: new Set<string>(),
-            runNames: new Set<string>(),
-            details: [] as TokenUsage[],
-        };
-        for (const u of usages) {
-            const input = u.input_tokens ?? 0;
-            const output = u.output_tokens ?? 0;
-            const reasoning = (u as any).output_reasoning_tokens ?? 0;
-            const total = u.total_tokens ?? input + output;
-            if (u.model) {
-                acc.models.add(u.model);
-            }
-            if (u.runId) {
-                acc.runIds.add(u.runId);
-            }
-            if (u.parentRunId) {
-                acc.parentRunIds.add(u.parentRunId);
-            }
-            if (u.runName) {
-                acc.runNames.add(u.runName);
-            }
-            acc.totalTokens += total;
-            acc.inputTokens += input;
-            acc.outputTokens += output;
-            acc.reasoningTokens += reasoning;
-            acc.details.push(u);
-        }
-        return {
-            ...acc,
-            modelsArr: Array.from(acc.models),
-            runIdsArr: Array.from(acc.runIds),
-            parentRunIdsArr: Array.from(acc.parentRunIds),
-            runNamesArr: Array.from(acc.runNames),
         };
     }
 

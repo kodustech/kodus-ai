@@ -1,7 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, Inject } from '@nestjs/common';
+import { updateActivity } from '@libs/core/infrastructure/activity/activity-registry';
+import { jobFields } from '@libs/core/infrastructure/activity/job-fields';
 import { createLogger } from '@libs/core/log/logger';
 
-import { runWithTimeout } from './run-with-timeout';
+import { isClaimConflictError } from '../domain/errors/claim-conflict.error';
+import { RecordedJobFailure } from '../domain/errors/recorded-job-failure.error';
+import {
+    AST_GRAPH_BUILD_TIMEOUT_MS,
+    AST_GRAPH_INCREMENTAL_TIMEOUT_MS,
+} from '@libs/code-review/domain/graph-job-attempt';
+import { runWithTimeout, WorkflowJobTimeoutError } from './run-with-timeout';
 import { IJobProcessorRouter } from '@libs/core/workflow/domain/contracts/job-processor-router.contract';
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
 import {
@@ -19,6 +28,8 @@ import { ImplementationVerificationProcessor } from '@libs/code-review/workflow/
 import { AstGraphBuildJobProcessor } from '@libs/code-review/workflow/ast-graph-build-job.processor';
 import { AstGraphIncrementalJobProcessor } from '@libs/code-review/workflow/ast-graph-incremental-job.processor';
 import { CliReviewJobProcessorService } from '@libs/cli-review/workflow/cli-review-job-processor.service';
+import { SecurityScanJobProcessor } from '@libs/security-scan/application/security-scan-job.processor';
+import { isSlicePreemptedError } from '@libs/core/workflow/domain/errors/slice-preempted.error';
 
 // App-level timeouts MUST be strictly less than the broker's consumer_timeout
 // (7200000ms / 2h in prod — see envs/aws/prod/rabbitmq-ec2.tfvars in kodus-infra).
@@ -30,8 +41,9 @@ const WEBHOOK_PROCESS_TIMEOUT_MS = 9 * 60 * 1000; // 9 min (broker default 30min
 export const CODE_REVIEW_PROCESS_TIMEOUT_MS = 105 * 60 * 1000; // 1h45min (broker 2h)
 const CLI_CODE_REVIEW_PROCESS_TIMEOUT_MS = 28 * 60 * 1000; // 28 min
 const CHECK_IMPLEMENTATION_TIMEOUT_MS = 9 * 60 * 1000; // 9 min
-const AST_GRAPH_BUILD_TIMEOUT_MS = 19 * 60 * 1000; // 19 min
-const AST_GRAPH_INCREMENTAL_TIMEOUT_MS = 9 * 60 * 1000; // 9 min
+// One scan slice: the engine stops starting units at 20 min, the last unit and
+// the bookkeeping finish inside this.
+const SECURITY_SCAN_TIMEOUT_MS = 34 * 60 * 1000; // 34 min
 
 @Injectable()
 export class JobProcessorRouterService
@@ -48,25 +60,83 @@ export class JobProcessorRouterService
         private readonly astGraphBuildProcessor: AstGraphBuildJobProcessor,
         private readonly astGraphIncrementalProcessor: AstGraphIncrementalJobProcessor,
         private readonly cliReviewProcessor: CliReviewJobProcessorService,
+        private readonly securityScanProcessor: SecurityScanJobProcessor,
     ) {}
 
-    async process(jobId: string): Promise<void> {
+    async process(jobId: string, signal?: AbortSignal): Promise<void> {
         const job = await this.jobRepository.findOne(jobId);
 
         if (!job) {
             throw new Error(`Workflow job ${jobId} not found`);
         }
 
+        // Names the job in stall reports even when no pipeline runs
+        // (webhooks, chat, AST, sync); a pipeline refines it with its stage.
+        updateActivity({ workflowType: job.workflowType, ...jobFields(job) });
+
         const processor = this.getProcessor(job.workflowType);
         const timeoutMs = this.getProcessTimeoutMs(job.workflowType);
+        const timeoutMessage = `Workflow job ${jobId} timeout after ${timeoutMs}ms`;
+        const graphAttempt =
+            job.workflowType === WorkflowType.AST_GRAPH_BUILD ||
+            job.workflowType === WorkflowType.AST_GRAPH_INCREMENTAL
+                ? randomUUID()
+                : undefined;
 
         try {
             return await runWithTimeout(
-                (signal) => processor.process(jobId, signal),
+                (timeoutSignal) => {
+                    const jobSignal = signal
+                        ? AbortSignal.any([timeoutSignal, signal])
+                        : timeoutSignal;
+                    return graphAttempt
+                        ? processor.process(jobId, jobSignal, graphAttempt)
+                        : processor.process(jobId, jobSignal);
+                },
                 timeoutMs,
-                `Workflow job ${jobId} timeout after ${timeoutMs}ms`,
+                graphAttempt
+                    ? new WorkflowJobTimeoutError(timeoutMessage)
+                    : timeoutMessage,
             );
         } catch (error) {
+            if (
+                isSlicePreemptedError(error) ||
+                isClaimConflictError(error) ||
+                error instanceof RecordedJobFailure
+            ) {
+                throw error;
+            }
+
+            if (graphAttempt && error instanceof WorkflowJobTimeoutError) {
+                const failed = await this.jobRepository.update(
+                    jobId,
+                    {
+                        status: JobStatus.FAILED,
+                        completedAt: new Date(),
+                        currentStage: 'FAILED',
+                        errorClassification: ErrorClassification.RETRYABLE,
+                        lastError: error.message,
+                    },
+                    JobStatus.PROCESSING,
+                    graphAttempt,
+                );
+                if (failed === null) {
+                    const current = await this.jobRepository.findOne(jobId);
+                    if (
+                        current?.status === JobStatus.COMPLETED ||
+                        current?.status === JobStatus.CANCELLED ||
+                        (current?.status === JobStatus.FAILED &&
+                            current.errorClassification ===
+                                ErrorClassification.PERMANENT) ||
+                        (current?.status === JobStatus.PROCESSING &&
+                            current.metadata?.attemptId !== graphAttempt)
+                    )
+                        return;
+                }
+                // The queue still redelivers a timed-out attempt without writing over another owner.
+                throw new RecordedJobFailure(error.message);
+            }
+
             const isTimeout = error.message?.includes('timeout after');
 
             // Always mark job as FAILED when an error occurs (including timeout)
@@ -139,6 +209,8 @@ export class JobProcessorRouterService
                 return this.astGraphBuildProcessor;
             case WorkflowType.AST_GRAPH_INCREMENTAL:
                 return this.astGraphIncrementalProcessor;
+            case WorkflowType.SECURITY_SCAN:
+                return this.securityScanProcessor;
             default:
                 throw new Error(
                     `No processor found for workflow type: ${workflowType}`,
@@ -160,9 +232,10 @@ export class JobProcessorRouterService
                 return AST_GRAPH_BUILD_TIMEOUT_MS;
             case WorkflowType.AST_GRAPH_INCREMENTAL:
                 return AST_GRAPH_INCREMENTAL_TIMEOUT_MS;
+            case WorkflowType.SECURITY_SCAN:
+                return SECURITY_SCAN_TIMEOUT_MS;
             default:
                 return CODE_REVIEW_PROCESS_TIMEOUT_MS;
         }
     }
-
 }

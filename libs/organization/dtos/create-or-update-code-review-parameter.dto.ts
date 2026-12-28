@@ -1,4 +1,20 @@
-import { Type } from 'class-transformer';
+import {
+    humanReviewLabelMaxLength,
+    humanReviewLabelPattern,
+} from '@libs/code-review/domain/approval/human-review-label-name';
+import { Transform, Type } from 'class-transformer';
+import { MAX_RISK_CRITERIA } from '@libs/core/infrastructure/config/types/general/risk-rule-ids';
+import {
+    approvalPoliciesSchema,
+    type NamedApprovalPolicy,
+} from '@libs/core/infrastructure/config/types/general/approval-policies';
+import {
+    riskCriteriaInputSchema,
+    riskReviewRoutingSchema,
+    REVIEW_SETTINGS_INHERITABLE_FIELDS,
+    type RiskCriterion,
+    type RiskReviewRouting,
+} from '@libs/core/infrastructure/config/types/general/risk-assessment';
 import {
     ArrayMaxSize,
     ArrayMinSize,
@@ -30,13 +46,19 @@ import {
     CLI_SECRET_ENV_PATTERN,
     CodeReviewVersion,
     CUSTOM_AGENT_LIMITS,
+    CustomAgentPrCondition,
+    customAgentPrConditionSchema,
+    CUSTOM_AGENT_RUN_MODE_CONFLICT,
     GroupingModeSuggestions,
     KNOWLEDGE_MAIN_REVIEW_TARGET,
+    KNOWLEDGE_REF_PATTERN,
+    KNOWLEDGE_REPOSITORY_PATTERN,
     KnowledgeItem,
     customAgentSlugClashMessage,
     firstDuplicate,
     LimitationType,
     ReviewCadenceType,
+    SELECTABLE_REVIEW_MODES,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { cliInstallProblem } from '@libs/core/infrastructure/config/types/general/cli-install';
 import {
@@ -152,21 +174,30 @@ class SeverityLimitsDto {
 }
 
 class SuggestionControlConfigDto {
+    // groupingMode, limitationType, maxSuggestions and severityLimits are
+    // retired: still accepted so old CLI versions keep saving
+    // (forbidNonWhitelisted would answer 400), then dropped before storing.
     @IsOptional()
     @IsEnum(GroupingModeSuggestions)
     @ApiPropertyOptional({
         enum: GroupingModeSuggestions,
         enumName: 'GroupingModeSuggestions',
+        deprecated: true,
     })
     groupingMode?: GroupingModeSuggestions;
 
     @IsOptional()
     @IsEnum(LimitationType)
-    @ApiPropertyOptional({ enum: LimitationType, enumName: 'LimitationType' })
+    @ApiPropertyOptional({
+        enum: LimitationType,
+        enumName: 'LimitationType',
+        deprecated: true,
+    })
     limitationType?: LimitationType;
 
     @IsOptional()
     @IsNumber()
+    @ApiPropertyOptional({ deprecated: true })
     maxSuggestions?: number;
 
     @IsOptional()
@@ -181,6 +212,7 @@ class SuggestionControlConfigDto {
     @IsOptional()
     @ValidateNested()
     @Type(() => SeverityLimitsDto)
+    @ApiPropertyOptional({ deprecated: true })
     severityLimits?: SeverityLimitsDto;
 }
 
@@ -402,6 +434,10 @@ class LinkedRepositoryDto {
  * a rejected request, not a silently ignored one.
  */
 class DeterministicEvidenceToolsDto {
+    // The stored setting is a map of tool name to switch; these are the
+    // tools the API accepts today.
+    [tool: string]: boolean | undefined;
+
     @IsOptional()
     @IsBoolean()
     @ApiPropertyOptional()
@@ -423,6 +459,22 @@ class DeterministicEvidenceDto {
     @ValidateNested()
     @Type(() => DeterministicEvidenceToolsDto)
     tools?: DeterministicEvidenceToolsDto;
+}
+
+class ConversationConfigDto {
+    /**
+     * `false` makes Kody answer an unmentioned reply in its own thread only
+     * when someone writes `@kody`. Unset leaves the classifier deciding.
+     *
+     * The API pipe's `enableImplicitConversion` turns any non-empty string
+     * into `true` before validation, so `"false"` would be stored as on and
+     * erase an opt-out. Validate the raw value instead: only a boolean passes.
+     */
+    @ValidateIf((_, value) => value !== undefined)
+    @Transform(({ obj, key }) => obj[key])
+    @IsBoolean()
+    @ApiPropertyOptional()
+    implicitReplies?: boolean;
 }
 
 class BusinessLogicDto {
@@ -709,6 +761,48 @@ class CustomAgentConfigDto {
     @IsBoolean()
     enabled: boolean;
 
+    @IsOptional()
+    @IsIn(['always', 'risk-found'])
+    // One run mode of three (#2974): every PR, PRs that meet conditions, or
+    // PRs with confirmed risk. Conditions and risk don't combine.
+    @ValidateBy({
+        name: 'runWhenWithoutPrConditions',
+        validator: {
+            validate: (runWhen: unknown, args) =>
+                runWhen !== 'risk-found' ||
+                !(args?.object as CustomAgentConfigDto | undefined)
+                    ?.prConditions?.length,
+            defaultMessage: () => CUSTOM_AGENT_RUN_MODE_CONFLICT,
+        },
+    })
+    runWhen?: 'always' | 'risk-found';
+
+    @ValidateIf((_, value) => value !== undefined)
+    @Type(() => Object)
+    @ValidateBy({
+        name: 'customAgentPrConditions',
+        validator: {
+            validate: (value: unknown) =>
+                Array.isArray(value) &&
+                value.length <= CUSTOM_AGENT_LIMITS.maxPrConditions &&
+                value.every(
+                    (condition) =>
+                        customAgentPrConditionSchema.safeParse(condition)
+                            .success,
+                ),
+            defaultMessage: (args) => {
+                const value = args?.value;
+                if (!Array.isArray(value))
+                    return 'prConditions must be an array.';
+                if (value.length > CUSTOM_AGENT_LIMITS.maxPrConditions) {
+                    return `prConditions must contain at most ${CUSTOM_AGENT_LIMITS.maxPrConditions} conditions.`;
+                }
+                return 'Each pull-request condition needs a field, a matching operator (label: is-one-of; title, description, branch: contains or starts-with) and 1 to 20 non-blank values of at most 200 characters.';
+            },
+        },
+    })
+    prConditions?: CustomAgentPrCondition[];
+
     @IsString()
     @MaxLength(CUSTOM_AGENT_LIMITS.maxInstructionsLength)
     instructions: string;
@@ -747,9 +841,9 @@ const knowledgeTargetKey = (target: KnowledgeItem['linkedTo'][number]) =>
     typeof target === 'string' ? target : `agent:${target.agentId}`;
 
 /**
- * Skills and docs are capped per target (the main review or one agent),
- * not per config: twelve docs split across two agents is fine, eleven on
- * one agent is not.
+ * Skills, docs and specs are capped per target (the main review or one
+ * agent), not per config: twelve docs split across two agents is fine,
+ * eleven on one agent is not.
  */
 function KnowledgeWithinTargetLimits(validationOptions?: ValidationOptions) {
     return ValidateBy(
@@ -770,13 +864,15 @@ function KnowledgeWithinTargetLimits(validationOptions?: ValidationOptions) {
                     for (const [key, count] of counts) {
                         const limit = key.startsWith('skill|')
                             ? CUSTOM_AGENT_LIMITS.maxSkills
-                            : CUSTOM_AGENT_LIMITS.maxDocs;
+                            : key.startsWith('spec|')
+                              ? CUSTOM_AGENT_LIMITS.maxSpecs
+                              : CUSTOM_AGENT_LIMITS.maxDocs;
                         if (count > limit) return false;
                     }
                     return true;
                 },
                 defaultMessage: () =>
-                    `knowledge allows at most ${CUSTOM_AGENT_LIMITS.maxSkills} skills and ${CUSTOM_AGENT_LIMITS.maxDocs} docs per target`,
+                    `knowledge allows at most ${CUSTOM_AGENT_LIMITS.maxSkills} skills, ${CUSTOM_AGENT_LIMITS.maxDocs} docs and ${CUSTOM_AGENT_LIMITS.maxSpecs} specs per target`,
             },
         },
         validationOptions,
@@ -787,8 +883,25 @@ class KnowledgeItemDto {
     @IsString()
     path: string;
 
-    @IsIn(['skill', 'doc'])
-    kind: 'skill' | 'doc';
+    @IsIn(['skill', 'doc', 'spec'])
+    kind: KnowledgeItem['kind'];
+
+    /** Another connected repository (`owner/repo`); unset for the reviewed one. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    @Matches(KNOWLEDGE_REPOSITORY_PATTERN, {
+        message: 'repository must be owner/repo',
+    })
+    repository?: string;
+
+    /** Branch or tag of `repository`; unset reads its default branch. */
+    @IsOptional()
+    @IsString()
+    @Matches(KNOWLEDGE_REF_PATTERN, {
+        message: 'ref must be a branch or tag name',
+    })
+    ref?: string;
 
     @IsArray()
     @ValidateBy(
@@ -803,6 +916,24 @@ class KnowledgeItemDto {
         { each: true },
     )
     linkedTo: KnowledgeItem['linkedTo'];
+}
+
+export const RUNTIME_POLICY_MODES = [
+    'off',
+    'manual',
+    'risk',
+    'automatic',
+] as const;
+export const RUNTIME_RISK_FALLBACKS = ['off', 'manual'] as const;
+
+export class RuntimePolicyDto {
+    @IsOptional()
+    @IsIn(RUNTIME_POLICY_MODES)
+    mode?: (typeof RUNTIME_POLICY_MODES)[number];
+
+    @IsOptional()
+    @IsIn(RUNTIME_RISK_FALLBACKS)
+    riskUnavailable?: (typeof RUNTIME_RISK_FALLBACKS)[number];
 }
 
 class CodeReviewConfigWithoutLLMProviderDto {
@@ -843,6 +974,19 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @IsBoolean()
     automatedReviewActive?: boolean;
 
+    @ValidateIf((_object, value) => value !== undefined)
+    @IsBoolean()
+    runtimeEnabled?: boolean;
+
+    @IsOptional()
+    @ValidateNested()
+    @Type(() => RuntimePolicyDto)
+    runtimePolicy?: RuntimePolicyDto;
+
+    @IsOptional()
+    @IsIn(SELECTABLE_REVIEW_MODES)
+    reviewMode?: (typeof SELECTABLE_REVIEW_MODES)[number];
+
     @IsOptional()
     @IsBoolean()
     showStatusFeedback?: boolean;
@@ -861,6 +1005,20 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @IsBoolean()
     pullRequestApprovalActive?: boolean;
 
+    @ValidateIf((_, value) => value !== undefined)
+    @IsArray()
+    @Type(() => Object)
+    @ValidateBy({
+        name: 'approvalPolicies',
+        validator: {
+            validate: (value: unknown) =>
+                approvalPoliciesSchema.safeParse(value).success,
+            defaultMessage: () =>
+                'Approval policies must be valid and have distinct IDs and names.',
+        },
+    })
+    approvalPolicies?: NamedApprovalPolicy[];
+
     @IsOptional()
     @IsArray()
     @ArrayMaxSize(50)
@@ -877,6 +1035,44 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @IsBoolean()
     approvalRiskActive?: boolean;
 
+    @ValidateIf((_, value) => value !== undefined)
+    @IsBoolean()
+    riskAssessmentActive?: boolean;
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsArray()
+    @ArrayMaxSize(MAX_RISK_CRITERIA)
+    @Type(() => Object)
+    // Stored as parsed (ids and names trimmed, unknown keys dropped), so a
+    // reader of the raw config matches a default by its id.
+    @Transform(({ value }) => {
+        const parsed = riskCriteriaInputSchema.safeParse(value);
+        return parsed.success ? parsed.data : value;
+    })
+    @ValidateBy({
+        name: 'riskCriteria',
+        validator: {
+            validate: (value: unknown) =>
+                riskCriteriaInputSchema.safeParse(value).success,
+            defaultMessage: () =>
+                'Risk criteria must be valid, have unique IDs, and use kodus- IDs only for Kodus risk rules.',
+        },
+    })
+    riskCriteria?: RiskCriterion[];
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateBy({
+        name: 'riskReviewRouting',
+        validator: {
+            validate: (value: unknown) =>
+                riskReviewRoutingSchema.safeParse(value).success,
+            defaultMessage: () =>
+                'Risk routing must select Balanced, Heavy or Ultra.',
+        },
+    })
+    riskReviewRouting?: RiskReviewRouting;
+
     @IsOptional()
     @IsString()
     @MaxLength(4000)
@@ -887,6 +1083,16 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @ArrayMaxSize(100)
     @IsString({ each: true })
     approvalSensitivePaths?: string[];
+
+    @IsOptional()
+    @IsBoolean()
+    humanReviewLabelEnabled?: boolean;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(humanReviewLabelMaxLength)
+    @Matches(humanReviewLabelPattern)
+    humanReviewLabelName?: string;
 
     @IsOptional()
     @IsBoolean()
@@ -942,6 +1148,18 @@ class CodeReviewConfigWithoutLLMProviderDto {
     @ValidateNested()
     @Type(() => BusinessLogicDto)
     businessLogic?: BusinessLogicDto;
+
+    /**
+     * How Kody takes part in the conversation on a pull request (#2576).
+     * `implicitReplies: false` makes Kody answer an unmentioned reply in its
+     * own review thread only when someone writes `@kody`.
+     */
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateNested()
+    @Type(() => ConversationConfigDto)
+    @ApiPropertyOptional({ type: ConversationConfigDto })
+    conversation?: ConversationConfigDto;
 
     @IsOptional()
     @IsEnum(CodeReviewVersion)
@@ -1068,6 +1286,21 @@ export class ExpectedCustomAgentsRevisionsDto {
 }
 
 export class CreateOrUpdateCodeReviewParameterDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(36)
+    expectedConfigId?: string;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(REVIEW_SETTINGS_INHERITABLE_FIELDS.length)
+    @IsIn(REVIEW_SETTINGS_INHERITABLE_FIELDS, { each: true })
+    @ApiPropertyOptional({
+        type: [String],
+        description: 'Scoped review settings to restore from the parent.',
+    })
+    inheritFields?: string[];
+
     @IsObject()
     @ApiProperty({
         type: OrganizationAndTeamDataDto,

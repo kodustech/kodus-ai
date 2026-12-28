@@ -4,6 +4,7 @@ import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import type {
     CodeSuggestion,
+    CommentResult,
     CustomAgentConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
@@ -11,6 +12,9 @@ import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/pri
 import type { ISuggestionByPR } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { isAnalyzerSuggestion } from '@libs/code-review/infrastructure/analyzers/analyzer-findings-to-suggestions';
 import { isTeamInstructionsSource } from '@libs/code-review/infrastructure/agents/core/convention-check';
+import type { KnowledgeRepositorySource } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
+import { parseKnowledgeSourcePath } from '@libs/core/infrastructure/config/types/general/codeReview.type';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { DedupGroup } from '@libs/code-review/infrastructure/agents/engine/prefer-analyzer-keep';
 import type { CustomAgentCliRun } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 
@@ -278,18 +282,103 @@ export function keepOwnFindingsApart(
  * which rewrites the body and would paraphrase or drop it. Empty for any
  * other finding.
  */
-export function ruleCitation(s: Finding): string {
+export function ruleCitation(s: Finding, sources?: RuleSources): string {
     const quote = s.kind === 'convention' ? s.source?.quote?.trim() : '';
     if (!quote) return '';
     const file = s.source?.file?.trim() ?? '';
+    const other = otherRepositoryOf(file, sources);
+    const named = `\`${file}\``;
     const where = isTeamInstructionsSource(file)
         ? "agent's instructions"
-        : `\`${file}\``;
+        : other?.url
+          ? `[${named}](${other.url})`
+          : named;
+    // A rule kept in a private repository is not copied into a comment on a
+    // public one: the comment names the file, and whoever can read it opens
+    // it. The quote was still checked against it. Fails closed: the quote is
+    // kept only when the rules repository is known public or the reviewed
+    // one is known private.
+    if (
+        other &&
+        other.source.visibility !== 'public' &&
+        sources?.reviewedIsPublic !== false
+    ) {
+        return `\n\n**Rule**: ${where}`;
+    }
     const quoted = quote
         .split(/\r?\n/)
         .map((line) => `> ${line}`)
         .join('\n');
     return `\n\n**Rule** (${where}):\n${quoted}`;
+}
+
+/** The other repositories a review read skills and docs from, to cite a
+ *  rule of one of them. */
+export interface RuleSources {
+    sources: readonly KnowledgeRepositorySource[];
+    platform?: PlatformType | string;
+    /** The reviewed repository is public: a private rule is not quoted. */
+    reviewedIsPublic?: boolean;
+}
+
+function otherRepositoryOf(
+    file: string,
+    sources: RuleSources | undefined,
+): { source: KnowledgeRepositorySource; url?: string } | undefined {
+    const parsed = parseKnowledgeSourcePath(file);
+    if (!parsed || !sources) return undefined;
+    const source = sources.sources.find(
+        (entry) =>
+            entry.fullName.toLowerCase() === parsed.repository.toLowerCase(),
+    );
+    if (!source) return undefined;
+    return {
+        source,
+        url: repositoryFileUrl(source, parsed.path, sources.platform),
+    };
+}
+
+/** Link to a file of another repository at the ref it was read on, for the
+ *  providers whose file URLs are known; undefined otherwise. */
+export function repositoryFileUrl(
+    source: Pick<KnowledgeRepositorySource, 'httpUrl' | 'ref'>,
+    path: string,
+    platform: PlatformType | string | undefined,
+): string | undefined {
+    const base = (source.httpUrl ?? '')
+        .replace(/\.git$/, '')
+        .replace(/\/+$/, '');
+    if (!/^https:\/\//.test(base)) return undefined;
+    const ref = encodeURIComponent(source.ref).replace(/%2F/g, '/');
+    const file = path
+        .split('/')
+        .map((segment) => encodeURIComponent(segment))
+        .join('/');
+    switch (platform) {
+        case PlatformType.GITHUB:
+            return `${base}/blob/${ref}/${file}`;
+        case PlatformType.GITLAB:
+            return `${base}/-/blob/${ref}/${file}`;
+        case PlatformType.BITBUCKET: {
+            if (/^https:\/\/bitbucket\.org\//.test(base)) {
+                return `${base}/src/${ref}/${file}`;
+            }
+            // Data Center clones at `/scm/<project>/<repo>`; files are
+            // browsed at `/projects/<project>/repos/<repo>/browse`.
+            const dataCenter = /^(https:\/\/.+?)\/scm\/([^/]+)\/([^/]+)$/.exec(
+                base,
+            );
+            return dataCenter
+                ? `${dataCenter[1]}/projects/${dataCenter[2]}/repos/${dataCenter[3]}/browse/${file}?at=${ref}`
+                : undefined;
+        }
+        case PlatformType.FORGEJO:
+            return `${base}/src/branch/${ref}/${file}`;
+        case PlatformType.AZURE_REPOS:
+            return `${base}?path=/${file}&version=GB${ref}`;
+        default:
+            return undefined;
+    }
 }
 
 /** Lines of CLI output a finding cites as proof, at most this many per CLI. */
@@ -370,6 +459,7 @@ function fencedOutput(lines: string[]): string {
 export function findingCitation(
     s: Finding,
     runs: readonly CustomAgentCliRun[] = [],
+    sources?: RuleSources,
 ): string {
     const evidence = cliEvidence(s, runs)
         .map(
@@ -378,13 +468,14 @@ export function findingCitation(
         )
         .join('');
     const fromInstructions = isTeamInstructionsSource(s.source?.file ?? '');
-    return `${evidence}${evidence && fromInstructions ? '' : ruleCitation(s)}`;
+    return `${evidence}${evidence && fromInstructions ? '' : ruleCitation(s, sources)}`;
 }
 
 /**
  * Agents with `format: 'single-comment'` publish their findings as one
- * PR-level comment instead of inline. Returns the inline rest and one
- * PR-level entry per such agent.
+ * PR-level comment instead of inline. Returns the inline rest, one
+ * PR-level entry per such agent, and the grouped findings, each stamped
+ * with the id of the PR-level entry that carries it (#2964).
  */
 export function collectSingleComments(
     suggestions: Finding[],
@@ -406,10 +497,48 @@ export function collectSingleComments(
         byAgent.get(agent.id)!.push(s);
     }
 
-    const prLevel = [...byAgent.entries()].map(([id, findings]) =>
-        buildSingleComment(agents.get(id)!, findings),
+    const prLevel: ISuggestionByPR[] = [];
+    const grouped: Finding[] = [];
+    for (const [id, findings] of byAgent) {
+        const comment = buildSingleComment(agents.get(id)!, findings);
+        prLevel.push(comment);
+        grouped.push(
+            ...findings.map((s) => ({ ...s, singleCommentId: comment.id })),
+        );
+    }
+    return { inline, prLevel, grouped };
+}
+
+/**
+ * The findings of `single-comment` agents as they are stored with the file
+ * suggestions: `SENT_IN_SINGLE_COMMENT` when the PR-level comment that
+ * carries them was posted, not sent otherwise. They get no `comment` of their own, so no
+ * thread is resolved and no reaction is read on their behalf (#2964).
+ */
+export function storedSingleCommentFindings(
+    findings: readonly Finding[],
+    prLevelResults: readonly CommentResult[] | undefined,
+): Finding[] {
+    const delivered = new Set(
+        (prLevelResults ?? [])
+            .filter((r) => r?.deliveryStatus === DeliveryStatus.SENT)
+            .map((r) => r?.comment?.suggestion?.id)
+            .filter(Boolean),
     );
-    return { inline, prLevel, grouped: [...byAgent.values()].flat() };
+    return findings.map((s) =>
+        s.singleCommentId && delivered.has(s.singleCommentId)
+            ? {
+                  ...s,
+                  priorityStatus: PriorityStatus.PRIORITIZED,
+                  deliveryStatus: DeliveryStatus.SENT_IN_SINGLE_COMMENT,
+              }
+            : {
+                  ...s,
+                  priorityStatus: PriorityStatus.PRIORITIZED,
+                  deliveryStatus: DeliveryStatus.NOT_SENT,
+                  notSentReason: 'custom-agent-single-comment-not-sent',
+              },
+    );
 }
 
 function buildSingleComment(

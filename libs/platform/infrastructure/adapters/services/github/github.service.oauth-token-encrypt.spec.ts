@@ -28,11 +28,17 @@ describe('GithubService.authenticateWithCodeOauth — encrypts the installation 
         };
 
         svc.assertGithubOAuthEnv = jest.fn();
+        svc.logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+        // Covered by github.service.installation-link.spec.ts.
+        svc.assertCanLinkInstallation = jest.fn().mockResolvedValue(undefined);
         svc.createOctokitInstance = jest.fn().mockReturnValue(appOctokit);
         svc.checkRepositoryPermissions = jest
             .fn()
             .mockResolvedValue({ success: true });
-        svc.integrationService = { findOne: jest.fn().mockResolvedValue(null) };
+        svc.integrationService = {
+            findOne: jest.fn().mockResolvedValue(null),
+            find: jest.fn().mockResolvedValue([]),
+        };
         const handleIntegration = jest.fn().mockResolvedValue(undefined);
         svc.handleIntegration = handleIntegration;
         svc.findOneByOrganizationId = jest

@@ -14,7 +14,10 @@ import {
 } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
 import { requiresKnowledgeApproval } from '@libs/common/utils/kody-rules/knowledge-approval';
 import { createKodyLearningSettingsResolver } from '@libs/common/utils/kody-rules/kody-learning-settings';
-import { with429Retry } from '@libs/core/infrastructure/http/rate-limit-retry';
+import {
+    is429Error,
+    with429Retry,
+} from '@libs/core/infrastructure/http/rate-limit-retry';
 import { GenerateKodyRulesDTO } from '@libs/core/domain/dtos/generate-kody-rules.dto';
 
 import {
@@ -23,6 +26,7 @@ import {
 } from '@libs/code-review/infrastructure/adapters/services/commentAnalysis.service';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { resolveKodyRulesModelPolicy } from '@libs/kodyRules/application/services/kody-rules-model-policy';
+import { LLM_TASK } from '@libs/llm/byok-config';
 import { generateDateFilter } from '@libs/common/utils/transforms/date';
 import { IntegrationConfigKey, ParametersKey } from '@libs/core/domain/enums';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -144,6 +148,10 @@ export function countSubstantiveComments(entry: {
     ).length;
 }
 
+export interface GenerateKodyRulesOptions {
+    onlyWhereLearningEnabled?: boolean;
+}
+
 @Injectable()
 export class GenerateKodyRulesUseCase {
     private readonly logger = createLogger(GenerateKodyRulesUseCase.name);
@@ -197,7 +205,17 @@ export class GenerateKodyRulesUseCase {
         }
     }
 
-    async execute(body: GenerateKodyRulesDTO, organizationId: string) {
+    /**
+     * `onlyWhereLearningEnabled` keeps only the repositories whose
+     * `kodyRulesGeneratorEnabled` resolves on, for callers that run without
+     * asking (onboarding). The cron and the manual endpoint pick their
+     * repositories themselves.
+     */
+    async execute(
+        body: GenerateKodyRulesDTO,
+        organizationId: string,
+        options: GenerateKodyRulesOptions = {},
+    ) {
         let platformConfig: ParametersEntity<ParametersKey.PLATFORM_CONFIGS>;
         let organizationAndTeamData: OrganizationAndTeamData;
 
@@ -232,6 +250,26 @@ export class GenerateKodyRulesUseCase {
                 modelOverride: modelPolicy.modelOverride,
             };
 
+            this.logger.log({
+                message: 'Kody Rules learning model resolved',
+                context: GenerateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId,
+                    teamId,
+                    task: LLM_TASK.ruleGeneration,
+                    source: modelPolicy.byokConfig
+                        ? 'byok'
+                        : modelPolicy.modelOverride
+                          ? 'trial'
+                          : 'env',
+                    provider: modelPolicy.byokConfig?.provider,
+                    model:
+                        modelPolicy.byokConfig?.model ??
+                        modelPolicy.modelOverride,
+                    byokModelId: modelPolicy.byokConfig?.byokModelId,
+                },
+            });
+
             const dateFilter = generateDateFilter({ months, weeks, days });
 
             const repositories = await this.getRepositories(
@@ -259,6 +297,28 @@ export class GenerateKodyRulesUseCase {
                     message: 'No repositories found after filtering',
                     context: GenerateKodyRulesUseCase.name,
                     metadata: { body, organizationAndTeamData },
+                });
+                return [];
+            }
+
+            const repositoriesToLearn = options.onlyWhereLearningEnabled
+                ? await this.keepRepositoriesWithLearningOn(
+                      organizationAndTeamData,
+                      filteredRepositories,
+                  )
+                : filteredRepositories;
+
+            if (repositoriesToLearn.length === 0) {
+                this.logger.log({
+                    message:
+                        'Kody Rules generation skipped: learning is off for every repository',
+                    context: GenerateKodyRulesUseCase.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryIds: filteredRepositories.map(
+                            (repo) => repo.id,
+                        ),
+                    },
                 });
                 return [];
             }
@@ -307,6 +367,7 @@ export class GenerateKodyRulesUseCase {
                 title: string;
                 rule: string;
                 severity: string;
+                repositoryId?: string;
             }> = [];
             // Repos that received ≥1 persisted rule — promoted to isSelected:true
             // after the loop so the generated rules are visible in the UI.
@@ -325,7 +386,7 @@ export class GenerateKodyRulesUseCase {
                     organizationAndTeamData,
                 );
 
-            for (const repository of filteredRepositories) {
+            for (const repository of repositoriesToLearn) {
                 // Preferred path: ask the provider for the repo's recent
                 // comments directly, newest first, and stop once we have
                 // enough. Bounded by the sample we want rather than by how
@@ -510,10 +571,15 @@ export class GenerateKodyRulesUseCase {
                                 { strict: false },
                             );
 
+                        // No request user here (cron or system call): the
+                        // team goes in explicitly, or the repository config
+                        // write that follows the rule has no team to save to.
                         const createdRule = await createOrUpdateUseCase.execute(
                             dto,
                             organizationId,
                             userInfo,
+                            true,
+                            teamId,
                         );
 
                         if (!createdRule) {
@@ -529,6 +595,7 @@ export class GenerateKodyRulesUseCase {
                             title: rule.title,
                             rule: rule.rule,
                             severity: rule.severity,
+                            repositoryId: repository.id,
                         });
 
                         this.logger.log({
@@ -631,7 +698,10 @@ export class GenerateKodyRulesUseCase {
                 this.sendRulesNotificationUseCase
                     .execute(
                         organizationId,
-                        createdRules.map((r) => r.title),
+                        createdRules.map((r) => ({
+                            title: r.title,
+                            repositoryId: r.repositoryId,
+                        })),
                     )
                     .catch((error) => {
                         this.logger.error({
@@ -709,6 +779,7 @@ export class GenerateKodyRulesUseCase {
         const settled: PromiseSettledResult<any>[] = [];
         let sampled = 0;
         let scanned = 0;
+        let rateLimited = false;
 
         for (let i = 0; i < scannable.length; i += PR_FETCH_CONCURRENCY) {
             const chunk = scannable.slice(i, i + PR_FETCH_CONCURRENCY);
@@ -729,10 +800,16 @@ export class GenerateKodyRulesUseCase {
             for (const result of chunkSettled) {
                 if (result.status === 'fulfilled') {
                     sampled += countSubstantiveComments(result.value);
+                    rateLimited ||= result.value.rateLimited;
                 }
             }
 
-            if (sampled >= TARGET_SAMPLED_COMMENTS) {
+            // The provider already refused the request rate after
+            // with429Retry waited it out. Walking on would spend the quota
+            // the customer's reviews run on (on gitlab.com it kept the token
+            // in 429 for 12 minutes and the first review was skipped), so
+            // learn from what we have.
+            if (rateLimited || sampled >= TARGET_SAMPLED_COMMENTS) {
                 break;
             }
         }
@@ -743,9 +820,10 @@ export class GenerateKodyRulesUseCase {
         if (scanned < ordered.length) {
             this.logger.log({
                 message:
-                    'Stopped sampling pull requests early (comment budget reached or scan ceiling hit)',
+                    'Stopped sampling pull requests early (comment budget reached, scan ceiling hit or provider rate-limited)',
                 context: GenerateKodyRulesUseCase.name,
                 metadata: {
+                    rateLimited,
                     organizationId: organizationAndTeamData?.organizationId,
                     pullRequestsInWindow: ordered.length,
                     pullRequestsScanned: scanned,
@@ -800,6 +878,9 @@ export class GenerateKodyRulesUseCase {
                             organizationAndTeamData,
                             repository,
                             prNumber,
+                            // Without it GitLab answers a 429 with [], and the
+                            // walk never learns it should stop.
+                            failOnError: true,
                         }),
                     { label: `genRules:getAllComments PR#${prNumber}` },
                 ),
@@ -827,6 +908,10 @@ export class GenerateKodyRulesUseCase {
 
         return {
             pr,
+            rateLimited: [generalComments, reviewComments, files].some(
+                (result) =>
+                    result.status === 'rejected' && is429Error(result.reason),
+            ),
             generalComments: this.settledOrEmpty(
                 generalComments,
                 'comments',
@@ -869,6 +954,22 @@ export class GenerateKodyRulesUseCase {
         });
 
         return [];
+    }
+
+    private async keepRepositoriesWithLearningOn<T extends { id: string }>(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositories: T[],
+    ): Promise<T[]> {
+        const codeReviewConfig = await this.parametersService.findByKey(
+            ParametersKey.CODE_REVIEW_CONFIG,
+            organizationAndTeamData,
+        );
+        const resolveSettings = createKodyLearningSettingsResolver(
+            codeReviewConfig?.configValue,
+        );
+        return repositories.filter(
+            (repo) => resolveSettings(repo.id).kodyRulesGeneratorEnabled,
+        );
     }
 
     /**

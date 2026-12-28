@@ -1,5 +1,5 @@
+import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Inject, Injectable } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
 
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
@@ -13,6 +13,7 @@ import {
     TEAM_SERVICE_TOKEN,
 } from '@libs/organization/domain/team/contracts/team.service.contract';
 import { IntegrationStatusFilter } from '@libs/organization/domain/team/interfaces/team.interface';
+import { ConnectionBillingService } from '@libs/platform/application/services/billing/connection-billing.service';
 import { AutoRevokeRemovedLicenseSeatsUseCase } from '@libs/platform/application/use-cases/codeManagement/auto-revoke-removed-license-seats.use-case';
 
 const CRON_PRUNE_LICENSE_SEATS =
@@ -30,9 +31,10 @@ export class PruneLicenseSeatsCronProvider {
         private readonly teamService: ITeamService,
         private readonly autoRevokeRemovedLicenseSeatsUseCase: AutoRevokeRemovedLicenseSeatsUseCase,
         private readonly distributedLockService: DistributedLockService,
+        private readonly connectionBilling: ConnectionBillingService,
     ) {}
 
-    @Cron(CRON_PRUNE_LICENSE_SEATS, {
+    @GatedCron(CRON_PRUNE_LICENSE_SEATS, {
         name: 'Prune License Seats',
         timeZone: 'America/Sao_Paulo',
     })
@@ -66,6 +68,8 @@ export class PruneLicenseSeatsCronProvider {
                     continue;
                 }
 
+                await this.settleBillingPrimary(organizationAndTeamData);
+
                 try {
                     const result =
                         await this.autoRevokeRemovedLicenseSeatsUseCase.execute(
@@ -92,6 +96,27 @@ export class PruneLicenseSeatsCronProvider {
             }
         } finally {
             await lock.release().catch(() => {});
+        }
+    }
+
+    /**
+     * Completes a billing hand-over a reset or an outage left undone,
+     * including freeing a primary that left a workspace now down to one
+     * connection.
+     */
+    private async settleBillingPrimary(workspace: {
+        organizationId: string;
+        teamId: string;
+    }): Promise<void> {
+        try {
+            await this.connectionBilling.ensurePrimary(workspace);
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to settle the billing primary connection',
+                context: PruneLicenseSeatsCronProvider.name,
+                metadata: { ...workspace },
+                error,
+            });
         }
     }
 

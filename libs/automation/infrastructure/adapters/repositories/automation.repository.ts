@@ -54,7 +54,11 @@ export class AutomationRepository implements IAutomationRepository {
                 AutomationEntity,
             );
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'findOne failed',
+                context: 'AutomationRepository',
+                error,
+            });
         }
     }
 
@@ -65,7 +69,11 @@ export class AutomationRepository implements IAutomationRepository {
 
             return mapSimpleModelToEntity(automationModel, AutomationEntity);
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'create failed',
+                context: 'AutomationRepository',
+                error,
+            });
         }
     }
 
@@ -107,7 +115,11 @@ export class AutomationRepository implements IAutomationRepository {
 
             return null;
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'update failed',
+                context: 'AutomationRepository',
+                error,
+            });
         }
     }
 
@@ -115,7 +127,11 @@ export class AutomationRepository implements IAutomationRepository {
         try {
             await this.automationRepository.delete(uuid);
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'delete failed',
+                context: 'AutomationRepository',
+                error,
+            });
         }
     }
 
@@ -130,7 +146,11 @@ export class AutomationRepository implements IAutomationRepository {
 
             return mapSimpleModelToEntity(automationSelected, AutomationEntity);
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'findById failed',
+                context: 'AutomationRepository',
+                error,
+            });
         }
     }
 

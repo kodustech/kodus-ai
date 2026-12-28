@@ -5,6 +5,7 @@ import axios from 'axios';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { GitlabService } from './gitlab.service';
+import { gitlabRequesterFn } from './gitlab-request-handler';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
 jest.mock('axios');
@@ -22,7 +23,10 @@ describe('GitlabService', () => {
     };
 
     let service: GitlabService;
-    let integrationService: { findOne: jest.Mock };
+    let integrationService: {
+        findOne: jest.Mock;
+        connectionToUpdate: jest.Mock;
+    };
     let integrationConfigService: Record<string, never>;
     let authIntegrationService: Record<string, never>;
     let configService: ConfigService;
@@ -34,6 +38,9 @@ describe('GitlabService', () => {
     beforeEach(() => {
         integrationService = {
             findOne: jest.fn().mockResolvedValue({ uuid: 'integration-1' }),
+            connectionToUpdate: jest
+                .fn()
+                .mockResolvedValue({ uuid: 'integration-1' }),
         };
         integrationConfigService = {};
         authIntegrationService = {};
@@ -73,6 +80,35 @@ describe('GitlabService', () => {
                 body: 'Automatic approval held',
             }),
         ).resolves.toBeNull();
+    });
+
+    // A rate-limit error has no `cause`; reading `cause.description` threw a
+    // TypeError, so the comment publisher never saw the 429.
+    it('surfaces a rate-limited inline comment as a 429, not a TypeError', async () => {
+        jest.spyOn(service as any, 'getAuthDetails').mockResolvedValue({});
+        const rateLimited = Object.assign(
+            new Error('GitLab answered HTTP 429; retry after 30s'),
+            { name: 'GitbeakerRetryError', status: 429, retryAfterMs: 30_000 },
+        );
+        jest.spyOn(service as any, 'instanceGitlabApi').mockReturnValue({
+            MergeRequests: {
+                allDiffVersions: jest.fn().mockRejectedValue(rateLimited),
+            },
+        });
+
+        const error = await service
+            .createReviewComment({
+                organizationAndTeamData,
+                repository: { id: 'repo-1', name: 'repo' },
+                prNumber: 42,
+                lineComment: { path: 'a.ts', line: 1, body: 'x' },
+            })
+            .catch((e) => e);
+
+        expect(error).not.toBeInstanceOf(TypeError);
+        expect(error.status).toBe(429);
+        expect(error.retryAfterMs).toBe(30_000);
+        expect(error.errorType).toBe('failed');
     });
 
     it('posts status as a plain note and PR-level findings as discussions', async () => {
@@ -235,6 +271,7 @@ describe('GitlabService', () => {
             host: 'https://gitlab.example.com',
             queryTimeout: 600000,
             camelize: false,
+            requesterFn: gitlabRequesterFn,
         });
     });
 
@@ -705,6 +742,68 @@ describe('GitlabService', () => {
                     message: 'File not found in GitLab default branch attempt',
                 }),
             );
+        });
+
+        describe('throwOnReadError, head and base on the default branch', () => {
+            const gitbeakerError = (status: number) =>
+                Object.assign(new Error(`HTTP ${status}`), {
+                    cause: { description: 'x', response: { status } },
+                });
+
+            const readConfig = (
+                show: jest.Mock,
+                throwOnReadError?: boolean,
+            ) => {
+                Object.defineProperty(service, 'getAuthDetails', {
+                    value: jest.fn().mockResolvedValue({
+                        accessToken: 'oauth-token',
+                        authMode: AuthMode.OAUTH,
+                    }),
+                });
+                jest.spyOn(service, 'getDefaultBranch').mockResolvedValue(
+                    'main',
+                );
+                mockedGitlab.mockReturnValue({ RepositoryFiles: { show } });
+                return service.getRepositoryContentFile({
+                    organizationAndTeamData,
+                    repository: { id: 'repo-1', name: 'repo' },
+                    file: { filename: 'kodus-config.yml' },
+                    pullRequest: {
+                        head: { ref: 'main' },
+                        base: { ref: 'main' },
+                    },
+                    throwOnReadError,
+                });
+            };
+
+            it('rejects on a provider failure', async () => {
+                const error = gitbeakerError(502);
+
+                await expect(
+                    readConfig(jest.fn().mockRejectedValue(error), true),
+                ).rejects.toBe(error);
+            });
+
+            it('still answers a missing file as null', async () => {
+                await expect(
+                    readConfig(
+                        jest
+                            .fn()
+                            .mockRejectedValue(
+                                gitbeaker404('404 File Not Found'),
+                            ),
+                        true,
+                    ),
+                ).resolves.toBeNull();
+            });
+
+            it('swallows the failure without the flag', async () => {
+                await expect(
+                    readConfig(
+                        jest.fn().mockRejectedValue(gitbeakerError(502)),
+                    ),
+                ).resolves.toBeNull();
+            });
         });
 
         it('logs an unknown user ID as warn, not as error', async () => {

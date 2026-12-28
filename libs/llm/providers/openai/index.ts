@@ -22,8 +22,9 @@ import {
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
 import { registerProvider } from '../kernel/registry';
 import { isOpenAiReasoner, openaiReasoningConfig } from './reasoning';
-import { isOpenAiHost } from './endpoint';
+import { OPENAI_API_BASE_URL, isAzureOpenAiHost } from './endpoint';
 import { notStoredByOpenAi } from './not-stored';
+import { openAiPrefixCacheHint } from './prompt-cache';
 import { openAiModelListing } from './listing';
 import type {
     ModelCapabilities,
@@ -36,17 +37,16 @@ import type {
 import type { TemperaturePolicy } from '../kernel/model-types';
 import {
     resolveCompatibleReasoningTraits,
+    reasonsWithNoLevelSent,
     compatibleTemperaturePolicy,
     isCompatibleReasoner,
     compatibleEffortValue,
     type ModelReasoningTraits,
     type StructuredOutputMode,
 } from '../kernel/reasoning-traits';
-import {
-    normalizeSdkResult,
-    normalizeSdkUsage,
-} from '../kernel/usage';
+import { normalizeSdkResult, normalizeSdkUsage } from '../kernel/usage';
 import { reasoningEffortFromWire } from '../kernel/override-wire-spelling';
+import { EFFORT_TO_BUDGET } from '../kernel/effort-budget';
 
 /**
  * Native OpenAI model families that honor strict `response_format: json_schema`
@@ -78,11 +78,19 @@ export const openaiModule: ProviderModule = {
         // central family resolver (single source).
         const reasoner = isOpenAiReasoner(model);
         const reasoningConfig = openaiReasoningConfig(model);
+        // Native OpenAI reasoners OR a recognized compatible-family reasoner
+        // (Kimi/GLM/DeepSeek served over openai_compatible — those ids never
+        // appear on native OpenAI, so the OR is transport-safe).
+        const supportsReasoning =
+            !!reasoningConfig || isCompatibleReasoner(model);
+        // Offers no level, yet the model reasons on every call and none is
+        // sent (MiniMax M3.1 through a compatible gateway).
+        const alwaysOn =
+            !supportsReasoning &&
+            reasonsWithNoLevelSent(resolveCompatibleReasoningTraits(model));
         return {
-            // Native OpenAI reasoners OR a recognized compatible-family reasoner
-            // (Kimi/GLM/DeepSeek served over openai_compatible — those ids never
-            // appear on native OpenAI, so the OR is transport-safe).
-            supportsReasoning: !!reasoningConfig || isCompatibleReasoner(model),
+            supportsReasoning,
+            ...(alwaysOn ? { reasoningAlwaysOn: true } : {}),
             reasoningConfig,
             // Provider-level execution capabilities (01-04; per-model refinement
             // is a follow-up — note capabilities(model) can't see openai vs
@@ -133,7 +141,10 @@ export const openaiModule: ProviderModule = {
             : 'json_object';
     },
 
-    build(cfg: ProviderBuildConfig, opts?: ProviderBuildOptions): LanguageModel {
+    build(
+        cfg: ProviderBuildConfig,
+        opts?: ProviderBuildOptions,
+    ): LanguageModel {
         // apiKey is already DECRYPTED by the caller (byok-to-vercel).
         const apiKey = cfg.apiKey;
         const baseURL = cfg.baseURL;
@@ -182,10 +193,7 @@ export const openaiModule: ProviderModule = {
                               if (!('max_tokens' in body)) {
                                   return body;
                               }
-                              const {
-                                  max_tokens: maxTokens,
-                                  ...rest
-                              } = body;
+                              const { max_tokens: maxTokens, ...rest } = body;
                               return {
                                   ...rest,
                                   max_completion_tokens: maxTokens,
@@ -221,11 +229,11 @@ export const openaiModule: ProviderModule = {
                 ? { headers: { 'x-opencode-session': openCodeSessionId(cfg) } }
                 : {}),
         })(cfg.model);
-        // On OpenAI's own API, nothing is stored (not-stored.ts). Another host on
-        // the native id (a gateway) keeps whatever it does today.
-        return !baseURL || isOpenAiHost(baseURL)
-            ? notStoredByOpenAi(native)
-            : native;
+        // Nothing is stored, on OpenAI's API or behind the org's own gateway
+        // (not-stored.ts). Azure OpenAI reached through this id keeps the SDK
+        // default: its Responses API was not verified with `store: false` and
+        // an encrypted-reasoning loop, and one production credential runs on it.
+        return isAzureOpenAiHost(baseURL) ? native : notStoredByOpenAi(native);
     },
 
     reasoning(
@@ -288,8 +296,15 @@ export const openaiModule: ProviderModule = {
                 // gateway upstream rejects the field (OpenCode Go's glm-5.3-flash,
                 // 2026-09-30: `json: unknown field "thinking"`). OpenCode's own
                 // client sends no reasoning options to GLM-5.3 either.
+                const budget = traits.thinkingCarriesBudget
+                    ? EFFORT_TO_BUDGET[effort as keyof typeof EFFORT_TO_BUDGET]
+                    : undefined;
                 const payload: Record<string, any> = traits.canDisableThinking
-                    ? { thinking: { type: 'enabled' } }
+                    ? {
+                          thinking: budget
+                              ? { type: 'enabled', budget_tokens: budget }
+                              : { type: 'enabled' },
+                      }
                     : {};
                 // Only brands documented to accept the PAIR get an effort.
                 // DeepSeek REQUIRES `thinking` + `reasoning_effort` together and
@@ -316,6 +331,8 @@ export const openaiModule: ProviderModule = {
         }
         return { openai: { reasoningEffort: effort } };
     },
+
+    prefixCacheHint: openAiPrefixCacheHint,
 
     // Per-model reasoning facts. openai_compatible thinking models (Kimi/DeepSeek)
     // come from the shared table; native OpenAI reasons on the o-series/gpt-5 line
@@ -387,7 +404,8 @@ export const openaiModule: ProviderModule = {
             type: 'url',
             required: false,
             scope: 'top',
-            placeholder: 'https://api.openai.com/v1',
+            placeholder: OPENAI_API_BASE_URL,
+            offeredInForm: true,
         },
     ],
     providerOptionsNamespace: (id) =>
@@ -404,6 +422,30 @@ export const openaiModule: ProviderModule = {
             ? '{\n  "thinking": { "type": "enabled" }\n}'
             : '{\n  "reasoningEffort": "high",\n  "serviceTier": "flex"\n}',
     modelListing: openAiModelListing,
+    selfHostedEnv: (id) => {
+        if (id === 'openai') {
+            return {
+                apiKeyVars: ['API_OPEN_AI_API_KEY'],
+                baseURL: {
+                    legacyVar: 'API_OPENAI_FORCE_BASE_URL',
+                    default: 'https://api.openai.com/v1',
+                    nativeHost: 'api.openai.com',
+                },
+            };
+        }
+        if (id === 'openai_compatible') {
+            // No default: a forgotten base URL would send a third-party key to
+            // api.openai.com.
+            return {
+                apiKeyVars: ['API_OPEN_AI_API_KEY'],
+                baseURL: {
+                    legacyVar: 'API_OPENAI_FORCE_BASE_URL',
+                    required: true,
+                },
+            };
+        }
+        return null;
+    },
 };
 
 registerProvider(openaiModule);

@@ -3,7 +3,6 @@ import { LanguageValue } from '@libs/core/domain/enums/language-parameter.enum';
 import { buildConfigFileKeysIgnoredWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
     BehaviourForExistingDescription,
-    ClusteringType,
     SummaryConfig,
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
@@ -24,7 +23,7 @@ jest.mock('@libs/llm/byok-to-vercel', () => ({
     isJsonSchemaUnsupportedError: jest.fn(() => false),
     // generateSummaryPR (v5 path) now builds via buildModelFromSlot(slot).
     buildModelFromSlot: jest.fn(() => ({ __mockModel: true })),
-    // runStructuredReviewCall (clustering path) reads getModelName for the span.
+    // Shared LLM paths read getModelName for their spans.
     getModelName: jest.fn(() => 'test-model'),
     // The shared review executor consults the slot's limiter on its error path.
     getLimiterForSlot: jest.fn(() => null),
@@ -42,7 +41,10 @@ jest.mock('@libs/llm/llm-call', () => ({
             if (prompt) {
                 capturedPrompts.push({ prompt, role: 'user' });
             }
-            return { text: NEW_SUMMARY_TEXT };
+            return {
+                text: NEW_SUMMARY_TEXT,
+                output: { description: NEW_SUMMARY_TEXT },
+            };
         },
     ),
     // The summary now runs through runTextReviewCall, which arms a real 10-min
@@ -54,20 +56,37 @@ jest.mock('@libs/core/log/langfuse', () => ({
     toAiSdkTelemetryArgs: (cfg: any) => ({ telemetry: cfg }),
 }));
 
-import { getClassification } from '@libs/llm/error-classifier';
-import { tracedGenerateText } from '@libs/llm/llm-call';
-import { LLM } from '@libs/llm/llm';
-import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
-import { prompt_repeated_suggestion_clustering_system } from '@libs/common/utils/prompts/repeatedCodeReviewSuggestionClustering';
-
+import { JSONParseError, NoObjectGeneratedError } from 'ai';
 import {
-    CommentManagerService,
-    repeatedClusteringSchema,
-} from './commentManager.service';
+    classifyLLMError,
+    getClassification,
+} from '@libs/llm/error-classifier';
+import { buildReviewErrorMessage } from '@libs/llm/review-error-diagnostics';
+import { tracedGenerateText } from '@libs/llm/llm-call';
+import { estimateTextTokens } from '@libs/llm/token-estimate';
+
+import { CommentManagerService } from './commentManager.service';
+import { LLMResponseProcessor } from '@libs/ai-engine/infrastructure/adapters/services/llmResponseProcessor.transform';
+
+// Lets one test load the dictionaries without the primaryAgentDidNotRun key.
+let mockStripPrimaryAgentSentence = false;
+jest.mock('@libs/common/utils/transforms/file', () => {
+    const actual = jest.requireActual('@libs/common/utils/transforms/file');
+    return {
+        ...actual,
+        loadJsonFile: (path: string) => {
+            const data = actual.loadJsonFile(path);
+            const summary = data?.pullRequestFinishSummaryMarkdown;
+            if (!mockStripPrimaryAgentSentence || !summary) return data;
+            const { primaryAgentDidNotRun: _omit, ...rest } = summary;
+            return { ...data, pullRequestFinishSummaryMarkdown: rest };
+        },
+    };
+});
 
 describe('CommentManagerService.generateSummaryPR', () => {
     let service: CommentManagerService;
-    let codeManagementService: { getPullRequestByNumber: jest.Mock };
+    let codeManagementService: Record<string, never>;
     let observabilityService: {
         runLLMInSpan: jest.Mock;
         runAiSdkLLMInSpan: jest.Mock;
@@ -109,11 +128,14 @@ describe('CommentManagerService.generateSummaryPR', () => {
                 if (prompt) {
                     capturedPrompts.push({ prompt, role: 'user' });
                 }
-                return { text: NEW_SUMMARY_TEXT };
+                return {
+                    text: NEW_SUMMARY_TEXT,
+                    output: { description: NEW_SUMMARY_TEXT },
+                };
             },
         );
 
-        codeManagementService = { getPullRequestByNumber: jest.fn() };
+        codeManagementService = {};
 
         observabilityService = {
             runLLMInSpan: jest.fn(async ({ exec }) => {
@@ -141,6 +163,83 @@ describe('CommentManagerService.generateSummaryPR', () => {
         );
     });
 
+    describe('reasoning returned as the answer (#2407)', () => {
+        it('publishes only the description when reasoning precedes the reply', async () => {
+            // A host that ends the reasoning channel at a `</think>` the model
+            // quotes returns the rest of the reasoning ahead of the answer.
+            const leaked =
+                'inside it.\n\nWait, the second one is ambiguous. Draft:\n## Summary\nfirst try\n\nLet me tighten wording.';
+            const reply = `${leaked}\n${JSON.stringify({ description: '## Summary\nThe real description.' })}`;
+            (tracedGenerateText as jest.Mock).mockImplementationOnce(
+                async () => {
+                    throw new NoObjectGeneratedError({
+                        message: 'No object generated',
+                        cause: new JSONParseError({
+                            text: reply,
+                            cause: new Error('Unexpected token'),
+                        }),
+                        text: reply,
+                        response: {} as any,
+                        usage: {} as any,
+                        finishReason: 'stop',
+                    });
+                },
+            );
+
+            const result = await service.generateSummaryPR(
+                { ...stubPR, body: '' },
+                stubRepository,
+                [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
+                stubOrg,
+                'en-US',
+                summaryConfig,
+                false,
+                false,
+                undefined,
+                PlatformType.GITHUB,
+            );
+
+            expect(result).toContain('The real description.');
+            expect(result).not.toContain('inside it.');
+            expect(result).not.toContain('Draft:');
+            expect(result).not.toContain('first try');
+        });
+
+        it('retries instead of publishing a placeholder description', async () => {
+            const callsBefore = (tracedGenerateText as jest.Mock).mock.calls
+                .length;
+            (tracedGenerateText as jest.Mock)
+                .mockImplementationOnce(async () => ({
+                    text: '{ "description": "..." }',
+                    output: { description: '...' },
+                }))
+                .mockImplementationOnce(async () => ({
+                    text: '',
+                    output: { description: '## Summary\nSecond attempt.' },
+                }));
+
+            const result = await service.generateSummaryPR(
+                { ...stubPR, body: '' },
+                stubRepository,
+                [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
+                stubOrg,
+                'en-US',
+                summaryConfig,
+                false,
+                false,
+                undefined,
+                PlatformType.GITHUB,
+            );
+
+            expect(
+                (tracedGenerateText as jest.Mock).mock.calls.length -
+                    callsBefore,
+            ).toBe(2);
+            expect(result).toContain('Second attempt.');
+            expect(result).not.toMatch(/start -->\s*\.\.\.\s*</);
+        });
+    });
+
     describe('Bug A — re-run dedup of <!-- kody-pr-summary --> block (issue #1019)', () => {
         const startMarker = '<!-- kody-pr-summary:start -->';
         const endMarker = '<!-- kody-pr-summary:end -->';
@@ -153,12 +252,9 @@ describe('CommentManagerService.generateSummaryPR', () => {
             // original text by the `\n\n---\n\n` separator we emit.
             const userText = 'User-authored description text';
             const previousBlock = `${startMarker}\nOLD SUMMARY CONTENT\n${endMarker}`;
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body: `${userText}\n\n---\n\n${previousBlock}`,
-            });
 
             const result = await service.generateSummaryPR(
-                stubPR,
+                { ...stubPR, body: `${userText}\n\n---\n\n${previousBlock}` },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -187,14 +283,14 @@ describe('CommentManagerService.generateSummaryPR', () => {
             // legacy data from before the fix). The new code should still
             // collapse to a single block.
             const userText = 'Original text';
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body:
-                    `${userText}\n\n---\n\n${startMarker}\nFirst run\n${endMarker}` +
-                    `\n\n---\n\n${startMarker}\nSecond run\n${endMarker}`,
-            });
 
             const result = await service.generateSummaryPR(
-                stubPR,
+                {
+                    ...stubPR,
+                    body:
+                        `${userText}\n\n---\n\n${startMarker}\nFirst run\n${endMarker}` +
+                        `\n\n---\n\n${startMarker}\nSecond run\n${endMarker}`,
+                },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -215,12 +311,9 @@ describe('CommentManagerService.generateSummaryPR', () => {
 
         it('appends a fresh block to a clean body (first-ever run, no stripping needed)', async () => {
             const userText = 'I wrote this PR description';
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body: userText,
-            });
 
             const result = await service.generateSummaryPR(
-                stubPR,
+                { ...stubPR, body: userText },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -242,12 +335,12 @@ describe('CommentManagerService.generateSummaryPR', () => {
             // No `\n\n---\n\n` between user text and the block — older
             // version of Kody appended directly. The fix should still
             // strip the standalone block via the second regex.
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body: `${userText}${startMarker}\nlegacy\n${endMarker}`,
-            });
 
             const result = await service.generateSummaryPR(
-                stubPR,
+                {
+                    ...stubPR,
+                    body: `${userText}${startMarker}\nlegacy\n${endMarker}`,
+                },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -266,15 +359,9 @@ describe('CommentManagerService.generateSummaryPR', () => {
     });
 
     describe('Bug E — Length Constraint hint in the LLM prompt (Azure-only)', () => {
-        beforeEach(() => {
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body: 'irrelevant for prompt-shape tests',
-            });
-        });
-
         it('includes the Length Constraint block when platformType is AZURE_REPOS', async () => {
             await service.generateSummaryPR(
-                stubPR,
+                { ...stubPR, body: 'irrelevant for prompt-shape tests' },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -301,7 +388,7 @@ describe('CommentManagerService.generateSummaryPR', () => {
 
         it('omits the Length Constraint block when platformType is GITHUB', async () => {
             await service.generateSummaryPR(
-                stubPR,
+                { ...stubPR, body: 'irrelevant for prompt-shape tests' },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -323,7 +410,7 @@ describe('CommentManagerService.generateSummaryPR', () => {
 
         it('omits the Length Constraint block when platformType is undefined', async () => {
             await service.generateSummaryPR(
-                stubPR,
+                { ...stubPR, body: 'irrelevant for prompt-shape tests' },
                 stubRepository,
                 [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                 stubOrg,
@@ -356,14 +443,11 @@ describe('CommentManagerService.generateSummaryPR', () => {
         );
 
         it('throws after exhausting its retries when the LLM call keeps failing', async () => {
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body: '',
-            });
             (tracedGenerateText as jest.Mock).mockRejectedValue(providerError);
 
             await expect(
                 service.generateSummaryPR(
-                    stubPR,
+                    { ...stubPR, body: '' },
                     stubRepository,
                     [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                     stubOrg,
@@ -374,14 +458,11 @@ describe('CommentManagerService.generateSummaryPR', () => {
         });
 
         it('classifies the thrown error so the PR comment can name the cause', async () => {
-            codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                body: '',
-            });
             (tracedGenerateText as jest.Mock).mockRejectedValue(providerError);
 
             const thrown = await service
                 .generateSummaryPR(
-                    stubPR,
+                    { ...stubPR, body: '' },
                     stubRepository,
                     [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
                     stubOrg,
@@ -393,10 +474,241 @@ describe('CommentManagerService.generateSummaryPR', () => {
             expect(getClassification(thrown)).toBeDefined();
         });
 
+        it('classifies a frozen model error through a wrapper that keeps it as the cause', async () => {
+            const frozen = Object.freeze(
+                Object.assign(new Error('Unauthorized'), {
+                    name: 'AI_APICallError',
+                    statusCode: 401,
+                }),
+            );
+            (tracedGenerateText as jest.Mock).mockRejectedValue(frozen);
+
+            const thrown = await service
+                .generateSummaryPR(
+                    { ...stubPR, body: '' },
+                    stubRepository,
+                    [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
+                    stubOrg,
+                    'en-US',
+                    summaryConfig,
+                )
+                .catch((e) => e);
+
+            expect(getClassification(thrown)?.category).toBe('AUTH_INVALID');
+            expect(thrown.cause).toBe(frozen);
+        });
+
         // Production 2026-09-28: a gateway with a smaller window than the model
         // name suggests rejected the single summary call ("Your input exceeds
         // the context window of this model"), and the retry re-sent the same
         // oversized prompt. With no maxInputTokens configured nothing split it.
+        // #2233: the summary sent 4.7M-token requests to 1M-token models.
+        describe("within the model's window (#2233)", () => {
+            // Numbers with no space between them: about 1.2 characters a
+            // token, where the old character split assumed 3.5.
+            const dense = (chars: number, seed: number) => {
+                let out = '+';
+                while (out.length < chars) {
+                    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+                    out += `${seed % 256},`;
+                }
+                return out.slice(0, chars);
+            };
+            const worst = (text: string) =>
+                estimateTextTokens(text, { worstCase: true });
+            const summarize = (slot: unknown, files: any[]) => {
+                permissionValidationService.resolveTaskSlot = jest.fn(
+                    async () => slot,
+                );
+                return service.generateSummaryPR(
+                    { ...stubPR, body: '' },
+                    stubRepository,
+                    files,
+                    stubOrg,
+                    'en-US',
+                    summaryConfig,
+                );
+            };
+            const sent = () => {
+                const system = capturedPrompts.find((p) => p.role === 'system');
+                return capturedPrompts
+                    .filter((p) => p.role === 'user')
+                    .map((p) => worst(p.prompt) + worst(system?.prompt ?? ''));
+            };
+
+            it('splits dense files by their real tokens, so no call overflows the slot', async () => {
+                const files = ['a', 'b', 'c'].map((name, i) => ({
+                    filename: `icons/${name}.svg`,
+                    patch: dense(9_000, i + 1),
+                    status: 'added',
+                }));
+                await summarize(
+                    {
+                        provider: 'openai_compatible',
+                        model: 'local-open-weights',
+                        maxInputTokens: 16_000,
+                    },
+                    files,
+                );
+                expect(sent().length).toBeGreaterThan(0);
+                for (const tokens of sent()) {
+                    expect(tokens).toBeLessThanOrEqual(16_000);
+                }
+            });
+
+            it('cuts a file larger than one call instead of sending it whole', async () => {
+                await summarize(
+                    {
+                        provider: 'openai_compatible',
+                        model: 'local-open-weights',
+                        maxInputTokens: 16_000,
+                    },
+                    [
+                        {
+                            filename: 'fixtures/catalog.json',
+                            patch: dense(60_000, 7),
+                            status: 'added',
+                        },
+                    ],
+                );
+                const users = capturedPrompts.filter((p) => p.role === 'user');
+                expect(users.length).toBeGreaterThan(0);
+                expect(
+                    users.some((p) =>
+                        p.prompt.includes('fixtures/catalog.json'),
+                    ),
+                ).toBe(true);
+                for (const tokens of sent()) {
+                    expect(tokens).toBeLessThanOrEqual(16_000);
+                }
+            });
+
+            it('never splits a character when it cuts a file', async () => {
+                // Where the cut lands depends on the length: every offset
+                // puts it on each side of a pair at least once.
+                for (const lead of [
+                    '+',
+                    '++',
+                    '+++',
+                    '++++',
+                    '+++++',
+                    '++++++',
+                ]) {
+                    capturedPrompts.length = 0;
+                    await summarize(
+                        {
+                            provider: 'openai_compatible',
+                            model: 'local-open-weights',
+                            maxInputTokens: 16_000,
+                        },
+                        [
+                            {
+                                filename: 'docs/emoji.md',
+                                patch: `${lead}${'😀'.repeat(40_000 + lead.length * 7)}`,
+                                status: 'added',
+                            },
+                        ],
+                    );
+                    const users = capturedPrompts.filter(
+                        (p) => p.role === 'user',
+                    );
+                    expect(users.length).toBeGreaterThan(0);
+                    for (const { prompt } of users) {
+                        // A lone high surrogate is invalid in the request
+                        // body: raw, or as the escape JSON.stringify writes.
+                        expect(prompt).not.toMatch(
+                            /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+                        );
+                        expect(prompt).not.toMatch(
+                            /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})/i,
+                        );
+                    }
+                }
+            });
+
+            it('says a file was cut in its own field, not inside the patch the author wrote', async () => {
+                await summarize(
+                    {
+                        provider: 'openai_compatible',
+                        model: 'local-open-weights',
+                        maxInputTokens: 16_000,
+                    },
+                    [
+                        {
+                            filename: 'fixtures/catalog.json',
+                            patch: dense(60_000, 11),
+                            status: 'added',
+                        },
+                    ],
+                );
+                const users = capturedPrompts.filter((p) => p.role === 'user');
+                expect(
+                    users.some((p) =>
+                        p.prompt.includes('"patchTruncated":true'),
+                    ),
+                ).toBe(true);
+                expect(users.some((p) => /\(cut:/.test(p.prompt))).toBe(false);
+            });
+
+            it("keeps room for the output limit Anthropic's adapter declares when the slot sets none", async () => {
+                await summarize(
+                    {
+                        provider: 'anthropic',
+                        model: 'claude-haiku-4-5-20251001',
+                        apiKey: 'k',
+                        maxInputTokens: 100_000,
+                    },
+                    [
+                        {
+                            filename: 'src/catalog.ts',
+                            patch: Array.from(
+                                { length: 6_000 },
+                                (_, line) =>
+                                    `+export const item${line} = load('${line}');`,
+                            ).join('\n'),
+                            status: 'added',
+                        },
+                    ],
+                );
+                expect(sent().length).toBeGreaterThan(0);
+                for (const tokens of sent()) {
+                    // The adapter sends max_tokens = 64,000 for Haiku 4.5.
+                    expect(tokens + 64_000).toBeLessThanOrEqual(100_000);
+                }
+            });
+
+            it('asks the model nothing when the prompt alone leaves no room', async () => {
+                const result = await summarize(
+                    {
+                        provider: 'openai_compatible',
+                        model: 'local-open-weights',
+                        maxInputTokens: 300,
+                    },
+                    [{ filename: 'a.ts', patch: '+ x', status: 'modified' }],
+                );
+                expect(capturedPrompts).toHaveLength(0);
+                expect(result).toBeNull();
+            });
+
+            it("sizes the calls by the model's known window when the slot sets none", async () => {
+                const files = ['a', 'b', 'c'].map((name, i) => ({
+                    filename: `src/${name}.ts`,
+                    patch: Array.from(
+                        { length: 500 },
+                        (_, line) =>
+                            `+export const ${name}${line} = load('${i}-${line}');`,
+                    ).join('\n'),
+                    status: 'modified',
+                }));
+                expect(worst(JSON.stringify(files))).toBeGreaterThan(8_192);
+                await summarize({ provider: 'openai', model: 'gpt-4' }, files);
+                expect(sent().length).toBeGreaterThan(1);
+                for (const tokens of sent()) {
+                    expect(tokens).toBeLessThanOrEqual(8_192);
+                }
+            });
+        });
+
         describe('context overflow on the single call', () => {
             const overflow = new Error(
                 'Your input exceeds the context window of this model. Please adjust your input and try again.',
@@ -408,21 +720,21 @@ describe('CommentManagerService.generateSummaryPR', () => {
             }));
 
             it('retries split into chunks and consolidates', async () => {
-                codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                    body: '',
-                });
                 (tracedGenerateText as jest.Mock)
                     .mockRejectedValueOnce(overflow)
                     .mockImplementation(
                         async ({ prompt }: { prompt?: string }) => {
                             if (prompt)
                                 capturedPrompts.push({ prompt, role: 'user' });
-                            return { text: NEW_SUMMARY_TEXT };
+                            return {
+                                text: NEW_SUMMARY_TEXT,
+                                output: { description: NEW_SUMMARY_TEXT },
+                            };
                         },
                     );
 
                 const result = await service.generateSummaryPR(
-                    stubPR,
+                    { ...stubPR, body: '' },
                     stubRepository,
                     bigFiles,
                     stubOrg,
@@ -444,21 +756,21 @@ describe('CommentManagerService.generateSummaryPR', () => {
             });
 
             it('does not split on an error that is not an overflow', async () => {
-                codeManagementService.getPullRequestByNumber.mockResolvedValue({
-                    body: '',
-                });
                 (tracedGenerateText as jest.Mock)
                     .mockRejectedValueOnce(new Error('Service Unavailable'))
                     .mockImplementation(
                         async ({ prompt }: { prompt?: string }) => {
                             if (prompt)
                                 capturedPrompts.push({ prompt, role: 'user' });
-                            return { text: NEW_SUMMARY_TEXT };
+                            return {
+                                text: NEW_SUMMARY_TEXT,
+                                output: { description: NEW_SUMMARY_TEXT },
+                            };
                         },
                     );
 
                 await service.generateSummaryPR(
-                    stubPR,
+                    { ...stubPR, body: '' },
                     stubRepository,
                     bigFiles,
                     stubOrg,
@@ -645,125 +957,256 @@ describe('CommentManagerService GitLab status note reuse (#1721)', () => {
     });
 });
 
-// repeatedCodeReviewSuggestionClustering was migrated from the legacy
-// STRING/JSON PromptRunner onto runStructuredReviewCall (REQ-NOLC-01). The
-// structured result is JSON.stringify'd and fed through LLMResponseProcessor
-// exactly as the STRING path did — this suite pins that the downstream
-// clustering/enrichment mapping is byte-for-byte identical. It mocks the
-// tracedGenerateText seam (like structured-review-call.spec.ts), not the
-// LangChain builder that no longer exists on this path.
-describe('CommentManagerService.repeatedCodeReviewSuggestionClustering — structured-call parity', () => {
-    let service: CommentManagerService;
-    let observabilityService: any;
-    let parametersService: any;
-
-    const stubOrg = { organizationId: 'org-1', teamId: 'team-1' };
+describe('CommentManagerService.updateOverallComment — no start comment', () => {
+    const createIssueComment = jest.fn();
+    const updateIssueComment = jest.fn();
+    const minimizeComment = jest.fn();
+    const service = new CommentManagerService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { createIssueComment, updateIssueComment, minimizeComment } as any,
+        {} as any,
+    );
+    const finish = (
+        commentId?: number,
+        threadId?: number,
+        platformType = PlatformType.GITHUB,
+        hideNewComment?: boolean,
+        extraLine?: string,
+    ) =>
+        service.updateOverallComment(
+            { organizationId: 'org', teamId: 'team' } as any,
+            13,
+            { id: 'repo-1', name: 'repo' },
+            commentId,
+            undefined,
+            platformType,
+            [],
+            { languageResultPrompt: LanguageValue.ENGLISH } as any,
+            threadId,
+            'Review done',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            extraLine,
+            undefined,
+            undefined,
+            hideNewComment,
+        );
+    const request = {
+        organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
+        prNumber: 13,
+        repository: { id: 'repo-1', name: 'repo' },
+        body: 'Review done',
+    };
 
     beforeEach(() => {
-        // Shared module-level mock — clear accumulated calls from the summary
-        // suite above so the per-test call-count assertion is isolated.
-        (tracedGenerateText as jest.Mock).mockClear();
-        parametersService = {
-            findByKey: jest.fn().mockResolvedValue({ configValue: 'en-US' }),
-        };
-        observabilityService = {
-            runLLMInSpan: jest.fn(),
-            // runStructuredReviewCall runs its exec inside runAiSdkLLMInSpan and
-            // reads `experimental_output` off the result.
-            runAiSdkLLMInSpan: jest.fn(async ({ exec }: any) => exec()),
-        };
-
-        service = new CommentManagerService(
-            parametersService,
-            {} as any,
-            observabilityService,
-            {} as any,
-            {} as any,
-            {} as any,
-        );
+        createIssueComment.mockReset();
+        updateIssueComment.mockReset();
+        minimizeComment.mockReset();
     });
 
-    it('re-serializes the structured clustering result and maps it byte-for-byte through enrichment', async () => {
-        const codeSuggestions = [
-            { id: 'a', relevantFile: 'a.ts', suggestionContent: 'A' },
-            { id: 'b', relevantFile: 'b.ts', suggestionContent: 'B' },
-            { id: 'c', relevantFile: 'c.ts', suggestionContent: 'C' },
-        ];
+    it.each([
+        [
+            PlatformType.GITHUB,
+            { id: 1 },
+            { commentId: 1, noteId: null, threadId: null },
+        ],
+        [
+            PlatformType.GITLAB,
+            { id: 2 },
+            { commentId: 2, noteId: 2, threadId: null },
+        ],
+        [
+            PlatformType.AZURE_REPOS,
+            { id: 3, threadId: 4 },
+            { commentId: 3, noteId: null, threadId: 4 },
+        ],
+    ])(
+        'returns where the new comment is on %s',
+        async (platform, comment, ids) => {
+            createIssueComment.mockResolvedValue(comment);
 
-        // The migrated call is runStructuredReviewCall → tracedGenerateText.
-        // Return the structured object the LLM would produce (a and b cluster).
-        (tracedGenerateText as jest.Mock).mockResolvedValueOnce({
-            experimental_output: {
-                codeSuggestions: [
-                    {
-                        id: 'a',
-                        sameSuggestionsId: ['b'],
-                        problemDescription: 'dup issue',
-                        actionStatement: 'Please fix it',
+            expect(await finish(undefined, undefined, platform)).toEqual(ids);
+        },
+    );
+
+    it('hides the new comment only when the setting and the host do', async () => {
+        createIssueComment.mockResolvedValue({ id: 1, node_id: 'n1' });
+
+        await finish(undefined, undefined, PlatformType.GITHUB, false);
+        await finish(undefined, undefined, PlatformType.GITLAB, true);
+        expect(minimizeComment).not.toHaveBeenCalled();
+
+        await finish(undefined, undefined, PlatformType.GITHUB, true);
+        expect(minimizeComment.mock.calls).toEqual([
+            [
+                {
+                    organizationAndTeamData: {
+                        organizationId: 'org',
+                        teamId: 'team',
                     },
-                ],
-            },
-        });
-
-        const result = await service.repeatedCodeReviewSuggestionClustering(
-            stubOrg as any,
-            7,
-            codeSuggestions,
-        );
-
-        // c stays non-clustered; a becomes PARENT; b becomes RELATED — the exact
-        // enrichment the STRING path produced from the same JSON payload.
-        expect(result).toEqual([
-            { id: 'c', relevantFile: 'c.ts', suggestionContent: 'C' },
-            {
-                id: 'a',
-                relevantFile: 'a.ts',
-                suggestionContent: 'A',
-                clusteringInformation: {
-                    type: ClusteringType.PARENT,
-                    relatedSuggestionsIds: ['b'],
-                    problemDescription: 'dup issue',
-                    actionStatement: 'Please fix it',
+                    commentId: 'n1',
+                    reason: 'OUTDATED',
                 },
-            },
-            {
-                id: 'b',
-                relevantFile: 'b.ts',
-                suggestionContent: 'B',
-                clusteringInformation: {
-                    type: ClusteringType.RELATED,
-                    parentSuggestionId: 'a',
-                },
-            },
+                undefined,
+            ],
         ]);
 
-        // Exactly one structured call — the outer runLLMInSpan wrapper is gone (Q4).
-        expect(tracedGenerateText).toHaveBeenCalledTimes(1);
-        expect(observabilityService.runLLMInSpan).not.toHaveBeenCalled();
+        // The result is on the PR: failing to hide it is not a failure.
+        minimizeComment.mockRejectedValue(new Error('refused'));
+        expect(
+            await finish(undefined, undefined, PlatformType.GITHUB, true),
+        ).toEqual({ commentId: 1, noteId: null, threadId: null });
     });
 
-    it('returns the original suggestions unchanged when the model finds no duplicates', async () => {
-        const codeSuggestions = [
-            { id: 'a', relevantFile: 'a.ts', suggestionContent: 'A' },
-        ];
-        (tracedGenerateText as jest.Mock).mockResolvedValueOnce({
-            experimental_output: { codeSuggestions: [] },
-        });
+    it('posts the result in a new comment', async () => {
+        createIssueComment.mockResolvedValue({ id: 1 });
 
-        const result = await service.repeatedCodeReviewSuggestionClustering(
-            stubOrg as any,
-            7,
-            codeSuggestions,
+        await finish();
+
+        expect(createIssueComment).toHaveBeenCalledWith(request, undefined);
+        expect(updateIssueComment).not.toHaveBeenCalled();
+    });
+
+    it('writes the notice of the review in the new comment', async () => {
+        createIssueComment.mockResolvedValue({ id: 1 });
+        const notice =
+            '> Risk assessment did not run: it is not available for this organization.';
+
+        await finish(undefined, undefined, undefined, undefined, notice);
+
+        expect(createIssueComment).toHaveBeenCalledWith(
+            { ...request, body: `Review done\n\n${notice}` },
+            undefined,
+        );
+    });
+
+    it('fails, and logs a failed create, when the host takes that one neither', async () => {
+        createIssueComment.mockResolvedValue(null);
+        const error = jest
+            .spyOn((service as any).logger, 'error')
+            .mockImplementation(() => undefined);
+
+        await expect(finish()).rejects.toEqual(
+            new Error('Could not post the review result for PR#13'),
+        );
+        expect(error.mock.calls.map(([entry]: any) => entry.message)).toEqual([
+            'Failed to create overall comment for PR#13',
+        ]);
+
+        error.mockClear();
+        updateIssueComment.mockRejectedValue(new Error('gone'));
+        await expect(finish(7)).rejects.toEqual(new Error('gone'));
+        expect(error.mock.calls.map(([entry]: any) => entry.message)).toEqual([
+            'Failed to update overall comment for PR#13',
+        ]);
+        error.mockRestore();
+    });
+
+    it.each([
+        [7, undefined],
+        [undefined, 9],
+    ])('edits the start comment when there is one', async (id, threadId) => {
+        expect(await finish(id, threadId)).toBeUndefined();
+
+        expect(updateIssueComment.mock.calls).toEqual([
+            [
+                { ...request, commentId: id, noteId: undefined, threadId },
+                undefined,
+            ],
+        ]);
+        expect(createIssueComment).not.toHaveBeenCalled();
+    });
+});
+
+/**
+ * QA M11 on #2671: a rename-only PR got two findings posted at PR level and
+ * no line comment, then the end-of-review comment was edited to "No issues
+ * were found". updateOverallComment never looked at the PR-level results.
+ */
+describe('CommentManagerService.updateOverallComment — PR-level findings', () => {
+    const updateIssueComment = jest.fn().mockResolvedValue({ id: 1 });
+    const service = new CommentManagerService(
+        {} as any,
+        { processTemplate: async () => '' } as any,
+        {} as any,
+        {} as any,
+        { updateIssueComment } as any,
+        {} as any,
+    );
+    const prLevel = (deliveryStatus: string) => ({
+        comment: { type: 'pr_level', suggestion: { id: 's-1' } },
+        deliveryStatus,
+    });
+    const update = (
+        lineComments: any[],
+        prLevelCommentResults: any[],
+        finalCommentBody?: string,
+    ) =>
+        service.updateOverallComment(
+            { organizationId: 'org', teamId: 'team' } as any,
+            13,
+            { id: 'repo-1', name: 'repo' },
+            1,
+            1,
+            PlatformType.GITHUB,
+            lineComments,
+            { languageResultPrompt: LanguageValue.ENGLISH } as any,
+            undefined,
+            finalCommentBody,
+            false,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            prLevelCommentResults,
+        );
+    const postedBody = () => updateIssueComment.mock.calls.at(-1)[0].body;
+
+    beforeEach(() => updateIssueComment.mockClear());
+
+    it('does not call a PR with only PR-level findings clean', async () => {
+        await update([], [prLevel('sent'), prLevel('sent')]);
+
+        expect(postedBody()).not.toContain('No issues were found');
+        expect(postedBody()).toContain('Code Review Completed');
+    });
+
+    it('still says no issues when nothing was found at all', async () => {
+        await update([], []);
+
+        expect(postedBody()).toContain('No issues were found');
+    });
+
+    // A team's end-review template is replaced only when no comment reached
+    // the PR; a PR-level comment that did is a delivered comment.
+    it("keeps the team's template when only the PR-level comments were posted", async () => {
+        await update(
+            [{ comment: {}, deliveryStatus: 'failed' }],
+            [prLevel('sent')],
+            'Team template',
         );
 
-        expect(result).toEqual(codeSuggestions);
+        expect(postedBody()).toBe('Team template');
     });
 });
 
 /**
  * Deterministic helpers in this 2.5k-line service that never touch the LLM or a
  * platform client — pure string/markdown/token math. The behaviour suites above
- * exercise the summary and clustering paths but never these, so their branches
+ * exercise the summary paths but never these, so their branches
  * were entirely unkilled. Built with inert deps and driven directly.
  */
 describe('CommentManagerService — pure helpers', () => {
@@ -829,6 +1272,51 @@ describe('CommentManagerService — pure helpers', () => {
             const out = svc().resolvePartialErrorsNotice(LanguageValue.ENGLISH);
             expect(out).toContain('https://custom.dev/pull-requests');
             expect(out).not.toContain('custom.dev//');
+        });
+    });
+
+    describe('generateConfigReviewMarkdown — configuration link', () => {
+        const KEY = 'API_USER_INVITE_BASE_URL';
+        let saved: string | undefined;
+        beforeEach(() => {
+            saved = process.env[KEY];
+        });
+        afterEach(() => {
+            if (saved === undefined) delete process.env[KEY];
+            else process.env[KEY] = saved;
+        });
+
+        const render = () =>
+            (
+                new CommentManagerService(
+                    {} as any,
+                    { processTemplate: async () => '' } as any,
+                    {} as any,
+                    {} as any,
+                    {} as any,
+                    {} as any,
+                ) as any
+            ).generateConfigReviewMarkdown(
+                { organizationId: 'org' } as any,
+                1,
+                { languageResultPrompt: LanguageValue.ENGLISH } as any,
+            );
+
+        it('falls back to the public dashboard when no env is set', async () => {
+            delete process.env[KEY];
+            const out = await render();
+            expect(out).toContain(
+                '(https://app.kodus.io/settings/code-review/global/general)',
+            );
+        });
+
+        it('points at the self-hosted dashboard and strips trailing slashes', async () => {
+            process.env[KEY] = 'https://kodus.example.com//';
+            const out = await render();
+            expect(out).toContain(
+                '(https://kodus.example.com/settings/code-review/global/general)',
+            );
+            expect(out).not.toContain('app.kodus.io');
         });
     });
 
@@ -924,6 +1412,173 @@ describe('CommentManagerService — pure helpers', () => {
             expect(out).toContain('2 Kody Rule(s)');
             expect(out.match(/- Same/g)).toHaveLength(1);
         });
+
+        const causedWarning = (reason: string, titles: string[]) => ({
+            ...skipWarning(titles),
+            reason: reason as any,
+        });
+
+        it('groups the rules under why they were skipped, so the team knows whose move it is (#2947)', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Hooks stay pure']),
+                    causedWarning('repository_access', [
+                        'No god objects',
+                        'Repository per aggregate',
+                    ]),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('3 Kody Rule(s)');
+            const access = out.indexOf("refused Kodus's credentials");
+            const failed = out.indexOf('Reading the repository failed');
+            expect(access).toBeGreaterThan(-1);
+            expect(failed).toBeGreaterThan(access);
+            expect(out.slice(access, failed)).toContain('- No god objects');
+            expect(out.slice(access, failed)).toContain(
+                '- Repository per aggregate',
+            );
+            expect(out.slice(failed)).toContain('- Hooks stay pure');
+        });
+
+        it.each([
+            ['git_host_blocked', 'Fixed outbound IP'],
+            ['repository_access', "read the repository's contents"],
+            [
+                'sandbox_unavailable',
+                'could not prepare a copy of the repository',
+            ],
+            ['lookup_failed', 'Reading the repository failed'],
+        ])('says in words what %s means', (reason, words) => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning(reason, ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(words);
+            expect(out).toContain('- Only rule');
+        });
+
+        it('does not promise that a retry fixes a failed read, since some failures repeat', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning('lookup_failed', ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                'If the same rules are skipped again, contact Kodus support.',
+            );
+        });
+
+        it('lists a rule once, under the cause the team can act on', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Same']),
+                    causedWarning('repository_access', ['Same']),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('1 Kody Rule(s)');
+            expect(out.match(/- Same/g)).toHaveLength(1);
+            expect(out).not.toContain('Reading the repository failed');
+        });
+
+        it('gives the file count for a rule judged on some files only, never the files', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            'No god objects',
+                            'Hooks stay pure',
+                        ]),
+                        ruleSkippedFiles: {
+                            'Hooks stay pure': {
+                                skipped: 2,
+                                of: 10,
+                                files: ['src/secret-path.ts', 'src/b.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                '- Hooks stay pure (not evaluated on 2 of 10 files)',
+            );
+            expect(out).toContain('- No god objects\n');
+            expect(out).not.toContain('secret-path');
+            // A counted rule WAS judged elsewhere; the notice must not say
+            // otherwise.
+            expect(out).toContain(
+                'a rule shown with a file count was judged on its other files',
+            );
+        });
+
+        it('lists a rule named like an Object property as not evaluated, with no count', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', ['constructor', 'B']),
+                        ruleSkippedFiles: {
+                            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('- constructor\n');
+            expect(out).not.toContain('undefined');
+        });
+
+        it('prints a title with replacement patterns such as $& as written', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            "Keep $& and $' out of templates",
+                            'Price $1 stays $$',
+                        ]),
+                        ruleSkippedFiles: {
+                            "Keep $& and $' out of templates": {
+                                skipped: 1,
+                                of: 2,
+                                files: ['src/a.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                "- Keep $& and $' out of templates (not evaluated on 1 of 2 files)\n",
+            );
+            expect(out).toContain('- Price $1 stays $$\n');
+        });
+
+        it('never puts a rule judged on the diff alone on the PR', () => {
+            expect(
+                svc().resolveSkippedRulesNotice(
+                    [
+                        {
+                            kind: 'RULE_JUDGED_ON_DIFF',
+                            reason: 'no_symbol_to_search',
+                            contextWindowTokens: 0,
+                            modelName: 'gemini',
+                            ruleTitles: ['Hooks stay pure'],
+                        } as any,
+                    ],
+                    LanguageValue.ENGLISH,
+                ),
+            ).toBeUndefined();
+        });
+
+        it('renders a warning stored before causes were recorded as it always did', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [skipWarning(['No god objects'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('could not retrieve it');
+            expect(out).toContain('\n- No god objects');
+            expect(out).not.toContain('**');
+        });
     });
 
     describe('generatePullRequestFinishSummaryMarkdown — a single custom agent run (#2172)', () => {
@@ -1013,6 +1668,98 @@ describe('CommentManagerService — pure helpers', () => {
             const body = await summary([]);
 
             expect(body).not.toMatch(/could not be posted/);
+        });
+    });
+
+    // #2671 QA round 3: with only an end-review template set, the summary is
+    // created (not updated) and the template was posted although the PR
+    // never got a single comment.
+    describe('a custom end-review template when no comment could be posted', () => {
+        const post = async (prLevelStatus: string, template?: string) => {
+            const createIssueComment = jest.fn().mockResolvedValue({ id: 1 });
+            const updateIssueComment = jest.fn().mockResolvedValue(undefined);
+            const service = new CommentManagerService(
+                {} as any,
+                { processTemplate: async (t: string) => t } as any,
+                {} as any,
+                {} as any,
+                { createIssueComment, updateIssueComment } as any,
+                {} as any,
+            );
+            const prLevel = [
+                {
+                    comment: { suggestion: { relevantFile: 'a.ts' } },
+                    deliveryStatus: prLevelStatus,
+                },
+            ] as any;
+            const config = { languageResultPrompt: LanguageValue.ENGLISH };
+            const repo = { name: 'repo', id: 'repo-1' };
+            await service.createComment(
+                { organizationId: 'org' } as any,
+                7,
+                repo,
+                PlatformType.GITHUB,
+                [],
+                LanguageValue.ENGLISH,
+                [],
+                config as any,
+                template,
+                undefined,
+                prLevel,
+                false,
+            );
+            await service.updateOverallComment(
+                { organizationId: 'org' } as any,
+                7,
+                repo,
+                11,
+                12,
+                PlatformType.GITHUB,
+                [],
+                config as any,
+                undefined,
+                template,
+                false,
+                undefined,
+                false,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                undefined,
+                undefined,
+                prLevel,
+            );
+            return [
+                createIssueComment.mock.calls[0][0].body as string,
+                updateIssueComment.mock.calls[0][0].body as string,
+            ];
+        };
+
+        // The summary without a template already says the comments could
+        // not be posted; the template must not replace it.
+        it('posts the default summary instead', async () => {
+            // Each summary carries a random marker; the rest must match.
+            const unmarked = (bodies: string[]) =>
+                bodies.map((b) =>
+                    b.replace(/<!-- kody-codereview-completed-[^>]*-->/, ''),
+                );
+            const withTemplate = unmarked(
+                await post('failed', 'Custom end review'),
+            );
+
+            expect(withTemplate).toEqual(unmarked(await post('failed')));
+            expect(withTemplate.map((b) => b.split('\n')[0])).toEqual([
+                '## Code Review Completed, but its comments could not be posted ⚠️',
+                '## Code Review Completed, but its comments could not be posted ⚠️',
+            ]);
+        });
+
+        it('keeps the template when a comment was posted', async () => {
+            expect(await post('sent', 'Custom end review')).toEqual([
+                'Custom end review',
+                'Custom end review',
+            ]);
         });
     });
 
@@ -1120,933 +1867,242 @@ describe('CommentManagerService — pure helpers', () => {
             );
         });
     });
-
-    describe('chunkChangedFilesForSummary', () => {
-        const files = (n: number, size = 0) =>
-            Array.from({ length: n }, (_, i) => ({
-                filename: `f${i}.ts`,
-                // large payload forces one file per chunk when a budget is set
-                fileContent: 'x'.repeat(size),
-            }));
-        const chunk = (fs: any[], max?: number) =>
-            svc().chunkChangedFilesForSummary(fs, '', '', max);
-
-        it('returns a single chunk (all files) when no token budget is configured', () => {
-            const fs = files(3);
-            expect(chunk(fs, undefined)).toEqual([fs]);
-        });
-
-        it('returns a single chunk when the budget is zero or negative', () => {
-            const fs = files(3);
-            expect(chunk(fs, 0)).toEqual([fs]);
-        });
-
-        it('keeps everything in one chunk when it all fits the budget', () => {
-            const fs = files(2);
-            const out = chunk(fs, 100000);
-            expect(out).toHaveLength(1);
-            expect(out[0]).toHaveLength(2);
-        });
-
-        it('splits into multiple chunks when files exceed the per-chunk budget', () => {
-            const out = chunk(files(3, 50000), 1000);
-            expect(out).not.toBeNull();
-            expect(out.length).toBeGreaterThan(1);
-        });
-
-        it('still returns chunks at exactly the max chunk count (boundary is strictly greater-than)', () => {
-            // 4 oversized files → 4 chunks == MAX_CHUNKS: must NOT be null.
-            const out = chunk(files(4, 50000), 1000);
-            expect(out).not.toBeNull();
-            expect(out).toHaveLength(4);
-        });
-
-        it('bails out with null when the split would exceed the max chunk count', () => {
-            expect(chunk(files(6, 50000), 1000)).toBeNull();
-        });
-    });
 });
 
-/**
- * ─────────────────────────────────────────────────────────────────────────────
- * LLM.run I/O CONTRACT MATRIX — repeatedCodeReviewSuggestionClustering
- * ─────────────────────────────────────────────────────────────────────────────
- * This boundary is the review chain's clustering parse site. Its declared output
- * schema is D = `repeatedClusteringSchema` = `{ codeSuggestions: Cluster[] }`.
- *
- * SCOPE (deterministic layer only): request assembly (exact schema/system/user/
- * runName/byokConfig/attrs threading), envelope parsing (LLM.run result →
- * JSON.stringify → LLMResponseProcessor.processResponse → enrichment), the
- * documented fail-safe (return the ORIGINAL suggestions, never throw past the
- * boundary, never silently drop the model's clustering decision), and the
- * guaranteed return type (always an array of suggestions).
- *
- * We spy on the REAL LLM.run boundary and control the value it resolves — that
- * value stands in for whatever the structured-output gate hands back: the clean
- * D (strict json_schema models: openai/anthropic/google/moonshotai) OR the full
- * off-schema zoo (json_object-fallback models: kimi/glm/deepseek/z-ai). The
- * boundary applies the SAME processResponse regardless of model, so the E
- * dimension is closed here by (a) threading assertions and (b) running the
- * A/B/C zoo — which represents exactly the json_object-fallback outputs.
- *
- * NON-DEGRADATION (#1786): for every off-schema row the boundary must RECOVER
- * the payload OR FAIL EXPLICITLY (return the input + log). Where prod currently
- * (1) silently drops the model's clusters (data hidden under a wrong key parses
- *     to `{codeSuggestions: []}` → input returned with NO signal), or
- * (2) throws a TypeError past the boundary (processResponse → null →
- *     `null.codeSuggestions` at commentManager.service.ts:1871), or
- * (3) emits contentless phantom suggestions for dangling ids,
- * the CORRECT behavior is pinned as `it.failing` (green today, red on the fix).
- */
-describe('CommentManagerService.repeatedCodeReviewSuggestionClustering — LLM.run I/O contract matrix', () => {
-    let service: CommentManagerService;
-    let parametersService: any;
-    let runSpy: jest.SpyInstance;
-
-    const stubOrg = { organizationId: 'org-1', teamId: 'team-1' };
-    const PR = 7;
-
-    // Three distinct suggestions; the model clusters a+b (b is a duplicate of a).
-    const input3 = () => [
-        { id: 'a', relevantFile: 'a.ts', suggestionContent: 'A' },
-        { id: 'b', relevantFile: 'b.ts', suggestionContent: 'B' },
-        { id: 'c', relevantFile: 'c.ts', suggestionContent: 'C' },
-    ];
-
-    // The clean, in-schema payload (D) that clusters a+b.
-    const cleanClusterAB = () => ({
-        codeSuggestions: [
-            {
-                id: 'a',
-                sameSuggestionsId: ['b'],
-                problemDescription: 'dup issue',
-                actionStatement: 'Please fix it',
-            },
-        ],
+describe('partial primary-agent failures name the reviewer that did not run', () => {
+    const securityOutOfCredits = buildReviewErrorMessage({
+        ...classifyLLMError(
+            Object.assign(new Error('Insufficient balance'), { status: 402 }),
+            'openai_compatible',
+        ),
+        agentName: 'security',
+        model: 'deepseek-v4-flash',
     });
-
-    // Recovery predicate: the a+b cluster was actually applied (a → PARENT,
-    // b → RELATED). Used by the #1786 it.failing rows.
-    const clusteringWasApplied = (result: any[]): boolean => {
-        const parent = result.find((r) => r?.id === 'a');
-        const related = result.find((r) => r?.id === 'b');
-        return (
-            parent?.clusteringInformation?.type === ClusteringType.PARENT &&
-            related?.clusteringInformation?.type === ClusteringType.RELATED
-        );
-    };
-
-    beforeEach(() => {
-        jest.clearAllMocks();
-        parametersService = {
-            findByKey: jest.fn().mockResolvedValue({ configValue: 'en-US' }),
-        };
-        service = new CommentManagerService(
-            parametersService,
+    const org = { organizationId: 'org', teamId: 'team' };
+    const config = { languageResultPrompt: LanguageValue.ENGLISH };
+    const summaryService = () =>
+        new CommentManagerService(
             {} as any,
-            { runLLMInSpan: jest.fn(), runAiSdkLLMInSpan: jest.fn() } as any,
+            { processTemplate: async (template: string) => template } as any,
             {} as any,
             {} as any,
             {} as any,
+            {} as any,
+        ) as any;
+
+    const summary = (
+        reviewHasPartialErrors: boolean,
+        reviewErrorMessage?: string,
+        reviewErrorAgentName?: string | string[],
+    ) =>
+        summaryService().generatePullRequestFinishSummaryMarkdown(
+            org,
+            7,
+            [],
+            config,
+            [],
+            false,
+            reviewErrorMessage,
+            reviewHasPartialErrors,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            reviewErrorAgentName,
         );
-        // Spy on the REAL boundary; each test sets its own resolved/rejected value.
-        runSpy = jest.spyOn(LLM as any, 'run');
+
+    it('names the security review when bug finished and the BYOK key returned 402', async () => {
+        const body = await summary(true, securityOutOfCredits, 'security');
+
+        expect(body).toContain('No issues were found');
+        expect(body).toContain("some checks couldn't be completed");
+        expect(body).toContain(
+            `The security review did not run: ${securityOutOfCredits}`,
+        );
+        expect(securityOutOfCredits).toContain(
+            'The configured API key (openai_compatible) is out of credits',
+        );
     });
 
-    afterEach(() => {
-        // Restore so the parity suite above (which drives the real LLM.run →
-        // tracedGenerateText seam) is unaffected.
-        runSpy.mockRestore();
-    });
-
-    // ── Request assembly (deterministic) ────────────────────────────────────
-    describe('request assembly', () => {
-        it('threads schema, system, user, runName, organizationId, byokConfig and attrs into LLM.run', async () => {
-            runSpy.mockResolvedValue(cleanClusterAB());
-            const byok: any = { provider: 'openai', model: 'gpt-x' };
-
-            await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-                byok,
-            );
-
-            expect(runSpy).toHaveBeenCalledTimes(1);
-            const arg = runSpy.mock.calls[0][0];
-            expect(arg.schema).toBe(repeatedClusteringSchema);
-            expect(arg.system).toBe(
-                prompt_repeated_suggestion_clustering_system({
-                    language: 'en-US',
-                }),
-            );
-            expect(arg.user).toContain('<codeSuggestionsContext>');
-            expect(arg.user).toContain('"id":"a"');
-            expect(arg.runName).toBe('repeatedCodeReviewSuggestionClustering');
-            expect(arg.organizationId).toBe('org-1');
-            expect(arg.byokConfig).toBe(byok);
-            expect(arg.attrs).toEqual({
-                organizationId: 'org-1',
-                prNumber: PR,
-            });
-        });
-
-        it('resolves the language from ParametersService before assembling the prompt', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-            );
-            expect(parametersService.findByKey).toHaveBeenCalledWith(
-                ParametersKey.LANGUAGE_CONFIG,
-                stubOrg,
-            );
-        });
-    });
-
-    // ── A. Output-shape zoo ─────────────────────────────────────────────────
-    describe('A. output-shape zoo', () => {
-        // Row 1 — exact D (happy). Enrichment applies a+b clustering.
-        it('[1] exact D → applies the clustering (a=PARENT, b=RELATED)', async () => {
-            runSpy.mockResolvedValue(cleanClusterAB());
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-            );
-            expect(clusteringWasApplied(result)).toBe(true);
-            // Non-clustered c survives untouched.
-            expect(result.find((r) => r.id === 'c')).toEqual({
-                id: 'c',
-                relevantFile: 'c.ts',
-                suggestionContent: 'C',
-            });
-        });
-
-        // Row 2 — bare array of clusters (D is an object). The real payload sits
-        // in the array; prod parses it, finds no top-level `codeSuggestions`, and
-        // SILENTLY returns the input unchanged (#1786 drop). CORRECT = recover.
-        it.failing(
-            '[2] bare array of clusters → recovers and applies clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue([
-                    {
-                        id: 'a',
-                        sameSuggestionsId: ['b'],
-                        problemDescription: 'dup',
-                        actionStatement: 'fix',
-                    },
-                ]);
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 3 — single object where the inner `codeSuggestions` should be an
-        // array. processResponse does `.map` on the object → throws → returns
-        // null → `null.codeSuggestions` throws PAST the boundary. CORRECT =
-        // fail-safe (return input, never throw).
-        it.failing(
-            '[3] codeSuggestions as a single object → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    codeSuggestions: { id: 'a', sameSuggestionsId: ['b'] },
-                });
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 4 — wrapper key {result: D}. Data hidden under `result` → silent drop.
-        it.failing(
-            '[4] {result: D} wrapper → recovers and applies clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue({ result: cleanClusterAB() });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 5 — double wrapper {result:{result:D}}.
-        it.failing(
-            '[5] {result:{result:D}} double wrapper → recovers clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    result: { result: cleanClusterAB() },
-                });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 6 — opaque single-key wrap {content: D}.
-        it.failing(
-            '[6] {content: D} opaque wrap → recovers clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue({ content: cleanClusterAB() });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 7 — the whole D as a JSON string. `clustered` is a string; it gets
-        // re-JSON.stringify'd (double-encoded), parses back to a string (not an
-        // object) → null → throws past the boundary. CORRECT = fail-safe.
-        it.failing(
-            '[7] stringified-JSON payload → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue(
-                    JSON.stringify(cleanClusterAB()) as any,
-                );
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 8 — markdown-fenced payload as a string. Double-encoded like row 7.
-        it.failing(
-            '[8] markdown-fenced string payload → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue(
-                    ('```json\n' +
-                        JSON.stringify(cleanClusterAB()) +
-                        '\n```') as any,
-                );
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 9 — prose-wrapped string.
-        it.failing(
-            '[9] prose-wrapped string payload → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue(
-                    ('Here is the result: ' +
-                        JSON.stringify(cleanClusterAB())) as any,
-                );
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 10 — right data, wrong keys.
-        it.failing(
-            '[10] renamed keys {clusters:[...]} → recovers clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    clusters: cleanClusterAB().codeSuggestions,
-                });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 11 — case/convention mismatch on the top-level key.
-        it.failing(
-            '[11] case mismatch {CodeSuggestions:[...]} → recovers clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    CodeSuggestions: cleanClusterAB().codeSuggestions,
-                });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 12 — partial cluster object (missing sameSuggestionsId). Passes
-        // the array predicate, then extractAllClusteredIds does `.map` on
-        // undefined → throws PAST the boundary. CORRECT = fail-safe/tolerate.
-        it.failing(
-            '[12] cluster missing sameSuggestionsId → does not throw past boundary (crashes today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    codeSuggestions: [{ id: 'a' }],
-                });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                // At minimum: return a well-formed array, never throw.
-                expect(Array.isArray(result)).toBe(true);
-            },
-        );
-
-        // Row 13 — extra unknown keys alongside the right ones: must tolerate.
-        it('[13] extra unknown keys → tolerated, clustering still applied', async () => {
-            runSpy.mockResolvedValue({
-                meta: 'ignore-me',
-                codeSuggestions: [
-                    {
-                        id: 'a',
-                        sameSuggestionsId: ['b'],
-                        problemDescription: 'dup',
-                        actionStatement: 'fix',
-                        foo: 'bar',
-                    },
-                ],
-            });
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-            );
-            expect(clusteringWasApplied(result)).toBe(true);
-        });
-
-        // Row 14 — empty object. No clusters present → correctly returns input.
-        it('[14] empty object {} → safe-default returns the original suggestions', async () => {
-            runSpy.mockResolvedValue({});
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 15 — empty array. No clusters → returns input unchanged.
-        it('[15] empty array [] → safe-default returns the original suggestions', async () => {
-            runSpy.mockResolvedValue([]);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 16 — empty string. Falsy → "No result" thrown INSIDE the try →
-        // caught → returns input. Documented fail-safe (logged).
-        it('[16] empty string → fail-safe returns the original suggestions', async () => {
-            runSpy.mockResolvedValue('' as any);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 16b — whitespace-only string is TRUTHY, so it is JSON.stringify'd,
-        // parses to a string, and throws past the boundary. CORRECT = fail-safe.
-        it.failing(
-            '[16w] whitespace-only string → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue('   ' as any);
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 17 — null / undefined return. Falsy → fail-safe returns input.
-        it('[17] null return → fail-safe returns the original suggestions', async () => {
-            runSpy.mockResolvedValue(null as any);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        it('[17b] undefined return → fail-safe returns the original suggestions', async () => {
-            runSpy.mockResolvedValue(undefined as any);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 18 — primitive where object expected. `0` is falsy → fail-safe.
-        it('[18a] primitive 0 → fail-safe returns the original suggestions', async () => {
-            runSpy.mockResolvedValue(0 as any);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 18 — `true` is truthy → stringifies to "true", parses to a boolean
-        // → null → throws past the boundary. CORRECT = fail-safe.
-        it.failing(
-            '[18b] primitive true → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue(true as any);
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 19 — provider envelope leak. Cluster data buried under choices → drop.
-        it.failing(
-            '[19] provider envelope {choices:[{message:{content}}]} → recovers clustering (silent-drop today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    choices: [
-                        {
-                            message: {
-                                content: JSON.stringify(cleanClusterAB()),
-                            },
-                        },
-                    ],
-                });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                expect(clusteringWasApplied(result)).toBe(true);
-            },
-        );
-
-        // Row 20 — reasoning/thinking leak: a thinking object with no
-        // codeSuggestions key. No recoverable clusters → safe-default returns
-        // input (acceptable: nothing to apply, and no data is lost).
-        it('[20] thinking-leak object (no codeSuggestions) → safe-default returns input', async () => {
-            runSpy.mockResolvedValue({
-                thinking: 'let me analyze the duplicates...',
-            });
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-    });
-
-    // ── B. Semantic-but-wrong ───────────────────────────────────────────────
-    describe('B. semantic-but-wrong', () => {
-        // Row 25 — dangling reference: a cluster referencing an id NOT in the
-        // input. Prod emits a contentless phantom suggestion (only
-        // clusteringInformation, no id/file/content) → a garbled comment (#1786).
-        // CORRECT = drop the unknown reference, never emit a contentless entry.
-        it.failing(
-            '[25] dangling sameSuggestionsId (unknown id) → no contentless phantom suggestion (garbles today)',
-            async () => {
-                runSpy.mockResolvedValue({
-                    codeSuggestions: [
-                        {
-                            id: 'a',
-                            sameSuggestionsId: ['ghost-does-not-exist'],
-                            problemDescription: 'dup',
-                            actionStatement: 'fix',
-                        },
-                    ],
-                });
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    );
-                // No emitted suggestion should be a contentless shell.
-                const hasPhantom = result.some(
-                    (r) =>
-                        r?.clusteringInformation &&
-                        r?.id === undefined &&
-                        r?.suggestionContent === undefined,
-                );
-                expect(hasPhantom).toBe(false);
-            },
-        );
-
-        // Row 27 — unicode / escaped newlines / emoji inside string fields must
-        // survive into the enriched clustering payload.
-        it('[27] unicode/emoji/newlines in cluster fields survive enrichment', async () => {
-            const desc = 'café \n dup 🚀 <tag>';
-            runSpy.mockResolvedValue({
-                codeSuggestions: [
-                    {
-                        id: 'a',
-                        sameSuggestionsId: ['b'],
-                        problemDescription: desc,
-                        actionStatement: 'fix ✅',
-                    },
-                ],
-            });
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-            );
-            const parent = result.find((r) => r.id === 'a');
-            expect(parent?.clusteringInformation?.problemDescription).toBe(
-                desc,
-            );
-            expect(parent?.clusteringInformation?.actionStatement).toBe(
-                'fix ✅',
-            );
-        });
-    });
-
-    // ── C. Unparseable / transport (fail-safe layer) ────────────────────────
-    describe('C. unparseable / transport', () => {
-        // Row 30 — LLM.run throws (network/timeout) → caught → returns input.
-        it('[30] LLM.run rejects → fail-safe returns the original suggestions', async () => {
-            runSpy.mockRejectedValue(new Error('network down'));
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 31 — {error:...} object returned (not thrown). No codeSuggestions →
-        // no recoverable clusters → safe-default returns input.
-        it('[31] {error} object → safe-default returns the original suggestions', async () => {
-            runSpy.mockResolvedValue({ error: 'rate_limited' } as any);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 32 — empty success (content:''), modeled as an empty string return
-        // → falsy → fail-safe returns input.
-        it('[32] empty-success (empty string) → fail-safe returns the original suggestions', async () => {
-            runSpy.mockResolvedValue('' as any);
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 33 — refusal prose string. Truthy → stringified → parses to a
-        // string → null → throws past the boundary. CORRECT = fail-safe.
-        it.failing(
-            '[33] refusal prose string → fail-safe returns input (throws past boundary today)',
-            async () => {
-                runSpy.mockResolvedValue(
-                    "I'm sorry, I can't help with that." as any,
-                );
-                const original = input3();
-                const result =
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        original,
-                    );
-                expect(result).toEqual(original);
-            },
-        );
-
-        // Row 34 — abort surfaces as a rejection (the boundary does not thread an
-        // abortSignal INTO LLM.run — see rowsNA). It must still fail-safe.
-        it('[34] abort-style rejection → fail-safe returns the original suggestions', async () => {
-            runSpy.mockRejectedValue(
-                Object.assign(new Error('aborted'), { name: 'AbortError' }),
-            );
-            const original = input3();
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-    });
-
-    // ── D. Input variants ───────────────────────────────────────────────────
-    describe('D. input variants', () => {
-        // Row 35 — empty input.
-        it('[35] empty input [] → returns [] and still assembles one call', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
+    it('names the security review in the configured review language', async () => {
+        const body =
+            await summaryService().generatePullRequestFinishSummaryMarkdown(
+                org,
+                7,
                 [],
-            );
-            expect(result).toEqual([]);
-            expect(runSpy).toHaveBeenCalledTimes(1);
-            expect(runSpy.mock.calls[0][0].user).toContain(
-                '<codeSuggestionsContext>[]</codeSuggestionsContext>',
-            );
-        });
-
-        // Row 36 — single item, model finds no duplicates.
-        it('[36] single item, no clusters → returns the item unchanged', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            const original = [
-                { id: 'only', relevantFile: 'x.ts', suggestionContent: 'X' },
-            ];
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 38 — duplicate items (same id) in the input on the no-cluster path.
-        it('[38] duplicate-id input, no clusters → returns input without crashing', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            const original = [
-                { id: 'a', relevantFile: 'a.ts', suggestionContent: 'A1' },
-                { id: 'a', relevantFile: 'a.ts', suggestionContent: 'A2' },
-            ];
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 39 — input items with null/undefined fields on the no-cluster path.
-        it('[39] null/undefined-field input, no clusters → returns input without crashing', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            const original: any[] = [
-                { id: 'a', relevantFile: null, suggestionContent: undefined },
-                { id: undefined },
-            ];
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-        });
-
-        // Row 40 — special chars / whitespace inside input are serialized safely
-        // into the user prompt (no crash, JSON-escaped).
-        it('[40] special-char input → serialized (escaped) into the user prompt', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            const original = [
-                {
-                    id: 'a',
-                    suggestionContent: 'weird "quotes" \n \t 🚀 </xml>',
-                },
-            ];
-            const result = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                original,
-            );
-            expect(result).toEqual(original);
-            // JSON.stringify escaped the embedded double-quotes.
-            expect(runSpy.mock.calls[0][0].user).toContain('\\"quotes\\"');
-        });
-
-        // Row 42 — order permutation is metamorphic: the same suggestions in a
-        // different order, clustered the same way, yield an equivalent result set.
-        it('[42] order permutation → equivalent clustering result set', async () => {
-            runSpy.mockResolvedValue(cleanClusterAB());
-            const r1 = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-            );
-            runSpy.mockResolvedValue(cleanClusterAB());
-            const permuted = [...input3()].reverse();
-            const r2 = await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                permuted,
+                { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
+                [],
+                false,
+                securityOutOfCredits,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                'security',
             );
 
-            const summarize = (rs: any[]) =>
-                rs
-                    .map(
-                        (r) =>
-                            `${r.id}:${r.clusteringInformation?.type ?? 'none'}`,
-                    )
-                    .sort();
-            expect(summarize(r1)).toEqual(summarize(r2));
-        });
+        expect(body).toContain(
+            `A revisão de security não foi executada: ${securityOutOfCredits}`,
+        );
+        expect(body).not.toContain('review did not run');
     });
 
-    // ── E. Provider / model matrix ──────────────────────────────────────────
-    // The structured-output-gate policy (strict json_schema vs json_object
-    // fallback) lives DOWNSTREAM of this boundary, inside LLM.run /
-    // runStructuredReviewCall. This boundary applies the SAME processResponse to
-    // every model, so E is closed here by (a) verifying byokConfig is threaded
-    // verbatim for both a strict-prefix and a fallback-prefix slot, and (b) the
-    // A/B/C zoo above, which stands in for the json_object-fallback outputs.
-    describe('E. provider/model threading (policy is downstream)', () => {
-        it.each([
-            [
-                'strict json_schema model',
-                { provider: 'moonshotai', model: 'kimi-k2' },
-            ],
-            [
-                'json_object fallback model',
-                { provider: 'z-ai', model: 'glm-4' },
-            ],
-        ])(
-            'threads the byokConfig verbatim into LLM.run for a %s',
-            async (_label, slot) => {
-                runSpy.mockResolvedValue({ codeSuggestions: [] });
-                await service.repeatedCodeReviewSuggestionClustering(
-                    stubOrg as any,
-                    PR,
-                    input3(),
-                    slot as any,
-                );
-                expect(runSpy.mock.calls[0][0].byokConfig).toBe(slot);
-            },
+    it('still names the reviewer when no dictionary carries the sentence', async () => {
+        mockStripPrimaryAgentSentence = true;
+        try {
+            const body = await summary(true, securityOutOfCredits, 'security');
+
+            expect(body).toContain(
+                `The security review did not run: ${securityOutOfCredits}`,
+            );
+        } finally {
+            mockStripPrimaryAgentSentence = false;
+        }
+    });
+
+    it('names every primary reviewer that shares the failure', async () => {
+        const body = await summary(true, securityOutOfCredits, [
+            'security',
+            'performance',
+        ] as any);
+
+        expect(body).toContain(
+            `The security and performance reviews did not run: ${securityOutOfCredits}`,
+        );
+        expect(body.match(/did not run/g)).toHaveLength(1);
+    });
+
+    it('joins the reviewers in the review language', async () => {
+        const body =
+            await summaryService().generatePullRequestFinishSummaryMarkdown(
+                org,
+                7,
+                [],
+                { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
+                [],
+                false,
+                securityOutOfCredits,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                ['security', 'performance'],
+            );
+
+        expect(body).toContain(
+            `As revisões de security e performance não foram executadas: ${securityOutOfCredits}`,
+        );
+    });
+
+    it('stays silent for a summary-only failure', async () => {
+        const body = await summary(
+            false,
+            'summary provider unreachable',
+            undefined,
         );
 
-        it('undefined byokConfig (managed default) is threaded as undefined', async () => {
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            await service.repeatedCodeReviewSuggestionClustering(
-                stubOrg as any,
-                PR,
-                input3(),
-            );
-            expect(runSpy.mock.calls[0][0].byokConfig).toBeUndefined();
-        });
+        expect(body).toContain('No issues were found');
+        expect(body).not.toContain('summary provider unreachable');
+        expect(body).not.toContain('review did not run');
+        expect(body).not.toContain("some checks couldn't be completed");
     });
 
-    // ── Declared return type: ALWAYS an array of suggestions ─────────────────
-    describe('guaranteed return shape', () => {
-        it('returns an array for the happy path, the no-cluster path, and every fail-safe path', async () => {
-            // happy
-            runSpy.mockResolvedValue(cleanClusterAB());
-            expect(
-                Array.isArray(
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    ),
-                ),
-            ).toBe(true);
-            // no-cluster
-            runSpy.mockResolvedValue({ codeSuggestions: [] });
-            expect(
-                Array.isArray(
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    ),
-                ),
-            ).toBe(true);
-            // fail-safe (rejection)
-            runSpy.mockRejectedValue(new Error('boom'));
-            expect(
-                Array.isArray(
-                    await service.repeatedCodeReviewSuggestionClustering(
-                        stubOrg as any,
-                        PR,
-                        input3(),
-                    ),
-                ),
-            ).toBe(true);
+    it('does not claim a primary reviewer failed for a Kody Rules partial', async () => {
+        const rulesMessage = buildReviewErrorMessage({
+            ...classifyLLMError(
+                Object.assign(new Error('Insufficient balance'), {
+                    status: 402,
+                }),
+                'openai_compatible',
+            ),
+            agentName: 'kody-rules',
         });
+        const body = await summary(true, rulesMessage, 'kody-rules');
+
+        expect(body).toContain('No issues were found');
+        expect(body).toContain("some checks couldn't be completed");
+        expect(body).not.toContain('review did not run');
+        expect(body).not.toContain('out of credits');
+    });
+
+    it('names the security review on a custom end-review template', async () => {
+        const updateIssueComment = jest.fn().mockResolvedValue(undefined);
+        const createIssueComment = jest.fn().mockResolvedValue({ id: 1 });
+        const service = new CommentManagerService(
+            {} as any,
+            { processTemplate: async (template: string) => template } as any,
+            {} as any,
+            {} as any,
+            { updateIssueComment, createIssueComment } as any,
+            {} as any,
+        );
+
+        await service.updateOverallComment(
+            org as any,
+            7,
+            { name: 'repo', id: 'repo-1' },
+            11,
+            12,
+            PlatformType.GITHUB,
+            [],
+            config as any,
+            undefined,
+            'Custom end review',
+            false,
+            securityOutOfCredits,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            'security',
+        );
+        await service.createComment(
+            org as any,
+            7,
+            { name: 'repo', id: 'repo-1' },
+            PlatformType.GITHUB,
+            [],
+            LanguageValue.ENGLISH,
+            [],
+            config as any,
+            'Custom end review',
+            undefined,
+            [],
+            false,
+            securityOutOfCredits,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            'security',
+        );
+
+        for (const body of [
+            updateIssueComment.mock.calls[0][0].body as string,
+            createIssueComment.mock.calls[0][0].body as string,
+        ]) {
+            expect(body).toContain('Custom end review');
+            expect(body).toContain("some checks couldn't be completed");
+            expect(body).toContain(
+                `The security review did not run: ${securityOutOfCredits}`,
+            );
+        }
     });
 });
 
 /**
- * Parse-layer contract — LLMResponseProcessor.processResponse is the envelope
- * parser this clustering boundary delegates to. A few matrix rows are only
- * reachable as a RAW STRING (markdown fences, truncated/malformed JSON, duplicate
- * keys) — through the clustering boundary the value is always re-JSON.stringify'd
- * first, so we pin those rows directly against the parse layer the boundary uses.
+ * Parse-layer contract for LLMResponseProcessor.processResponse: rows only
+ * reachable as a RAW STRING (markdown fences, truncated/malformed JSON,
+ * duplicate keys).
  */
 describe('LLMResponseProcessor.processResponse — raw-string parse rows', () => {
-    const proc = () =>
-        (
-            new CommentManagerService(
-                {} as any,
-                {} as any,
-                {} as any,
-                {} as any,
-                {} as any,
-                {} as any,
-            ) as any
-        ).llmResponseProcessor;
+    const proc = () => new LLMResponseProcessor();
     const org = { organizationId: 'o', teamId: 't' } as any;
 
     // Row 8 — markdown-fenced JSON is recovered (the ``` markers are stripped).
@@ -2130,20 +2186,6 @@ describe('CommentManagerService.createReviewCommentWithRetry — line mismatch',
             expect(args.lineComment.line).toBe(10);
         }
     });
-
-    it('still tries the start of a multi-line range as the last attempt', async () => {
-        const { result, createReviewComment } = retryWith({
-            path: 'a.ts',
-            start_line: 5,
-            line: 10,
-            side: 'RIGHT',
-            body: {},
-        });
-
-        await expect(result).rejects.toBeDefined();
-        expect(createReviewComment).toHaveBeenCalledTimes(3);
-        expect(createReviewComment.mock.calls[2][0].lineComment.line).toBe(5);
-    });
 });
 
 describe('CommentManagerService.createPrLevelReviewComments carries the kody-codereview marker (#2050)', () => {
@@ -2195,6 +2237,17 @@ describe('CommentManagerService.createPrLevelReviewComments carries the kody-cod
             platformType,
         );
 
+    it('resolves the platform of the repository the comments are on when the caller does not name it', async () => {
+        await call();
+
+        expect(codeManagementService.getTypeIntegration.mock.calls).toEqual([
+            [
+                { organizationId: 'org-1', teamId: 'team-1' },
+                { id: 'repo-id', name: 'sample' },
+            ],
+        ]);
+    });
+
     it('appends the marker to a PR-level comment body that lacks it', async () => {
         const { commentResults } = await call();
 
@@ -2209,6 +2262,28 @@ describe('CommentManagerService.createPrLevelReviewComments carries the kody-cod
             }),
             undefined,
         );
+    });
+
+    // QA M11 on #2420: Azure numbers comments within a thread, so every
+    // PR-level comment came back as id 1 and two records shared it.
+    it('stores the Azure thread id, not the in-thread comment id', async () => {
+        codeManagementService.createIssueComment
+            .mockResolvedValueOnce({ id: 1, threadId: 501 })
+            .mockResolvedValueOnce({ id: 1, threadId: 502 });
+
+        const { commentResults } = await service.createPrLevelReviewComments(
+            { organizationId: 'org-1', teamId: 'team-1' } as never,
+            7,
+            { name: 'sample', id: 'repo-id', language: 'typescript' } as never,
+            [suggestion(), { ...suggestion(), id: 'uuid-2' }] as never,
+            'typescript',
+            undefined,
+            PlatformType.AZURE_REPOS,
+        );
+
+        expect(
+            commentResults.map((r) => r.codeReviewFeedbackData.commentId),
+        ).toEqual([501, 502]);
     });
 
     it('does not duplicate the marker when the formatted body already carries it', async () => {
@@ -2454,6 +2529,7 @@ describe('CommentManagerService.createLineComments — anchors on the reviewed c
                     .mockResolvedValue([head, oldest]),
                 createReviewComment,
             } as any,
+            {} as any,
         );
 
         const result = await svc.createLineComments(

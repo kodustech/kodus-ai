@@ -1,6 +1,9 @@
 import { createLogger } from '@libs/core/log/logger';
 import { CentralizedConfigPrService } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
-import { CentralizedPrMetadata } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
+import {
+    CentralizedPrMetadata,
+    isCentralizedPrMetadata,
+} from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import {
     Action,
     ResourceType,
@@ -84,9 +87,8 @@ export class ChangeStatusKodyRulesUseCase {
 
             const repoIds = Array.from(
                 new Set(
-                    targetRules
-                        .map((rule) => rule.repositoryId)
-                        .filter((repoId): repoId is string => !!repoId),
+                    // A rule stored without a repository is a workspace rule.
+                    targetRules.map((rule) => rule.repositoryId || 'global'),
                 ),
             );
 
@@ -191,7 +193,7 @@ export class ChangeStatusKodyRulesUseCase {
                     );
                 }
 
-                if (this.isCentralizedPrMetadata(result)) {
+                if (isCentralizedPrMetadata(result)) {
                     centralizedPrResult = result;
                 } else {
                     updated.push(result);
@@ -244,20 +246,10 @@ export class ChangeStatusKodyRulesUseCase {
                 repositoryId: rule.repositoryId,
                 groupFolderName: groupFolderName ?? undefined,
                 ruleContent: rule,
-                ruleType: (rule.type as KodyRulesType) || KodyRulesType.STANDARD,
+                ruleType:
+                    (rule.type as KodyRulesType) || KodyRulesType.STANDARD,
                 operation: 'delete',
             }),
-        );
-    }
-
-    private isCentralizedPrMetadata(
-        value: Partial<IKodyRule> | IKodyRule | CentralizedPrMetadata,
-    ): value is CentralizedPrMetadata {
-        return (
-            typeof value === 'object' &&
-            value !== null &&
-            'mode' in value &&
-            (value as { mode?: string }).mode === 'centralized-pr'
         );
     }
 }

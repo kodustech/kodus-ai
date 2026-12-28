@@ -1,3 +1,7 @@
+import {
+    AST_GRAPH_INCREMENTAL_TIMEOUT_MS,
+    MAX_GRAPH_INCREMENTAL_FILES,
+} from '@libs/code-review/domain/graph-job-attempt';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -13,6 +17,10 @@ import {
     IJobQueueService,
     JOB_QUEUE_SERVICE_TOKEN,
 } from '@libs/core/workflow/domain/contracts/job-queue.service.contract';
+import {
+    IWorkflowJobRepository,
+    WORKFLOW_JOB_REPOSITORY_TOKEN,
+} from '@libs/core/workflow/domain/contracts/workflow-job.repository.contract';
 import { HandlerType } from '@libs/core/workflow/domain/enums/handler-type.enum';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
@@ -51,6 +59,7 @@ export type EnqueueAstGraphUpdateResult =
  * in sync.
  *
  * Strategy:
+ *   - While a full build runs, defer to the build's catch-up
  *   - Skip if repo has no graph yet (astGraphStatus !== READY)
  *   - Skip if baseBranch !== repo.defaultBranch
  *   - > 500 files → full rebuild
@@ -62,14 +71,14 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
         EnqueueAstGraphUpdateOnMergedUseCase.name,
     );
 
-    private static readonly MAX_INCREMENTAL_FILES = 500;
-
     constructor(
         @Inject(REPOSITORY_SERVICE_TOKEN)
         private readonly repositoryService: IRepositoryService,
         @Inject(JOB_QUEUE_SERVICE_TOKEN)
         private readonly jobQueueService: IJobQueueService,
         private readonly codeManagementService: CodeManagementService,
+        @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
+        private readonly jobRepository: IWorkflowJobRepository,
     ) {}
 
     async execute(
@@ -87,10 +96,12 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
 
         let repo;
         try {
-            repo = await this.repositoryService.findByExternalId(
+            repo = await this.repositoryService.findForConnection({
                 platform,
-                repoExternalId,
-            );
+                externalId: repoExternalId,
+                teamId: organizationAndTeamData?.teamId,
+                integrationId: organizationAndTeamData?.integrationId,
+            });
         } catch (error) {
             this.logger.warn({
                 message: `[AST-GRAPH] Failed to lookup repository for merged PR#${prNumber}`,
@@ -112,10 +123,38 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
             };
         }
 
-        if (repo.astGraphStatus !== AstGraphStatus.READY) {
+        if (repo.astGraphStatus === AstGraphStatus.BUILDING) {
+            // The full build owns the graph until it publishes, then enqueues
+            // one catch-up incremental for every merge deferred here.
+            try {
+                const deferred =
+                    await this.repositoryService.deferMergeDuringBuild(
+                        repo.uuid,
+                        newSha,
+                    );
+                if (deferred) {
+                    return {
+                        enqueued: false,
+                        reason: 'deferred until graph build finishes',
+                    };
+                }
+                // The build finished in between: read the state it left.
+                repo = await this.repositoryService.findById(repo.uuid);
+            } catch (error) {
+                this.logger.warn({
+                    message: `[AST-GRAPH] Failed to defer merged PR#${prNumber} during graph build`,
+                    context: EnqueueAstGraphUpdateOnMergedUseCase.name,
+                    error,
+                    metadata: { repoExternalId, platform, prNumber },
+                });
+                return { enqueued: false, reason: 'defer failed' };
+            }
+        }
+
+        if (repo?.astGraphStatus !== AstGraphStatus.READY) {
             return {
                 enqueued: false,
-                reason: `graph not ready (${repo.astGraphStatus})`,
+                reason: `graph not ready (${repo?.astGraphStatus})`,
             };
         }
 
@@ -149,8 +188,18 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
         }
 
         const useFullRebuild =
-            changedFiles.length >
-            EnqueueAstGraphUpdateOnMergedUseCase.MAX_INCREMENTAL_FILES;
+            changedFiles.length > MAX_GRAPH_INCREMENTAL_FILES;
+
+        // The processor diffs the checkout it clones against the stored
+        // revision, not this merge's file list. An incremental that has not
+        // started yet will clone this merge too, so a second one would only
+        // rewrite the same rows again.
+        if (!useFullRebuild && (await this.hasPendingIncremental(repo.uuid))) {
+            return {
+                enqueued: false,
+                reason: 'an incremental update for this repository is already queued',
+            };
+        }
 
         try {
             const jobId = useFullRebuild
@@ -219,6 +268,30 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
                 metadata: { repoExternalId, platform, prNumber },
             });
             return { enqueued: false, reason: 'enqueue failed' };
+        }
+    }
+
+    private async hasPendingIncremental(repositoryId: string): Promise<boolean> {
+        try {
+            // Newest first. A job left PENDING longer than one run takes was
+            // lost, and must not hold back every later merge.
+            const { data } = await this.jobRepository.findMany({
+                status: JobStatus.PENDING,
+                workflowType: WorkflowType.AST_GRAPH_INCREMENTAL,
+                correlationId: repositoryId,
+                limit: 1,
+            });
+            const queuedAt = new Date(data[0]?.createdAt ?? 0).getTime();
+            return Date.now() - queuedAt < AST_GRAPH_INCREMENTAL_TIMEOUT_MS;
+        } catch (error) {
+            // Enqueueing an extra update is the old behavior; losing one is worse.
+            this.logger.warn({
+                message: `[AST-GRAPH] Could not check for a queued incremental update`,
+                context: EnqueueAstGraphUpdateOnMergedUseCase.name,
+                error,
+                metadata: { repositoryId },
+            });
+            return false;
         }
     }
 }

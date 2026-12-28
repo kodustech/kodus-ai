@@ -18,7 +18,15 @@ import {
     usePullRequestsDailyDigest,
     usePullRequestsFacets,
     type PullRequestExecution,
+    type PullRequestsDailyDigestField,
+    type PullRequestsFacetName,
 } from "@services/pull-requests";
+import {
+    RUNTIME_FILTER_LABEL,
+    RUNTIME_FILTERS,
+    runtimeFilterOf,
+    type RuntimeFilter,
+} from "@services/runtime/model/pull-request-runs";
 import { SearchIcon, UserIcon, XIcon } from "lucide-react";
 import { parseAsString, parseAsStringLiteral, useQueryState } from "nuqs";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
@@ -29,6 +37,7 @@ import { AwaitingList } from "./pr-awaiting-list";
 import { PrDataTable } from "./pr-data-table";
 import { type PullRequestsScope } from "./pr-view-switcher";
 import { PullRequestsFilters } from "./pull-requests-filters";
+import { usePrListRuntime } from "./use-pr-list-runtime";
 
 // Filters live in the URL (nuqs) so a filtered view is shareable / deep-linkable
 // and survives reload — same pattern the Issues page uses. Writes are shallow
@@ -45,6 +54,28 @@ const STATUSES = [
     "in_progress",
     "pending",
 ] as const;
+// The counters each view renders. The backend runs one query per counter, so
+// the screen names exactly these instead of receiving all of them.
+const TEAM_FACETS = ["awaiting", "needsAttention"] as const;
+const MINE_FACETS = ["needsAttention", "mine"] as const;
+const DIGEST_FIELDS: readonly PullRequestsDailyDigestField[] = [
+    "reviewedToday",
+];
+
+type PulseCard = {
+    key: string;
+    label: string;
+    sub: string;
+    hint: string;
+    // null = not known (still loading, or the count failed). Never shown as 0.
+    value: number | null;
+    // The count covers only the loaded rows and more pages exist: shown with "+".
+    partial?: boolean;
+    tone: string;
+    active: boolean;
+    onClick: () => void;
+};
+
 // Mirrors the automation_execution status values verbatim.
 const STATUS_LABEL: Record<(typeof STATUSES)[number], string> = {
     success: "Success",
@@ -118,6 +149,13 @@ export function PullRequestsPageClient() {
         "prState",
         parseAsStringLiteral(["open", "closed"] as const).withOptions(urlOpts),
     );
+    // Kody Runtime's latest verdict per PR. Applied to the loaded rows (the
+    // Runtime state lives in its own store), so the count it gives is the
+    // loaded window's and the list keeps pulling pages to fill the screen.
+    const [runtimeFilter, setRuntimeFilter] = useQueryState(
+        "runtime",
+        parseAsStringLiteral(RUNTIME_FILTERS).withOptions(urlOpts),
+    );
 
     // View scope is temporarily PINNED to the team dashboard — the "My queue /
     // My team" switcher is hidden for now (product decision). The mine-view
@@ -180,6 +218,33 @@ export function PullRequestsPageClient() {
         setSearchQuery(asNumber);
     };
 
+    // "Awaiting review" is a distinct dataset (open PRs with no review), so it's
+    // a toggle in the filter bar rather than a filter value. Its count comes
+    // from the facets endpoint.
+    const isAwaiting = view === "awaiting";
+    // Filters applied post-query (Mongo side) — while any is active, the
+    // backend's distinct-PR total (DB-level only) is an upper bound, not exact.
+    // The "mine" view pins author=me, which is post-query too.
+    const hasMongoFilters =
+        suggestionsFilter !== "all" ||
+        needsAttention === "true" ||
+        !!effectiveAuthor ||
+        // The PR-state filter runs in the same post-query loop, so it makes
+        // the total an upper bound too — without this the header would print
+        // a DB-level count next to a shorter list.
+        !!prState ||
+        // The Kody Runtime filter runs on the loaded rows, so the header
+        // counts the visible window instead. Read from the URL here: whether
+        // Runtime is on for the team is known only after the list loads.
+        !!runtimeFilter ||
+        authorPolicy !== "all";
+    // The header only prints the backend's total when it is exact (see
+    // `canUseExactFilteredTotal` below), so that is the only time it is asked
+    // for: counting is the slowest thing this screen can request. No Mongo-side
+    // filter implies `authorPolicy === "all"`, which is itself a chip — so the
+    // "a filter is active" half of that rule already holds here.
+    const wantsExactFilteredTotal = !isAwaiting && !hasMongoFilters;
+
     const {
         items: pullRequests,
         isLoading,
@@ -211,7 +276,12 @@ export function PullRequestsPageClient() {
         // This view mounts usePullRequestExecutionSSE (above), which invalidates
         // the query on every execution_updated event — so skip the redundant
         // 30s first-page poll.
-        { pageSize: 30, poll: false },
+        {
+            pageSize: 30,
+            enabled: !!teamId,
+            poll: false,
+            withTotal: wantsExactFilteredTotal,
+        },
     );
 
     const groupedPullRequests = useMemo(() => {
@@ -251,6 +321,23 @@ export function PullRequestsPageClient() {
         );
     }, [pullRequests]);
 
+    const runtime = usePrListRuntime(groupedPullRequests);
+    const runtimeCellOf = runtime.cellOf;
+    const activeRuntimeFilter: RuntimeFilter | null = runtime.enabled
+        ? runtimeFilter
+        : null;
+    const visiblePullRequests = useMemo(
+        () =>
+            activeRuntimeFilter
+                ? groupedPullRequests.filter(
+                      (g) =>
+                          runtimeFilterOf(runtimeCellOf(g)) ===
+                          activeRuntimeFilter,
+                  )
+                : groupedPullRequests,
+        [groupedPullRequests, activeRuntimeFilter, runtimeCellOf],
+    );
+
     const clearAllFilters = () => {
         setSelectedRepository(null);
         setSearchQuery("");
@@ -263,18 +350,8 @@ export function PullRequestsPageClient() {
         setPrState(null);
         setCreatedAtFrom(null);
         setCreatedAtTo(null);
+        setRuntimeFilter(null);
     };
-
-    // "Awaiting review" is a distinct dataset (open PRs with no review), so it's
-    // a toggle in the filter bar rather than a filter value. Its count comes
-    // from the facets endpoint.
-    const isAwaiting = view === "awaiting";
-    // Facets follow the view: in "mine" the actionable count is scoped to my PRs
-    // so the card can't overcount team work under a "mine" heading.
-    const { data: facets } = usePullRequestsFacets(teamId, scope);
-    // Daily "pulse of the review process" — how it's going today, not the state
-    // of any single PR. Drives the summary strip below the header.
-    const { data: digest } = usePullRequestsDailyDigest(teamId);
 
     // Surface the applied filters as removable chips (the popover only shows a
     // count). Defaults — suggestions "all", authors "reviewable" — are not chips.
@@ -341,6 +418,13 @@ export function PullRequestsPageClient() {
                 setStatusFilter(null);
             },
         },
+        activeRuntimeFilter && {
+            key: "runtime",
+            label: `Runtime: ${RUNTIME_FILTER_LABEL[activeRuntimeFilter]}`,
+            clear: () => {
+                setRuntimeFilter(null);
+            },
+        },
         (createdAtFrom || createdAtTo) && {
             key: "date",
             label: `Date: ${createdAtFrom || "…"} → ${createdAtTo || "…"}`,
@@ -375,30 +459,39 @@ export function PullRequestsPageClient() {
         isAwaiting ||
         isMineView ||
         authorPolicy !== "all";
-    // Filters applied post-query (Mongo side) — while any is active,
-    // `filteredPrTotal` (DB-level only) is an upper bound, not exact. The
-    // "mine" view pins author=me, which is post-query too.
-    const hasMongoFilters =
-        suggestionsFilter !== "all" ||
-        needsAttention === "true" ||
-        !!effectiveAuthor ||
-        // The PR-state filter runs in the same post-query loop, so it makes
-        // `filteredPrTotal` an upper bound too — without this the header would
-        // print a DB-level count next to a shorter list.
-        !!prState ||
-        authorPolicy !== "all";
+    // Facets follow the view: in "mine" the actionable count is scoped to my PRs
+    // so the card can't overcount team work under a "mine" heading. Only the
+    // counters this view renders are requested — each is a scan of its own on
+    // the backend. `all` is the unfiltered header count, so it is asked for
+    // only when no filter is active.
+    const facetFields = useMemo<PullRequestsFacetName[]>(
+        () => [
+            ...(isMineView ? MINE_FACETS : TEAM_FACETS),
+            ...(hasActiveFilters ? [] : (["all"] as const)),
+        ],
+        [isMineView, hasActiveFilters],
+    );
+    const { data: facets, isPending: facetsPending } = usePullRequestsFacets(
+        teamId,
+        scope,
+        facetFields,
+    );
+    // Daily "pulse of the review process" — how it's going today, not the state
+    // of any single PR. Drives the summary strip below the header.
+    const { data: digest, isPending: digestPending } =
+        usePullRequestsDailyDigest(teamId, DIGEST_FIELDS);
+
+    // `filteredPrTotal` is only ever a number when `wantsExactFilteredTotal`
+    // asked for it, so the conditions of that rule are not repeated here.
     const canUseExactFilteredTotal =
-        hasActiveFilters &&
-        !isAwaiting &&
-        !hasMongoFilters &&
-        typeof filteredPrTotal === "number";
+        hasActiveFilters && typeof filteredPrTotal === "number";
     const totalCount = !hasActiveFilters
         ? typeof facets?.all === "number"
             ? facets.all
             : groupedPullRequests.length
         : canUseExactFilteredTotal
           ? filteredPrTotal
-          : groupedPullRequests.length;
+          : visiblePullRequests.length;
     // Exact counts (facets.all, filteredPrTotal) are never partial; only the
     // loaded-window fallback gets the "+".
     const isPartialCount =
@@ -445,15 +538,19 @@ export function PullRequestsPageClient() {
         );
     };
     // Team dashboard cards — the lead's "how are we doing?" across the whole
-    // team scope. Depend on the daily digest (today's pulse).
-    const teamPulseCards = digest
+    // team scope. Shown once either source has answered: the digest and the
+    // facets are separate requests, and a slow one must not hide the other's
+    // numbers. A count that is not known (still loading, or failed) is `null`
+    // and renders as a dash — never as 0, which would read as "nothing here".
+    const hasPulse = !digestPending || !facetsPending;
+    const teamPulseCards: PulseCard[] = hasPulse
         ? [
               {
                   key: "reviewed",
                   label: "Reviewed today",
                   sub: "today",
                   hint: "Distinct PRs Kody reviewed today (UTC). Opens today's reviews — add a Status filter to narrow (e.g. failed).",
-                  value: digest.reviewedToday,
+                  value: digest?.reviewedToday ?? null,
                   tone: "text-success",
                   active: reviewedTodayActive,
                   onClick: () =>
@@ -472,7 +569,7 @@ export function PullRequestsPageClient() {
                   // Backlog is a current total, not a "today" number — read it
                   // from facets (same source as the toggle's 665), so the card
                   // and the toggle never disagree.
-                  value: facets?.awaiting ?? 0,
+                  value: facets?.awaiting ?? null,
                   tone: "text-text-primary",
                   active: isAwaiting,
                   onClick: () => {
@@ -489,7 +586,7 @@ export function PullRequestsPageClient() {
                   // Open PRs that still carry an unresolved delivered suggestion
                   // (implementationStatus ≠ implemented) — actionable, not
                   // "ever delivered a crit/high".
-                  value: facets?.needsAttention ?? 0,
+                  value: facets?.needsAttention ?? null,
                   tone: "text-warning",
                   active: !isAwaiting && needsAttention === "true",
                   onClick: toggleNeedsAttention,
@@ -500,14 +597,14 @@ export function PullRequestsPageClient() {
     // facets endpoint (scope=mine), so they never show team totals under a
     // "mine" heading. The two cards are the two halves of the mine list: what
     // still needs me vs. everything I've had reviewed.
-    const minePulseCards = facets
+    const minePulseCards: PulseCard[] = facets
         ? [
               {
                   key: "mine-attention",
                   label: "Needs my attention",
                   sub: "open",
                   hint: "Your open PRs where Kody left a suggestion you haven't applied yet. Click to filter to just these.",
-                  value: facets.needsAttention ?? 0,
+                  value: facets.needsAttention,
                   tone: "text-warning",
                   active: needsAttention === "true",
                   onClick: toggleNeedsAttention,
@@ -517,7 +614,7 @@ export function PullRequestsPageClient() {
                   label: "My reviewed PRs",
                   sub: "total",
                   hint: "All of your PRs Kody has already reviewed. Click to see the full queue.",
-                  value: facets.mine ?? 0,
+                  value: facets.mine,
                   tone: "text-success",
                   active: needsAttention !== "true",
                   onClick: () => {
@@ -572,13 +669,18 @@ export function PullRequestsPageClient() {
                         <div className="flex flex-wrap items-center gap-1.5">
                             {pulseCards.map((card) => {
                                 const isZero = card.value === 0;
+                                const isUnknown = card.value === null;
                                 return (
                                     <button
                                         key={card.key}
                                         type="button"
                                         onClick={card.onClick}
                                         aria-pressed={card.active}
-                                        title={card.hint}
+                                        title={
+                                            isUnknown
+                                                ? `${card.hint} This count isn't available right now.`
+                                                : card.hint
+                                        }
                                         className={cn(
                                             "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-left transition",
                                             card.active
@@ -591,11 +693,16 @@ export function PullRequestsPageClient() {
                                         <span
                                             className={cn(
                                                 "text-xs font-semibold tabular-nums",
-                                                isZero
+                                                isZero || isUnknown
                                                     ? "text-text-tertiary"
                                                     : card.tone,
                                             )}>
-                                            {card.value}
+                                            {card.value ?? "—"}
+                                            {card.partial &&
+                                            card.value !== null &&
+                                            card.value > 0
+                                                ? "+"
+                                                : ""}
                                         </span>
                                     </button>
                                 );
@@ -791,7 +898,10 @@ export function PullRequestsPageClient() {
 
                 {isAwaiting ? (
                     <div className="min-h-0 flex-1 overflow-y-auto">
-                        <AwaitingList teamId={teamId} />
+                        <AwaitingList
+                            teamId={teamId}
+                            total={facets?.awaiting}
+                        />
                     </div>
                 ) : error && !groupedPullRequests.length ? (
                     // Only when there is nothing to show. React Query marks the
@@ -815,14 +925,24 @@ export function PullRequestsPageClient() {
                     </div>
                 ) : (
                     <PrDataTable
-                        data={groupedPullRequests}
-                        loading={isLoading && !groupedPullRequests.length}
+                        data={visiblePullRequests}
+                        loading={
+                            (isLoading && !groupedPullRequests.length) ||
+                            (!!activeRuntimeFilter &&
+                                runtime.isLoading &&
+                                !visiblePullRequests.length)
+                        }
                         hasNextPage={hasNextPage}
                         isFetchingNextPage={isFetchingNextPage}
                         fetchNextPage={fetchNextPage}
                         fetchNextPageFailed={isFetchNextPageError}
                         hasActiveFilters={activeChips.length > 0}
                         onClearFilters={clearAllFilters}
+                        runtime={
+                            runtime.enabled
+                                ? { rowOf: runtime.rowOf }
+                                : undefined
+                        }
                     />
                 )}
             </Page.Content>

@@ -8,6 +8,10 @@
  * `quote-not-found`, and the guide section that holds a real quote is handed
  * to the convention verifier.
  *
+ * A spec linked by path pattern (`openspec/changes/**`) is the exception: its
+ * file belongs to the pull request, so its quote is checked against what
+ * readFile showed the agent in this review, not against the target branch.
+ *
  * An ast-grep match is its own proof: a finding that cites an ast-grep rule and
  * whose file the run's ast-grep calls actually matched skips both this gate and
  * the model verify. A finding that cites ast-grep without such a match is not
@@ -20,6 +24,13 @@ import type {
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 import type { RemoteCommands } from '@libs/code-review/infrastructure/adapters/services/collectCrossFileContexts.service';
 import type { FinderSuggestion } from '@libs/code-review/infrastructure/agents/core/finder.agent';
+import type { BaseBranchReader } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
+import {
+    matchingSpecPattern,
+    specBelongsToPullRequest,
+} from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
+import { isIdeRuleSource } from '@libs/common/utils/kody-rules/file-patterns';
+import { parseKnowledgeSourcePath } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
 /** Reads a guide file as it is on the PR's target branch. `null` when the
  *  file does not exist there (or cannot be read). */
@@ -31,6 +42,8 @@ export type GuideDirLister = (dir: string) => Promise<string[]>;
 
 /** Skill files a rule can be quoted from: prose, not scripts or data. */
 const SKILL_TEXT_FILE = /\.(md|mdx|markdown|txt)$/i;
+/** Files a team writes rules in: prose, whatever the location. */
+const DOC_FILE = /\.(md|mdc|mdx|markdown|txt|rst|adoc)$/i;
 /** Files a missing quote is looked up in, per cited skill: one `git show`
  *  each, so a reference-heavy skill cannot turn one finding into hundreds. */
 const MAX_SKILL_FALLBACK_FILES = 40;
@@ -178,6 +191,101 @@ export function recordAstGrepOutputs(
     );
 }
 
+/** Name of the tool whose successful outputs make a spec quotable. */
+export const READ_FILE_TOOL_NAME = 'readFile' as const;
+
+/** One line of readFile's output: `<line number>: <text>`. */
+const READ_FILE_LINE = /^(\d+): ?(.*)$/;
+
+/**
+ * What readFile showed the agent during one review, per file of the reviewed
+ * repository, as numbered lines. A spec is quoted from this text, never from
+ * the file read again: a quote outside the lines the agent saw is not proof
+ * it read the rule.
+ */
+export class ReadFileOutputLog {
+    private readonly files = new Map<string, Map<number, string>>();
+
+    record(path: string, output: string): void {
+        const file = stripLeading(path);
+        if (!file || !output) return;
+        const lines = new Map<number, string>();
+        // A file with CRLF endings keeps its `\r` through readFile.
+        for (const line of output.split(/\r?\n/)) {
+            const m = READ_FILE_LINE.exec(line);
+            if (m) lines.set(Number(m[1]), m[2]);
+        }
+        if (!lines.size) return;
+        const seen = this.files.get(file) ?? new Map<number, string>();
+        for (const [n, text] of lines) seen.set(n, text);
+        this.files.set(file, seen);
+    }
+
+    /** The text seen of `path`, one entry per run of consecutive lines, in
+     *  file order. Empty when the agent never read it. */
+    textsOf(path: string): string[] {
+        const seen = this.files.get(stripLeading(path));
+        if (!seen) return [];
+        const numbers = [...seen.keys()].sort((a, b) => a - b);
+        const blocks: string[][] = [];
+        let previous = Number.NaN;
+        for (const n of numbers) {
+            if (n !== previous + 1) blocks.push([]);
+            blocks[blocks.length - 1].push(seen.get(n)!);
+            previous = n;
+        }
+        return blocks.map((block) => block.join('\n'));
+    }
+}
+
+/** The same registry, with readFile (when present) recording what each
+ *  successful read of the reviewed repository showed into `log`. A read of a
+ *  linked repository (`repo`), an error and an outline record nothing. Every
+ *  other tool is untouched. */
+export function recordReadFileOutputs(
+    registry: ToolRegistry,
+    log: ReadFileOutputLog,
+): ToolRegistry {
+    if (!registry.get(READ_FILE_TOOL_NAME)) return registry;
+    return new InMemoryToolRegistry(
+        registry.list().map((tool): AgentTool =>
+            tool.name !== READ_FILE_TOOL_NAME
+                ? tool
+                : {
+                      ...tool,
+                      execute: async (input, ctx) => {
+                          const result = await tool.execute(input, ctx);
+                          const args = (input ?? {}) as Record<string, unknown>;
+                          const path =
+                              args.path ?? args.filePath ?? args.file ?? '';
+                          if (
+                              !result.isError &&
+                              !result.meta?.outlineFirst &&
+                              !args.repo &&
+                              typeof path === 'string'
+                          ) {
+                              log.record(path, result.output);
+                          }
+                          return result;
+                      },
+                  },
+        ),
+    );
+}
+
+/** A spec quotable in this review (#2921): the patterns linked to the agent,
+ *  what readFile showed it, and the pull request a spec must belong to. */
+export interface SpecCitationSources {
+    patterns: readonly string[];
+    reads: Pick<ReadFileOutputLog, 'textsOf'>;
+    pullRequest: {
+        /** Every file the pull request changes, ignored ones included. */
+        files: readonly string[];
+        /** Its title and description. */
+        text: string;
+    };
+}
+
 /** One match line of the astGrep tool output: `file:line:column [rule] ...`. */
 const AST_GREP_MATCH_LINE = /^(.+):(\d+):\d+ \[([^\]]+)\]/;
 
@@ -204,6 +312,47 @@ export function isProvenByAstGrep(
             return start === 0 || (matchLine >= start && matchLine <= end);
         }),
     );
+}
+
+/**
+ * The linked guide a citation means, spelled as it was linked. A guide of
+ * another repository is linked as `owner/repo:path`, and models cite it
+ * loosely: `repo/path`, `owner/repo/path` or the bare `path`. Each of those
+ * is accepted when it names exactly one linked guide (or a file inside one
+ * linked skill); an ambiguous or unknown citation is returned unchanged, and
+ * the gate then rejects it as before. Only linked guides are ever produced,
+ * so no other file becomes quotable.
+ */
+export function canonicalGuideCitation(
+    file: string,
+    guideFiles: readonly string[],
+): string {
+    const f = stripLeading(file);
+    if (!f || isLinkedGuide(f, guideFiles)) return f;
+    const matches = new Set<string>();
+    for (const raw of guideFiles) {
+        const g = stripLeading(raw);
+        const at = g.indexOf(':');
+        if (at <= 0) continue;
+        const repository = g.slice(0, at);
+        const inner = g.slice(at + 1);
+        const root = /(^|\/)SKILL\.md$/i.test(inner)
+            ? inner.replace(/\/?SKILL\.md$/i, '')
+            : inner;
+        const repoName = repository.split('/').pop() ?? repository;
+        for (const prefix of ['', `${repoName}/`, `${repository}/`]) {
+            const alias = `${prefix}${root}`;
+            if (f === `${prefix}${inner}` || f === alias) {
+                matches.add(g);
+            } else if (root !== inner && f.startsWith(`${alias}/`)) {
+                // A file beside a linked SKILL.md.
+                matches.add(
+                    `${repository}:${root}/${f.slice(alias.length + 1)}`,
+                );
+            }
+        }
+    }
+    return matches.size === 1 ? [...matches][0] : f;
 }
 
 /** Is `file` one of the linked guides (or inside a linked skill/directory)? */
@@ -239,7 +388,11 @@ export function isLinkedGuide(
  * it read the rule from. With `listGuideDir`, a quote missing from a cited
  * SKILL.md is looked up in that same skill's text files, and the finding is
  * re-pointed at the file that holds it. Other skills and repository files
- * never count.
+ * never count, except `instructionFiles`: the coding-agent instruction files
+ * (CLAUDE.md, AGENTS.md, ...) the review loaded from the target branch for
+ * this PR, which the agent read as they are here, and `specs`: a document
+ * under a spec pattern linked to the agent, when it belongs to this pull
+ * request and the quote is in what readFile showed the agent of it.
  */
 export async function checkConventionQuotes(
     candidates: readonly FinderSuggestion[],
@@ -247,6 +400,8 @@ export async function checkConventionQuotes(
     guideFiles: readonly string[] = [],
     listGuideDir?: GuideDirLister,
     teamInstructions?: string,
+    instructionFiles: ReadonlyArray<{ path: string; content: string }> = [],
+    specs?: SpecCitationSources,
 ): Promise<ConventionCheckResult> {
     const passed: ConventionCheckPassed[] = [];
     const rejected: ConventionCheckRejected[] = [];
@@ -262,9 +417,21 @@ export async function checkConventionQuotes(
     };
     const reject = (finding: FinderSuggestion, detail: string) =>
         rejected.push({ finding, reason: QUOTE_NOT_FOUND, detail });
+    const instructionByPath = new Map(
+        instructionFiles.map((f) => [stripLeading(f.path), f]),
+    );
 
-    for (const finding of candidates) {
-        const file = stripLeading(finding.source?.file ?? '');
+    for (const cited of candidates) {
+        const file = canonicalGuideCitation(
+            cited.source?.file ?? '',
+            guideFiles,
+        );
+        // The finding names the guide as it was linked from here on, so the
+        // comment cites the repository the rule came from.
+        const finding =
+            cited.source && file && file !== stripLeading(cited.source.file)
+                ? { ...cited, source: { ...cited.source, file } }
+                : cited;
         const quote = finding.source?.quote ?? '';
         // No source at all from an agent that has instructions: its rules
         // live there, so the verifier judges it against them rather than the
@@ -327,8 +494,44 @@ export async function checkConventionQuotes(
             return true;
         };
         if (!isLinkedGuide(file, guideFiles)) {
-            if (!passFromInstructions()) {
-                reject(finding, `${file} is not a guide linked to this review`);
+            const pattern = specs
+                ? matchingSpecPattern(file, specs.patterns)
+                : undefined;
+            const instruction = instructionByPath.get(file);
+            if (specs && pattern) {
+                const spec = specSection(file, pattern, quote, specs);
+                if ('sectionText' in spec) {
+                    passed.push({ finding, sectionText: spec.sectionText });
+                    continue;
+                }
+                // A coding-agent instruction file the review loaded stays
+                // quotable as one, whatever spec pattern its path matches.
+                if (!instruction) {
+                    if (!passFromInstructions()) {
+                        reject(finding, spec.rejected);
+                    }
+                    continue;
+                }
+            }
+            const instructionSection = instruction
+                ? findQuoteSection(instruction.content, quote)
+                : null;
+            if (instructionSection != null) {
+                // Named as the review loaded it, so the comment cites that file.
+                passed.push({
+                    finding: {
+                        ...finding,
+                        source: { ...finding.source!, file },
+                    },
+                    sectionText: instructionSection,
+                });
+            } else if (!passFromInstructions()) {
+                reject(
+                    finding,
+                    instruction
+                        ? `quote not found in ${file}`
+                        : `${file} is not a guide linked to this review`,
+                );
             }
             continue;
         }
@@ -376,6 +579,33 @@ export async function checkConventionQuotes(
     return { passed, rejected };
 }
 
+/** The section of a spec that holds `quote`, or why the spec is not a
+ *  source: it must belong to this pull request, have been read in this
+ *  review, and hold the quote in the lines the agent was shown. */
+function specSection(
+    file: string,
+    pattern: string,
+    quote: string,
+    specs: SpecCitationSources,
+): { sectionText: string } | { rejected: string } {
+    if (!specBelongsToPullRequest(file, pattern, specs.pullRequest)) {
+        return {
+            rejected: `${file} matches a linked spec but is not part of this pull request`,
+        };
+    }
+    const seen = specs.reads.textsOf(file);
+    if (!seen.length) {
+        return {
+            rejected: `${file} matches a linked spec but was not read in this run`,
+        };
+    }
+    for (const text of seen) {
+        const sectionText = findQuoteSection(text, quote);
+        if (sectionText != null) return { sectionText };
+    }
+    return { rejected: `quote not found in what was read of ${file}` };
+}
+
 /** A convention finding whose source names a tool (a CLI such as `jscpd`)
  *  instead of a document: what it cites is the tool's output, not a rule the
  *  team wrote, so there is no quote to check. It is a finding about the code
@@ -391,6 +621,114 @@ export function isToolSource(
         !isTeamInstructionsSource(file) &&
         !isLinkedGuide(file, guideFiles) &&
         astGrepRuleIdOf(finding) == null
+    );
+}
+
+/**
+ * A convention finding whose source is a file of the repository's code: the
+ * quote is a line of code shown as the pattern to follow, not a rule the team
+ * wrote, so the quote gate would drop it as "not a guide linked to this
+ * review". It is a finding about the code and is checked as one, by the
+ * verifier. A document (linked or not), an agent or Kody rule file, a linked
+ * guide and the agent's instructions stay on the quote gate; so does a quote
+ * found in the instructions, which the gate re-points at them.
+ */
+export function isCodeFileSource(
+    finding: FinderSuggestion,
+    guideFiles: readonly string[] = [],
+    teamInstructions?: string,
+): boolean {
+    const file = stripLeading((finding.source?.file ?? '').trim());
+    const quote = finding.source?.quote ?? '';
+    return (
+        /^[^\s:]+\.[a-z0-9]{1,10}$/i.test(file) &&
+        !DOC_FILE.test(file) &&
+        !isIdeRuleSource(file) &&
+        !isLinkedGuide(canonicalGuideCitation(file, guideFiles), guideFiles) &&
+        astGrepRuleIdOf(finding) == null &&
+        // The gate re-points a quote the instructions hold, but rejects one
+        // too short to identify a rule before it looks there.
+        !(
+            teamInstructions?.trim() &&
+            normalizeQuoteText(quote).length >= MIN_QUOTE_LENGTH &&
+            findQuoteSection(teamInstructions, quote) != null
+        )
+    );
+}
+
+/**
+ * The code-file citations (`isCodeFileSource`) whose quoted code is in the
+ * cited file on the target branch, read with the reader the quote gate uses
+ * for guides. The verifier compares the finding with that pattern; a quote
+ * the file does not hold (a made-up line, a wrong file) is dropped.
+ */
+export async function checkCodeFileQuotes(
+    findings: readonly FinderSuggestion[],
+    readGuide: GuideFileReader,
+): Promise<{
+    passed: FinderSuggestion[];
+    rejected: ConventionCheckRejected[];
+}> {
+    const passed: FinderSuggestion[] = [];
+    const rejected: ConventionCheckRejected[] = [];
+    for (const finding of findings) {
+        const file = stripLeading((finding.source?.file ?? '').trim());
+        const quote = finding.source?.quote ?? '';
+        // A quote of markdown marks alone normalizes to nothing: no pattern.
+        const needle = normalizeQuoteText(quote);
+        const content = needle ? await readGuide(file).catch(() => null) : null;
+        // Code holds "..." (spread, rest), so the whole quote is looked up
+        // first; a quote the model shortened with "..." still matches by parts.
+        const holds =
+            content != null &&
+            (normalizeQuoteText(content).includes(needle) ||
+                findQuoteSection(content, quote) != null);
+        if (holds) {
+            passed.push(finding);
+        } else {
+            rejected.push({
+                finding,
+                reason: QUOTE_NOT_FOUND,
+                detail: `quoted code not found in ${file} on the target branch`,
+            });
+        }
+    }
+    return { passed, rejected };
+}
+
+/**
+ * A finding resting on a record in one of the team's systems the agent can
+ * read (`Tracker__get_issue` → "Tracker issue IRR-12"). The prompt tells the
+ * agent to cite that record; it quotes no guide, so the quote gate would drop
+ * it as "not a guide linked to this review" (#2384). It is checked as a bug
+ * instead, by the verifier like any other finding. A path or a file name
+ * stays a guide citation.
+ */
+export function isTeamSystemSource(
+    finding: FinderSuggestion,
+    teamSystemTools: readonly string[] = [],
+): boolean {
+    const file = (finding.source?.file ?? '').trim();
+    if (!file || /[\/\\]/.test(file) || /\.[a-z0-9]{1,8}$/i.test(file)) {
+        return false;
+    }
+    // Tool names carry the connection's name sanitized (`Planck_Tracker`,
+    // custom-agent-mcp.tools.ts); the model cites it as it reads
+    // ("Planck Tracker issue IRR-12"). Compared with every separator as a
+    // space on both sides.
+    const words = (value: string) =>
+        value
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+    const systems = new Set(
+        teamSystemTools
+            .map((tool) => words(tool.split('__')[0] ?? ''))
+            .filter((system) => !!system),
+    );
+    const cited = words(file);
+    return [...systems].some(
+        (system) => cited === system || cited.startsWith(`${system} `),
     );
 }
 
@@ -486,6 +824,81 @@ export function makeTargetBranchGuideLister(
             throw new Error(`git ls-tree exited ${r.exitCode}`);
         }
         return r.stdout.split('\0').filter(Boolean);
+    };
+}
+
+/**
+ * Where the quote gate reads guides from. With no guide of another
+ * repository this is exactly the target-branch reader of the sandbox (and
+ * nothing without one: convention findings then take HV2, as before). When a
+ * linked guide lives in another repository (`owner/repo:path`), its reads go
+ * through the knowledge reader, which reads that repository at its
+ * configured ref or default branch; the reviewed repository's guides keep
+ * the sandbox reader, or the knowledge reader when there is no sandbox.
+ * A sandbox whose command channel cannot read the target branch (the local
+ * sandbox refuses git) falls back to the knowledge reader, which reads the
+ * same target branch the guides were loaded from.
+ */
+export function guideSourcesFor(
+    guideFiles: readonly string[],
+    knowledgeReader:
+        Pick<BaseBranchReader, 'readFile' | 'listFiles'> | undefined,
+    targetBranchReader: GuideFileReader | undefined,
+    targetBranchLister: GuideDirLister | undefined,
+): { readGuide: GuideFileReader; listGuideDir?: GuideDirLister } | undefined {
+    const isOther = (path: string) =>
+        parseKnowledgeSourcePath(stripLeading(path)) != null;
+    const hasOtherRepository = guideFiles.some(isOther);
+    if (!knowledgeReader) {
+        if (!targetBranchReader) return undefined;
+        // Nothing can read another repository here: its guides read as
+        // unreadable (their quotes are rejected), never through the target
+        // branch, which would look `owner/repo:path` up in this repository.
+        return {
+            readGuide: hasOtherRepository
+                ? (file) =>
+                      isOther(file)
+                          ? Promise.resolve(null)
+                          : targetBranchReader(file)
+                : targetBranchReader,
+            listGuideDir: targetBranchLister,
+        };
+    }
+    if (!hasOtherRepository && !targetBranchReader) return undefined;
+    const fromKnowledge: GuideFileReader = async (file) => {
+        const read = await knowledgeReader.readFile(stripLeading(file));
+        return read.status === 'ok' ? read.content : null;
+    };
+    const listFromKnowledge: GuideDirLister = (dir) =>
+        knowledgeReader.listFiles(stripLeading(dir).replace(/\/+$/, ''));
+    // The reviewed repository's guides: the sandbox's target-branch reads,
+    // and the knowledge reader when those come back empty or fail.
+    const readLocal: GuideFileReader = async (file) => {
+        try {
+            const read = await targetBranchReader?.(file);
+            if (read != null) return read;
+        } catch {
+            // A timed-out command or a dead sandbox: same target branch below.
+        }
+        return fromKnowledge(file);
+    };
+    const listLocal: GuideDirLister = targetBranchLister
+        ? async (dir) => {
+              try {
+                  return await targetBranchLister(dir);
+              } catch {
+                  return listFromKnowledge(dir);
+              }
+          }
+        : listFromKnowledge;
+    if (!hasOtherRepository) {
+        return { readGuide: readLocal, listGuideDir: listLocal };
+    }
+    return {
+        readGuide: (file) =>
+            isOther(file) ? fromKnowledge(file) : readLocal(file),
+        listGuideDir: (dir) =>
+            isOther(dir) ? listFromKnowledge(dir) : listLocal(dir),
     };
 }
 

@@ -4,6 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { analyticsPostgresConfigLoader } from '@libs/core/infrastructure/config/loaders/analytics-postgres.config.loader';
+import { kodusDataSourceFactory } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import {
     CodeReviewFeedbackModel,
     CodeReviewFeedbackSchema,
@@ -49,6 +50,7 @@ export class AnalyticsWarehouseModule {
                         new AnalyticsTypeORMFactory(
                             configService,
                         ).createTypeOrmOptions(),
+                    dataSourceFactory: kodusDataSourceFactory,
                 }),
                 TypeOrmModule.forFeature(
                     ANALYTICS_ENTITIES,

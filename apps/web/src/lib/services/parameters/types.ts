@@ -67,6 +67,7 @@ export enum OrganizationParametersConfigKey {
     BYOK_CONFIG = "byok_config",
     COCKPIT_METRICS_VISIBILITY = "cockpit_metrics_visibility",
     AUTO_LICENSE_ASSIGNMENT = "auto_license_assignment",
+    REVIEW_COMMAND_MODES_CONFIG = "review_command_modes_config",
 }
 
 export enum BoardPriorityType {
@@ -134,6 +135,12 @@ export type OrganizationParametersAutoJoinConfig = {
     domains: string[];
 };
 
+/** Review modes turned off for PR commands; a missing switch is on. */
+export type OrganizationParametersReviewCommandModesConfig = {
+    heavyBlocked?: boolean;
+    ultraBlocked?: boolean;
+};
+
 export type OrganizationParametersAutoAssignConfig = {
     enabled: boolean;
     ignoredUsers: string[];
@@ -155,6 +162,15 @@ export type OrganizationParametersAutoAssignConfig = {
      * revocation because the member list cannot confirm they are still present.
      */
     manuallyAssignedIds?: string[];
+    /** Each Git connection's own PR author lists; a connection with no entry uses the lists above. */
+    connections?: Record<
+        string,
+        {
+            ignoredUsers?: string[];
+            allowedUsers?: string[];
+            seededBotIds?: string[];
+        }
+    >;
 };
 
 export interface CockpitMetricsVisibility {

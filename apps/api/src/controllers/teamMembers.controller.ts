@@ -40,10 +40,13 @@ import {
     TeamMembersResponseDto,
     TeamMembersUpsertResponseDto,
 } from '../dtos/team-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Team Members')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('team-members')
 export class TeamMembersController {
     constructor(

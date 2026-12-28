@@ -20,6 +20,10 @@ export class AuthModel extends CoreModel {
     @Column({ type: 'boolean', default: false })
     used: boolean;
 
+    /** When a renewal exchanged this token. Null on a session that was ended. */
+    @Column({ type: 'timestamptz', nullable: true, default: null })
+    rotatedAt: Date | null;
+
     @ManyToOne('UserModel', 'auth')
     user: UserModel;
 
