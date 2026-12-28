@@ -74,7 +74,8 @@ const acts = (g: Generation) => g.finishReason.unified !== 'length' && g.content
  */
 const askedAgain = (lost: Generation) => {
     const thought = lost.content.flatMap((part) => (part.type === 'reasoning' || part.type === 'text' ? [part.text] : [])).join('\n').trim();
-    return thought ? `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${thought.slice(-THOUGHT_KEPT)}` : SECOND_ASK;
+    // The cut may fall inside a character of two units: half of one is no text a provider takes.
+    return thought ? `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${thought.slice(-THOUGHT_KEPT).replace(/^[\uDC00-\uDFFF]/, '')}` : SECOND_ASK;
 };
 /** Both turns were paid for: what the planning spent is their sum, and unknown stays unknown. */
 const bothUsages = (a: Generation['usage'], b: Generation['usage']): Generation['usage'] => {

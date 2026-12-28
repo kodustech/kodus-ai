@@ -1122,11 +1122,13 @@ describe('a planner that works on the running base machine', () => {
     it('hands a cut turn the end of its own thinking, and asks twice before the plan is lost', async () => {
         const h = await fixture();
         const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
-        const cut = { content: [{ type: 'reasoning', text: `${'a'.repeat(20_000)} so probe GET /orders` }], finishReason: { unified: 'length', raw: 'length' }, usage, warnings: [] };
+        const cut = { content: [{ type: 'reasoning', text: `${'😀'.repeat(10_000)} so probe GET /orders` }], finishReason: { unified: 'length', raw: 'length' }, usage, warnings: [] };
         const turns = [{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-6@example.com') }];
         const calls = script(turns, { at: 1, turn: cut, times: 2 });
         expect((await agentOf(h, machine('ok')).plan(agentInput(h))).probes).toHaveLength(1);
         const said = calls.at(-1).prompt.at(-1).content[0].text as string;
+        // The cut falls inside a character of two units here: its half is left out.
+        expect(said.isWellFormed()).toBe(true);
         expect(said.endsWith('so probe GET /orders')).toBe(true);
         expect(said.length).toBeLessThan(13_000);
         // The words of the ask before are not carried along: each one is the plan's conversation and one message.
