@@ -11,6 +11,11 @@ function loginStepId(stepId: string, field: 'email' | 'password'): string {
     return uuidV5From(nulJoinedDigest(['kody-runtime/login-step', stepId, field]));
 }
 
+/** The step id of a read asked again after `lost` tries with no answer. */
+function retryStepId(stepId: string, lost: number): string {
+    return uuidV5From(nulJoinedDigest(['kody-runtime/credential-retry', stepId, String(lost)]));
+}
+
 // Probe roles (docs/runtime/probe-roles.md): the credential a route needs,
 // declared in the recipe by header, service and variable NAME. The worker reads
 // the value from the running service on the claim the probe goes to, writes it
@@ -43,6 +48,19 @@ export type RolePrepared =
 /** The sign-in step that failed, as a person counts it: the cell numbers the script's steps from 0, the account screen and this text from 1. */
 const atStep = (step: number | undefined): string => (step !== undefined ? ` at step ${step + 1}` : '');
 
+type CredentialRead = { value: string } | { failure: string } | { error: EnvError };
+
+/** Why what printenv answered is no credential to send, or undefined. */
+function unusable(stdout: string, exitCode: number, value: string): string | undefined {
+    // The cell masks what looks like a secret in an exec result: a masked value is not the credential.
+    if (stdout.includes('[redacted:')) return 'could not be read: the cell masked the value, so it cannot be sent';
+    if (exitCode !== 0) return `is not set in that service (printenv exited ${exitCode})`;
+    if (!value.trim()) return 'is empty in that service';
+    if (/[\r\n]/.test(value)) return 'is not one line';
+    if (value.length < ROLE_VALUE_MIN_CHARS) return `is shorter than ${ROLE_VALUE_MIN_CHARS} characters: too short to mask in an answer without damaging it`;
+    return undefined;
+}
+
 const forms = (value: string): string[] => {
     const b64 = Buffer.from(value).toString('base64');
     return [value, b64, b64.replace(/=+$/, ''), Buffer.from(value).toString('base64url')];
@@ -58,6 +76,9 @@ export interface SessionFailure {
 /** The role values of one Run, and the one place that reads them. */
 export class RunRoles {
     private readonly cache = new Map<string, string>();
+    /** What a machine answered instead of a usable value, and how often it did not answer, by claim and variable. */
+    private readonly refused = new Map<string, string>();
+    private readonly unanswered = new Map<string, number>();
     private readonly values = new Set<string>();
     private readonly envOf = new Map<string, string>();
 
@@ -244,44 +265,41 @@ export class RunRoles {
         return value;
     }
 
-    private async read(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, name: string, role: RecipeRole, stepId: string): Promise<{ value: string } | { failure: string } | { error: EnvError }> {
-        const cached = this.cache.get(`${claimId}\0${name}`);
-        if (cached !== undefined) return { value: cached };
-        const what = `role "${name}" (${role.header} from ${role.env} of ${role.service})`;
-        const out = await env.exec(claimId, { stepId, command: `printenv ${role.env}`, service: role.service, timeoutMs: ROLE_EXEC_TIMEOUT_MS });
-        if (isSecurityViolation(out)) return { error: out };
-        if (isEnvError(out)) return { failure: `${what} could not be read: ${out.code}` };
-        if (out.transport !== 'ok') return { failure: `${what} could not be read: the connection to the machine was lost` };
-        // The cell masks what looks like a secret in an exec result: a masked value is not the credential.
-        if (out.stdout.includes('[redacted:')) return { failure: `${what} could not be read: the cell masked the value, so it cannot be sent` };
-        if (out.exitCode !== 0) return { failure: `${what} is not set in that service (printenv exited ${out.exitCode})` };
-        const value = out.stdout.replace(/\r?\n$/, '');
-        if (!value.trim()) return { failure: `${what} is empty in that service` };
-        if (/[\r\n]/.test(value)) return { failure: `${what} is not one line` };
-        if (value.length < ROLE_VALUE_MIN_CHARS) return { failure: `${what} is shorter than ${ROLE_VALUE_MIN_CHARS} characters: too short to mask in an answer without damaging it` };
-        // Known before anything else reads the value, so nothing after this can carry it unmasked.
-        this.values.add(value);
-        this.envOf.set(value, role.env);
-        this.cache.set(`${claimId}\0${name}`, value);
-        return { value };
+    private read(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, name: string, role: RecipeRole, stepId: string): Promise<CredentialRead> {
+        return this.readVariable(env, claimId, name, role, `role "${name}" (${role.header} from ${role.env} of ${role.service})`, stepId);
     }
 
     /** One variable of the test-user login on a claim; the failure names the field and the variable, never a value. */
-    private async readLogin(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, field: 'email' | 'password', source: { service: string; env: string }, stepId: string): Promise<{ value: string } | { failure: string } | { error: EnvError }> {
-        const key = `${claimId}\0login:${field}`;
+    private readLogin(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, field: 'email' | 'password', source: { service: string; env: string }, stepId: string): Promise<CredentialRead> {
+        return this.readVariable(env, claimId, `login:${field}`, source, `login ${field} (${source.env} of ${source.service})`, stepId);
+    }
+
+    /**
+     * A variable of a service, asked of the machine once: what it answered stands for the Run, a refusal too (the cell masks
+     * the same value every time, an unset variable stays unset). Only an answer that never came is asked again, under
+     * another step id: the cell acknowledges a step id it has seen and answers nothing, so the hub waited out its timeout
+     * on every command of the planner (18 waits of 20 s in one plan).
+     */
+    private async readVariable(env: Pick<EnvironmentRuntime, 'exec'>, claimId: string, name: string, source: { service: string; env: string }, what: string, stepId: string): Promise<CredentialRead> {
+        const key = `${claimId}\0${name}`;
         const cached = this.cache.get(key);
         if (cached !== undefined) return { value: cached };
-        const what = `login ${field} (${source.env} of ${source.service})`;
-        const out = await env.exec(claimId, { stepId, command: `printenv ${source.env}`, service: source.service, timeoutMs: ROLE_EXEC_TIMEOUT_MS });
+        const refused = this.refused.get(key);
+        if (refused !== undefined) return { failure: refused };
+        const lost = this.unanswered.get(key) ?? 0;
+        const out = await env.exec(claimId, { stepId: lost ? retryStepId(stepId, lost) : stepId, command: `printenv ${source.env}`, service: source.service, timeoutMs: ROLE_EXEC_TIMEOUT_MS });
         if (isSecurityViolation(out)) return { error: out };
-        if (isEnvError(out)) return { failure: `${what} could not be read: ${out.code}` };
-        if (out.transport !== 'ok') return { failure: `${what} could not be read: the connection to the machine was lost` };
-        if (out.stdout.includes('[redacted:')) return { failure: `${what} could not be read: the cell masked the value, so it cannot be sent` };
-        if (out.exitCode !== 0) return { failure: `${what} is not set in that service (printenv exited ${out.exitCode})` };
+        if (isEnvError(out) || out.transport !== 'ok') {
+            this.unanswered.set(key, lost + 1);
+            return { failure: `${what} could not be read: ${isEnvError(out) ? out.code : 'the connection to the machine was lost'}` };
+        }
         const value = out.stdout.replace(/\r?\n$/, '');
-        if (!value.trim()) return { failure: `${what} is empty in that service` };
-        if (/[\r\n]/.test(value)) return { failure: `${what} is not one line` };
-        if (value.length < ROLE_VALUE_MIN_CHARS) return { failure: `${what} is shorter than ${ROLE_VALUE_MIN_CHARS} characters: too short to mask in an answer without damaging it` };
+        const problem = unusable(out.stdout, out.exitCode, value);
+        if (problem) {
+            this.refused.set(key, `${what} ${problem}`);
+            return { failure: `${what} ${problem}` };
+        }
+        // Known before anything else reads the value, so nothing after this can carry it unmasked.
         this.values.add(value);
         this.envOf.set(value, source.env);
         this.cache.set(key, value);

@@ -140,6 +140,33 @@ describe('the role value never leaves the worker', () => {
     const b64url = (v: string) => Buffer.from(v).toString('base64url');
     const forms = (v: string) => [v, b64(v), b64(v).replace(/=+$/, ''), b64url(v)];
 
+    describe('a value that cannot be read', () => {
+        const primed = async (exec: (n: number, req: any) => any, times = 3) => {
+            const { env, execs } = machines({ exec: (_c, req) => exec(execs.length, req) });
+            const roles = runRolesOf({ admin: ROLES.admin })!;
+            for (let i = 0; i < times; i++) await roles.prime(env, 'b', (n) => `prime-${n}`);
+            return { execs, roles, env };
+        };
+        const ok = (req: any, stdout: string, exitCode = 0) => ({ stepId: req.stepId, exitCode, stdout, stderr: '', truncated: false, durationMs: 1, transport: 'ok' });
+
+        it.each([
+            ['masked by the cell', '[redacted:jwt]\n', 0, 'the cell masked the value'],
+            ['not set', '', 1, 'is not set in that service'],
+            ['too short', 'abc\n', 0, 'is shorter than'],
+        ])('is asked once when it is %s, and its probe is refused with the reason', async (_name, stdout, exitCode, reason) => {
+            const { execs, roles, env } = await primed((_n, req) => ok(req, stdout, exitCode));
+            expect(await prepareRole(roles, { env, claimId: 'b', probe: adminProbe, stepId: 'round-1' })).toEqual({ failure: expect.stringContaining(reason) });
+            expect(execs).toHaveLength(1);
+        });
+
+        it('is asked again under another step id when the machine did not answer', async () => {
+            const { execs } = await primed((n, req) => (n < 3 ? { ...ok(req, ''), transport: 'lost' } : ok(req, 'base-admin-5f3a91c0\n')), 5);
+            expect(execs).toHaveLength(3);
+            expect(new Set(execs.map((e) => e.req.stepId)).size).toBe(3);
+            expect(execs[0].req.stepId).toBe('prime-0');
+        });
+    });
+
     it('masks every form of the value in the answer before the report, the gate steps or the evidence read it', async () => {
         // an app that echoes the credential it was given: raw, base64 and inside a nested value
         const { env } = machines({ echo: (_c, v) => JSON.stringify({ you: v, basic: b64(v), url: b64url(v), nested: { list: [`token=${v}`] } }) });
