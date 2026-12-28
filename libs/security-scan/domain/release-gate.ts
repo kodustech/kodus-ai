@@ -329,9 +329,11 @@ export function gateCoverage(scan: {
     coverage?: CodeCoverage;
 }): GateCoverage | undefined {
     const c = scan.coverage;
-    if (!c || typeof c.unitsTotal !== 'number') return undefined;
+    // Not recorded is not zero files read.
+    if (typeof c?.unitsTotal !== 'number' || typeof c.unitsDone !== 'number')
+        return undefined;
     return {
-        read: c.unitsDone ?? 0,
+        read: c.unitsDone,
         total: c.unitsTotal,
         ...(c.filesBeyondPlan ? { filesBeyondPlan: c.filesBeyondPlan } : {}),
     };

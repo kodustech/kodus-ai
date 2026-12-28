@@ -3,7 +3,7 @@ import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, screen } from "@testing-library/react";
 
-import { ApplicationResults } from "./application-context";
+import { ApplicationResults, latestReports } from "./application-context";
 import { RepositoryReports } from "./repository-reports";
 import { cyclone, sharedPackages } from "./sbom";
 import { renderWithQuery as render } from "./testing/render-with-query";
@@ -666,4 +666,33 @@ it("says in the closed row that a bucket differs from Terraform, in plain words"
     expect(screen.getByText("Differs from Terraform")).toBeTruthy();
     expect(screen.getByText("Not read")).toBeTruthy();
     expect(screen.queryByText("drift")).toBeNull();
+});
+
+it("keeps the last report in view when a newer scan failed before writing one", () => {
+    const scan = (uuid: string, status: string, hasReport?: true) =>
+        ({
+            uuid,
+            status,
+            hasReport,
+            contextProfile: "repository",
+            analyses: ["supply"],
+            repository: { id: "1", platform: "GITHUB", host: "github.com" },
+        }) as unknown as SecurityScan;
+    expect(
+        latestReports(
+            [
+                scan("failed-2", "failed"),
+                scan("failed-1", "failed"),
+                scan("good", "completed", true),
+                scan("older", "completed", true),
+            ],
+            "supply",
+        ).map((s) => s.uuid),
+    ).toEqual(["failed-2", "good"]);
+    expect(
+        latestReports(
+            [scan("new", "completed", true), scan("old", "completed", true)],
+            "supply",
+        ).map((s) => s.uuid),
+    ).toEqual(["new"]);
 });

@@ -480,7 +480,7 @@ describe('CliSecurityGateController', () => {
     });
 
     describe('rate limit', () => {
-        it('refuses the call past the limit with a 429, per team and before any read', async () => {
+        it('refuses the call past the limit with a 429, counted by team and before reading the findings', async () => {
             const { controller, rateLimiter, issues } = setup({
                 repositoryIds: ['r1'],
                 scans: [scanOf('r1')],

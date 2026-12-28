@@ -118,7 +118,9 @@ const MAX_PATH_LENGTH = 4096;
 const SECRET_NAME_START =
     /^(?:\.env|id_(?:rsa|dsa|ecdsa|ed25519)|kubeconfig(?:\.|$))/i;
 const SECRET_NAME_END =
-    /(?:\.(?:pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfvars\.json)|\.tfstate(?:\.[^./]*)?)$/i;
+    /(?:\.(?:pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfvars\.json))$/i;
+/** State and every copy of it: `x.tfstate.1700000000.backup` too. */
+const STATE_NAME = /\.tfstate(?:\.|$)/i;
 /** Whole names: tested only when the name is this short. */
 const CREDENTIAL_NAME =
     /^(?:\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.htpasswd|\.vault-token|application_default_credentials\.json)$/i;
@@ -148,7 +150,9 @@ const SECRET_BASENAME = {
         SECRET_NAME_START.test(name.slice(0, NAME_EDGE)) ||
         SECRET_NAME_END.test(name.slice(-NAME_EDGE)) ||
         (name.length <= SHORT_NAME &&
-            (CREDENTIAL_NAME.test(name) || SERVICE_ACCOUNT_NAME.test(name))),
+            (CREDENTIAL_NAME.test(name) ||
+                STATE_NAME.test(name) ||
+                SERVICE_ACCOUNT_NAME.test(name))),
 };
 
 const isSeparator = (c: number) => c === 47 || c === 92; // `/` or `\\`

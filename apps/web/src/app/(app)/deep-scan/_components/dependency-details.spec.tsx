@@ -218,3 +218,11 @@ it("drops an advisory the live check no longer lists, unless that check was not 
     show(vulnerable, { monitoring: { ...monitoring, partial: true } });
     expect(screen.getAllByText(/CVE-2026-1/).length).toBeGreaterThan(0);
 });
+
+it("never calls a package safe after a live check that did not finish", () => {
+    show(
+        { packages: [pkg("a")] },
+        { monitoring: { ...checked, partial: true } },
+    );
+    expect(cell("a@1.0.0")).toBe("Not checked");
+});

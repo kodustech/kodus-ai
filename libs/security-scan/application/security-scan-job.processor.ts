@@ -7,6 +7,7 @@ import {
     buildChainVerifyPrompt,
     chainFiles,
     CHAIN_VERIFY_SYSTEM_PROMPT,
+    chainEvidence,
     testChains,
     proposeChains,
 } from './attack-chains';
@@ -1643,6 +1644,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // or the limit leaves the findings as they are.
         const chainBase =
             storedReport ?? scan.applicationReport ?? applicationReport;
+        const chainFindings = [...(scan.reported ?? []), ...jobReported];
         const attackChains =
             result.stoppedByBudget || !chainBase || !model.slot
                 ? undefined
@@ -1650,7 +1652,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       engine,
                       scan,
                       chainBase,
-                      [...(scan.reported ?? []), ...jobReported],
+                      chainFindings,
                       {
                           sandbox,
                           model,
@@ -1662,6 +1664,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       signal?.throwIfAborted();
                       return undefined;
                   });
+        // Not looked at is not "none found": told, when there was something
+        // to combine.
+        const chainsSkipped =
+            !attackChains &&
+            !!chainBase &&
+            chainEvidence(chainBase, chainFindings, scan.repository.id).length >
+                1
+                ? result.stoppedByBudget
+                    ? ('budget' as const)
+                    : ('failed' as const)
+                : undefined;
         const instructionReview = result.stoppedByBudget
             ? undefined
             : await reviewInstructions({
@@ -1686,6 +1699,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             uncheckedChains: attackChains.unchecked,
                         }),
                     },
+                }),
+            ...(chainBase &&
+                chainsSkipped && {
+                    applicationReport: { ...chainBase, chainsSkipped },
                 }),
             status: result.stoppedByBudget
                 ? SecurityScanStatus.STOPPED_BY_BUDGET

@@ -8,6 +8,10 @@ import type {
     PackageAlert,
     PackageReach,
 } from "@libs/security-scan/domain/advisory-details";
+import {
+    runtimeFix,
+    runtimeProblem,
+} from "@libs/security-scan/domain/fix-queue";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
@@ -240,9 +244,7 @@ function AdvisoryList({
                         name={`Node.js ${r.version}`}
                         note="Act now">
                         <p>
-                            {r.endOfLife
-                                ? `This Node.js line stopped getting security fixes on ${r.endOfLife}. Move to a supported LTS line.`
-                                : `${r.securityReleases} security ${r.securityReleases === 1 ? "release" : "releases"} came out after this version. Upgrade to ${r.upgradeTo}, the latest of its line.`}
+                            {runtimeProblem(r)} {runtimeFix(r)}
                         </p>
                         <p className="text-text-secondary break-all">
                             {r.path}

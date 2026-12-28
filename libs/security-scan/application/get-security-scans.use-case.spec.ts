@@ -554,6 +554,7 @@ describe('cloud account findings on a scan', () => {
                 chain('Leaked key used by the export job', 'secret'),
             ],
             uncheckedChains: ['Prod bucket feeds the export job'],
+            chainsSkipped: 'budget',
             accounts: [
                 {
                     connectionId: 'c_' + 'a'.repeat(32),
@@ -584,6 +585,7 @@ describe('cloud account findings on a scan', () => {
         // Every chain: one that cites only code may still name the account.
         expect(scan.applicationReport?.attackChains).toBeUndefined();
         expect(scan.applicationReport?.uncheckedChains).toBeUndefined();
+        expect(scan.applicationReport?.chainsSkipped).toBeUndefined();
     });
 
     it('are shown to who may see the account check', async () => {

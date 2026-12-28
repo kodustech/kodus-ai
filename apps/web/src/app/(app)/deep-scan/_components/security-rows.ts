@@ -569,7 +569,10 @@ export function useSecurityRows({
             fixQueue({
                 checks: open,
                 ...(areas.includes("supply")
-                    ? { packages: report.monitoring?.packages }
+                    ? {
+                          packages: report.monitoring?.packages,
+                          runtimes: report.monitoring?.runtimes,
+                      }
                     : {}),
                 ...(areas.includes("cloud")
                     ? {

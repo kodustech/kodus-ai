@@ -928,6 +928,46 @@ describe('SecurityScanJobProcessor', () => {
         );
     });
 
+    it.each([
+        ['stopped at its limit', { stoppedByBudget: true }, 'budget'],
+        ['could not run the step', {}, 'failed'],
+    ])(
+        'says attack chains were not looked for when the scan %s',
+        async (_name, result, expected) => {
+            const risk = (line: number) => ({
+                rule: 'repository-secret',
+                severity: 'high',
+                path: 'src/config.ts',
+                line,
+                facts: ['AWS access key'],
+            });
+            const record = scanRecord();
+            const { processor, scans } = setup(
+                { result: finishedResult(result) },
+                {
+                    ...record,
+                    applicationReport: {
+                        sources: [
+                            {
+                                repository: record.repository,
+                                packages: [],
+                                resources: [],
+                                partial: false,
+                                secretRisks: [risk(1), risk(2)],
+                            },
+                        ],
+                        buckets: [],
+                        review: { infrastructure: 'ok' },
+                    },
+                } as any,
+            );
+            await processor.process('job-1');
+            expect(lastUpdate(scans).applicationReport?.chainsSkipped).toBe(
+                expected,
+            );
+        },
+    );
+
     it('passes a request the slice gave up on to the next slice, at its reservation', async () => {
         const { processor, scans, jobQueue } = setup({});
         (scans as any).raiseCommittedSpend = jest.fn(async () => undefined);

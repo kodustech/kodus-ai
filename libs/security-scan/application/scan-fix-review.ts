@@ -581,8 +581,10 @@ export class ScanFixReview {
                 if (files.some((f) => isDeepScanDeniedPath(f))) continue;
                 // One file at a time, until one is back: an issue can be in
                 // many files, and the provider limits how fast it is asked.
+                // Only a file this pull request changed can have gone back: one
+                // the fix never touched is the same as before it.
                 let wentBack = false;
-                for (const f of files) {
+                for (const f of files.filter((f) => paths.includes(f))) {
                     const [b, a] = await Promise.all([
                         read(issue.lastSeenCommitSha, f),
                         read(sha, f),

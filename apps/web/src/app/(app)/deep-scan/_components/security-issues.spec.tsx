@@ -296,6 +296,27 @@ describe("one list for everything", () => {
         expect(titles()).toEqual([]);
     });
 
+    it("lists a Node.js version to upgrade, as the Dependencies page does", async () => {
+        report("all", [source()], {
+            monitoring: {
+                ...lodash.monitoring,
+                runtimes: [
+                    {
+                        name: "node",
+                        version: "24.3.0",
+                        path: ".nvmrc",
+                        urgency: "now",
+                        securityReleases: 2,
+                        upgradeTo: "24.9.0",
+                    },
+                ],
+            },
+        });
+        show({ scans: [scan("all")] });
+        await screen.findByText("Node.js 24.3.0");
+        expect(rowOf("Node.js 24.3.0").textContent).toContain("Dependencies");
+    });
+
     it("keeps the dependencies of an earlier scan when the latest read the code alone", async () => {
         report("all", [source()], lodash);
         report("infra", [source(repository, secret)]);

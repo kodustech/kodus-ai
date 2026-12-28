@@ -1,5 +1,6 @@
 import { codeReadGap } from './read-gaps';
 import {
+    gateCoverage,
     gateConcerns,
     releaseGate,
     scanIsPartial,
@@ -464,4 +465,11 @@ it('warns when packages have no lockfile, once, with what to do', () => {
     expect(concerns).toHaveLength(1);
     expect(concerns[0].code).toBe('dependencies-unchecked');
     expect(concerns[0].note).toContain('Commit the lockfile');
+});
+
+it('leaves the coverage out when how much was read was not recorded, never zero', () => {
+    expect(gateCoverage({ coverage: { unitsTotal: 9 } })).toBeUndefined();
+    expect(gateCoverage({ coverage: { unitsTotal: 9, unitsDone: 0 } })).toEqual(
+        { read: 0, total: 9 },
+    );
 });

@@ -361,7 +361,10 @@ function Packages({
         const sourceChecked =
             report.catalog ||
             !!row.source.advisoriesChecked ||
-            (live(monitoring) && isOwn(report, scan, row.source));
+            (live(monitoring) &&
+                !monitoring?.failed &&
+                !monitoring?.partial &&
+                isOwn(report, scan, row.source));
         if (
             !row.advisories.length &&
             (!sourceChecked ||

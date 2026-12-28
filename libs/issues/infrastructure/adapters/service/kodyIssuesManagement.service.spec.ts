@@ -1,3 +1,4 @@
+import { IssueStatus } from '@libs/core/infrastructure/config/types/general/issues.type';
 import { IssueSource } from '@libs/issues/domain/interfaces/issues.interface';
 import { Test, TestingModule } from '@nestjs/testing';
 import { KodyIssuesManagementService } from './kodyIssuesManagement.service';
@@ -471,6 +472,12 @@ describe('KodyIssuesManagementService', () => {
             );
             expect(issuesServiceMock.findByFileAndStatus).toHaveBeenCalledTimes(
                 1,
+            );
+            expect(issuesServiceMock.findByFileAndStatus).toHaveBeenCalledWith(
+                baseParams.organizationAndTeamData.organizationId,
+                baseParams.repository.id,
+                Array.from({ length: 500 }, (_, i) => 'src/' + i + '.ts'),
+                IssueStatus.OPEN,
             );
             expect(read).not.toHaveBeenCalled();
         });

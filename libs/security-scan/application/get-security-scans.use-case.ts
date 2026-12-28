@@ -475,6 +475,7 @@ export class GetSecurityScansUseCase {
                     // may name it, whatever it cites.
                     attackChains: _chains,
                     uncheckedChains: _unchecked,
+                    chainsSkipped: _skipped,
                     review,
                     ...application
                 } = scan.applicationReport;

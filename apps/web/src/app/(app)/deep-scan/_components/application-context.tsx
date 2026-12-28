@@ -222,6 +222,7 @@ export function ScanReport({
                     <AttackChains
                         chains={report.attackChains ?? []}
                         unchecked={report.uncheckedChains}
+                        skipped={report.chainsSkipped}
                     />
                     {report.review &&
                         (
@@ -432,9 +433,13 @@ const emptyHelp: Partial<Record<ReportView, string>> = {
     infrastructure:
         "Select Infrastructure to review Terraform, Dockerfiles, Kubernetes manifests and Helm charts.",
 };
-/** The scans whose reports a view shows: the newest per repository. */
+/**
+ * The scans whose reports a view shows: the newest per repository, and, when
+ * that one ended without a report, the newest that has one too: a failed scan
+ * must not hide what an earlier one found.
+ */
 export function latestReports(scans: SecurityScan[], view: ReportView) {
-    const seen = new Set<string>();
+    const seen = new Map<string, boolean>();
     return scans
         .filter(
             (s) =>
@@ -448,8 +453,9 @@ export function latestReports(scans: SecurityScan[], view: ReportView) {
         .filter((scan) => {
             if (view === "overview") return true;
             const key = repositoryKey(scan.repository);
-            if (seen.has(key)) return false;
-            seen.add(key);
+            const report = !!scan.hasReport;
+            if (seen.has(key) && (seen.get(key) || !report)) return false;
+            seen.set(key, report);
             return true;
         });
 }

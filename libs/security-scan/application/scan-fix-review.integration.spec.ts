@@ -277,6 +277,37 @@ const gate = resolveMongoTestGate('kodus_test', false);
             });
             expect(LLM.run).toHaveBeenCalledTimes(1);
         });
+        it('keeps a fixed issue closed when a later pull request leaves its other place as it always was', async () => {
+            await deliver('merged');
+            await issues.updateMany(
+                {},
+                {
+                    $set: {
+                        occurrences: [
+                            { filePath: 'example.ts' },
+                            { filePath: 'untouched.ts' },
+                        ],
+                    },
+                },
+            );
+            const later = 'c'.repeat(40);
+            git.getDefaultBranchHead.mockResolvedValue({
+                branch: 'main',
+                sha: later,
+            });
+            git.getFileContentAtRef.mockImplementation(
+                async ({ path, ref }: { path: string; ref: string }) =>
+                    path === 'untouched.ts' ? 'same' : path + ref,
+            );
+            await deliver(
+                'merged',
+                'main',
+                (Date.now() - createdAt.getTime()) / 10000 + 10,
+                8,
+                later,
+            );
+            expect((await issue())?.status).toBe('resolved');
+        });
         it('never credits an unchanged package version for a withdrawn bulletin', async () => {
             await issues.deleteMany({});
             await watches.create({

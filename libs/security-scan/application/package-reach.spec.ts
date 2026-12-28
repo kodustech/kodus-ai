@@ -424,3 +424,68 @@ it.each([
         expect(s.packages[0].reach).not.toHaveProperty('functionsNotSeen');
     },
 );
+
+it('never says the affected Go package is not imported when one listed path cannot be searched', async () => {
+    checkout({ 'a.go': 'package a\nimport "golang.org/x/net/html"\n' });
+    const s = source([
+        pkg('golang.org/x/net', {
+            ecosystem: 'Go',
+            path: 'go.mod',
+            advisories: ['GO-2022-0969'],
+        }),
+    ]);
+    await packageReach(
+        sandbox(),
+        s,
+        undefined,
+        osv({
+            affected: [
+                {
+                    package: { name: 'golang.org/x/net', ecosystem: 'Go' },
+                    ecosystem_specific: {
+                        imports: [
+                            { path: 'golang.org/x/net/http2' },
+                            { path: 'golang.org/x/net/bad path' },
+                        ],
+                    },
+                },
+            ],
+        }),
+    );
+    expect(s.packages[0].reach).toEqual({
+        status: 'imported',
+        file: 'a.go',
+        line: 2,
+    });
+});
+
+it('finds the affected Go package imported with backticks', async () => {
+    checkout({ 'a.go': 'package a\nimport `golang.org/x/net/http2`\n' });
+    const s = source([
+        pkg('golang.org/x/net', {
+            ecosystem: 'Go',
+            path: 'go.mod',
+            advisories: ['GO-2022-0969'],
+        }),
+    ]);
+    await packageReach(
+        sandbox(),
+        s,
+        undefined,
+        osv({
+            affected: [
+                {
+                    package: { name: 'golang.org/x/net', ecosystem: 'Go' },
+                    ecosystem_specific: {
+                        imports: [{ path: 'golang.org/x/net/http2' }],
+                    },
+                },
+            ],
+        }),
+    );
+    expect(s.packages[0].reach).toEqual({
+        status: 'imported',
+        file: 'a.go',
+        line: 2,
+    });
+});

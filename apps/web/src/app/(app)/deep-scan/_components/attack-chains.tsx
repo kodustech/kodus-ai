@@ -42,13 +42,16 @@ export function chainPrompt(chain: Chain): string {
 export function AttackChains({
     chains,
     unchecked = [],
+    skipped,
 }: {
     chains: Chain[];
     /** Titles of the ones nobody could confirm or rule out. */
     unchecked?: string[];
+    /** Nobody looked for combinations, and why. */
+    skipped?: "budget" | "failed";
 }) {
     const [copied, setCopied] = useState<number>();
-    if (!chains.length && !unchecked.length) return null;
+    if (!chains.length && !unchecked.length && !skipped) return null;
     const copy = async (n: number) => {
         await ClipboardHelpers.copyTextToClipboard(chainPrompt(chains[n]));
         setCopied(n);
@@ -127,6 +130,13 @@ export function AttackChains({
                     </li>
                 ))}
             </ol>
+            {skipped && (
+                <p role="status" className="text-xs">
+                    {skipped === "budget"
+                        ? "Not checked: the scan stopped at its spending limit before looking for issues an attacker could combine. Run the scan again to continue from where it stopped."
+                        : "Not checked: something failed while looking for issues an attacker could combine. Scan again to check."}
+                </p>
+            )}
             {unchecked.length > 0 && (
                 <div className="space-y-1 text-xs">
                     <p>

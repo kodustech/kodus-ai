@@ -53,6 +53,15 @@ describe("AttackChains", () => {
         expect(chainPrompt(chain)).toContain("revoked at the provider");
     });
 
+    it("says nobody looked for combinations, instead of showing nothing", () => {
+        const { rerender } = render(
+            <AttackChains chains={[]} skipped="budget" />,
+        );
+        screen.getByText(/stopped at its spending limit before looking/);
+        rerender(<AttackChains chains={[]} skipped="failed" />);
+        screen.getByText(/something failed while looking/);
+    });
+
     it("names what could not be checked, never as confirmed", () => {
         render(
             <AttackChains chains={[]} unchecked={["Leaked key opens S3"]} />,

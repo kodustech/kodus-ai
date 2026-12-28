@@ -286,9 +286,14 @@ export async function packageReach(
                 const paths = imports
                     ?.map((i) => i.path)
                     .filter((p) => GO_PATH.test(p) && !p.includes('..'));
-                if (imports && paths?.length) {
+                // A path that cannot be searched may be the one imported: then
+                // only the module is looked for, and nothing is ruled out.
+                if (imports && paths?.length === imports.length) {
                     const search: Search = {
-                        patterns: [...new Set(paths)].map((p) => '"' + p + '"'),
+                        patterns: [...new Set(paths)].flatMap((p) => [
+                            '"' + p + '"',
+                            '`' + p + '`',
+                        ]),
                         files: ['*.go'],
                     };
                     const place = await firstPlace(sandbox, search, step);

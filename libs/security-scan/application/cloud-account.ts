@@ -718,12 +718,13 @@ export function groupBucketFindings(
         const key = [f.title, f.kind, f.severity].join('\0');
         groups.set(key, [...(groups.get(key) ?? []), f]);
     }
+    const grouped = new Set([...groups.values()].flat());
     const emitted = new Set<string>();
     const out: AccountFinding[] = [];
     for (const f of findings) {
         const key = [f.title, f.kind, f.severity].join('\0');
         const group = groups.get(key);
-        if (!group || group.length < 2 || !group.includes(f)) {
+        if (!group || group.length < 2 || !grouped.has(f)) {
             out.push(f);
             continue;
         }

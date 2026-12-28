@@ -928,3 +928,37 @@ describe('what can happen, in one sentence', () => {
         ).toBeUndefined();
     });
 });
+
+it('lists a pinned Node.js version that needs an upgrade, with the step that solves it', () => {
+    const [behind, ended] = fixQueue({
+        runtimes: [
+            {
+                version: '24.3.0',
+                path: '.nvmrc',
+                line: 1,
+                securityReleases: 2,
+                upgradeTo: '24.9.0',
+            },
+            {
+                version: '18.0.0',
+                path: 'Dockerfile',
+                securityReleases: 3,
+                upgradeTo: '18.20.8',
+                endOfLife: '2025-04-30',
+            },
+        ],
+    });
+    expect(behind).toMatchObject({
+        key: 'runtime:node@24.3.0',
+        area: 'dependency',
+        severity: 'high',
+        title: 'Node.js 24.3.0',
+        where: '.nvmrc:1',
+        what: '2 security releases came out after this version.',
+        fix: 'Upgrade to 24.9.0, the latest of its line.',
+    });
+    expect(ended).toMatchObject({
+        what: 'This Node.js line stopped getting security fixes on 2025-04-30.',
+        fix: 'Move to a supported LTS line.',
+    });
+});

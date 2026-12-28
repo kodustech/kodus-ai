@@ -275,6 +275,8 @@ export type SecurityScan = {
         since?: ReportSince;
         /** Possible attack chains nobody could confirm or rule out: titles. */
         uncheckedChains?: string[];
+        /** Why nobody looked for attack chains; absent when it was done. */
+        chainsSkipped?: "budget" | "failed";
         /** Attacks that combine code, cloud, credentials and agent files. */
         attackChains?: {
             title: string;

@@ -456,6 +456,24 @@ function packageFix(p: {
     return p.advisories.some((a) => a.fixed) ? {} : { fix: NO_FIXED_VERSION };
 }
 
+type PinnedRuntime = {
+    securityReleases: number;
+    upgradeTo?: string;
+    endOfLife?: string;
+};
+
+/** What is wrong with a pinned Node.js version, in one sentence. */
+export const runtimeProblem = (r: PinnedRuntime) =>
+    r.endOfLife
+        ? `This Node.js line stopped getting security fixes on ${r.endOfLife}.`
+        : `${r.securityReleases} security ${r.securityReleases === 1 ? 'release' : 'releases'} came out after this version.`;
+
+/** The one step that solves it. */
+export const runtimeFix = (r: PinnedRuntime) =>
+    r.endOfLife || !r.upgradeTo
+        ? 'Move to a supported LTS line.'
+        : `Upgrade to ${r.upgradeTo}, the latest of its line.`;
+
 export function fixQueue(input: {
     findings?: {
         uuid: string;
@@ -497,6 +515,15 @@ export function fixQueue(input: {
         reach?: { status: string; file?: string; line?: number };
         /** Workflow lines that use an action. */
         places?: string[];
+    }[];
+    /** Pinned runtimes to upgrade (see RuntimeAlert). */
+    runtimes?: {
+        version: string;
+        path: string;
+        line?: number;
+        securityReleases: number;
+        upgradeTo?: string;
+        endOfLife?: string;
     }[];
     /** `id` is cloudFindingId; reports older than that carry none. */
     cloud?: {
@@ -626,6 +653,21 @@ export function fixQueue(input: {
                     item: p.name + '@' + p.version,
                 },
             })),
+        ...(input.runtimes ?? []).map((r): QueueItem => {
+            const where = r.path + (r.line ? ':' + r.line : '');
+            return {
+                key: 'runtime:node@' + r.version,
+                area: 'dependency',
+                severity: 'high',
+                title: 'Node.js ' + r.version,
+                where,
+                places: [where],
+                sure: 'checked',
+                what: runtimeProblem(r),
+                fix: runtimeFix(r),
+                link: { view: 'dependencies' },
+            };
+        }),
         ...(input.cloud ?? []).map((c): QueueItem => {
             const members = c.findings.flatMap((f) => (f.id ? [f.id] : []));
             const key =

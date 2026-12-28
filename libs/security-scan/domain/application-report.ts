@@ -351,6 +351,11 @@ export type ApplicationReport = {
     attackChains?: AttackChain[];
     /** Proposed, and neither confirmed nor ruled out: their titles. */
     uncheckedChains?: string[];
+    /**
+     * There was something to combine and nobody looked: the scan stopped at
+     * its limit first, or the step failed. Absent, it was looked at.
+     */
+    chainsSkipped?: 'budget' | 'failed';
     /** What moved since the last scan of the repository; see report-changes.ts. */
     since?: import('./report-changes').ReportSince;
     buckets: {

@@ -87,6 +87,8 @@ describe('isSecretFilePath — tool credential files', () => {
         'home/.kube/config-3-    token: x',
         'keys/ci-service-account.json:4:"private_key": "x"',
         'ops/kubeconfig.prod',
+        'infra/terraform.tfstate.backup.1:12:"secret": "x"',
+        'infra/terraform.tfstate.1700000000.backup:12:"secret": "x"',
     ])('drops grep lines from %s', (line) => {
         expect(withoutSecretFileLines(`src/a.ts:1:ok\n${line}`)).toBe(
             'src/a.ts:1:ok',
