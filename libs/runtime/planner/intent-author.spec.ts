@@ -780,8 +780,9 @@ describe('where a probe goes, and the status it asserts', () => {
         expect(servedRoutesOf([mounted], DECLARED)).toEqual([{ entryPoint: 'POST /v1/orders', target: { service: 'api', port: 5001 }, prefix: '/checkout-api' }]);
         expect(ask({ servedRoutes: servedRoutesOf([mounted], DECLARED) }).probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/checkout-api/v1/orders' }]);
         // A route the diff declares by that very name is its own, and one that fits two says nothing.
-        expect(servedRoutesOf([mounted], [...DECLARED, 'POST /checkout-api/v1/orders'])[0]).toMatchObject({ entryPoint: 'POST /checkout-api/v1/orders', prefix: '' });
-        expect(servedRoutesOf([mounted], [...DECLARED, 'POST /v1/:kind'])[0]).toMatchObject({ entryPoint: 'POST /checkout-api/v1/orders' });
+        const asNamed = [{ entryPoint: 'POST /checkout-api/v1/orders', target: { service: 'api', port: 5001 }, prefix: '' }];
+        expect(servedRoutesOf([mounted], [...DECLARED, 'POST /checkout-api/v1/orders'])).toEqual(asNamed);
+        expect(servedRoutesOf([mounted], [...DECLARED, 'POST /v1/:kind'])).toEqual(asNamed);
     });
 
     // Seen live (2026-12-28): one port served several apps by a host header and behind a sign-in, so all 7 checks of a PR
