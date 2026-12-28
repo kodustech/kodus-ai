@@ -144,6 +144,35 @@ resource "aws_iam_policy" "p" {
     ).toEqual([]);
 });
 
+it('reads each policy statement on its own, and a storage account setting as what it allows', () => {
+    const policy = (statements: string) =>
+        rules(`
+resource "aws_iam_policy" "p" {
+  policy = jsonencode({ Statement = [${statements}] })
+}`);
+    const read =
+        '{ Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::a/*" }';
+    // A wildcard Deny beside a narrow Allow restricts: it is no admin policy.
+    expect(
+        policy(
+            read +
+                ', { Effect = "Deny", Action = "*", Resource = "*", Condition = { Bool = { "aws:SecureTransport" = "false" } } }',
+        ),
+    ).toEqual([]);
+    expect(
+        policy(
+            read +
+                ', { Effect = "Allow", Condition = { Bool = { "a" = "b" } }, Action = ["*"], Resource = "*" }',
+        ),
+    ).toEqual(['tf-admin-policy']);
+    expect(
+        rules(`
+resource "azurerm_storage_account" "s" {
+  allow_nested_items_to_be_public = true
+}`),
+    ).toEqual(['tf-storage-guard-off']);
+});
+
 it('reports each rule once with every place, and maps only to allowed CWEs and CIS numbers', () => {
     const issues = terraformIssues([
         {
