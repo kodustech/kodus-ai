@@ -28,10 +28,13 @@ export class OutboxMessageRepository implements IOutboxMessageRepository {
     ) {}
 
     /** Writes all messages and their envelope ids in one product-database transaction. */
-    async createBatch(messages: OutboxMessage[]): Promise<OutboxMessageModel[]> {
+    async createBatch(
+        messages: OutboxMessage[],
+    ): Promise<OutboxMessageModel[]> {
         return this.repository.manager.transaction(async (manager) => {
             const saved: OutboxMessageModel[] = [];
-            for (const message of messages) saved.push(await this.create(message, manager));
+            for (const message of messages)
+                saved.push(await this.create(message, manager));
             return saved;
         });
     }

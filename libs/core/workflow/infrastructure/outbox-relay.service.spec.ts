@@ -41,7 +41,9 @@ describe('OutboxRelayService.reapStaleProcessingJobs', () => {
         findStaleProcessing: jest.Mock;
         requeueStaleJobs: jest.Mock;
         failStaleJobs: jest.Mock;
+        countReapedSince: jest.Mock;
     };
+    let configService: { get: jest.Mock };
     let lock: { release: jest.Mock };
     let distributedLockService: { acquire: jest.Mock };
     let incidentManager: { failHeartbeat: jest.Mock };
@@ -63,6 +65,8 @@ describe('OutboxRelayService.reapStaleProcessingJobs', () => {
             findStaleProcessing: jest.fn().mockResolvedValue([]),
             requeueStaleJobs: jest.fn().mockResolvedValue([]),
             failStaleJobs: jest.fn().mockResolvedValue(0),
+            // undefined: no window count available, alert on the pass alone
+            countReapedSince: jest.fn().mockResolvedValue(undefined),
         };
         lock = { release: jest.fn().mockResolvedValue(undefined) };
         distributedLockService = {
@@ -90,7 +94,7 @@ describe('OutboxRelayService.reapStaleProcessingJobs', () => {
             }),
         };
 
-        const configService = { get: jest.fn() };
+        configService = { get: jest.fn() };
 
         return new OutboxRelayService(
             outboxRepository as any, // outboxRepository
@@ -359,8 +363,130 @@ describe('OutboxRelayService.reapStaleProcessingJobs', () => {
         expect(arg.olderThan.getTime()).toBeLessThanOrEqual(expected + 5000);
     });
 
-    it('raises a high-reap-rate incident when many jobs are reclaimed', async () => {
+    const deadJobs = (n: number, workflowType = 'CODE_REVIEW') =>
+        Array.from({ length: n }, (_, i) => ({
+            uuid: `job-${workflowType}-${i}`,
+            workflowType,
+            organizationId: `org-${i % 2}`,
+            startedAt: new Date(),
+            leaseExpiresAt: new Date(Date.now() - 1000),
+            retryCount: 3,
+            maxRetries: 3,
+        }));
+
+    it('alerts once when small passes add up past the threshold in the window', async () => {
         const service = build();
+        jobRepository.findStaleProcessing.mockResolvedValue(deadJobs(2));
+        jobRepository.failStaleJobs.mockResolvedValue(2);
+        jobRepository.countReapedSince.mockResolvedValue(5); // 3 before + 2 now
+
+        await service.reapStaleProcessingJobs();
+
+        expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
+        // The window is 60 min, counted on the DB clock (minutes, not a
+        // JS Date that would shift with the process time zone).
+        expect(jobRepository.countReapedSince).toHaveBeenCalledWith(
+            60,
+            'Orphaned:',
+        );
+    });
+
+    it('does not alert again while the window is already past the threshold', async () => {
+        const service = build();
+        // A pass that alone reaches the threshold: the old per-pass alert
+        // fired on it every time; the window already crossed it.
+        jobRepository.findStaleProcessing.mockResolvedValue(deadJobs(6));
+        jobRepository.failStaleJobs.mockResolvedValue(6);
+        jobRepository.countReapedSince.mockResolvedValue(12); // 6 before + 6 now
+
+        await service.reapStaleProcessingJobs();
+
+        expect(incidentManager.failHeartbeat).not.toHaveBeenCalled();
+    });
+
+    it('says what was lost and where to look, without guessing OOM', async () => {
+        const service = build();
+        jobRepository.findStaleProcessing.mockResolvedValue(deadJobs(6));
+        jobRepository.failStaleJobs.mockResolvedValue(6);
+
+        await service.reapStaleProcessingJobs();
+
+        const [url, message] = incidentManager.failHeartbeat.mock.calls[0];
+        expect(url).toBe('API_BETTERSTACK_HEARTBEAT_OUTBOX_URL');
+        expect(message).toContain('6 workflow jobs lost');
+        expect(message).toContain('CODE_REVIEW: 6');
+        expect(message).toContain('2 orgs');
+        expect(message).toContain('StallWatchdog');
+        expect(message).toContain('monitor=workflow_job_loss');
+        expect(message).not.toMatch(/OOM|node pressure/);
+    });
+
+    it('still alerts on the pass alone when the window count fails, and says so', async () => {
+        const service = build();
+        jobRepository.findStaleProcessing.mockResolvedValue(deadJobs(6));
+        jobRepository.failStaleJobs.mockResolvedValue(6);
+        jobRepository.countReapedSince.mockRejectedValue(new Error('db slow'));
+
+        await service.reapStaleProcessingJobs();
+
+        expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
+        const message = incidentManager.failHeartbeat.mock.calls[0][1];
+        expect(message).toContain('6 workflow jobs lost in this reaper pass');
+        expect(message).toContain('window count is unavailable');
+        expect(message).not.toContain('in the last 60 min');
+        expect(message).not.toContain('lostInWindow=');
+    });
+
+    it('counts a workflow type named like an Object member as any other', async () => {
+        const service = build();
+        jobRepository.findStaleProcessing.mockResolvedValue(
+            deadJobs(6, 'constructor'),
+        );
+        jobRepository.failStaleJobs.mockResolvedValue(6);
+
+        await service.reapStaleProcessingJobs();
+
+        expect(incidentManager.failHeartbeat.mock.calls[0][1]).toContain(
+            'constructor: 6',
+        );
+    });
+
+    it('does not hold the reaper pass (and its lock) on the heartbeat', async () => {
+        const service = build();
+        // 2 dead jobs: below the per-pass threshold, so only the window count
+        // (5) makes this pass alert.
+        jobRepository.findStaleProcessing.mockResolvedValue(deadJobs(2));
+        jobRepository.failStaleJobs.mockResolvedValue(2);
+        jobRepository.countReapedSince.mockResolvedValue(5);
+        incidentManager.failHeartbeat.mockReturnValue(new Promise(() => {}));
+
+        await service.reapStaleProcessingJobs();
+
+        expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
+        expect(lock.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the stale-job heartbeat variable when it is configured', async () => {
+        const service = build();
+        jobRepository.findStaleProcessing.mockResolvedValue(deadJobs(6));
+        jobRepository.failStaleJobs.mockResolvedValue(6);
+        configService.get.mockImplementation((key: string) =>
+            key === 'API_BETTERSTACK_HEARTBEAT_STALE_JOB_URL'
+                ? 'https://betterstack.example/stale-job'
+                : undefined,
+        );
+
+        await service.reapStaleProcessingJobs();
+
+        expect(incidentManager.failHeartbeat.mock.calls[0][0]).toBe(
+            'API_BETTERSTACK_HEARTBEAT_STALE_JOB_URL',
+        );
+    });
+
+    it('requeues without paging when a batch is reclaimed for retry', async () => {
+        const service = build();
+        // Six rows reclaimed: all still have retry budget, so none was lost
+        // and no job-loss alert may fire on this pass.
         jobRepository.findStaleProcessing.mockResolvedValue(
             Array.from({ length: 6 }, (_, i) => ({
                 uuid: `job-${i}`,
@@ -378,26 +504,7 @@ describe('OutboxRelayService.reapStaleProcessingJobs', () => {
 
         await service.reapStaleProcessingJobs();
 
-        expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not raise an incident for a small reap batch', async () => {
-        const service = build();
-        jobRepository.findStaleProcessing.mockResolvedValue([
-            {
-                uuid: 'job-1',
-                workflowType: 'CODE_REVIEW',
-                organizationId: 'org-1',
-                startedAt: new Date(),
-                leaseExpiresAt: new Date(Date.now() - 1000),
-                retryCount: 0,
-                maxRetries: 3,
-            },
-        ]);
-        jobRepository.requeueStaleJobs.mockResolvedValue(['job-1']);
-
-        await service.reapStaleProcessingJobs();
-
+        expect(jobRepository.requeueStaleJobs).toHaveBeenCalledTimes(1);
         expect(incidentManager.failHeartbeat).not.toHaveBeenCalled();
     });
 
@@ -812,6 +919,7 @@ describe('OutboxRelayService relay loop across a broker outage', () => {
             observability as any,
             { get: jest.fn() } as any,
             {} as any, // distributedLockService
+            {} as any, // dataSource
             {} as any, // sandboxLeaseManager
         );
     });
@@ -889,11 +997,16 @@ describe('OutboxRelayService relay loop across a broker outage', () => {
 });
 
 describe('OutboxRelayService names the lost work', () => {
-    const build = (over: { jobRepository?: any; inboxRepository?: any }) => {
+    const build = (over: {
+        jobRepository?: any;
+        inboxRepository?: any;
+        configService?: any;
+    }) => {
         const lock = { release: jest.fn().mockResolvedValue(undefined) };
         const incidentManager = {
             failHeartbeat: jest.fn().mockResolvedValue(undefined),
         };
+        const configService = over.configService ?? { get: jest.fn() };
         const service = new OutboxRelayService(
             {} as any,
             over.inboxRepository ?? ({} as any),
@@ -903,7 +1016,7 @@ describe('OutboxRelayService names the lost work', () => {
                 runInSpan: (_n: string, fn: (s: any) => any) =>
                     fn({ setAttributes: jest.fn(), setAttribute: jest.fn() }),
             } as any,
-            { get: jest.fn() } as any,
+            configService as any,
             { acquire: jest.fn().mockResolvedValue(lock) } as any,
             {} as any,
             {} as any,
@@ -1012,13 +1125,38 @@ describe('OutboxRelayService names the lost work', () => {
             await service.reclaimStaleInbox();
 
             expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
-            const [, message] = incidentManager.failHeartbeat.mock.calls[0];
+            const [url, message] = incidentManager.failHeartbeat.mock.calls[0];
+            expect(url).toBe('API_BETTERSTACK_HEARTBEAT_OUTBOX_URL');
             expect(message).toContain(
                 `High inbox reclaim rate for ${consumer}`,
             );
             expect(message).toContain('monitor=inbox_reclaim_rate');
         },
     );
+
+    it('uses the inbox-reclaim heartbeat variable when it is configured', async () => {
+        const inboxRepository = {
+            staleHoldersByConsumer: jest.fn().mockResolvedValue([]),
+            reclaimStaleMessagesByConsumer: jest.fn(async () => 7),
+        };
+        const configService = {
+            get: jest.fn((key: string) =>
+                key === 'API_BETTERSTACK_HEARTBEAT_INBOX_RECLAIM_URL'
+                    ? 'https://betterstack.example/inbox-reclaim'
+                    : undefined,
+            ),
+        };
+        const { service, incidentManager } = build({
+            inboxRepository,
+            configService,
+        });
+
+        await service.reclaimStaleInbox();
+
+        expect(incidentManager.failHeartbeat.mock.calls[0][0]).toBe(
+            'API_BETTERSTACK_HEARTBEAT_INBOX_RECLAIM_URL',
+        );
+    });
 
     it('raises no incident for an event consumer at or under the rate', async () => {
         const inboxRepository = {
@@ -1136,13 +1274,13 @@ describe('OutboxRelayService.cleanupOldMessages', () => {
         const service = new OutboxRelayService(
             outboxRepository as any,
             inboxRepository as any,
-            {} as any,
-            {} as any,
-            {} as any,
-            { get: jest.fn() } as any,
-            {} as any,
-            {} as any,
-            {} as any,
+            {} as any, // jobRepository
+            {} as any, // messageBroker
+            {} as any, // observability
+            { get: jest.fn() } as any, // configService
+            {} as any, // distributedLockService
+            {} as any, // dataSource
+            {} as any, // sandboxLeaseManager
         );
 
         const before = Date.now();

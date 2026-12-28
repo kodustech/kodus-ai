@@ -87,12 +87,17 @@ export const UNFINISHED_MESSAGE_RETENTION_DAYS = 30;
 // (job-processor-router.service.ts) and the 150-min inbox claim timeout —
 // so an actively running or reclaimable job is never reaped.
 const DEFAULT_STALE_JOB_TIMEOUT_MINUTES = 180;
-// Above this many reclaimed rows in one pass, the reaper pages instead of
-// logging: it means workers are dying, not that one job hung.
-const STALE_JOB_HIGH_REAP_THRESHOLD = 5;
 
 // Every reaped job's lastError starts with this; the loss alert counts them.
 const REAPED_LAST_ERROR_PREFIX = 'Orphaned:';
+
+// BetterStack heartbeats. The stale-job and inbox-reclaim alerts each take a
+// variable of their own so they can be routed or silenced independently; when
+// it is unset they keep failing the shared outbox heartbeat.
+const OUTBOX_HEARTBEAT_ENV = 'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL';
+const STALE_JOB_HEARTBEAT_ENV = 'API_BETTERSTACK_HEARTBEAT_STALE_JOB_URL';
+const INBOX_RECLAIM_HEARTBEAT_ENV =
+    'API_BETTERSTACK_HEARTBEAT_INBOX_RECLAIM_URL';
 
 // Loss alert: jobs reaped within the window, alerted when the count crosses
 // the threshold (edge-triggered across passes, so a burst alerts once, and
@@ -100,12 +105,13 @@ const REAPED_LAST_ERROR_PREFIX = 'Orphaned:';
 const LOSS_ALERT_WINDOW_MINUTES = 60;
 const LOSS_ALERT_THRESHOLD = 5;
 
-// Cadence of the stale-job reaper. Overridable for ops/testing; the
-// threshold (WORKFLOW_STALE_JOB_TIMEOUT_MINUTES) still bounds eligibility,
-// so a faster cadence only means quicker detection, never earlier reaping.
+// Cadence of the stale-job reaper. It matches the job lease TTL (90 s), so a
+// dead worker is replaced within about a minute of its lease expiring instead
+// of waiting for the next slow pass. Overridable for ops/testing; the
+// threshold (WORKFLOW_STALE_JOB_TIMEOUT_MINUTES) still bounds eligibility for
+// rows without a lease, so a faster cadence only means quicker detection.
 const STALE_JOB_REAPER_CRON =
-    process.env.WORKFLOW_STALE_JOB_REAPER_CRON ||
-    CronExpression.EVERY_10_MINUTES;
+    process.env.WORKFLOW_STALE_JOB_REAPER_CRON || CronExpression.EVERY_MINUTE;
 
 export const INBOX_REAPER_CONSUMER_TIMEOUTS = {
     'workflow-job-consumer.webhook': 20 * 60 * 1000,
@@ -374,7 +380,7 @@ export class OutboxRelayService
 
             // Ping heartbeat to signal outbox relay is alive
             this.incidentManager
-                ?.pingHeartbeat('API_BETTERSTACK_HEARTBEAT_OUTBOX_URL')
+                ?.pingHeartbeat(OUTBOX_HEARTBEAT_ENV)
                 .catch((err) => {
                     this.logger.error({
                         message: 'Failed to ping outbox heartbeat',
@@ -647,10 +653,8 @@ export class OutboxRelayService
             const neverLeased = dead.filter(
                 (job) => job.leaseExpiresAt == null,
             );
-            const leaseExpiredReason =
-                `${REAPED_LAST_ERROR_PREFIX} Worker died while job was PROCESSING (job lease expired) — reclaimed by stale-job watchdog.`;
-            const unleasedReason =
-                `${REAPED_LAST_ERROR_PREFIX} Job left PROCESSING without a lease (this workflow type does not take one) — reclaimed by stale-job watchdog, never retried.`;
+            const leaseExpiredReason = `${REAPED_LAST_ERROR_PREFIX} Worker died while job was PROCESSING (job lease expired) — reclaimed by stale-job watchdog.`;
+            const unleasedReason = `${REAPED_LAST_ERROR_PREFIX} Job left PROCESSING without a lease (this workflow type does not take one) — reclaimed by stale-job watchdog, never retried.`;
 
             // Fire both writes concurrently and settle BOTH before counting:
             // sequenced awaits meant a rejection on the first write skipped the
@@ -888,40 +892,11 @@ export class OutboxRelayService
                 },
             });
 
-            if (reapedCount > STALE_JOB_HIGH_REAP_THRESHOLD) {
-                this.logger.error({
-                    message: `HIGH REAP RATE: ${reapedCount} workflow jobs reclaimed from PROCESSING (${requeued} for retry, ${permanentlyFailed} permanently failed)!`,
-                    context: OutboxRelayService.name,
-                    metadata: {
-                        requeued,
-                        permanentlyFailed,
-                        possibleCause:
-                            'Worker crashes/evictions (OOM, node pressure, restarts) — detected by an expired job-ownership lease',
-                    },
-                });
-
-                this.incidentManager
-                    ?.failHeartbeat(
-                        'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL',
-                        `High stale-job reap rate: ${reapedCount} workflow jobs reclaimed from PROCESSING (${requeued} for retry, ${permanentlyFailed} permanently failed). Possible cause: worker crashes/evictions (OOM, node pressure, restarts) — job-ownership lease expired. ${this.formatContext(
-                            {
-                                monitor: 'stale_job_reap_rate',
-                                requeued,
-                                permanentlyFailed,
-                            },
-                        )}`,
-                    )
-                    .catch((err) => {
-                        this.logger.error({
-                            message:
-                                'Failed to report stale-job reap heartbeat failure',
-                            context: OutboxRelayService.name,
-                            error: err instanceof Error ? err : undefined,
-                            metadata: { requeued, permanentlyFailed },
-                        });
-                    });
+            // Requeued rows were not lost: only permanently failed rows can
+            // raise the job-loss alert, so a retry-only pass never pages.
+            if (dead.length > 0) {
+                await this.alertOnJobLoss(dead);
             }
-            await this.alertOnJobLoss(dead);
         } catch (error) {
             this.logger.error({
                 message: 'Failed to reap stale PROCESSING workflow jobs',
@@ -1293,6 +1268,15 @@ export class OutboxRelayService
     }
 
     /**
+     * Picks the alert's own heartbeat variable when it is configured, and the
+     * shared outbox one otherwise, so an install that never sets the new
+     * variable keeps the exact heartbeat URL it always used.
+     */
+    private heartbeatEnvKey(own: string): string {
+        return this.configService.get<string>(own) ? own : OUTBOX_HEARTBEAT_ENV;
+    }
+
+    /**
      * Alerts on job loss. Counts every job reaped in the last
      * LOSS_ALERT_WINDOW_MINUTES (this pass included) and fires only when the
      * count crosses LOSS_ALERT_THRESHOLD in this pass, so a burst alerts once
@@ -1376,7 +1360,7 @@ export class OutboxRelayService
 
         void this.incidentManager
             ?.failHeartbeat(
-                'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL',
+                this.heartbeatEnvKey(STALE_JOB_HEARTBEAT_ENV),
                 `${message} ${this.formatContext({
                     monitor: 'workflow_job_loss',
                     ...(windowCounted ? { lostInWindow } : {}),
@@ -1414,7 +1398,7 @@ export class OutboxRelayService
         this.reclaimAlertedAt.set(consumerId, now);
         void this.incidentManager
             .failHeartbeat(
-                'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL',
+                this.heartbeatEnvKey(INBOX_RECLAIM_HEARTBEAT_ENV),
                 `High inbox reclaim rate for ${consumerId}: ${reclaimed} messages held by a worker that stopped mid-job${holders.length ? ` (${describeStaleHolders(holders)})` : ''}. No job reaper reports this loss. ${this.formatContext(
                     {
                         monitor: 'inbox_reclaim_rate',
