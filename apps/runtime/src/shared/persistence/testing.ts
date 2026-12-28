@@ -209,9 +209,9 @@ export class InMemoryPreviewStore implements PreviewStore {
     async audit(entry: PreviewAuditEntry) {
         this.audits.push({ ...entry, at: entry.at ?? new Date().toISOString() });
     }
-    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number) {
+    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number, environmentId?: string) {
         return [...this.previews.values()]
-            .filter((p) => p.organizationId === organizationId && p.repositoryId === repositoryId && p.prNumber === prNumber && OPEN_STATES.includes(p.state))
+            .filter((p) => p.organizationId === organizationId && p.repositoryId === repositoryId && p.prNumber === prNumber && (!environmentId || p.environmentId === environmentId) && OPEN_STATES.includes(p.state))
             .map((p) => structuredClone(p));
     }
     async openEnvironmentPreviews(organizationId: string, environmentId: string) {

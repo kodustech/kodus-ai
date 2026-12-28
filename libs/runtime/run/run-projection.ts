@@ -353,6 +353,8 @@ export interface RunListFilter {
     requestedSince?: string;
     /** Only Runs started this way. */
     trigger?: RunTrigger;
+    /** Never Runs in these states (dropped before the limit). */
+    exceptStates?: readonly RunState[];
     limit?: number;
 }
 

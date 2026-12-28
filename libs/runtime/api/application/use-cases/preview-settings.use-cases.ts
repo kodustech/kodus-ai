@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
-import { type PreviewSettings, PreviewSettingsSchema } from '@libs/runtime/contracts/preview';
+import { type PreviewSettings, PreviewSettingsUpdateSchema } from '@libs/runtime/contracts/preview';
 
 import { RUNTIME_API_CONFIG, RUNTIME_CLOCK, RUNTIME_USAGE_REPORT_READER, type Clock, type RuntimeApiConfig, type RuntimeUsageReportReader } from '../../domain/ports';
 import { RUNTIME_PREVIEW_SETTINGS_STORE, type RuntimePreviewSettingsStore } from '../../domain/previews';
@@ -46,7 +46,7 @@ export class RuntimePreviewSettingsUseCase {
     /** The whole section at once, so a stale page never half-writes it; a client from before whilePullRequestOpen leaves it as stored. */
     async update(input: { user: Partial<IUser>; body: unknown }): Promise<RuntimePreviewSettingsView> {
         const organizationId = orgOf(input.user);
-        const parsed = PreviewSettingsSchema.safeParse(await this.withStoredOption(organizationId, input.body));
+        const parsed = PreviewSettingsUpdateSchema.safeParse(input.body);
         if (!parsed.success) {
             throw new BadRequestException(
                 "Body must be { enabled: boolean, forks: 'off' | 'members', idleMinutes: 5 to 60, ceilingMinutes: 30 to 120, monthlyMachineMinutes: 60 to 1000000 or null, whilePullRequestOpen: boolean }",
@@ -54,11 +54,6 @@ export class RuntimePreviewSettingsUseCase {
         }
         await this.store.setPreviewSettings(organizationId, parsed.data);
         return this.get(input);
-    }
-
-    private async withStoredOption(organizationId: string, body: unknown): Promise<unknown> {
-        if (!body || typeof body !== 'object' || 'whilePullRequestOpen' in body) return body;
-        return { ...body, whilePullRequestOpen: (await this.store.getPreviewSettings(organizationId)).whilePullRequestOpen };
     }
 
     /**

@@ -113,7 +113,7 @@ export interface PreviewStore {
     tunnelHeld(cellId: string, since: string): Promise<boolean>;
     audit(entry: PreviewAuditEntry): Promise<void>;
     /** The open previews of a pull request's Runs: a newer Run or the PR closing ends them. */
-    openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number): Promise<PreviewRow[]>;
+    openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number, environmentId?: string): Promise<PreviewRow[]>;
     /** The open previews of an environment itself (no Run): a newer bake's preview ends them. */
     openEnvironmentPreviews(organizationId: string, environmentId: string): Promise<PreviewRow[]>;
     /** The security_violation the cell reported on each of these claims (its signature), if any: the preview stops on it. */
@@ -302,10 +302,10 @@ export class PgPreviewStore implements PreviewStore {
         return (r.rowCount ?? 0) > 0;
     }
 
-    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number) {
+    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number, environmentId?: string) {
         const r = await this.pool.query(
-            `SELECT * FROM runtime.runtime_previews WHERE org_id = $1 AND repository_id = $2 AND pr_number = $3 AND state IN ('starting', 'ready', 'sleeping', 'blocked') LIMIT 100`,
-            [organizationId, repositoryId, prNumber],
+            `SELECT * FROM runtime.runtime_previews WHERE org_id = $1 AND repository_id = $2 AND pr_number = $3 AND ($4::text IS NULL OR environment_id = $4) AND state IN ('starting', 'ready', 'sleeping', 'blocked') LIMIT 100`,
+            [organizationId, repositoryId, prNumber, environmentId ?? null],
         );
         return r.rows.map(rowOf);
     }

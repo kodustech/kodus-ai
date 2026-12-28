@@ -77,7 +77,8 @@ export class InMemoryRunProjectionStore implements RunProjectionStore {
                     (!filter.requestedSince ||
                         Date.parse(r.requestedAt) >=
                             Date.parse(filter.requestedSince)) &&
-                    (!filter.trigger || r.trigger === filter.trigger),
+                    (!filter.trigger || r.trigger === filter.trigger) &&
+                    !filter.exceptStates?.includes(r.state),
             )
             .sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt))
             .slice(0, Math.min(filter.limit ?? 50, MAX_RUN_LIST_LIMIT));
