@@ -571,6 +571,15 @@ const checkOf = (p: IntentProbeLike, planned: Probe, assertions = p.intentAssert
     return { probeId: p.probe.id, intent: p.intent, assertions, ...(rewordings.length ? { rewordings } : {}) };
 };
 
+/** The check of an intent probe played on its own request; its rewordings count only when no sentence of the route failed (`routeFailedFor`). */
+export const ownIntentCheckFor = (p: IntentProbeLike): StatedIntentCheck => checkOf(p, p.probe);
+
+const withoutRewordings = (check: StatedIntentCheck, drop: boolean): StatedIntentCheck => {
+    if (!drop) return check;
+    const { rewordings: _, ...rest } = check;
+    return rest;
+};
+
 /** A whole `{{name}}` segment: a value the request needs made first (a cart's id), written by the intent author. */
 const PLACEHOLDER = /^\{\{[^/{}]+\}\}$/;
 
@@ -628,8 +637,23 @@ export function statedIntentChecksFor(
     // A rule-only intent is never a twin, even of the very request it names: it was never played, so it only explains.
     const twins = intents.filter((ip) => sameHttpRequest(planned.probe, ip.probe));
     const routeRules = routeRulesFor(planned, [...intents, ...rules], twins, failed, new Set(rules));
-    if (twins.length) return { checks: [...twins.map((ip) => checkOf(ip, planned.probe)), ...routeRules], explainOnly: false };
+    const routeFailed = routeFailedFor(planned, intents, failed);
+    if (twins.length) return { checks: [...twins.map((ip) => withoutRewordings(checkOf(ip, planned.probe), routeFailed)), ...routeRules], explainOnly: false };
     return { checks: routeRules, explainOnly: true };
+}
+
+/** The intent probes of a request's method and route. */
+function intentsOnRoute(of: { probe: Probe; entryPoint: string }, intents: readonly IntentProbeLike[]): IntentProbeLike[] {
+    if (of.probe.spec.kind !== 'http' || of.entryPoint === 'unmapped') return [];
+    const { method } = of.probe.spec;
+    return intents
+        .filter((ip) => ip.probe.spec.kind === 'http' && ip.probe.spec.method === method)
+        .filter((ip) => requestMatchesEntryPoint(of.entryPoint, { method, route: intentRouteOf((ip.probe.spec as { path: string }).path) }));
+}
+
+/** Whether a sentence of the route failed on its own request: the message of another one then explains nothing there. */
+export function routeFailedFor(of: { probe: Probe; entryPoint: string }, intents: readonly IntentProbeLike[], failed: ReadonlySet<string>): boolean {
+    return intentsOnRoute(of, intents).some((ip) => failed.has(ip.probe.id));
 }
 
 /**
@@ -651,26 +675,21 @@ function routeRulesFor(
     failed: ReadonlySet<string>,
     ruleOnly: ReadonlySet<IntentProbeLike>,
 ): StatedIntentCheck[] {
-    if (planned.probe.spec.kind !== 'http' || planned.entryPoint === 'unmapped') return [];
-    const route = planned.entryPoint;
-    const method = planned.probe.spec.method;
-    const onRoute = intents
-        .filter((ip) => ip.probe.spec.kind === 'http' && ip.probe.spec.method === method)
-        .filter((ip) => requestMatchesEntryPoint(route, { method, route: intentRouteOf((ip.probe.spec as { path: string }).path) }));
+    const onRoute = intentsOnRoute(planned, intents);
     const sameShape = onRoute.filter((ip) => sameRequestShape(planned.probe, ip.probe));
     const statuses = new Set(sameShape.flatMap((ip) => ip.intentAssertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []))));
     const lendStatus = statuses.size === 1;
-    const lendRefusal = statuses.size > 1 && !twins.length && !onRoute.some((ip) => failed.has(ip.probe.id));
+    const routeFailed = onRoute.some((ip) => failed.has(ip.probe.id));
+    const lendRefusal = statuses.size > 1 && !twins.length && !routeFailed;
     const refusal = (ip: IntentProbeLike) =>
         lendRefusal && sameShape.includes(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
     const lent = (ip: IntentProbeLike, a: IntentAssertion) =>
         isRouteInvariant(a) || (a.kind === 'status' && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
-    const routeFailed = onRoute.some((ip) => failed.has(ip.probe.id));
     return onRoute
         .filter((ip) => !twins.includes(ip))
         .map((ip) => {
-            const { rewordings, ...check } = checkOf(ip, planned.probe, ip.intentAssertions.filter((a) => lent(ip, a)));
-            return { ...check, ...(rewordings && !routeFailed ? { rewordings } : {}), lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) };
+            const check = withoutRewordings(checkOf(ip, planned.probe, ip.intentAssertions.filter((a) => lent(ip, a))), routeFailed);
+            return { ...check, lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) };
         })
         .filter((c) => c.assertions.length > 0 || c.rewordings);
 }
