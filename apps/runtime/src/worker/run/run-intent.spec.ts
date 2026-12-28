@@ -174,14 +174,17 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
     });
 
-    it('a finding waiting to be read again is read, and counted, when the Run runs out of time', async () => {
+    it.each([
+        ['a check of another route was left', '/orders/2/receipt', 'described_change'],
+        ['a check of its own route was left, which may have failed', '/orders/2', 'inconclusive'],
+    ])('a finding waiting to be read again is read, and counted, when the Run runs out of time: %s', async (_what, left, verdict) => {
         const shop: FakeEnvironment = {
             ...SCENARIOS.shop,
             probes: { 'order-1': { base: () => json(200, order1), pr: () => json(200, order1) }, 'intent-1': { base: () => json(404, { error: 'unknown order' }), pr: () => json(404, { error: 'order not found' }) } },
         };
         const quote = 'A missing order (GET /orders/9) answers `order not found` instead of `unknown order`.';
         const missing = { quote, source: 'description', request: { method: 'GET', path: '/orders/9' }, assertions: [{ kind: 'status', status: 404 }, { kind: 'includes', path: '$', value: 'order not found' }] };
-        const [priced] = JSON.parse(authored('/orders/2').text).probes;
+        const [priced] = JSON.parse(authored(left).text).probes;
         const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), { ...authored('/orders/9'), text: JSON.stringify({ probes: [missing, priced] }) }, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: `${DESCRIPTION}\n\n${quote}` } });
         const probe = h.deps.env.probe.bind(h.deps.env);
         jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => (p.id === 'intent-2' ? Promise.reject(new RunDeadlineError()) : probe(claimId, p, ...rest)));
@@ -190,7 +193,7 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         // The Run ends with what it decided: a message the text says is reworded is no regression there either.
         expect((await runRuntimeRun(h.req, h.deps)).state).toBe('partly_tested');
         const probes = (await h.projection.get(h.req.runId))!.probes!;
-        expect(probes.find((p) => p.probeId === 'intent-1')?.verdict).toBe('described_change');
+        expect(probes.find((p) => p.probeId === 'intent-1')?.verdict).toBe(verdict);
         expect(counted.mock.calls.map(([v]) => v).sort()).toEqual(probes.map((p) => p.verdict).sort());
     });
 

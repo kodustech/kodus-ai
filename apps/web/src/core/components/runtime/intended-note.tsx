@@ -15,7 +15,7 @@ export const IntendedNote = ({
     pullRequestUrl?: string;
 }) => {
     const changes = finding.intendedChange ?? [];
-    if (finding.intendedBy === "text" && finding.intendedQuote) {
+    if (finding.intendedBy === "text") {
         return (
             <div className="flex flex-col gap-1 text-sm" role="note">
                 <p className="text-text-secondary">
@@ -23,9 +23,11 @@ export const IntendedNote = ({
                     not counted as a regression. Confirm it is the change you
                     want.
                 </p>
-                <blockquote className="text-text-primary border-l-2 pl-3 break-words">
-                    {finding.intendedQuote.quote}
-                </blockquote>
+                {finding.intendedQuote && (
+                    <blockquote className="text-text-primary border-l-2 pl-3 break-words">
+                        {finding.intendedQuote.quote}
+                    </blockquote>
+                )}
             </div>
         );
     }

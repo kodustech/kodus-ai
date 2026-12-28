@@ -144,6 +144,14 @@ describe('IntentClassifier', () => {
         await expect(c.classify(finding(), ctx())).rejects.toBeInstanceOf(Leak);
     });
 
+    it('thinking written ahead of the answer is not the answer, and thinking that never ends leaves none', async () => {
+        const draft = '{"intent":"uncertain"} or {"intent":"intended"}?';
+        const intentOf = async (text: string) => (await new IntentClassifier(llm(text).gateway).classify(finding(), ctx())).intent;
+        expect(await intentOf(`<think>${draft}</think>\n{"intent":"unintended"}`)).toBe('unintended');
+        expect(await intentOf(`<think>a</think><thinking>${draft}</thinking>{"intent":"unintended"}`)).toBe('unintended');
+        expect(await intentOf('<think>{"intent":"unintended"}')).toBe('uncertain');
+    });
+
     it('the classifier can keep unintended', async () => {
         expect((await new IntentClassifier(llm('{"intent":"unintended"}').gateway).classify(finding(), ctx())).intent).toBe('unintended');
     });

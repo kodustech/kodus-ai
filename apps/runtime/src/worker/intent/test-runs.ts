@@ -31,6 +31,8 @@ export interface TestRun {
 }
 
 export const TEST_TIMEOUT_MS = 300_000;
+/** A test ends this long before the Run's time to test is up, so its output is still read for canaries and its cast checked. */
+export const TEST_END_MARGIN_MS = 5_000;
 
 type Played = ClaimLeaseFailed | { outcome: TestOutcome; leaked: boolean; violation?: string; cast?: EvidenceRef };
 
@@ -88,10 +90,12 @@ export async function runPlannedTests(args: {
                 if (reset && 'code' in reset) return { outcome: 'not_run', leaked: false };
                 // The Run's time ended during the reset: its machines are being given back.
                 throwIfStopped(stopped);
+                const timeoutMs = args.deadlineAt === undefined ? TEST_TIMEOUT_MS : Math.min(TEST_TIMEOUT_MS, args.deadlineAt - TEST_END_MARGIN_MS - (args.now ?? Date.now)());
+                if (timeoutMs < 1_000) return { outcome: 'not_run', leaked: false };
                 // The grant is signed right before the exec, so it lives the test's timeout and not the reset's.
                 const at = { runId: run.runId, side: s, stepId };
-                const evidence = args.evidence ? evidenceRequestOf(args.evidence, at, ['cast'], TEST_TIMEOUT_MS) : undefined;
-                const res = await env.exec(args.claims[s], { stepId, command: t.command, timeoutMs: TEST_TIMEOUT_MS, ...(evidence ? { evidence } : {}) });
+                const evidence = args.evidence ? evidenceRequestOf(args.evidence, at, ['cast'], timeoutMs) : undefined;
+                const res = await env.exec(args.claims[s], { stepId, command: t.command, timeoutMs, ...(evidence ? { evidence } : {}) });
                 if (isSecurityViolation(res)) return { outcome: 'not_run', leaked: false, violation: res.signature };
                 if (isEnvError(res)) return { outcome: 'not_run', leaked: false };
                 let leaked = !!args.canaries?.length && containsCanary(`${res.stdout}\n${res.stderr}`, args.canaries);
@@ -100,7 +104,9 @@ export async function runPlannedTests(args: {
                 leaked ||= checked.leaked;
                 const cast = checked.refs.find((ref) => ref.type === 'cast');
                 if (res.transport !== 'ok') return { outcome: 'not_run', leaked, ...(cast ? { cast } : {}) };
-                return { outcome: res.exitCode === 0 ? 'pass' : 'fail', leaked, ...(cast ? { cast } : {}) };
+                // Cut by the Run's time and not by its own: it did not fail, nobody saw it end.
+                const cut = res.exitCode !== 0 && timeoutMs < TEST_TIMEOUT_MS && res.durationMs >= timeoutMs;
+                return { outcome: cut ? 'not_run' : res.exitCode === 0 ? 'pass' : 'fail', leaked, ...(cast ? { cast } : {}) };
             };
             const r = await step(name, () => untilDeadline<Played>(args, play, () => ({ outcome: 'not_run', leaked: false })));
             if ('claimFailure' in r) throwClaimLeaseFailure(r.claimFailure);

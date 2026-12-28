@@ -262,7 +262,7 @@ function setAsideColdRound(side: GateStep[], maxRounds: number): { steps: GateSt
  */
 const BACKGROUND_FIELDS: ReadonlySet<string> = new Set(['console', 'network']);
 const isBackgroundOf = (rounds: readonly GateStep[]) => {
-    const browser = rounds.some((s) => 'steps' in s.fields);
+    const browser = rounds.some((s) => Object.hasOwn(s.fields, 'steps'));
     return (field: string) => browser && BACKGROUND_FIELDS.has(field);
 };
 

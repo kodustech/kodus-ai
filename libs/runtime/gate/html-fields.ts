@@ -19,6 +19,8 @@ import { Parser } from 'htmlparser2';
 // Set aside, measured on the recorded kr-* pages (planner-eval.md):
 // - content hashes and build ids in what `script` and `link` tags load and in
 //   asset URLs (`src`, `srcset`, `poster`), and their query strings;
+// - links that only hint what to load ahead (`modulepreload`, `preload`, `prefetch`, `preconnect`): the bundler writes one for
+//   each chunk it cut, and any change of the code cuts others;
 // - the order of a run of adjacent asset tags: `next dev` emits the same
 //   async chunks in another order from one build to the next (demo-nextjs#3);
 // - how many inline scripts a run of them is cut into: the React flight data
@@ -68,6 +70,16 @@ const CSRF_NAME = /csrf|xsrf|authenticity_token|requestverificationtoken|__reque
  */
 const looksLikeHash = (piece: string) => /\d/.test(piece) || (/[a-z]/.test(piece) && /[A-Z]/.test(piece));
 
+/**
+ * Rollup's and Vite's hash: the last 8 characters of a file's name, base64url, so it may hold a `-` and may be capitals
+ * only (`/_nuxt/BOSMWRVU.js`, `/_nuxt/fN-BFNGO.js`), which the pieces between separators do not tell from words.
+ */
+const BUNDLER_HASH = /(^|[/._-])(?=[\w-]{0,7}[A-Z\d])[\w-]{8}(?=\.(?:css|[cm]?js|map|woff2?|ttf|png|jpe?g|webp|avif|gif|svg|ico)$)/;
+
+/** Link relations that only tell the browser what to fetch ahead: the page behaves the same without them. */
+const HINT_RELATIONS = new Set(['modulepreload', 'preload', 'prefetch', 'preconnect', 'dns-prefetch']);
+const isHint = (tag: string, attribs: Record<string, string>) => tag === 'link' && HINT_RELATIONS.has((attribs.rel ?? '').trim().toLowerCase());
+
 /** An asset URL with its per-build parts set aside: query and fragment dropped, hash-like pieces replaced. */
 export function assetShape(url: string): string {
     return url
@@ -76,6 +88,7 @@ export function assetShape(url: string): string {
             part
                 .trim()
                 .replace(/[?#]\S*/, '')
+                .replace(BUNDLER_HASH, '$1#')
                 .replace(/[A-Za-z0-9]+/g, (piece) => (looksLikeHash(piece) ? '#' : piece)),
         )
         .join(',');
@@ -152,6 +165,7 @@ export function htmlShape(body: string): HtmlShape {
     const parser = new Parser(
         {
             onopentag(name, attribs) {
+                if (isHint(name, attribs)) return;
                 const attrs = Object.keys(attribs)
                     .sort()
                     .map((k) => attributeShape(name, k, attribs[k], attribs));

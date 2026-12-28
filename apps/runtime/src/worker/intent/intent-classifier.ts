@@ -1,6 +1,7 @@
 import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
 import { goesToJudge } from '@libs/runtime/gate';
 import { authorQuoteOf, statedIntentSources } from '@libs/runtime/planner/intent-author';
+import { clipChars } from '@libs/runtime/redaction';
 import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
 
 import type { LlmGateway, LlmResponse } from '../agent/llm-gateway';
@@ -87,8 +88,20 @@ const SYSTEM = [
 
 type Answer = { intent?: Intent; testId?: string; quote?: string; source?: string };
 
-function parseIntent(text: string): Answer {
-    const m = /\{[\s\S]*\}/.exec(text);
+/** The answer without the thinking some models write ahead of it; undefined when that thinking never ends, so nothing after it is an answer. */
+function afterThinking(text: string): string | undefined {
+    let rest = text.trimStart();
+    for (;;) {
+        const open = /^<(think|thinking)>/i.exec(rest);
+        if (!open) return rest;
+        const close = rest.toLowerCase().indexOf(`</${open[1].toLowerCase()}>`);
+        if (close < 0) return undefined;
+        rest = rest.slice(close + open[1].length + 3).trimStart();
+    }
+}
+
+function parseIntent(answer: string): Answer {
+    const m = /\{[\s\S]*\}/.exec(afterThinking(answer) ?? '');
     if (!m) return {};
     try {
         const o = JSON.parse(m[0]);
@@ -154,7 +167,7 @@ export class IntentClassifier implements FindingIntentClassifier {
             },
             request: ctx.requests?.get(finding.probeId) ?? finding.exercised,
             answers: answersOf(finding),
-            pullRequestText: ctx.sources.map((s) => ({ source: s.source, text: s.text.slice(0, 8_000) })),
+            pullRequestText: ctx.sources.map((s) => ({ source: s.source, text: clipChars(s.text, 8_000) })),
             diff: ctx.diff.map((d) => `--- ${d.path}\n${d.patch}`).join('\n').slice(0, 20_000),
             tests: ctx.tests
                 .filter((t) => t.entryPoint === finding.entryPoint)

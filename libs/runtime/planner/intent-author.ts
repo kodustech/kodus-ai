@@ -167,7 +167,7 @@ const declaredRoute = (entryPoint: string) => /^[A-Z]+\s+(\/\S*)$/.exec(entryPoi
  * reach the page server, which answers any path with its `index.html`.
  */
 export function servedRoutesOf(planned: readonly PlannedProbe[]): ServedRoute[] {
-    const out: ServedRoute[] = [];
+    const out = new Map<string, ServedRoute>();
     for (const p of planned) {
         const { spec } = p.probe;
         const route = declaredRoute(p.entryPoint);
@@ -176,9 +176,9 @@ export function servedRoutesOf(planned: readonly PlannedProbe[]): ServedRoute[] 
         const sent = pathSegments(spec.path);
         const mount = sent.slice(0, Math.max(0, sent.length - pathSegments(route).length));
         const served: ServedRoute = { entryPoint: p.entryPoint, target: { service: spec.target.service, port: spec.target.port }, prefix: mount.map((s) => `/${s}`).join('') };
-        if (!out.some((o) => o.entryPoint === served.entryPoint && sameAddress(o, served))) out.push(served);
+        out.set(JSON.stringify(served), served);
     }
-    return out;
+    return [...out.values()];
 }
 
 const sameAddress = (a: ServedRoute, b: ServedRoute) => a.target.service === b.target.service && a.target.port === b.target.port && a.prefix === b.prefix;

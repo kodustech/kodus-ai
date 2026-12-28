@@ -337,15 +337,15 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
     const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
     const policy = stabilityPolicyFor([]);
-    const reworded: Array<{ at: number; read: (failed: ReadonlySet<string>) => void }> = [];
+    const reworded: Array<{ at: number; read: (failed: ReadonlySet<string>, unplayed: ReadonlySet<string>) => void }> = [];
     // Counted once, with the verdict it ends on.
     const count = (at: number) => deps.metrics.recordVerdict(t.verdicts[at].verdict, { orgId: req.organizationId });
     // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
     const failedSoFar = () => new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
-    const readAgain = () => {
+    const readAgain = (unplayed: ReadonlySet<string> = new Set()) => {
         const failed = failedSoFar();
         for (const { at, read } of reworded) {
-            read(failed);
+            read(failed, unplayed);
             count(at);
         }
         return failed;
@@ -378,8 +378,9 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 stability: policy,
             }),
         ).catch((e: unknown) => {
-            // The Run stops here (its time ended) and ends with what was decided: what waits is read again now, on the probes played so far.
-            readAgain();
+            // The Run stops here (its time ended) and ends with what was decided: what waits is read again now. A sentence
+            // never checked may have failed, so on its route a reworded message is neither explained nor a regression.
+            readAgain(new Set(t.intentProbes.slice(i).map((p) => p.probe.id)));
             throw e;
         });
         const { steps, lanes, responseDiff, statusChange } = replayed;
@@ -438,10 +439,13 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         const own = ownIntentCheckFor(ip);
         if (decision.verdict === 'finding' && own.rewordings) {
             const at = t.verdicts.length - 1;
-            reworded.push({ at, read: (failed) => {
+            reworded.push({ at, read: (failed, unplayed) => {
                 const again = routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, failed) ? undefined : decideStatedIntent(skewed, steps, [own], reading);
                 if (again?.decision.verdict === 'described_change') {
-                    t.verdicts[at] = explainedVerdict(t.verdicts[at], again.decision.reason, cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe)));
+                    const stated = cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe));
+                    t.verdicts[at] = routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, unplayed)
+                        ? withoutFinding(t.verdicts[at], 'inconclusive', ROUTE_NOT_ALL_CHECKED, stated)
+                        : withoutFinding(t.verdicts[at], 'described_change', again.decision.reason, stated);
                 }
             } });
         } else count(t.verdicts.length - 1);
@@ -485,10 +489,12 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     }
 }
 
-/** A finding its own sentence explains: a described change, with nothing of the finding left on it. */
-function explainedVerdict(v: TestedRun['verdicts'][number], reason: string, statedIntents: TestedRun['verdicts'][number]['statedIntents']): TestedRun['verdicts'][number] {
+const ROUTE_NOT_ALL_CHECKED = "the PR's text says this message changes, but the Run's time ended before its other sentences about this route were checked";
+
+/** A finding its own sentence explains (a described change, or inconclusive when the Run could not check the rest), with nothing of the finding left on it. */
+function withoutFinding(v: TestedRun['verdicts'][number], verdict: 'described_change' | 'inconclusive', reason: string, statedIntents: TestedRun['verdicts'][number]['statedIntents']): TestedRun['verdicts'][number] {
     const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
-    return { ...rest, verdict: 'described_change', reason, statedIntents };
+    return { ...rest, verdict, reason, statedIntents };
 }
 
 /**

@@ -147,13 +147,14 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
         } catch {
             throw new LlmUnavailableError('Invalid Run context');
         }
-        const timeout = AbortSignal.timeout(this.opts.timeoutMs ?? TURN_TIMEOUT_MS);
-        const signal = call.signal
-            ? AbortSignal.any([call.signal, timeout])
-            : timeout;
+        // Counted from each request sent, so waiting for the API's request limit takes nothing from the model's own time.
+        const turnSignal = () => {
+            const timeout = AbortSignal.timeout(this.opts.timeoutMs ?? TURN_TIMEOUT_MS);
+            return call.signal ? AbortSignal.any([call.signal, timeout]) : timeout;
+        };
         let response: Response;
         try {
-            signal.throwIfAborted();
+            call.signal?.throwIfAborted();
             response = await pastRequestLimit(
                 () =>
                     (this.opts.fetch ?? fetch)(
@@ -167,10 +168,10 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
                                 'x-runtime-sealed-token': call.runToken,
                             },
                             body: JSON.stringify(request),
-                            signal,
+                            signal: turnSignal(),
                         },
                     ),
-                signal,
+                call.signal,
                 this.opts.rateLimitWaitsMs,
             );
         } catch {

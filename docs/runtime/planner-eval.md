@@ -281,7 +281,8 @@ compared by these fields instead of `body.sha256`:
   `style`, `template`, `noscript` or comments, capped at 16 KiB (past the cap a last line holds the digest of the
   whole text). `decideIntendedChange` explains it as it explains an expectText value.
 - `html.markup.sha256`: the digest of the tag skeleton (start and end tags with sorted attributes; no text, no
-  comments). It is never explained. Set aside: hash-like pieces and query strings in asset attribute values, the order
+  comments). It is never explained. Set aside: hash-like pieces and query strings in asset attribute values, links that only
+  hint what to fetch ahead (`modulepreload`, `preload`, `prefetch`, `preconnect`, `dns-prefetch`), the order
   within a run of adjacent asset tags, how many adjacent inline scripts the flight data is cut into, `nonce` and
   `integrity` values, and a CSRF token in a hidden input or a `meta` tag.
 

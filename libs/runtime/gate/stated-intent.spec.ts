@@ -1037,7 +1037,8 @@ describe('decideStatedIntent: an HTML page answered where the text names an API 
     const spa = (head = '<title>Till</title>', extra = '') => `<!doctype html><html><head>${head}<script type="module" crossorigin src="/assets/index.ad2027a1.js"></script>${extra}</head><body><div id="app"></div></body></html>`;
 
     it.each([
-        ['the PR adds a modulepreload link to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="modulepreload" crossorigin href="/assets/vendor.c0ffee12.js">') }), 'finding'],
+        ['the PR adds a modulepreload link to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="modulepreload" crossorigin href="/assets/vendor.c0ffee12.js">') }), 'pre_existing'],
+        ['the PR adds a stylesheet to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="stylesheet" href="/assets/vendor.c0ffee12.css">') }), 'finding'],
         [
             "the PR changed an SSR 404 page's layout",
             () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><main><h1>Not found</h1></main></body></html>' }),

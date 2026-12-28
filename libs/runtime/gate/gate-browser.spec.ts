@@ -199,7 +199,7 @@ describe('what a page does beside its steps (console, network)', () => {
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['console'] });
     });
 
-    it('a request main always makes and the PR never does is still compared', () => {
+    it('a request that answered 200 on main and answers 500 on the PR is still compared', () => {
         const d = decide([step('base', 1, { ...OKS, network: '["GET /a 200"]' }), step('base', 2, { ...OKS, network: '["GET /a 200"]' }), step('pr', 1, { ...OKS, network: '["GET /a 500"]' }), step('pr', 2, { ...OKS, network: '["GET /a 500"]' })]);
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });
     });

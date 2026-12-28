@@ -50,7 +50,7 @@ import {
 import { bootFailureOf, deniedHostsBootFailureOf, type RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 import { prOnlyDeniedHosts } from '@libs/runtime/blockers/catalog';
-import { redactPatterns } from '@libs/runtime/redaction';
+import { clipChars, redactPatterns } from '@libs/runtime/redaction';
 import { ATTR, withRunSpan } from '@libs/runtime/telemetry';
 import { safeFailure } from '@libs/runtime/telemetry/failure';
 
@@ -1988,7 +1988,7 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
 
 /** What a probe sends, as the classifier reads it: never its headers (a credential may be there), purpose or expectation (the planner read the diff). */
 const sentBy = ({ spec }: Probe): unknown =>
-    spec.kind === 'http' ? { method: spec.method, path: spec.path, ...(spec.body ? { body: spec.body.slice(0, 2_000) } : {}) } : spec.kind === 'browser' ? { browserSteps: spec.steps } : undefined;
+    spec.kind === 'http' ? { method: spec.method, path: spec.path, ...(spec.body ? { body: clipChars(spec.body, 2_000) } : {}) } : spec.kind === 'browser' ? { browserSteps: spec.steps } : undefined;
 
 /** The classifier held to its part of the Run's reserve: a turn that has not answered by then leaves the finding `uncertain`, and the Run still publishes. */
 function withinReserve({ deps, deadlineAt }: RunScope): RunDeps['intent'] {

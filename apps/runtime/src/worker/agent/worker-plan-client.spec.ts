@@ -315,6 +315,25 @@ describe('worker-hosted planner through production gateway', () => {
         ).rejects.toBeInstanceOf(CanaryLeakError);
         expect(fetch).not.toHaveBeenCalled();
     });
+    // Behavior: a turn has all of its time after the API's request limit made it wait.
+    it('waiting for the request limit takes nothing from the time of the turn', async () => {
+        const h = await fixture();
+        const aborted: boolean[] = [];
+        const fetch = jest.fn(async (..._args: Parameters<typeof globalThis.fetch>) => {
+            aborted.push(!!_args[1]?.signal?.aborted);
+            return aborted.length === 1 ? new Response('slow down', { status: 429, headers: { 'content-type': 'text/plain' } }) : new Response('{}', { status: 400 });
+        });
+        const client = new HttpModelTurnClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch, timeoutMs: 40, rateLimitWaitsMs: [80] });
+        const request: any = {
+            v: 1,
+            scope: { runId: h.r.runId, attempt: 1, turnId: randomUUID() },
+            task: 'runtime.plan',
+            toolset: 'runtime-planner-v1',
+            call: { tools: [], prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+        };
+        await expect(client.complete({ ...h.call, request })).rejects.toThrow('400');
+        expect(aborted).toEqual([false, false]);
+    });
     it('refuses oversized streamed responses and never follows a redirect with authorization', async () => {
         const h = await fixture();
         const fetch = jest.fn(async (..._args: Parameters<typeof globalThis.fetch>) => new Response('x'.repeat(1_005_000)));
