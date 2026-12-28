@@ -104,6 +104,8 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         if (!status.scalable) continue;
         let made = 0;
         let waiting = 0;
+        // Of them, previews: they never have a warm host given up for them.
+        let waitingPreviews = 0;
         let left = room;
         let reserved = 0;
         const warm = warmEnabled(p, d) ? await warmHosts(p, d) : [];
@@ -167,6 +169,7 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             // A suite's shard and a preview also leave the slots kept for Runs' hosts that have no machine yet.
             if (free <= 0 || (classOf(demand.boundKey) >= 2 && free - reserved <= 0)) {
                 waiting++;
+                if (isPreviewHostKey(demand.boundKey)) waitingPreviews++;
                 continue;
             }
             const hostId = replaces ? fleetHostId(p.poolId, demand.boundKey, replaces) : (demand.hostId ?? fleetHostId(p.poolId, demand.boundKey));
@@ -182,7 +185,7 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         if (waiting > 0) d.log('fleet.pool.waiting_for_room', { poolId: p.poolId, waiting, started: made });
         // A Run's host that has no machine yet holds no slot of the account: those past the room left wait for room too (its
         // workflow's create is refused, QA 2026-12-13: a warm host held the slot while two Runs' hosts waited 14 minutes and timed out).
-        const starved = waiting + Math.max(0, reserved - Math.max(0, left));
+        const starved = waiting - waitingPreviews + Math.max(0, reserved - Math.max(0, left));
         // A warm host is a guess about the next Run; demand that waits for room is a real one. Every ready warm host this demand
         // could use was bound above, so a warm host still idle serves none of it and only holds the room it waits for.
         if (starved > 0 && warm.length) await reclaimWarm(p, warm, starved, d);
@@ -210,7 +213,7 @@ export function otherSideOf(boundKey: string): string | null {
 }
 
 /** The class of a demand: a Run's side (0), an environment setup's host or any other key (1), a suite's shard (2), a preview (3). */
-const classOf = (boundKey: string) => (isPreviewHostKey(boundKey) ? 3 : boundKey.startsWith('run:') ? 0 : boundKey.startsWith('suite:') ? 2 : 1);
+const classOf = (boundKey: string) => (isRunHostKey(boundKey) ? 0 : isPreviewHostKey(boundKey) ? 3 : boundKey.startsWith('suite:') ? 2 : 1);
 
 /**
  * Open demand in the order the account's room goes to it: a Run's side first (a Run's verdict waits on its one host, and a
@@ -350,7 +353,8 @@ async function warmHosts(p: StoredPool, d: ReconcileDeps): Promise<WarmRow[]> {
  * environment, and only a plain Run key. A hub that refuses puts the row back, and the Run gets a host made for it as before.
  */
 async function takeWarm(p: StoredPool, demand: Demand, warm: WarmRow[], d: ReconcileDeps): Promise<boolean> {
-    if (!demand.environmentId || !d.hub) return false;
+    // A warm host is kept for the next Run: a preview never takes it (it goes last for room).
+    if (!demand.environmentId || !d.hub || isPreviewHostKey(demand.boundKey)) return false;
     const i = warm.findIndex((w) => {
         const k = parseWarmKey(w.boundKey);
         return w.state === 'ready' && !!k && k.organizationId === demand.organizationId && k.environmentId === demand.environmentId && mayBindWarm(w.boundKey, demand.boundKey);

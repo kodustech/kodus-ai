@@ -86,6 +86,17 @@ describe('warm hosts: the reconcile pass', () => {
         expect(runStarts(w)).toEqual([]);
     });
 
+    it("a preview never takes a Run's warm host, nor has one given up to make room for it", async () => {
+        const w = world();
+        const { hostId, boundKey } = readyWarm(w);
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 1, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const env of ['env-1', 'env-2']) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.${env === 'env-1' ? 1 : 2}`, organizationId: 'org-a', environmentId: env, runId: null });
+        await reconcileOnce(w.rd);
+        expect(w.hub.bound).toEqual([]);
+        expect(w.store.hosts.get(hostId)).toMatchObject({ state: 'ready', boundKey });
+        expect(runStarts(w)).toEqual([]);
+    });
+
     it('binds only the matching environment’s first-pass suite demand and replenishes its standby', async () => {
         const w = world();
         const warm = readyWarm(w);

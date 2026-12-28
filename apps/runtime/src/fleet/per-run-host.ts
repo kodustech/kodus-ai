@@ -4,7 +4,7 @@ import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
-import { isRunHostKey } from '@libs/runtime/placement/candidate-pools';
+import { isPreviewHostKey, isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import { settledCleanup } from '../shared/observability/degrade';
 import type { EgressHostsReader } from './egress-hosts';
@@ -765,7 +765,9 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
  * and the teardown below ends it once the row ends, whatever the build's outcome.
  */
 async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base'; adopted: boolean }): Promise<PerRunOutcome> {
-    const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
+    // A preview's own limit counts from its app being up, this one from the host's create: the boot between them is added.
+    const bootMs = isPreviewHostKey(input.boundKey) ? (bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) * 1000 : 0;
+    const until = startedAt + pool.perRun.maxRunMinutes * 60_000 + bootMs;
     const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
     let waitingSince: number | undefined;
