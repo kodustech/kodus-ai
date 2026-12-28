@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
 import { createLogger } from '@libs/core/log/logger';
-import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
+import { type DistributedLock, DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 import { kodyRuntimeEnabledInThisProcess } from '@libs/runtime-publish/runtime-feature';
 
 import { RuntimeTemplateSetupRequests } from '../application/template-setup-requests.service';
@@ -26,17 +26,25 @@ export class RuntimeTemplateSetupsCron {
     @GatedCron(TEMPLATE_SETUPS_SCHEDULE, { name: 'Runtime template setups' })
     async handleCron(): Promise<void> {
         if (!kodyRuntimeEnabledInThisProcess()) return;
+        let lock: DistributedLock | null;
         try {
-            const lock = await this.locks.acquire('CRON:RUNTIME:TEMPLATE_SETUPS', { ttl: 4 * 60 * 1000 });
-            if (!lock) return;
-            try {
-                const out = await this.templateSetups.run();
-                if (out.requested || out.failed) this.logger.log({ message: 'Runtime template setups: pass', context: RuntimeTemplateSetupsCron.name, metadata: out });
-            } finally {
-                await lock.release();
-            }
+            lock = await this.locks.acquire('CRON:RUNTIME:TEMPLATE_SETUPS', { ttl: 4 * 60 * 1000 });
         } catch (error) {
-            this.logger.error({ message: 'Runtime template setups: pass failed', context: RuntimeTemplateSetupsCron.name, error: error instanceof Error ? error : undefined });
+            this.fail('Runtime template setups: lock failed', error);
+            return;
         }
+        if (!lock) return;
+        try {
+            const out = await this.templateSetups.run();
+            if (out.requested || out.failed) this.logger.log({ message: 'Runtime template setups: pass', context: RuntimeTemplateSetupsCron.name, metadata: out });
+        } catch (error) {
+            this.fail('Runtime template setups: pass failed', error);
+        } finally {
+            await lock.release();
+        }
+    }
+
+    private fail(message: string, error: unknown): void {
+        this.logger.error({ message, context: RuntimeTemplateSetupsCron.name, error: error instanceof Error ? error : undefined });
     }
 }

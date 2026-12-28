@@ -29,9 +29,9 @@ describe('RuntimeTemplateSetupsCron', () => {
     });
 
     // Seen live (2026-12-28): on the pool scheduler's 5 minutes, a template's machine sat 4m25s waiting for its setup to be asked.
-    it('asks within seconds of a build waiting, never minutes', () => {
+    it('asks every 20 seconds', () => {
         const [first, second] = new CronTime(TEMPLATE_SETUPS_SCHEDULE).sendAt(2);
-        expect(second.toMillis() - first.toMillis()).toBeLessThanOrEqual(30_000);
+        expect(second.toMillis() - first.toMillis()).toBe(20_000);
     });
 
     it('asks for the pending setups under its lock, and releases it', async () => {
@@ -56,10 +56,12 @@ describe('RuntimeTemplateSetupsCron', () => {
         const failed = setup({ run: async () => Promise.reject(new Error('x')) });
         await failed.cron.handleCron();
         expect(failed.release).toHaveBeenCalledTimes(1);
+        expect(logger.error).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Runtime template setups: pass failed' }));
 
         const locks = setup({ acquire: async () => Promise.reject(new Error('db down')) });
         await locks.cron.handleCron();
-        expect(logger.error).toHaveBeenCalledTimes(2);
+        expect(locks.run).not.toHaveBeenCalled();
+        expect(logger.error).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Runtime template setups: lock failed' }));
     });
 
     it('says nothing on a pass that asked for nothing', async () => {
