@@ -4,10 +4,8 @@ import { useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Link } from "@components/ui/link";
-import {
-    advisoryChangeText,
-    type AdvisoryChange,
-} from "@libs/security-scan/domain/advisory-changes";
+import { advisoryChangeText } from "@libs/security-scan/domain/advisory-change-text";
+import type { AdvisoryChange } from "@libs/security-scan/domain/advisory-changes";
 import type {
     PackageAlert,
     PackageReach,

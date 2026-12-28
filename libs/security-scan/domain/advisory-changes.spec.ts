@@ -1,5 +1,5 @@
+import { advisoryChangeText } from './advisory-change-text';
 import {
-    advisoryChangeText,
     detailChanges,
     keptChanges,
     leftTheList,
