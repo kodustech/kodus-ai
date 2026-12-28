@@ -195,7 +195,7 @@ export function containerRisks(
             for (const { text, offset } of docs.slice(0, 200)) {
                 let doc: any;
                 try {
-                    doc = yaml.load(text, { json: true });
+                    doc = yaml.load(text, { json: true, schema: SCHEMA });
                 } catch {
                     out.unparsed = true;
                     continue;
@@ -390,6 +390,21 @@ function publicLoadBalancer(s: any): boolean {
             !/^(false|internet-facing)$/i.test(String(v)),
     );
 }
+
+/**
+ * Compose's own tags: `!override` replaces what another file says and
+ * `!reset` clears it. Without them the parser refuses the whole file.
+ */
+const SCHEMA = yaml.CORE_SCHEMA.withTags(
+    ...['!override', '!reset'].flatMap((tagName) => [
+        { ...yaml.mapTag, tagName },
+        { ...yaml.seqTag, tagName },
+        yaml.defineScalarTag(tagName, {
+            resolve: (source: string) => (tagName === '!reset' ? null : source),
+            identify: () => false,
+        }),
+    ]),
+);
 
 /**
  * js-yaml 5 leaves a `<<` merge key as a plain key, so a service that

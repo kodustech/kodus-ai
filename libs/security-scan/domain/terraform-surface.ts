@@ -28,7 +28,6 @@ export type TerraformRisk = {
 
 const named = (s: unknown): string | undefined =>
     typeof s === 'string' && /^[\w.-]{1,100}$/.test(s) ? s : undefined;
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ANYWHERE = new Set(['0.0.0.0/0', '::/0', '*', 'Internet', 'Any']);
 const ADMIN_PORTS = [22, 3389];
 /**
@@ -95,18 +94,20 @@ export function terraformRisks(
     >,
 ): TerraformRisk[] {
     const risks: TerraformRisk[] = [];
+    // Where each block opens, read once: a file can carry thousands of risks.
+    let opens: Map<string, number> | undefined;
     const lineOf = (kind: string, label: string, block = 'resource') => {
-        const m = new RegExp(
-            '^[ \\t]*' +
-                block +
-                '[ \\t]+"' +
-                escape(kind) +
-                '"[ \\t]+"' +
-                escape(label) +
-                '"',
-            'm',
-        ).exec(body);
-        return m ? body.slice(0, m.index).split('\n').length : undefined;
+        if (!opens) {
+            opens = new Map();
+            for (const [i, text] of body.split('\n').entries()) {
+                const m = /^[ \t]*(\w+)[ \t]+"([^"]+)"[ \t]+"([^"]+)"/.exec(
+                    text,
+                );
+                const key = m && m.slice(1).join('\0');
+                if (key && !opens.has(key)) opens.set(key, i + 1);
+            }
+        }
+        return opens.get([block, kind, label].join('\0'));
     };
     const add = (
         rule: TerraformRule,

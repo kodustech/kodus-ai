@@ -552,7 +552,7 @@ export class SecurityScanSlicePool {
         const until = Date.now() + waitMs;
         let logged = false;
         for (;;) {
-            const host = pick();
+            const host = abortSignal?.aborted ? undefined : pick();
             if (host) return start(host);
             if (abortSignal?.aborted || Date.now() >= until) {
                 // Back to its queue, as a preempted slice: no host had room.

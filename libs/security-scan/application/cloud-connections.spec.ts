@@ -792,5 +792,9 @@ it('verifies only the settings the test used, not ones saved meanwhile', async (
     await expect(store.test(org, shared.id, uuid)).rejects.toThrow();
     const [filter] = updateOne.mock.calls.at(-1)!;
     expect(filter).toMatchObject({ ...org, id: shared.id, verified: false });
-    expect(filter.config).toEqual(config);
+    // Neither what each module answered nor the verified mark.
+    expect(updateOne.mock.calls.map(([f]) => f.config)).toEqual([
+        config,
+        config,
+    ]);
 });

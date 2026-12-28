@@ -1015,7 +1015,13 @@ export class CloudConnections {
             !!pending &&
             modulesOf({ modules: pending }).every((m) => modules[m] === true);
         await this.entries.updateOne(
-            { ...bind(org), id, ...(pending ? { pending } : {}) },
+            // Settings saved while the test ran keep their own state.
+            {
+                ...bind(org),
+                id,
+                config: tested,
+                ...(pending ? { pending } : {}),
+            },
             granted
                 ? {
                       $set: {
