@@ -493,12 +493,27 @@ describe('a side that stops answering after a probe already made a finding', () 
         expect(run.uncovered ?? []).toEqual([]);
     });
 
-    it('a Run past its own time carries the findings decided so far, classified', async () => {
+    it('a Run past its own time ends with the finding it decided, classified', async () => {
         const { h, result, run } = await runWithBaseDownOnSecond(undefined, {}, true);
-        expect(result.state).toBe('timed_out');
+        expect(result.state).toBe('regression');
+        expect(run.findings!.map((p) => p.probeId)).toEqual(['order-1']);
         expect(run.timeoutCause).toBe('ran_too_long');
         expect(h.tasks).toContain('runtime.intent');
         expect(run.probes!.find((p) => p.probeId === 'order-1')).toMatchObject({ verdict: 'finding', intent: 'uncertain' });
+    });
+});
+
+describe('a Run whose time ends after a probe that found no difference', () => {
+    it('is partly tested, never green, and says the time ended', async () => {
+        const h = harness(shopWith({ order1Pr: order1 }), [plan('/orders/1', [plannedOrder('order-2', '/orders/2')])], { intentChecks: false });
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => (p.id === 'order-2' ? Promise.reject(new RunDeadlineError()) : probe(claimId, p, ...rest)));
+        await seed(h);
+        const result = await runRuntimeRun(h.req, h.deps);
+        expect(result.state).toBe('partly_tested');
+        const run = (await h.projection.get(h.req.runId))!;
+        expect(run.probes!.map((p) => [p.probeId, p.verdict])).toEqual([['order-1', 'not_reproduced']]);
+        expect(reportOf(h.published).diagnosis).toMatchObject({ cause: 'ran_too_long' });
     });
 });
 

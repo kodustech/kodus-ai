@@ -356,6 +356,19 @@ describe("the Run's own deadline", () => {
         expect(calls).toEqual([]);
     });
 
+    // The round in flight used to run on past the limit: the sweeper cancelled the Run there, and what it had decided was lost.
+    it('leaves a round still going at the deadline, and sends nothing more for it', async () => {
+        const start = Date.now();
+        let resetDone!: () => void;
+        const slow = { ...env, reset: (c: string) => (calls.push(`reset:${c}`), new Promise<void>((r) => (resetDone = r))) };
+        const played = replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: slow as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, deadlineAt: start + 30 });
+        await expect(played).rejects.toBeInstanceOf(RunDeadlineError);
+        expect(Date.now() - start).toBeGreaterThanOrEqual(29);
+        resetDone();
+        await new Promise((r) => setTimeout(r, 5));
+        expect(calls.filter((c) => c.startsWith('probe'))).toEqual([]);
+    });
+
     it('plays the rounds as before while the deadline is ahead', async () => {
         const out = await play(() => 999);
         expect(out.decision.kind).toBe('verdict');

@@ -36,6 +36,7 @@ Files (3, tests apart): `intent-author.ts`, `intent-classifier.ts`, `test-runs.t
 
 Imports these Runtime modules:
 
+- [`apps/runtime/src/shared`](../../shared/AGENTS.md)
 - [`apps/runtime/src/worker/agent`](../agent/AGENTS.md)
 - [`apps/runtime/src/worker/canary`](../canary/AGENTS.md)
 - [`apps/runtime/src/worker/env`](../env/AGENTS.md)

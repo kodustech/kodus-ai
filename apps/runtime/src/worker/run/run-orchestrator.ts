@@ -60,7 +60,7 @@ import type { AgentInput, AgentPlan } from '../agent/runtime-agent';
 import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
 import { Canary, canaryLeakSite, containsCanary, isCanaryLeak, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
-import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
+import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE, type IntentDecision } from '../intent/intent-classifier';
 import { runPlannedTests, TestRun } from '../intent/test-runs';
 import { buildComment } from './comment';
 import { diagnosisOf } from './run-diagnosis';
@@ -74,6 +74,7 @@ import { isCancellation } from '../workflow-cancellation';
 import { type SecurityViolation, SecurityViolationError } from './security-violation';
 import { bootProofOf } from './probe-proof';
 import { playFirstBaseRound, RunDeadlineError, type RoundOut } from './replay';
+import { RUN_CLASSIFY_GRACE_MS, RUN_REPORT_RESERVE_MS, untilDeadline } from './run-deadline';
 import { givenWithRunIdentity, type RunIdentityMismatch, runIdentityMismatchOf, runIdentityOf, withRunIdentity } from './run-identity';
 import { stableStepId } from './step-id';
 import { claimIdFor } from '../../shared/claim-id';
@@ -916,7 +917,7 @@ export interface RunScope {
     reportingAt?: number;
     /** When both sides had room: the machines' 45 minutes (RUN_TIMEOUT_MS) count from here. Set once booted. */
     roomAt?: string;
-    /** When the Run's time is up (epoch ms): roomAt (or the start) plus RUN_TIMEOUT_MS, derived from durable records when testing starts. */
+    /** When the Run's time to test is up (epoch ms): roomAt (or the start) plus RUN_TIMEOUT_MS less RUN_REPORT_RESERVE_MS, derived from durable records when testing starts. */
     deadlineAt?: number;
     /** The plan the agent makes while the PR side boots (early-plan.ts); absent once taken or dropped, or when the plan is given. */
     early?: { result: Promise<EarlyPlan>; abort: AbortController };
@@ -978,7 +979,7 @@ export interface TestedRun {
     intentChecks?: NonNullable<RuntimeRunProjection['intentChecks']>;
     /** A side whose app did not answer after its reset on the last rounds: the replay stopped and the Run ends partly tested (unreachable.ts). */
     unreachable?: UnreachableSide;
-    /** The replay reached the Run's deadline (RunDeadlineError): no new round was started, the Run ends timed_out with what was decided. */
+    /** The replay reached the Run's deadline (RunDeadlineError): the round in flight was left and no other started; the Run ends with what was decided. */
     pastDeadline?: boolean;
 }
 
@@ -1412,14 +1413,20 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     return finishRun(run, verdict.verdictState === 'regression' ? 'regression' : 'partly_tested', verdict, unreachableReason(u, clean));
 }
 
+/** The fixed phrase of a Run whose time ended with checks left, on one that would otherwise be green. */
+const TIME_ENDED_PHRASE = "the Run's time ended before every check played";
+
+/** A probe of the Run was decided, one way or the other: enough for the Run to end with a verdict once its time is over. */
+const decidedSome = (t: TestedRun) => t.verdicts.some((v) => v.verdict !== 'inconclusive' && v.verdict !== 'blocker');
+
 /**
- * The Run's own 45 min (RUN_TIMEOUT_MS) ended while it tested: no round is started past it. It ends timed_out as the sweeper
- * ends one (cause ran_too_long, reason `45 min`), with the probes decided so far on the page; none of them is a verdict of the Run.
+ * The Run's time to test ended before any probe was decided: it ends timed_out as the sweeper ends one (cause ran_too_long,
+ * reason `45 min`), with the undecided probes on the page. One that decided some ends with their verdict (reportVerdict).
  */
 async function ranTooLong(run: RunScope, t: TestedRun): Promise<RunResult> {
     const { deps, req, canaries } = run;
     deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
-    // The probes decided so far, classified (testSides): none of them is a verdict of the Run. It does not wait for its e2e suite, which publishes its own check.
+    // It does not wait for its e2e suite, which publishes its own check.
     const probes = redactDeep(t.classified.map(sealProbe), canaries);
     return finishRun(run, 'timed_out', undefined, `${Math.round(RUN_TIMEOUT_MS / 60_000)} min`, { timeoutCause: 'ran_too_long', ...(probes.length ? { probes } : {}) });
 }
@@ -1976,6 +1983,19 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     });
 }
 
+/** The classifier held to its part of the Run's reserve: a turn that has not answered by then leaves the finding `uncertain`, and the Run still publishes. */
+function withinReserve({ deps, deadlineAt }: RunScope): RunDeps['intent'] {
+    if (deadlineAt === undefined) return deps.intent;
+    return {
+        classify: (finding, ctx) =>
+            untilDeadline<IntentDecision>(
+                { deadlineAt: deadlineAt + RUN_CLASSIFY_GRACE_MS, now: () => deps.now().getTime() },
+                () => deps.intent.classify(finding, ctx),
+                () => ({ intent: 'uncertain', reason: "the Run's time ended before the intent classifier answered" }),
+            ),
+    };
+}
+
 /** A finding the diff already explains is intended: no classifier turn is spent on it. */
 const needsIntent = (v: ProbeVerdict) => v.verdict === 'finding' && v.intent !== 'intended';
 
@@ -2003,6 +2023,7 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
             ...(run.roles ? { roles: run.roles } : {}),
             // A fork's or a bot's diff chose these commands: none of them runs on the base machine, which holds the org's secrets.
             ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
+            ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
             ...(deps.evidence ? { evidence: runEvidence(deps, req, 'test') } : {}),
         });
     }
@@ -2023,7 +2044,7 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
                     description: INTENT_READS_PR_DESCRIPTION ? req.pullRequest.description : undefined,
                     tests: t.testRuns,
                 },
-                classifier: deps.intent,
+                classifier: withinReserve(run),
                 step: deps.step,
                 onUsage: (u) => addTokens(tally, u),
             });
@@ -2039,8 +2060,9 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
  */
 async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPlan | undefined): Promise<TestedRun> {
     const { deps, req, startedAt, ctx } = run;
-    // The same 45 min the sweeper counts (runPastLimit), from records a replay reads back: never the process clock.
-    run.deadlineAt = Date.parse(run.roomAt ?? startedAt.at) + RUN_TIMEOUT_MS;
+    // The same 45 min the sweeper counts (runPastLimit), from records a replay reads back: never the process clock. The tests stop
+    // RUN_REPORT_RESERVE_MS before it: a Run still testing at the 45 min is cancelled by the sweeper, and what it decided is lost.
+    run.deadlineAt = Date.parse(run.roomAt ?? startedAt.at) + RUN_TIMEOUT_MS - RUN_REPORT_RESERVE_MS;
     await transition(deps, req, 'testing');
     const testingAt = await deps.step('testing:at', async () => deps.now().getTime());
     await progress(deps, req, startedAt.at, 'testing', { bootMs: ready.baseMs, applyMs: ready.applyMs });
@@ -2165,7 +2187,9 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     let leak = t.leak;
     const unverifiedClaims = markUnbackedClaims(plan.claims, allSteps).filter((c) => !c.backedByProbe);
     // Only a leak or a security violation stops the suite; an unreachable side only ends the replay (the suite uses its own hosts).
-    ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable;
+    // So does the Run's time: what was decided is its verdict, what was not is `not_reached`, and it is never a green one.
+    ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable || !!t.pastDeadline;
+    if (t.pastDeadline) deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
     tallyProbeCounts(tally, { planner: plan.probes.length, intent: t.intentProbes.length, kept: t.kept.length }, verdicts);
     run.reportingAt = await deps.step('reporting:at', async () => {
         const at = deps.now().getTime();
@@ -2204,7 +2228,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const exercised = await exercisedOnPr(run, pr);
     // Every kept check of the request has an outcome, from the final verdicts (after intent): a halt leaves the rest skipped.
     const kept = req.keptChecks?.length ? keptOutcomesOf(req.keptChecks, t.kept, probes) : undefined;
-    const decided = decideRunVerdict({
+    const gate = decideRunVerdict({
         entryPoints: t.verdictEntryPoints,
         probes,
         blockedOutbound: egress.hosts.filter((e) => e.phase === 'test').length,
@@ -2215,6 +2239,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         ...(exercised ? { exercised: exercised.summary } : {}),
         ...(kept ? { keptChecksNotRun: kept.filter(isKeptCheckNotRun).length } : {}),
     });
+    const decided = t.pastDeadline && gate.verdictState === 'no_regressions' ? { ...gate, verdictState: 'partly_tested' as const, forcedNeutral: [...gate.forcedNeutral, TIME_ENDED_PHRASE] } : gate;
     // Why each entry point stayed uncovered, built once: the projection stores it and the check reads it.
     const uncovered = uncoveredOf(
         probes,
@@ -2300,7 +2325,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     // halted keeps the computed verdict in verdictState, and the check follows it.
     // A partly tested Run says which side's service exited after its reset (the probes it could not decide carry it too).
     const exitNote = verdict.verdictState === 'partly_tested' ? exitedNoteOf(allSteps, (text) => redactCanaries(redactPatterns(text).text, canaries)) : undefined;
-    return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict, exitNote);
+    return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict, exitNote, t.pastDeadline ? { timeoutCause: 'ran_too_long' } : undefined);
 }
 
 /** Stops the suite stage the Run started and waits for its step to end: no step is left running past the workflow. */
@@ -2373,7 +2398,7 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             const ready = await settleBoot(run, booted);
             if ('finished' in ready) return ready.finished;
             const tested = await testSides(run, ready, providedPlan);
-            if (tested.pastDeadline) return await ranTooLong(run, tested);
+            if (tested.pastDeadline && !decidedSome(tested)) return await ranTooLong(run, tested);
             if (tested.unreachable && !tested.verdicts.some((v) => v.verdict === 'finding')) return await sideUnreachable(run, tested, tested.unreachable);
             return await reportVerdict(run, ready, tested);
         } catch (e) {
