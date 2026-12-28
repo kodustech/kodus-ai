@@ -202,6 +202,8 @@ export interface EnrichedModelUsage extends BaseUsageContract {
     ownKeyCostUsd?: number;
     cost: CostBreakdown;
     pricingSource: ApiPricingSource;
+    /** The cost, or part of it, uses a guessed price (ResolvedModelPricing). */
+    priceEstimated?: boolean;
 }
 
 /**

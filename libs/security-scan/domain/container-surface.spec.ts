@@ -5,6 +5,15 @@ const rules = (path: string, body: string) =>
     containerRisks(path, body).risks.map((r) => [r.rule, r.line]);
 
 describe('containerRisks', () => {
+    it('reads a Compose file that uses !override and !reset', () => {
+        const { risks, unparsed } = containerRisks(
+            'docker-compose.yml',
+            'services:\n  web:\n    image: a:1\n    ports: !override\n      - "80:80"\n    environment: !reset {}\n    command: !reset null\n    privileged: true\n',
+        );
+        expect(unparsed).toBeUndefined();
+        expect(risks.map((r) => r.rule)).toContain('container-privileged');
+    });
+
     describe('Dockerfile', () => {
         it('flags a final stage with no USER at its FROM line', () => {
             expect(

@@ -89,3 +89,89 @@ it("keeps the real Budget draft when Providers is requested and permits leaving 
     view.unmount();
     expect(hasUnsavedChanges()).toBe(false);
 });
+
+it("warns about an estimated price until the person confirms it, and keeps the confirmation", async () => {
+    const rates = {
+        input: { default: 0.000001 },
+        output: { default: 0.000002 },
+        cacheRead: { default: 0 },
+        cacheWrite: { default: 0 },
+    };
+    const config = (model: object) => ({
+        enabled: false,
+        monthlyLimitUsd: 0,
+        scope: "total",
+        modelPricing: {},
+        priceable: true,
+        models: [
+            {
+                model: "open-7b",
+                priced: true,
+                rates,
+                catalogRates: rates,
+                catalogEstimated: true,
+                ...model,
+            },
+        ],
+    });
+    mockUpdate.mockReset().mockResolvedValue({});
+    mockGet.mockResolvedValue(config({ source: "catalog", estimated: true }));
+    const page = () =>
+        render(
+            <QueryClientProvider
+                client={
+                    new QueryClient({
+                        defaultOptions: { queries: { retry: false } },
+                    })
+                }>
+                <ByokPageClient
+                    config={{
+                        version: 2,
+                        credentials: [
+                            { id: "c", provider: "openai_compatible" },
+                        ],
+                        models: [
+                            { id: "m", credentialId: "c", model: "open-7b" },
+                        ],
+                    }}
+                    llmConfigStatus={null}
+                    teamId="team"
+                />
+            </QueryClientProvider>,
+        );
+    const first = page();
+    await screen.findByText("Some prices are estimated");
+    mockGet.mockResolvedValue(config({ source: "manual" }));
+    fireEvent.click(
+        screen.getByRole("button", { name: "This is my price", hidden: true }),
+    );
+    expect(screen.queryByText("Some prices are estimated")).toBeNull();
+    fireEvent.click(
+        screen.getByRole("button", { name: "Save budget & alerts" }),
+    );
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    const price = {
+        input: 0.000001,
+        output: 0.000002,
+        cacheRead: 0,
+        cacheWrite: 0,
+    };
+    expect(mockUpdate.mock.calls[0][0].modelPricing).toEqual({
+        "open-7b": price,
+    });
+    first.unmount();
+
+    // Saving something else later does not drop the confirmed price.
+    page();
+    fireEvent.change(await screen.findByLabelText("Monthly limit (US$)"), {
+        target: { value: "100" },
+    });
+    expect(screen.queryByText("Some prices are estimated")).toBeNull();
+    fireEvent.click(
+        screen.getByRole("button", { name: "Save budget & alerts" }),
+    );
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(2));
+    expect(mockUpdate.mock.calls[1][0].modelPricing).toEqual({
+        "open-7b": price,
+    });
+});

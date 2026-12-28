@@ -415,9 +415,11 @@ export function declaresPackages(path: string, body: string): boolean {
     if (file === 'setup.py')
         return /\b(install_requires|extras_require)\b/.test(
             // A docstring or a comment that names them declares nothing.
-            body
-                .replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '')
-                .replace(/#.*$/gm, ''),
+            // A `#` inside a string (`url="…#egg"`) opens no comment.
+            body.replace(
+                /"""[\s\S]*?"""|'''[\s\S]*?'''|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|#.*$/gm,
+                '$1',
+            ),
         );
     if (file === 'Pipfile') return /^\[(dev-)?packages\]/m.test(body);
     if (file === 'Cargo.toml')

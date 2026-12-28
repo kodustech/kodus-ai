@@ -1,3 +1,4 @@
+import { endpointsByModel } from '@libs/analytics/domain/token-usage/model-endpoint';
 import { isByokConfig } from '@libs/llm/byok-config';
 import { offerings } from '@libs/llm/providers/kodus/routes';
 import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
@@ -109,6 +110,12 @@ export class GetOrgByokModelsUseCase {
         const gatewayOnly = new Set(
             [...gateway].filter((id) => !customer.has(id)),
         );
-        return { models, editable, kodus, gatewayOnly };
+        return {
+            models,
+            editable,
+            kodus,
+            gatewayOnly,
+            endpoints: endpointsByModel(byokConfig),
+        };
     }
 }

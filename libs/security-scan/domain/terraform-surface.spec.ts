@@ -8,6 +8,22 @@ const risks = (body: string) => {
 };
 const rules = (body: string) => risks(body).map((r) => r.rule);
 
+it('finds the line of every block of a large file without rereading it', () => {
+    const one = (n: number) =>
+        `resource "aws_security_group" "g${n}" {\n  ingress {\n    from_port = 22\n    to_port = 22\n    protocol = "tcp"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n`;
+    const body = Array.from({ length: 300 }, (_, n) => one(n)).join('');
+    const exec = jest.spyOn(RegExp.prototype, 'exec');
+    const scanned = () =>
+        exec.mock.calls.filter(([text]) => text === body).length;
+    const found = risks(body);
+    const reread = scanned();
+    exec.mockRestore();
+    expect(found.map((r) => r.line)).toEqual(
+        Array.from({ length: 300 }, (_, n) => n * 8 + 1),
+    );
+    expect(reread).toBe(0);
+});
+
 it('flags SSH or RDP open to anyone on AWS, Google Cloud and Azure, with the line', () => {
     const found = risks(`
 resource "aws_security_group" "web" {

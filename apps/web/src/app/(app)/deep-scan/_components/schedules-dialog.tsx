@@ -71,6 +71,7 @@ import {
 } from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanTarget, WhatToCheck, WhichAccount } from "./scan-choices";
+import { ScanPriceNote } from "./scan-price-note";
 import { useScanModels } from "./use-scan-models";
 
 const ROUTING_MODEL = "__routing";
@@ -725,6 +726,12 @@ const Composer = ({
             </div>
 
             {limitError && <p className="text-danger text-xs">{limitError}</p>}
+            {limitBy === "usd" && (
+                <ScanPriceNote
+                    teamId={owner}
+                    modelId={modelId === ROUTING_MODEL ? undefined : modelId}
+                />
+            )}
             {error && (
                 <Alert variant="danger">
                     <XCircleIcon />

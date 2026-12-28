@@ -341,6 +341,10 @@ describe('manifests with no lockfile', () => {
             ['Cargo.toml', '[dependencies]\nserde = "1"'],
             ['Gemfile', "gem 'rails'"],
             ['setup.py', 'setup(install_requires=["flask"])'],
+            [
+                'setup.py',
+                'setup(url="https://x#a", install_requires=["flask"])',
+            ],
         ])
             expect([path, body, declaresPackages(path, body)]).toEqual([
                 path,

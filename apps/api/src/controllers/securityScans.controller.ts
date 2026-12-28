@@ -811,6 +811,28 @@ export class SecurityScansController {
         );
     }
 
+    @Get('model-price')
+    @ApiOperation({
+        summary: "How well the scan model's price is known",
+        description:
+            '`estimated` means Kodus does not know what your provider charges for the model, so a USD limit is approximate; `unknown` means it has no price at all.',
+    })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canReadScans)
+    async modelPrice(
+        @Query('teamId') teamId?: unknown,
+        @Query('modelId') modelId?: unknown,
+    ) {
+        if (typeof teamId !== 'string' || !teamId) {
+            throw new BadRequestException('teamId is required');
+        }
+        return this.startSecurityScan.priceKnown(
+            { organizationId: await this.organizationId(), teamId },
+            typeof modelId === 'string' && modelId ? modelId : undefined,
+        );
+    }
+
     @Get('repositories')
     @ApiOperation({
         summary: 'List scanned repositories',

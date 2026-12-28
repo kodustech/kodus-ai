@@ -7,6 +7,7 @@ import {
     AccordionTrigger,
 } from "@components/ui/accordion";
 import { Card } from "@components/ui/card";
+import { Link } from "@components/ui/link";
 import {
     Tooltip,
     TooltipContent,
@@ -228,7 +229,9 @@ function PricingTooltip({
                         <tr>
                             <th className="text-text-tertiary pr-3"></th>
                             <th className="text-text-tertiary pr-3 text-right">
-                                {hasTier ? `≤ ${formatTokens(threshold ?? 0)}` : "Rate"}
+                                {hasTier
+                                    ? `≤ ${formatTokens(threshold ?? 0)}`
+                                    : "Rate"}
                             </th>
                             {hasTier && (
                                 <th className="text-text-tertiary text-right">
@@ -241,7 +244,8 @@ function PricingTooltip({
                         {row("Input", input)}
                         {row("Output", output)}
                         {row("Cache read", cacheRead)}
-                        {cacheWrite.default > 0 && row("Cache write", cacheWrite)}
+                        {cacheWrite.default > 0 &&
+                            row("Cache write", cacheWrite)}
                     </tbody>
                 </table>
                 {hasTier && (
@@ -270,6 +274,15 @@ function MissingPricingBadge() {
                 charges and other calls with known pricing.
             </TooltipContent>
         </Tooltip>
+    );
+}
+
+function EstimatedPriceBadge() {
+    return (
+        <span className="bg-warning/15 text-warning inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs">
+            <AlertTriangleIcon className="size-3" />
+            Estimated price
+        </span>
     );
 }
 
@@ -314,7 +327,7 @@ function ModelBlock({
     return (
         <Card className="p-0">
             <AccordionItem value={row.model} className="border-none">
-                <AccordionTrigger className="hover:no-underline px-4 py-3">
+                <AccordionTrigger className="px-4 py-3 hover:no-underline">
                     <div className="flex flex-1 items-center justify-between gap-3">
                         <div
                             className="flex items-center gap-2"
@@ -331,6 +344,7 @@ function ModelBlock({
                             {row.pricingSource === "missing" && (
                                 <MissingPricingBadge />
                             )}
+                            {row.priceEstimated && <EstimatedPriceBadge />}
                         </div>
                         <p className="text-text-primary text-lg font-semibold tabular-nums">
                             {row.kodusPricingMissing && row.cost.total === 0
@@ -341,163 +355,175 @@ function ModelBlock({
                 </AccordionTrigger>
                 <AccordionContent className="px-4 pt-0 pb-4">
                     <table className="w-full text-sm">
-                <thead>
-                    <tr className="text-text-tertiary border-card-lv1 border-b">
-                        <th className="py-2 text-left font-normal"></th>
-                        {isTiered ? (
-                            <>
+                        <thead>
+                            <tr className="text-text-tertiary border-card-lv1 border-b">
+                                <th className="py-2 text-left font-normal"></th>
+                                {isTiered ? (
+                                    <>
+                                        <th className="py-2 text-right font-normal">
+                                            ≤{" "}
+                                            {formatTokens(inputThreshold ?? 0)}
+                                        </th>
+                                        <th className="py-2 text-right font-normal">
+                                            {"> "}
+                                            {formatTokens(inputThreshold ?? 0)}
+                                        </th>
+                                    </>
+                                ) : (
+                                    <th className="py-2 text-right font-normal">
+                                        Rate
+                                    </th>
+                                )}
                                 <th className="py-2 text-right font-normal">
-                                    ≤ {formatTokens(inputThreshold ?? 0)}
+                                    Total
                                 </th>
-                                <th className="py-2 text-right font-normal">
-                                    {"> "}
-                                    {formatTokens(inputThreshold ?? 0)}
-                                </th>
-                            </>
-                        ) : (
-                            <th className="py-2 text-right font-normal">
-                                Rate
-                            </th>
-                        )}
-                        <th className="py-2 text-right font-normal">Total</th>
-                    </tr>
-                </thead>
-                <tbody className="divide-card-lv1 divide-y">
-                    <tr>
-                        <td className="text-text-secondary py-2">
-                            Uncached input
-                        </td>
-                        {isTiered ? (
-                            <>
-                                <td className="py-2 text-right">
-                                    <PriceCell
-                                        tokens={leUncached}
-                                        cost={leCost!.input}
-                                    />
+                            </tr>
+                        </thead>
+                        <tbody className="divide-card-lv1 divide-y">
+                            <tr>
+                                <td className="text-text-secondary py-2">
+                                    Uncached input
                                 </td>
-                                <td className="py-2 text-right">
-                                    <PriceCell
-                                        tokens={gtUncached}
-                                        cost={gtCost!.input}
-                                    />
-                                </td>
-                            </>
-                        ) : (
-                            <td className="py-2 text-right">
-                                <PriceCell
-                                    tokens={uncachedInput}
-                                    cost={row.cost.input}
-                                />
-                            </td>
-                        )}
-                        <td className="py-2 text-right">
-                            <PriceCell
-                                tokens={isTiered ? totalUncached : uncachedInput}
-                                cost={row.cost.input}
-                            />
-                        </td>
-                    </tr>
-                    <tr>
-                        <td className="text-text-secondary py-2">
-                            Cache read
-                        </td>
-                        {isTiered ? (
-                            <>
-                                <td className="py-2 text-right">
-                                    <PriceCell
-                                        tokens={le!.cacheRead}
-                                        cost={leCost!.cacheRead}
-                                    />
-                                </td>
-                                <td className="py-2 text-right">
-                                    <PriceCell
-                                        tokens={gt!.cacheRead}
-                                        cost={gtCost!.cacheRead}
-                                    />
-                                </td>
-                            </>
-                        ) : (
-                            <td className="py-2 text-right">
-                                <PriceCell
-                                    tokens={row.cacheRead ?? 0}
-                                    cost={row.cost.cacheRead}
-                                />
-                            </td>
-                        )}
-                        <td className="py-2 text-right">
-                            <PriceCell
-                                tokens={row.cacheRead ?? 0}
-                                cost={row.cost.cacheRead}
-                            />
-                        </td>
-                    </tr>
-                    <tr>
-                        <td className="text-text-secondary py-2">Output</td>
-                        {isTiered ? (
-                            <>
-                                <td className="py-2 text-right">
-                                    <PriceCell
-                                        tokens={le!.output}
-                                        cost={leCost!.output}
-                                    />
-                                </td>
-                                <td className="py-2 text-right">
-                                    <PriceCell
-                                        tokens={gt!.output}
-                                        cost={gtCost!.output}
-                                    />
-                                </td>
-                            </>
-                        ) : (
-                            <td className="py-2 text-right">
-                                <PriceCell
-                                    tokens={row.output}
-                                    cost={row.cost.output}
-                                />
-                            </td>
-                        )}
-                        <td className="py-2 text-right">
-                            <PriceCell tokens={row.output} cost={row.cost.output} />
-                        </td>
-                    </tr>
-                    {showCacheWrite && (
-                        <tr>
-                            <td className="text-text-secondary py-2">
-                                Cache write
-                            </td>
-                            {isTiered ? (
-                                <>
+                                {isTiered ? (
+                                    <>
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={leUncached}
+                                                cost={leCost!.input}
+                                            />
+                                        </td>
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={gtUncached}
+                                                cost={gtCost!.input}
+                                            />
+                                        </td>
+                                    </>
+                                ) : (
                                     <td className="py-2 text-right">
                                         <PriceCell
-                                            tokens={le!.cacheWrite}
-                                            cost={leCost!.cacheWrite}
+                                            tokens={uncachedInput}
+                                            cost={row.cost.input}
                                         />
                                     </td>
-                                    <td className="py-2 text-right">
-                                        <PriceCell
-                                            tokens={gt!.cacheWrite}
-                                            cost={gtCost!.cacheWrite}
-                                        />
-                                    </td>
-                                </>
-                            ) : (
+                                )}
                                 <td className="py-2 text-right">
                                     <PriceCell
-                                        tokens={row.cacheWrite ?? 0}
-                                        cost={row.cost.cacheWrite}
+                                        tokens={
+                                            isTiered
+                                                ? totalUncached
+                                                : uncachedInput
+                                        }
+                                        cost={row.cost.input}
                                     />
                                 </td>
+                            </tr>
+                            <tr>
+                                <td className="text-text-secondary py-2">
+                                    Cache read
+                                </td>
+                                {isTiered ? (
+                                    <>
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={le!.cacheRead}
+                                                cost={leCost!.cacheRead}
+                                            />
+                                        </td>
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={gt!.cacheRead}
+                                                cost={gtCost!.cacheRead}
+                                            />
+                                        </td>
+                                    </>
+                                ) : (
+                                    <td className="py-2 text-right">
+                                        <PriceCell
+                                            tokens={row.cacheRead ?? 0}
+                                            cost={row.cost.cacheRead}
+                                        />
+                                    </td>
+                                )}
+                                <td className="py-2 text-right">
+                                    <PriceCell
+                                        tokens={row.cacheRead ?? 0}
+                                        cost={row.cost.cacheRead}
+                                    />
+                                </td>
+                            </tr>
+                            <tr>
+                                <td className="text-text-secondary py-2">
+                                    Output
+                                </td>
+                                {isTiered ? (
+                                    <>
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={le!.output}
+                                                cost={leCost!.output}
+                                            />
+                                        </td>
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={gt!.output}
+                                                cost={gtCost!.output}
+                                            />
+                                        </td>
+                                    </>
+                                ) : (
+                                    <td className="py-2 text-right">
+                                        <PriceCell
+                                            tokens={row.output}
+                                            cost={row.cost.output}
+                                        />
+                                    </td>
+                                )}
+                                <td className="py-2 text-right">
+                                    <PriceCell
+                                        tokens={row.output}
+                                        cost={row.cost.output}
+                                    />
+                                </td>
+                            </tr>
+                            {showCacheWrite && (
+                                <tr>
+                                    <td className="text-text-secondary py-2">
+                                        Cache write
+                                    </td>
+                                    {isTiered ? (
+                                        <>
+                                            <td className="py-2 text-right">
+                                                <PriceCell
+                                                    tokens={le!.cacheWrite}
+                                                    cost={leCost!.cacheWrite}
+                                                />
+                                            </td>
+                                            <td className="py-2 text-right">
+                                                <PriceCell
+                                                    tokens={gt!.cacheWrite}
+                                                    cost={gtCost!.cacheWrite}
+                                                />
+                                            </td>
+                                        </>
+                                    ) : (
+                                        <td className="py-2 text-right">
+                                            <PriceCell
+                                                tokens={row.cacheWrite ?? 0}
+                                                cost={row.cost.cacheWrite}
+                                            />
+                                        </td>
+                                    )}
+                                    <td className="py-2 text-right">
+                                        <PriceCell
+                                            tokens={row.cacheWrite ?? 0}
+                                            cost={row.cost.cacheWrite}
+                                        />
+                                    </td>
+                                </tr>
                             )}
-                            <td className="py-2 text-right">
-                                <PriceCell
-                                    tokens={row.cacheWrite ?? 0}
-                                    cost={row.cost.cacheWrite}
-                                />
-                            </td>
-                        </tr>
-                    )}
-                </tbody>
-            </table>
+                        </tbody>
+                    </table>
                 </AccordionContent>
             </AccordionItem>
         </Card>
@@ -515,6 +541,14 @@ export const ModelBreakdownTable = ({
     return (
         <div className="flex flex-col gap-3">
             <h2 className="text-sm font-semibold">Per-model breakdown</h2>
+            {rows.some((row) => row.priceEstimated) && (
+                <p
+                    role="note"
+                    className="text-text-secondary text-sm text-pretty">
+                    Some costs use an estimated price.{" "}
+                    <Link href="/byok?tab=budget">Enter the price</Link>
+                </p>
+            )}
             <Accordion type="multiple" className="flex flex-col gap-3">
                 {rows.map((row) => (
                     <ModelBlock

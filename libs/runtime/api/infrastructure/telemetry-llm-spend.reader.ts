@@ -1,3 +1,4 @@
+import { endpointFor } from '@libs/analytics/domain/token-usage/model-endpoint';
 import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 
@@ -87,7 +88,7 @@ export class TelemetryRuntimeLlmSpendReader implements RuntimeLlmSpendReader {
             if (!prices.has(model))
                 prices.set(
                     model,
-                    resolver.resolve(model, overrides).catch((error: unknown) => {
+                    resolver.resolve(model, overrides, endpointFor(model, routes?.endpoints)).catch((error: unknown) => {
                         // An unreadable price leaves the row unpriced (usd null), never US$ 0.
                         this.logger.warn({
                             message: 'Runtime LLM spend: model price unreadable, the row stays unpriced',

@@ -40,6 +40,7 @@ const pricingFromMillions = (opts: {
     return {
         id: 'gemini-3.1-pro',
         provider: 'google',
+        basis: 'maker',
         pricing: {
             input: withTier(perToken(opts.inputPerM) ?? 0, opts.inputPerMTier),
             output: withTier(

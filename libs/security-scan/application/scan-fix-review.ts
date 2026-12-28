@@ -369,6 +369,7 @@ export class ScanFixReview {
             ),
         ];
         if (!paths.length) return;
+        const changed = new Set(paths);
         if (watch && branchName(watch.repository.defaultBranch) === branch) {
             const locks = paths.filter(isLockfile);
             if (locks.length && locks.length <= 30) {
@@ -584,7 +585,7 @@ export class ScanFixReview {
                 // Only a file this pull request changed can have gone back: one
                 // the fix never touched is the same as before it.
                 let wentBack = false;
-                for (const f of files.filter((f) => paths.includes(f))) {
+                for (const f of files.filter((f) => changed.has(f))) {
                     const [b, a] = await Promise.all([
                         read(issue.lastSeenCommitSha, f),
                         read(sha, f),

@@ -2,6 +2,7 @@ import type {
     ModelTokenRates,
     ManualPricingOverrides,
 } from '@libs/analytics/domain/token-usage/types/pricing.types';
+import { endpointOf } from '@libs/analytics/domain/token-usage/model-endpoint';
 import type { PricingResolver } from '@libs/analytics/application/use-cases/usage/pricing-resolver';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import type { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
@@ -26,6 +27,8 @@ export interface ResolvedScanModel {
     model: SecurityScanModel;
     /** Null when the model has no known price: then the scan is capped in tokens. */
     rates: ModelTokenRates | null;
+    /** The rates are a guess: a USD limit stops the scan near it, not at it. */
+    priceEstimated?: boolean;
 }
 
 /**
@@ -59,7 +62,11 @@ export async function resolveScanModel(params: {
         : main.modelName.split(':').pop();
     const pricing = priceKey
         ? await params.pricingResolver
-              .resolve(priceKey, params.pricingOverrides)
+              .resolve(
+                  priceKey,
+                  params.pricingOverrides,
+                  byokConfig ? endpointOf(byokConfig) : undefined,
+              )
               .catch(() => null)
         : null;
 
@@ -91,6 +98,7 @@ export async function resolveScanModel(params: {
             pricing?.priced && usableRates(pricing.rates)
                 ? pricing.rates
                 : null,
+        ...(pricing?.estimated && { priceEstimated: true }),
     };
 }
 

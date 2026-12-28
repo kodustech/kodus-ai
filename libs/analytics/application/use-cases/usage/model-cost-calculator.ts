@@ -1,3 +1,7 @@
+import {
+    endpointFor,
+    type ModelEndpoint,
+} from '@libs/analytics/domain/token-usage/model-endpoint';
 import { Injectable } from '@nestjs/common';
 
 import { ModelSpend } from '@libs/analytics/domain/spend-limit/spend-limit.types';
@@ -61,6 +65,7 @@ export class ModelCostCalculator {
         rows: CostUsageRow[],
         overrides?: ManualPricingOverrides,
         legacyKodus?: ReadonlySet<string>,
+        endpoints?: Record<string, ModelEndpoint>,
     ): Promise<ModelSpend[]> {
         const perModel = this.bucketByModel(rows.filter((r) => !r.kodusCost));
         const totals = new Map<string, number>();
@@ -75,7 +80,7 @@ export class ModelCostCalculator {
             totals.set(
                 model,
                 (totals.get(model) ?? 0) +
-                    (await this.costForModel(model, agg, overrides)),
+                    (await this.costForModel(model, agg, overrides, endpoints)),
             );
         }
         return Array.from(totals, ([model, spentUsd]) => ({
@@ -126,10 +131,15 @@ export class ModelCostCalculator {
         model: string,
         agg: ModelUsageAgg,
         overrides?: ManualPricingOverrides,
+        endpoints?: Record<string, ModelEndpoint>,
     ): Promise<number> {
         if (model === UNKNOWN_MODEL) return 0;
 
-        const { rates } = await this.pricingResolver.resolve(model, overrides);
+        const { rates } = await this.pricingResolver.resolve(
+            model,
+            overrides,
+            endpointFor(model, endpoints),
+        );
 
         return agg.reduce(
             (sum, bucket, i) =>

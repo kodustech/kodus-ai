@@ -50,8 +50,10 @@ jest.mock("@services/codeManagement/hooks", () => ({
 }));
 let mockScans: unknown[] = [];
 let mockSchedules: unknown[] = [];
+let mockPrice = "known";
 jest.mock("@services/security-scans/hooks", () => ({
     useSecurityScans: () => ({ data: mockScans, isFetched: true }),
+    useScanModelPrice: () => ({ data: { price: mockPrice } }),
     useSecurityScanSchedules: () => ({
         data: mockSchedules,
         isFetched: true,
@@ -157,6 +159,7 @@ beforeEach(() => {
     jest.mocked(toast).mockClear();
     mockScans = [];
     mockSchedules = [];
+    mockPrice = "known";
     mockLoading = false;
 });
 
@@ -171,6 +174,26 @@ it("opens ready to start on the repository the page shows, and stops at $20", as
         mode: "incremental",
         maxUsd: 20,
     });
+});
+
+it("says before it starts that a limit in USD rests on an estimated price", () => {
+    open({ repositoryId: "1" });
+    expect(screen.queryByText(/Estimated price/)).toBeNull();
+    cleanup();
+
+    mockPrice = "estimated";
+    open({ repositoryId: "1" });
+    screen.getByText(/Estimated price/);
+    expect(
+        screen
+            .getByRole("link", { name: /Enter the price/ })
+            .getAttribute("href"),
+    ).toBe("/byok?tab=budget");
+    expect(start().disabled).toBe(false);
+    // With no limit there is nothing the price can move.
+    change();
+    tick("Run without a limit");
+    expect(screen.queryByText(/Estimated price/)).toBeNull();
 });
 
 it("scans Cloud alone on the account, without asking for a repository", async () => {

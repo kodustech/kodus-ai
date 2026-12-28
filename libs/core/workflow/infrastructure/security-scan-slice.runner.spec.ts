@@ -405,6 +405,17 @@ describe('SecurityScanSlicePool', () => {
         await b3;
     });
 
+    it('starts nothing for a slice already told to stop', async () => {
+        const host = new FakeHost();
+        const abort = new AbortController();
+        abort.abort();
+        const error = await pool([host])
+            .run('job-1', { abortSignal: abort.signal })
+            .catch((e) => e);
+        expect(isSliceChildPreemptedExit(error)).toBe(true);
+        expect(host.runs()).toEqual([]);
+    });
+
     it('waits for heap room, and sends the slice back when none comes', async () => {
         jest.useFakeTimers();
         const a = new FakeHost();

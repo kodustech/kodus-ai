@@ -2,6 +2,7 @@ import { useFetch } from "src/core/utils/reactQuery";
 import { safeArray } from "src/core/utils/safe-array";
 
 import {
+    scanModelPricePath,
     scannedRepositoriesPath,
     securityScanSchedulesPath,
     securityScansPath,
@@ -80,3 +81,15 @@ export const useSecurityScanSchedules = () => {
 
     return { ...query, data: safeArray(data) };
 };
+
+/**
+ * Whether the price a USD limit counts with is known. Asked again each time a
+ * form opens: the person may have just entered it in Budget.
+ */
+export const useScanModelPrice = (teamId?: string, modelId?: string) =>
+    useFetch<{ price: "known" | "estimated" | "unknown" }>(
+        teamId ? scanModelPricePath() : null,
+        { params: { teamId, ...(modelId && { modelId }) } },
+        !!teamId,
+        { retry: false, staleTime: 0, refetchOnWindowFocus: true },
+    );

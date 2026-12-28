@@ -70,7 +70,35 @@ describe('resolveScanModel', () => {
         expect(pricing.resolve).toHaveBeenCalledWith(
             'accounts/fireworks/models/glm-5p3',
             undefined,
+            // An address of the organization's own.
+            'gateway',
         );
+    });
+
+    it('says when the price is a guess', async () => {
+        resolveModel.mockResolvedValue({
+            byokConfig: { provider: 'open_router', model: 'm' },
+            main: { modelName: 'open_router:m' },
+        });
+        const rate = { default: 1e-6 };
+        const resolved = await resolveScanModel({
+            organizationAndTeamData: { organizationId: 'org-1' },
+            permissionValidationService: {} as any,
+            pricingResolver: {
+                resolve: jest.fn(async () => ({
+                    priced: true,
+                    estimated: true,
+                    rates: {
+                        input: rate,
+                        output: rate,
+                        cacheRead: rate,
+                        cacheWrite: rate,
+                    },
+                })),
+            } as any,
+        });
+        expect(resolved.priceEstimated).toBe(true);
+        expect(resolved.rates).not.toBeNull();
     });
 
     it('has no price for rates with one missing, negative or not a number', async () => {

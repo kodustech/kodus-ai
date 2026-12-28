@@ -18,6 +18,9 @@ export const securityScansPath = () => pathToApiUrl("/security-scans");
 export const scannedRepositoriesPath = () =>
     `${securityScansPath()}/repositories`;
 
+/** How well Kodus knows the price of the model a scan would run on. */
+export const scanModelPricePath = () => `${securityScansPath()}/model-price`;
+
 /** A scan as the report views read it: no data manifest, no unit progress. */
 export type SecurityScanReport = Omit<SecurityScan, "dataManifest">;
 

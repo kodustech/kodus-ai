@@ -91,16 +91,14 @@ describe('MonthlySpendUseCase', () => {
         ]);
         const zero = { default: 0 };
         const calc = new ModelCostCalculator({
-            resolve: jest
-                .fn()
-                .mockResolvedValue({
-                    rates: {
-                        input: { default: 0.15 / 1e6 },
-                        output: zero,
-                        cacheRead: zero,
-                        cacheWrite: zero,
-                    },
-                }),
+            resolve: jest.fn().mockResolvedValue({
+                rates: {
+                    input: { default: 0.15 / 1e6 },
+                    output: zero,
+                    cacheRead: zero,
+                    cacheWrite: zero,
+                },
+            }),
         } as any);
         const result = await new MonthlySpendUseCase(
             tokenUsageService as any,
@@ -128,6 +126,38 @@ describe('MonthlySpendUseCase', () => {
             tokenUsageService as any,
             modelCostCalculator as any,
         );
+    });
+
+    it('spends at the price of whom the customer pays, the one the screens show', async () => {
+        const resolve = jest.fn().mockResolvedValue({
+            rates: {
+                input: { default: 1 },
+                output: { default: 0 },
+                cacheRead: { default: 0 },
+                cacheWrite: { default: 0 },
+            },
+        });
+        await new MonthlySpendUseCase(
+            {
+                getDailyUsage: jest.fn().mockResolvedValue([
+                    {
+                        model: 'z/glm-x',
+                        input: 1,
+                        output: 0,
+                        outputReasoning: 0,
+                    },
+                ]),
+            } as any,
+            new ModelCostCalculator({ resolve } as any),
+        ).getMonthToDateSpend('org-1', NOW, undefined, {
+            version: 2,
+            credentials: [{ id: 'o', provider: 'open_router' }],
+            models: [{ id: '1', credentialId: 'o', model: 'z/glm-x' }],
+        } as any);
+
+        expect(resolve).toHaveBeenCalledWith('z/glm-x', undefined, {
+            seller: 'openrouter',
+        });
     });
 
     describe('getMonthToDateSpend', () => {
@@ -203,6 +233,7 @@ describe('MonthlySpendUseCase', () => {
                 rows,
                 undefined,
                 new Set(),
+                undefined,
             );
             expect(result.spentUsd).toBe(3.75);
             expect(result.byModel).toEqual([
@@ -257,6 +288,7 @@ describe('MonthlySpendUseCase', () => {
                 rows,
                 overrides,
                 new Set(),
+                undefined,
             );
         });
 
