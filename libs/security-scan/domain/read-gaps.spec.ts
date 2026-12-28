@@ -481,3 +481,15 @@ it('counts an agent class named like an Object method', () => {
         }),
     ).toContain('constructor 1 of 3');
 });
+
+it('says the cloud, never the files, when only a bucket could not be read', () => {
+    const report = {
+        partial: true,
+        catalog: false,
+        sources: [{ packages: [], partial: false }],
+        accounts: [{ status: 'read' as const }],
+        buckets: [{ status: 'match' }, { status: 'unknown' }],
+    };
+    expect(readGaps(report)).toEqual(['cloud']);
+    expect(readGaps({ ...report, buckets: [] })).toEqual(['files']);
+});

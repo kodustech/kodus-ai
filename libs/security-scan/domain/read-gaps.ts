@@ -285,10 +285,15 @@ export function readGaps(report: {
         manifestsWithoutLock?: string[];
     }[];
     accounts?: Pick<AccountStateInput, 'status' | 'coverage'>[];
+    buckets?: { status: string }[];
 }): ReadGap[] {
     const gaps: ReadGap[] = [];
-    if (report.accounts?.some((a) => a.status !== 'read' || accountCut(a)))
-        gaps.push('cloud');
+    // A bucket the account did not answer for is the account's gap: said as
+    // files not read, it would send the reader to the code.
+    const cloud =
+        report.accounts?.some((a) => a.status !== 'read' || accountCut(a)) ||
+        report.buckets?.some((b) => b.status === 'unknown');
+    if (cloud) gaps.push('cloud');
     const unchecked = report.catalog
         ? []
         : report.sources.filter(
@@ -317,11 +322,11 @@ export function readGaps(report: {
         gaps.push('packages');
     if (areas.some((a) => (a.containers || a.terraform) && !a.unknown))
         gaps.push('containers');
-    // The cause is unknown (an older scan), unlisted, or only the report is
-    // partial (a cloud account): both lists may be short.
+    // The cause is unknown (an older scan) or unlisted, or the report is
+    // partial and nothing says why: both lists may be short.
     if (
         areas.some((a) => a.unknown || a.other) ||
-        (report.partial && !report.sources.some((s) => s.partial))
+        (report.partial && !cloud && !report.sources.some((s) => s.partial))
     )
         gaps.push('files');
     if (
