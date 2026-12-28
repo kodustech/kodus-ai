@@ -8,6 +8,7 @@ import { HostPoolSchema, type HostPool } from '@libs/runtime/fleet/pool';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { TERMINAL_STATES } from '@libs/runtime/run/run-state';
 import { DIAGNOSIS_HOST_FAILURES } from '@libs/runtime/run/host-failure-words';
+import { PREVIEW_HOST_KEY_PATTERN } from '@libs/runtime/placement/candidate-pools';
 
 // What runtime-fleet reads and writes in the Runtime database
 // (docs/runtime/host-providers.md §5.2): pools (status only; the spec is
@@ -217,9 +218,9 @@ export class PgFleetStore implements FleetStore {
     async recentEnvironments(poolId: string, withinMs: number) {
         const r = await this.db.query(
             `SELECT DISTINCT organization_id, environment_id FROM runtime.runtime_pool_demand
-              WHERE pool_id = $1 AND environment_id IS NOT NULL AND (bound_key LIKE 'run:%' OR bound_key ~ $3) AND since > now() - ($2::double precision * interval '1 millisecond')
+              WHERE pool_id = $1 AND environment_id IS NOT NULL AND ((bound_key LIKE 'run:%' AND bound_key !~ $4) OR bound_key ~ $3) AND since > now() - ($2::double precision * interval '1 millisecond')
               ORDER BY organization_id, environment_id LIMIT 200`,
-            [poolId, withinMs, FIRST_PASS_SUITE_KEY_PATTERN],
+            [poolId, withinMs, FIRST_PASS_SUITE_KEY_PATTERN, PREVIEW_HOST_KEY_PATTERN],
         );
         return r.rows.map((x) => ({ organizationId: x.organization_id as string, environmentId: x.environment_id as string }));
     }
@@ -333,8 +334,8 @@ export class PgFleetStore implements FleetStore {
 
     async runWaitingForRoom(poolId: string) {
         const r = await this.db.query(
-            `SELECT EXISTS (SELECT 1 FROM runtime.runtime_pool_demand WHERE pool_id = $1 AND bound_key LIKE 'run:%' AND host_id IS NULL AND failed_at IS NULL AND expires_at > now()) AS waiting`,
-            [poolId],
+            `SELECT EXISTS (SELECT 1 FROM runtime.runtime_pool_demand WHERE pool_id = $1 AND bound_key LIKE 'run:%' AND bound_key !~ $2 AND host_id IS NULL AND failed_at IS NULL AND expires_at > now()) AS waiting`,
+            [poolId, PREVIEW_HOST_KEY_PATTERN],
         );
         return r.rows[0]?.waiting === true;
     }

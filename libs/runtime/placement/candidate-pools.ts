@@ -48,6 +48,8 @@ export interface PlacementAsk {
     shard?: number;
     /** An environment's own setup (consumer 'setup'): its key names the perRun host bound to that setup. */
     setupKey?: string;
+    /** One start of a preview (consumer 'preview'): it names the perRun host bound to that start. */
+    previewStart?: PreviewStart;
     isolation?: IsolationMinimum;
     /** A Run's side (consumer 'runtime'): which side is placed; each side has a host of its own (`run:<org>/<run>/<side>`). */
     side?: RunSide;
@@ -93,6 +95,29 @@ export const boundKeyOfRunSide = (organizationId: string, runId: string, side: R
 /** The key that binds a perRun host to one Run of one org. */
 export const boundKeyOfRun = (organizationId: string, runId: string) => `run:${organizationId}/${runId}`;
 
+/** One start of a preview (opened, or woken after its idle stop): each has a claim, and on a perRun pool a host, of its own. */
+export interface PreviewStart {
+    previewId: string;
+    start: number;
+}
+
+/**
+ * The key that binds a perRun host to one start of a preview: a Run's whole-Run key with `<previewId>.<start>` in the Run's
+ * place, so the hub and every cell already in service take it. Per start, never per preview: a key makes one host once
+ * (as `boundKeyOfSetup`). A preview id (`prv_...`) is never a Run's id, so no Run shares the host.
+ */
+export const boundKeyOfPreview = (organizationId: string, p: PreviewStart) => boundKeyOfRun(organizationId, `${p.previewId}.${p.start}`);
+
+/** The keys `boundKeyOfPreview` makes, for the fleet (TypeScript and Postgres read it alike). */
+export const PREVIEW_HOST_KEY_PATTERN = '^run:[^/]+/prv_[a-z2-7]{26}[.][0-9]+$';
+const PREVIEW_HOST_KEY = new RegExp(PREVIEW_HOST_KEY_PATTERN);
+
+/** Whether the key is a preview's host: it takes the room only after every Run, setup and suite (docs/runtime/preview-urls.md). */
+export const isPreviewHostKey = (key: string) => PREVIEW_HOST_KEY.test(key);
+
+/** Whether the key is a Run's host (whole, or one side): never a preview's, which has the same shape. */
+export const isRunHostKey = (key: string) => key.startsWith('run:') && !isPreviewHostKey(key);
+
 /** The key that binds a template's setup host to one environment of one org (docs/runtime/host-providers.md §8.2): it receives only that environment's setup. */
 export const boundKeyOfTemplate = (organizationId: string, environmentId: string) => `template:${organizationId}/${environmentId}`;
 
@@ -131,7 +156,8 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
     const suiteBound = ask.consumer === 'suite' && !!ask.suiteRunId && ask.shard !== undefined;
     // An environment's own setup gets its own host too: with only perRun pools there is no other machine to run it on.
     const setupBound = ask.consumer === 'setup' && !!ask.setupKey;
-    const runBound = (ask.consumer === 'runtime' && !!ask.runId) || suiteBound || setupBound;
+    const previewBound = ask.consumer === 'preview' && !!ask.previewStart;
+    const runBound = (ask.consumer === 'runtime' && !!ask.runId) || suiteBound || setupBound || previewBound;
     const admitted = pools.filter((p) => (p.scope === own || (p.scope === 'kodus' && (!p.allowOrgs || p.allowOrgs.includes(ask.organizationId)))) && !p.cordoned);
     // The size picks the VM shape (shapeOfAsk): a perRun pool of another shape never takes the claim (a small Run never pays a
     // 32 GB host, and a large one never lands where its cell cannot grant it). A pool of unknown shape takes any size.
@@ -185,6 +211,7 @@ function shapeOfAsk(admitted: readonly PoolView[], ask: PlacementAsk): { asked: 
 function boundKeyOf(ask: PlacementAsk, suiteBound: boolean, setupBound: boolean, splitSides = false): string {
     if (suiteBound) return boundKeyOfSuite(ask.organizationId, ask.suiteRunId!, ask.shard!);
     if (setupBound) return boundKeyOfSetup(ask.organizationId, ask.setupKey!);
+    if (ask.consumer === 'preview') return boundKeyOfPreview(ask.organizationId, ask.previewStart!);
     if (splitSides && ask.side) return boundKeyOfRunSide(ask.organizationId, ask.runId!, ask.side);
     return boundKeyOfRun(ask.organizationId, ask.runId!);
 }

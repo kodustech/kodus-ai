@@ -456,6 +456,12 @@ export class PreviewService {
         }
     }
 
+    /** Whether the preview is still in this start: not stopped, expired nor started again since. */
+    private async startingStill(row: PreviewRow): Promise<boolean> {
+        const current = await this.deps.store.getPreview(row.organizationId, row.previewId);
+        return current?.state === 'starting' && current.starts === row.starts;
+    }
+
     /** Boots one claim for the preview and routes it; any outcome but ready leaves it blocked with the reason. */
     private async start(row: PreviewRow, startedAt: number) {
         const loaded = servingSetup(await this.deps.setups.get(row.environmentId));
@@ -467,6 +473,8 @@ export class PreviewService {
         // The recipe and build files from the setup's record, as a Run boots them (run-requested.handler.ts): an authored
         // recipe's compose file is not in the repository, and without them the cell answers compose_load.
         const recipe = recipeForClaimOf(setup.recipe);
+        // Ended (or started again) while it waits for its machine: it stops asking, and the fleet drops the host once the ask lapses.
+        const waiting = new AbortController();
         let claim: Claim;
         try {
             const r = await acquireWaitingForRoom(
@@ -479,6 +487,7 @@ export class PreviewService {
                     ref: { side: row.side, sha: row.sha },
                     consumer: 'preview',
                     idempotencyKey: `preview:${row.previewId}:${row.starts}`,
+                    previewStart: { previewId: row.previewId, start: row.starts },
                     ...(recipe ? { recipe } : {}),
                     ...(setup.machineSize ? { size: setup.machineSize } : {}),
                     // A fork's PR side: none of the environment's approved hosts, none of the org's secrets.
@@ -487,7 +496,7 @@ export class PreviewService {
                     ...(!row.withoutSecrets && !row.forkPullRequest ? { previewSecrets: true } : {}),
                     ...(canaries.length ? { canaries } : {}),
                 },
-                { until: this.now().getTime() + (this.deps.capacityWaitMs ?? 10 * MINUTE), now: this.now, ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}) },
+                { until: this.now().getTime() + (this.deps.capacityWaitMs ?? 10 * MINUTE), now: this.now, signal: waiting.signal, onWait: async () => void ((await this.startingStill(row)) || waiting.abort()), ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}) },
             );
             if (isBlocked(r.claim)) {
                 const capacity = 'capacity' in r.claim && r.claim.capacity;
@@ -495,11 +504,11 @@ export class PreviewService {
             }
             claim = r.claim;
         } catch (e) {
+            if (waiting.signal.aborted) return;
             this.log('warn', 'preview.start_failed', { previewId: row.previewId, error: safeFailure(e) });
             return this.block(row, 'No cell could take this preview now. Open it again in a minute.');
         }
-        const current = await this.deps.store.getPreview(row.organizationId, row.previewId);
-        if (!current || current.state !== 'starting' || current.starts !== row.starts) {
+        if (!(await this.startingStill(row))) {
             // Stopped (or started again) while booting: give the machines back at once.
             await this.giveBack(env, row, claim.claimId);
             return;

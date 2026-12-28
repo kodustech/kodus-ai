@@ -4,6 +4,7 @@ import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
+import { isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import { settledCleanup } from '../shared/observability/degrade';
 import type { EgressHostsReader } from './egress-hosts';
@@ -320,13 +321,13 @@ const isSetupKey = (boundKey: string) => boundKey.startsWith('setup:');
 /** How long a setup host asks the template build to adopt it while the setup's record has not settled: its claim is released a moment before the record is saved. */
 export const ADOPT_WAIT_MS = 10 * 60_000;
 
-/** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
+/** A Run's bound key (`run:<org>/<run>`) or a preview's, which has its shape; a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
 
 /** A Run of the pool still asks for a machine: its demand has no host yet, or its host was asked for and has no machine (it waits for room or its template). */
 async function runWaitsForMachine(poolId: string, d: PerRunHostDeps): Promise<boolean> {
     for (const demand of await d.store.openDemand(poolId)) {
-        if (!demand.boundKey.startsWith(RUN_BOUND_PREFIX)) continue;
+        if (!isRunHostKey(demand.boundKey)) continue;
         if (!demand.hostId) return true;
         const host = await d.store.host(demand.hostId);
         if (host && host.state === 'requested' && !host.providerId) return true;
@@ -489,9 +490,9 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
     let madeAt = startedAt;
     let waitedForRoom = false;
     for (let attempt = 0; ; attempt++) {
-        const yields = waitedForRoom && !boundKey.startsWith(RUN_BOUND_PREFIX);
+        const yields = waitedForRoom && !isRunHostKey(boundKey);
         const r = await d.step(`create:${attempt}`, async () => {
-            // A suite shard's host that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
+            // A suite shard's host (or a preview's) that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
             // pass orders the same way): the room a host's end frees goes to the Run, and the shard asks again a wait later.
             if (yields && (await runWaitsForMachine(poolId, d))) {
                 d.log?.('fleet.host.yields_to_run', { hostId, poolId, attempt });

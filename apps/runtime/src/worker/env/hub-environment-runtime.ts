@@ -17,7 +17,7 @@ import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfPreview, boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
 import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
@@ -399,8 +399,8 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
 }
 
 /** The acquire as the hub takes it: placement-only fields (boundKey) stay on the worker. */
-function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> & { contractedSize?: MachineSize } {
-    const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, ...wire } = req;
+function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId' | 'previewStart'> & { contractedSize?: MachineSize } {
+    const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, previewStart: _previewPlacement, ...wire } = req;
     // `size` becomes the host's own grant on a host bound to the claim (sizeOnOwnHost); what the customer chose is billed.
     return { ...wire, ...(req.size ? { contractedSize: req.size } : {}) };
 }
@@ -421,11 +421,12 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
     return [other, `${other}:renewed`].map((key) => claimIdFor(req.organizationId, key));
 }
 
-/** The key of the host that serves this claim alone: a suite shard's, or one side's of a Run split across hosts. */
-function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey'>): string | undefined {
+/** The key of the host that serves this claim alone: a suite shard's, a preview's, or one side's of a Run split across hosts. */
+function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey' | 'previewStart'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
     // A template build's setup runs on the host bound to its template key; an environment's own setup on its perRun host.
     if (req.consumer === 'setup') return setupHostKey(req.organizationId, req.boundKey, req.setupKey) ?? undefined;
+    if (req.consumer === 'preview' && req.previewStart) return boundKeyOfPreview(req.organizationId, req.previewStart);
     const side = runSideOf(req);
     if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;
@@ -709,6 +710,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             ...(req.consumer === 'setup' && !req.boundKey && req.setupKey ? { setupKey: req.setupKey } : {}),
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
+            // A preview: its own perRun host, one per start (boundKeyOfPreview).
+            ...(req.consumer === 'preview' && req.previewStart ? { previewStart: req.previewStart } : {}),
             // A repository fetched from the hub, or from the forge's link: only a cell whose hello names the feature may take the claim.
             ...(needsHubSource(fetch) || needsLinkSource(fetch) || fetch.submodules?.length
                 ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : []), ...(fetch.submodules?.length ? [SUBMODULES_FEATURE] : [])] }

@@ -325,8 +325,11 @@ stateDiagram-v2
 - **Wake on request**: a request for a `sleeping` preview by a viewer with a valid session gets the edge's "Starting
   preview" page (HTML for navigations, 503 + `Retry-After` for anything else), which polls `/__kodus/status` and reloads
   when ready.
-- **Admission**: through the same admission tickets as every claim, with the lowest priority: a preview never makes a
-  Run or a setup wait, and with no capacity it shows "No capacity right now" and retries.
+- **Admission**: with the lowest priority: free room goes to every Run, setup and suite first. A preview already open keeps
+  its host until it sleeps or ends, so on a full account a Run can wait for it. With no capacity it shows "No capacity right now" and retries.
+- **Host per start**: on a perRun pool (agent37) each start of a preview asks for a host of its own
+  (`boundKeyOfPreview`, `run:<org>/<previewId>.<start>`), as a Run's side does. The fleet gives it room after every Run,
+  setup and suite shard. The host ends when the preview sleeps or ends; one that ends while waiting stops asking.
 - **Pool**: a base-side preview adopts a ready pool machine when the bake generation still matches its sha; the PR side
   builds the changed layers on the environment's build state, as the Run's PR side did.
 - **Keep after the Run** (optional, decision 2): an environment setting that, instead of booting on open, keeps a Run's

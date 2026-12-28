@@ -1,6 +1,7 @@
 import type { AccountUse, HostProvider } from '@libs/runtime/fleet/host-provider';
 import { cellBaseOf, IMAGE_PROVIDERS } from '@libs/runtime/fleet/pool';
 import { isWarmKey, mayBindWarm, newWarmKey, parseWarmKey, warmHostId } from '@libs/runtime/fleet/warm-host';
+import { isPreviewHostKey, isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import type { FleetMetrics } from './fleet-metrics';
 import { fleetHostId, type Demand, type FleetStore, type StoredPool } from './fleet-store';
@@ -123,7 +124,7 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
                 } else if (host) {
                     // A Run's host that has no machine yet (it waits for the environment template, or for room) is not in the account's count:
                     // its slot is kept for it, so a suite's shard behind it in this pass cannot take the last one (dev 2026-12-06).
-                    if (demand.boundKey.startsWith('run:') && host.state === 'requested' && !host.providerId) reserved++;
+                    if (isRunHostKey(demand.boundKey) && host.state === 'requested' && !host.providerId) reserved++;
                     continue;
                 }
             }
@@ -163,8 +164,8 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
                 }
             }
             // The account holds no more hosts this pass: the demand waits, open, for a host to end.
-            // A suite's shard also leaves the slots kept for Runs' hosts that have no machine yet.
-            if (free <= 0 || (demand.boundKey.startsWith('suite:') && free - reserved <= 0)) {
+            // A suite's shard and a preview also leave the slots kept for Runs' hosts that have no machine yet.
+            if (free <= 0 || (classOf(demand.boundKey) >= 2 && free - reserved <= 0)) {
                 waiting++;
                 continue;
             }
@@ -208,13 +209,13 @@ export function otherSideOf(boundKey: string): string | null {
     return m ? `${m[1]}/${m[2] === 'base' ? 'pr' : 'base'}` : null;
 }
 
-/** The class of a demand: a Run's side (0), an environment setup's host or any other non-suite key (1), a suite's shard (2). */
-const classOf = (boundKey: string) => (boundKey.startsWith('run:') ? 0 : boundKey.startsWith('suite:') ? 2 : 1);
+/** The class of a demand: a Run's side (0), an environment setup's host or any other key (1), a suite's shard (2), a preview (3). */
+const classOf = (boundKey: string) => (isPreviewHostKey(boundKey) ? 3 : boundKey.startsWith('run:') ? 0 : boundKey.startsWith('suite:') ? 2 : 1);
 
 /**
  * Open demand in the order the account's room goes to it: a Run's side first (a Run's verdict waits on its one host, and a
  * person waits on the Run), then an environment's setup (a Run or a template waits on it), then a suite's shard (a suite, a
- * main baseline or a shadow included, runs on with the shards it has), each class oldest first. A baseline is not starved: it
+ * main baseline or a shadow included, runs on with the shards it has), then a preview (it never delays the others), each class oldest first. A baseline is not starved: it
  * takes the room in any pass where nothing ahead of it waits.
  */
 function byPriority<T extends { boundKey: string }>(demand: T[]): T[] {
@@ -242,7 +243,7 @@ async function fairOrder<T extends { demand: Demand }>(p: StoredPool, open: Dema
     const orgs = new Set(open.map((x) => x.organizationId)).size;
     const share = Math.max(d.orgMinHosts ?? ORG_MIN_HOSTS_DEFAULT, Math.floor((total + room) / orgs));
     const out: T[] = [];
-    for (const cls of [0, 1, 2]) {
+    for (const cls of [0, 1, 2, 3]) {
         const later: T[] = [];
         for (const w of wants) {
             if (classOf(w.demand.boundKey) !== cls) continue;

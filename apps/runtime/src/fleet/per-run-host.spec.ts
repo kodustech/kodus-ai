@@ -411,8 +411,11 @@ describe('the perRun host workflow', () => {
 
     // A shard's host and a Run's both wait for the same room (dev 2026-12-07: one host in the account): whichever create came
     // first after a host ended took it, and a shard that did kept the Run waiting for its whole suite. Runs go first.
-    it("a suite shard's host waiting for room does not take it while a Run in the pool waits for a machine, and takes it once none does", async () => {
-        const w = world({ boundKey: 'suite:org-a/s-1/0' });
+    it.each([
+        ["a suite shard's", 'suite:org-a/s-1/0'],
+        ["a preview's", 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1'],
+    ])('%s host waiting for room does not take it while a Run in the pool waits for a machine, and takes it once none does', async (_who, boundKey) => {
+        const w = world({ boundKey });
         const logged: Array<Record<string, unknown>> = [];
         w.deps.log = (msg, meta) => void logged.push({ msg, ...meta });
         w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-9', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-9', ttlMs: 100_000 });
