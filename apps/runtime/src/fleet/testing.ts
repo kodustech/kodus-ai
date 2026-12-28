@@ -1,5 +1,6 @@
 import { FIRST_PASS_SUITE_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
 import type { HostPool } from '@libs/runtime/fleet/pool';
+import { isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
@@ -76,7 +77,7 @@ export class InMemoryFleetStore implements FleetStore {
     async recentEnvironments(poolId: string, withinMs: number) {
         const seen = new Map<string, { organizationId: string; environmentId: string }>();
         for (const d of this.demand.values()) {
-            if (d.poolId === poolId && d.environmentId && (d.boundKey.startsWith('run:') || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
+            if (d.poolId === poolId && d.environmentId && (isRunHostKey(d.boundKey) || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
         }
         return [...seen.values()];
     }
@@ -153,7 +154,7 @@ export class InMemoryFleetStore implements FleetStore {
         return this.pushes.get(hostId) ?? 0;
     }
     async runWaitingForRoom(poolId: string) {
-        return [...this.demand.values()].some((d) => d.poolId === poolId && d.boundKey.startsWith('run:') && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
+        return [...this.demand.values()].some((d) => d.poolId === poolId && isRunHostKey(d.boundKey) && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
     }
     async abandonPrPushesOnHost(hostId: string, reason: string) {
         const n = this.pushes.get(hostId) ?? 0;

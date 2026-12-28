@@ -511,6 +511,16 @@ describe('acquire on a host of its own', () => {
         expect((await run(shard, { boundKey: 'suite:org-a/sr-1/2', maxClaimSize: null })).size).toEqual(medium);
     });
 
+    it("a preview, on the host bound to its start, asks everything the host grants, and its placement never reaches the hub", async () => {
+        const preview = { consumer: 'preview', previewStart: { previewId: 'prv_aaaaaaaaaaaaaaaaaaaaaaaaaa', start: 1 }, idempotencyKey: 'preview:prv_aaaaaaaaaaaaaaaaaaaaaaaaaa:1', ref: { side: 'pr', sha: 'a'.repeat(40) } };
+        const own = await run(preview, { boundKey: 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1', maxClaimSize: max });
+        expect(own.size).toEqual(max);
+        expect(own).not.toHaveProperty('previewStart');
+        // Another start's host, or a shared cell: the asked size.
+        expect((await run(preview, { boundKey: 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.2', maxClaimSize: max })).size).toEqual(medium);
+        expect((await run(preview, { boundKey: null, maxClaimSize: max })).size).toEqual(medium);
+    });
+
     it("an environment's own setup and a template build's setup, on the host bound to them, ask the VM's grant", async () => {
         const large = { memoryMb: 32_768, cpus: 4 };
         const vm = { memoryMb: 29_729, cpus: 4 };

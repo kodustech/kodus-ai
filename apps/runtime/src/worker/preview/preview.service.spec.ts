@@ -1,5 +1,5 @@
 import { environmentPreviewIdFor, PREVIEW_REASONS, previewIdFor, type PreviewOpen } from '@libs/runtime/contracts/preview';
-import type { AcquireRequest, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
+import type { AcquireRequest, Blocked, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { PreviewError, type PreviewHubPort, PreviewService } from './preview.service';
@@ -29,7 +29,7 @@ const open = (over: Partial<PreviewOpen> = {}): PreviewOpen => ({
 
 const setup = { organizationId: ORG, repositoryId: 'repo-1', state: 'active', imageId: 'img-1', expose: [{ service: 'db', port: 5432, kind: 'postgres' }, { service: 'web', port: 3000, kind: 'http' }] } as unknown as EnvironmentSetupRecord;
 
-function harness(opts: { domain?: string; canaries?: boolean; setup?: EnvironmentSetupRecord } = { domain: 'preview.example' }) {
+function harness(opts: { domain?: string; canaries?: boolean; setup?: EnvironmentSetupRecord; acquire?: () => Claim | Blocked | undefined; sleep?: (ms: number) => Promise<void> } = { domain: 'preview.example' }) {
     const record = opts.setup ?? setup;
     let now = T0;
     let labels = 0;
@@ -52,7 +52,7 @@ function harness(opts: { domain?: string; canaries?: boolean; setup?: Environmen
     const env: EnvironmentRuntime = {
         acquire: async (req) => {
             acquired.push(req);
-            return claim(req);
+            return opts.acquire?.() ?? claim(req);
         },
         release: async (id) => void released.push(id),
         renew: async (id) => {
@@ -75,6 +75,7 @@ function harness(opts: { domain?: string; canaries?: boolean; setup?: Environmen
         isStopped: async () => false,
         ...(opts.domain ? { domain: opts.domain } : {}),
         now: () => new Date(now),
+        ...(opts.sleep ? { sleep: async (ms: number) => ((now += ms), opts.sleep!(ms)) } : {}),
         // One random host per preview: the first is all q, the next r, and so on.
         hostLabel: (side) => `p-${'qrstuvwxyz'[labels++].repeat(26)}-${side}`,
         log: (level, msg, fields) => void logs.push({ level, msg, fields }),
@@ -92,6 +93,18 @@ describe('PreviewService', () => {
         expect(h.acquired).toEqual([expect.objectContaining({ consumer: 'preview', ref: { side: 'pr', sha: 'b'.repeat(40) }, idempotencyKey: `preview:${PREVIEW}:1` })]);
         expect(h.routes).toEqual([{ claimId: 'claim-1', previewId: PREVIEW, target: { service: 'web', port: 3000 }, until: new Date(T0 + 15 * 60_000).toISOString() }]);
         expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
+    });
+
+    it('stopped while it waits for its machine, it asks no more', async () => {
+        const waiting: Blocked = { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'its host is starting' }], capacity: {} };
+        let stop: () => Promise<unknown> = async () => undefined;
+        const h = harness({ domain: 'preview.example', acquire: () => waiting, sleep: async () => void (await stop()) });
+        stop = () => h.service.stop({ organizationId: ORG, previewId: PREVIEW, actor: 'user-1' });
+        await h.service.open(open());
+        await h.service.settle();
+        expect(h.acquired).toHaveLength(2);
+        expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('stopped');
+        expect(h.logs.filter((l) => l.level !== 'info')).toEqual([]);
     });
 
     it("boots an authored recipe with Kody's build files from the setup, as a Run does", async () => {
@@ -147,6 +160,8 @@ describe('PreviewService', () => {
         expect((await h.service.tick()).woken).toBe(1);
         await h.service.settle();
         expect(h.acquired.map((a) => a.idempotencyKey)).toEqual([`preview:${PREVIEW}:1`, `preview:${PREVIEW}:2`]);
+        // Each start names a machine of its own.
+        expect(h.acquired.map((a) => a.previewStart)).toEqual([1, 2].map((start) => ({ previewId: PREVIEW, start })));
         expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
         expect(h.store.audits.map((a) => a.action)).toEqual(['started', 'slept', 'woken']);
     });
