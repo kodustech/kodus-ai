@@ -36,8 +36,11 @@ export const investigatesByArea = (): boolean =>
 
 /**
  * The planner may ask for the rule-abuse lens (a coupon used twice, a refund
- * above what was paid). Off until a measured run shows what it finds and how
- * often it is wrong. Read when a scan starts, so an eval can run both ways.
+ * above what was paid). Off: on its own cases (`--set=rules`, 2026-12-28) it
+ * found all four bugs and reported none of the fixed twins, but the other
+ * classes reported the same four themselves. It costs one more agent per area, so
+ * it stays off until a run shows a bug only it finds. Read when a scan starts,
+ * so an eval can run both ways.
  */
 export const huntsRuleAbuse = (): boolean =>
     process.env.API_SECURITY_SCAN_RULE_ABUSE === 'true';

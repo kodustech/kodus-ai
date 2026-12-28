@@ -8,7 +8,7 @@
 //
 //   node evals/security-scan/run.js [--model=<tier-0 id>] [--cases=<id,...>]
 //     [--budget=<usd per case>] [--sandbox=local|e2b] [--concurrency=N]
-//     [--output=<result.json>] [--gate]
+//     [--output=<result.json>] [--gate] [--only-class=<class>]
 //   node evals/security-scan/run.js --model=eval-fake --set=wiring   (the wiring smoke: no keys)
 //   node evals/security-scan/run.js --rescore=<result.json> [--output=…] [--gate]
 //     (re-reads a saved run with the current adjudications.json, no model call)
@@ -46,6 +46,8 @@ const MODEL = args.model || 'deepseek-v4-flash@fireworks';
 const BUDGET_USD = Number(args.budget || (args.set === 'decoys' ? 1 : 3));
 const SANDBOX = args.sandbox === 'e2b' ? 'e2b' : 'local';
 const CONCURRENCY = Math.max(1, Number(args.concurrency || 2));
+// `--only-class=<class>`: the planner's plan, but only this class's agents run.
+const ONLY_CLASS = args['only-class'] || undefined;
 let runSettings = { model: MODEL, budgetUsd: BUDGET_USD, sandbox: SANDBOX };
 const OUT = args.output || path.join(__dirname, '..', 'results', `security-scan-${MODEL.replace(/[^\w.-]/g, '_')}.json`);
 
@@ -69,7 +71,7 @@ async function runCase(c, route, pricing) {
     const startedAt = Date.now();
     {
         abort.signal.throwIfAborted();
-        const { result, shipped, spend } = await scanRepository({ c, route, pricing, budgetUsd: BUDGET_USD, sandbox: SANDBOX, signal: abort.signal });
+        const { result, shipped, spend } = await scanRepository({ c, route, pricing, budgetUsd: BUDGET_USD, sandbox: SANDBOX, signal: abort.signal, onlyClass: ONLY_CLASS });
         const inScope = c.advisories.filter((a) => a.class);
         // A decoy hit is counted on its own and never judged as an off-list finding.
         const scored = c.decoys ? scoreDecoys(shipped, c.advisories, c.decoys) : { ...assignAdvisories(shipped, c.advisories), decoyOf: [] };
@@ -130,6 +132,7 @@ async function runCase(c, route, pricing) {
                 reproduction: f.reproduction ? { executed: f.reproduction.executed, reproduced: f.reproduction.reproduced } : undefined,
             })),
             surface: { errors: result.surfaceErrors ?? [] },
+            ...(ONLY_CLASS ? { onlyClass: ONLY_CLASS, plannedFiles: result.planned.filter((u) => u.classes.includes(ONLY_CLASS)).map((u) => u.file) } : {}),
             coverage: {
                 modelCalls: result.modelCalls,
                 units: result.units.length,

@@ -112,8 +112,10 @@ function linkedAccess(sandbox, linked) {
 /**
  * Scans `c` within `budgetUsd` and returns the engine's result, the meter's
  * spend and `shipped`: one finding per issue identity, as the job stores them.
+ * `onlyClass` keeps the planner's real plan and runs only that class's agents:
+ * the limit then pays for the class being measured, not for the ones before it.
  */
-async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKind = 'local', signal, linked }) {
+async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKind = 'local', signal, linked, onlyClass }) {
     const { SecurityScanEngine } = lib('security-scan/application/security-scan-engine.ts');
     const { resolveScanModel } = lib('security-scan/application/scan-model.ts');
     const { ScanBudgetMeter } = lib('security-scan/domain/budget-meter.ts');
@@ -133,6 +135,7 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
         const scanRepo = { repository: { platform: 'github', host: 'github.com', id: repositoryId } };
         const usage = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, byTask: {}, scanCalls: {}, requestFailures: { total: 0, rateLimited: 0 } };
         global.__EVAL_CASE_ALS ??= new AsyncLocalStorage();
+        let planned;
         const result = await global.__EVAL_CASE_ALS.run(usage, () => new SecurityScanEngine().run({
             organizationId: EVAL_ORG.organizationId,
             teamId: EVAL_ORG.teamId,
@@ -150,10 +153,18 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
             investigator: lib('security-scan/domain/env-limits.ts').investigatesByArea(),
             ruleAbuse: lib('security-scan/domain/env-limits.ts').huntsRuleAbuse(),
             reproduce: sandboxKind === 'e2b',
+            // The engine audits the array it hands over, once this returns.
+            onPlanned: async (units) => {
+                planned ??= units.map((u) => ({ file: u.file, classes: [...u.classes] }));
+                if (!onlyClass) return;
+                const kept = units.filter((u) => u.classes.includes(onlyClass)).map((u) => ({ ...u, classes: [onlyClass] }));
+                units.splice(0, units.length, ...kept);
+            },
             // As the job passes it: without it the scan folds no finding
             // into another that shares its root cause.
             identify: (finding) => ownFingerprintOf(scanRepo, finding),
         }));
+        result.planned = planned ?? [];
         result.modelCalls = usage.scanCalls;
         result.requestFailures = usage.requestFailures;
         result.runtime = { provider: model.slot?.provider, servedModel: model.slot ? asServedSlot(model.slot).model : null };

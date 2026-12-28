@@ -70,7 +70,17 @@ controls (the rule held only by a primary key in the migration, and code that
 states no rule). Run `--set=rules-vulnerable` for recall and
 `--set=rules-twins --gate` for false alarms. The set turns on
 `API_SECURITY_SCAN_RULE_ABUSE`, which is off in the product until this is
-measured.
+measured. Classes of an area run one after another, so a small `--budget` can
+end before this one starts: `--only-class=rule_abuse` keeps the planner's plan
+and runs only this class. `plannedFiles` in the result says where the planner
+asked for it; a case where it is empty did not measure the class.
+
+One run on DeepSeek V4.1 Flash (2026-12-28, US$0.19 with `--only-class`): 4 of
+4 bugs found, nothing reported on the four twins or on the rule a primary key
+enforces; the planner asked for no file in `rule-ts-no-rule-stated`. In
+whole scans of the same four (two of them with the switch off) the other
+classes reported each bug under `authz` or `injection`, which the score counts
+as missed because it matches by class.
 
 `--set=all --cases=<ids>` puts vulnerable cases and clean controls in one
 bounded queue (default two repositories at a time); avoid parallel runner
