@@ -1,6 +1,6 @@
 import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
 import { goesToJudge } from '@libs/runtime/gate';
-import { authorQuoteOf, statedIntentSources } from '@libs/runtime/planner/intent-author';
+import { authorQuoteOf, authorQuoteProblem, statedIntentSources } from '@libs/runtime/planner/intent-author';
 import { clipChars } from '@libs/runtime/redaction';
 import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
 
@@ -142,6 +142,13 @@ function quoteOf(answer: Answer, sources: IntentContext['sources']): string | un
     return quote && quote.length <= QUOTE_CHARS ? quote : undefined;
 }
 
+/** Why an `intended` answer's quote was refused, with the quote: kept in the Run's step record, the only place that can tell a sentence copied wrong from one that states nothing. */
+function quoteRefusalOf(answer: Answer, sources: IntentContext['sources']): string {
+    if (!answer.quote || !answer.source) return `the answer names no ${answer.quote ? 'source' : 'quote'}`;
+    const why = authorQuoteProblem({ quote: answer.quote, source: answer.source }, sources) ?? `the quote is over ${QUOTE_CHARS} characters`;
+    return `${why}: [${answer.source}] "${clipChars(answer.quote, QUOTE_CHARS)}"`;
+}
+
 /** The classifier's answer held to the contract: `intended` only with a sentence found in the PR's own text. */
 function decide(answer: Answer, evidence: TestRun[], finding: ProbeVerdict, { sources, serverErrors }: Pick<IntentContext, 'sources' | 'serverErrors'>): IntentDecision {
     if (!answer.intent) return { intent: 'uncertain', reason: 'intent classifier answered outside the contract' };
@@ -150,7 +157,7 @@ function decide(answer: Answer, evidence: TestRun[], finding: ProbeVerdict, { so
     const quote = quoteOf(answer, sources);
     if (quote) return { intent: 'intended', quote: { source: answer.source!, quote }, reason: `the PR's ${answer.source} asks for this change` };
     const backing = evidence.find((t) => t.testId === answer.testId);
-    if (!backing) return { intent: 'uncertain', reason: "intended without a sentence of the PR's own text that asks for it" };
+    if (!backing) return { intent: 'uncertain', reason: `intended without a sentence of the PR's own text that asks for it (${quoteRefusalOf(answer, sources)})` };
     // The PR's machine ran the test: its pass never clears a finding (S1-02). It is named for the person who decides.
     return {
         intent: 'uncertain',

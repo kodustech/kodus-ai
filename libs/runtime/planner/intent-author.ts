@@ -822,16 +822,21 @@ function citeProblem(at: string, { quote, source }: { quote: string; source: str
     return undefined;
 }
 
+/** Why the author's own text does not hold this quote as something the app must do; undefined when it does ({@link authorQuoteOf}). */
+export function authorQuoteProblem(cite: { quote: string; source: string }, sources: ReadonlyArray<{ source: string; text: string }>): string | undefined {
+    if (cite.source === KODY_SUMMARY_SOURCE) return "intent: the quote is from Kody's summary, which is written from the diff";
+    const raw = new Map(sources.map((s) => [s.source, s.text]));
+    const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
+    return citeProblem('intent', cite, texts) ?? quoteProblem('intent', cite, raw);
+}
+
 /**
  * The quote as the author's own text holds it, whitespace normalized; undefined when it is not in the source named, is
  * about the PR's tests or the problem it fixes, or the source is Kody's summary (written from the diff, it states a bug
  * as intended). What the intent classifier may rest `intended` on (apps/runtime intent-classifier.ts).
  */
 export function authorQuoteOf(cite: { quote: string; source: string }, sources: ReadonlyArray<{ source: string; text: string }>): string | undefined {
-    if (cite.source === KODY_SUMMARY_SOURCE) return undefined;
-    const raw = new Map(sources.map((s) => [s.source, s.text]));
-    const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
-    return citeProblem('intent', cite, texts) || quoteProblem('intent', cite, raw) ? undefined : normalized(cite.quote);
+    return authorQuoteProblem(cite, sources) ? undefined : normalized(cite.quote);
 }
 
 /**

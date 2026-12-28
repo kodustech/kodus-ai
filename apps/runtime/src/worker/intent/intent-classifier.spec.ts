@@ -143,6 +143,7 @@ describe('IntentClassifier', () => {
     // PR describes was published as a regression.
     describe('a quote copied with a mistake', () => {
         const WRONG = '{"intent":"intended","source":"description","quote":"An order with an empty cart is refused instead of created."}';
+        const REFUSED = "intended without a sentence of the PR's own text that asks for it (intent: the quote is not in the description: [description] \"An order with an empty cart is refused instead of created.\")";
         const turns = (...answers: (string | Error)[]) => {
             const sent: LlmRequest[] = [];
             const gateway: LlmGateway = {
@@ -169,13 +170,21 @@ describe('IntentClassifier', () => {
         });
 
         it.each([
-            ['wrong again', WRONG, "intended without a sentence of the PR's own text that asks for it"],
+            ['wrong again', WRONG, REFUSED],
             ['given up', '{"intent":"uncertain"}', 'classifier: uncertain'],
-            ['lost to an error', new LlmBudgetExceededError('spent'), "intended without a sentence of the PR's own text that asks for it"],
+            ['lost to an error', new LlmBudgetExceededError('spent'), REFUSED],
         ])('leaves the finding uncertain when the second copy is %s, with no third turn', async (_, second, reason) => {
             const { gateway, sent } = turns(WRONG, second);
             expect(await new IntentClassifier(gateway).classify(refused, ctx())).toMatchObject({ intent: 'uncertain', reason });
             expect(sent).toHaveLength(2);
+        });
+
+        it('says in the record that the sentence is there and states nothing the app must do', async () => {
+            const aboutTests = 'Tested: an order with an empty cart is refused with 422.';
+            const answer = JSON.stringify({ intent: 'intended', source: 'description', quote: aboutTests });
+            const { gateway } = turns(answer, answer);
+            const d = await new IntentClassifier(gateway).classify(refused, { ...ctx(), sources: [{ source: 'description', text: `Orders are validated.\n\n${aboutTests}` }] });
+            expect(d).toMatchObject({ intent: 'uncertain', reason: expect.stringContaining("about the pull request's tests") });
         });
 
         it.each([
