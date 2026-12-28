@@ -164,8 +164,12 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         const turn: RecordedTurn = { ...authored('/orders/9'), text: JSON.stringify({ probes: otherFails ? [missing, priced] : [missing] }) };
         const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), turn, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: `${DESCRIPTION}\n\n${quote}` } });
         await seed(h);
+        const counted = jest.spyOn(h.deps.metrics, 'recordVerdict');
         await runRuntimeRun(h.req, h.deps);
-        const played = (await h.projection.get(h.req.runId))!.probes!.find((p) => p.probeId === 'intent-1');
+        // Each probe is counted once, with the verdict it ends on.
+        const probes = (await h.projection.get(h.req.runId))!.probes!;
+        expect(counted.mock.calls.map(([v]) => v).sort()).toEqual(probes.map((p) => p.verdict).sort());
+        const played = probes.find((p) => p.probeId === 'intent-1');
         expect(played).toMatchObject({ verdict, source: 'intent', statedIntents: [{ failures: [] }] });
         expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
     });

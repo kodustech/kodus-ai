@@ -418,19 +418,19 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             source: 'intent',
             ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(ip.probe)) } : {}),
         });
-        deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
         // Read again below, once the other intent probes were played: a message it says is reworded may explain it.
         const own = ownIntentCheckFor(ip);
         if (decision.verdict === 'finding' && own.rewordings) {
             const at = t.verdicts.length - 1;
             reworded.push((failed) => {
-                if (routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, failed)) return;
-                const again = decideStatedIntent(skewed, steps, [own], reading);
-                if (again.decision.verdict !== 'described_change') return;
-                t.verdicts[at] = explainedVerdict(t.verdicts[at], again.decision.reason, cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe)));
-                deps.metrics.recordVerdict('described_change', { orgId: req.organizationId });
+                const again = routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, failed) ? undefined : decideStatedIntent(skewed, steps, [own], reading);
+                if (again?.decision.verdict === 'described_change') {
+                    t.verdicts[at] = explainedVerdict(t.verdicts[at], again.decision.reason, cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe)));
+                }
+                // Counted once, with the verdict it ends on.
+                deps.metrics.recordVerdict(t.verdicts[at].verdict, { orgId: req.organizationId });
             });
-        }
+        } else deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
     }
     // The planned probes: the plan's verdicts come first, in plan order. Each gets the checks of an intent probe of
     // its request, else the rules over response fields of those of its route, which only ever explain (kr-shop #12).
