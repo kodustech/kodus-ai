@@ -10,6 +10,7 @@ import {
     intentRepairMessage,
     pageTemplatesOf,
     requestTemplatesOf,
+    servedRoutesOf,
     withRepairedProbes,
 } from './intent-author';
 
@@ -746,5 +747,51 @@ describe('a sentence about which elements come back, checked by their number alo
         const description = 'With the seed, `GET /orders` returns 2 orders.';
         const out = checkIntentProbes(answer([{ quote: description, source: 'description', request: { method: 'GET', path: '/orders' }, assertions: [length] }]), input({ description, entryPoints: [{ id: 'GET /orders' }] }));
         expect(out.repairable).toBeUndefined();
+    });
+});
+
+describe('where a probe goes, and the status it asserts', () => {
+    const DESCRIPTION = '`POST /v1/orders` with quantity 0 is refused.';
+    const ask = (over: Partial<IntentAuthorInput> = {}, status = 400) =>
+        checkIntentProbes(
+            answer([{ quote: DESCRIPTION, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status }] }]),
+            input({ description: DESCRIPTION, entryPoints: [{ id: 'POST /v1/orders' }], ...over }),
+        );
+    const planned = (path: string, entryPoint = 'POST /v1/orders', service = 'api', port = 5001) =>
+        ({ entryPoint, probe: { id: 'p', spec: { kind: 'http', method: 'POST', path, target: { service, port } } } }) as unknown as PlannedProbe;
+    const served = servedRoutesOf([planned('/shop-dev/us-central1/checkout/v1/orders')]);
+
+    // Behavior: the page server is the first HTTP service of some environments and answers any path; the planner's request knows who answers the route.
+    it('goes to the service and below the mount a planned request to the route used', () => {
+        expect(served).toEqual([{ entryPoint: 'POST /v1/orders', target: { service: 'api', port: 5001 }, prefix: '/shop-dev/us-central1/checkout' }]);
+        const out = ask({ target: { service: 'web', port: 8080 }, severalTargets: true, servedRoutes: served });
+        expect(out.probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/shop-dev/us-central1/checkout/v1/orders', target: { service: 'api', port: 5001 } }]);
+    });
+
+    it('is kept as a rule, never played, when several services are exposed and none is known to answer the route', () => {
+        const out = ask({ severalTargets: true });
+        expect(out.probes).toEqual([]);
+        expect(out.dropped[0].reason).toContain('no planned request shows which one answers its route');
+        expect(out.rules).toHaveLength(1);
+    });
+
+    it('goes to the only service, as the text writes the route, when no planned request says otherwise', () => {
+        expect(ask().probes.map((p) => p.probe.spec)).toMatchObject([{ path: '/v1/orders', target: { service: 'app', port: 3000 } }]);
+    });
+
+    it('two planned requests that reached the route in two places say nothing', () => {
+        const two = servedRoutesOf([planned('/a/v1/orders'), planned('/b/v1/orders')]);
+        expect(ask({ severalTargets: true, servedRoutes: two }).probes).toEqual([]);
+    });
+
+    // Behavior: "is refused" does not say 400; an app that answers 422 does what the text says.
+    it('a status number the text never gives holds for any status of its class; one it gives stays exact', () => {
+        expect(ask().probes[0].intentAssertions).toEqual([{ kind: 'status', status: 400, anyOfClass: true }]);
+        const exact = '`POST /v1/orders` with quantity 0 answers 400.';
+        const out = checkIntentProbes(
+            answer([{ quote: exact, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status: 400 }] }]),
+            input({ description: exact, entryPoints: [{ id: 'POST /v1/orders' }] }),
+        );
+        expect(out.probes[0].intentAssertions).toEqual([{ kind: 'status', status: 400 }]);
     });
 });

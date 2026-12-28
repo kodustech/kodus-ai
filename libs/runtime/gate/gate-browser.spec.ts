@@ -171,3 +171,36 @@ describe('decideProbe with a browser round that never reached the page', () => {
         expect(d).toMatchObject({ verdict: 'pre_existing' });
     });
 });
+
+describe('what a page does beside its steps (console, network)', () => {
+    const OKS = { steps: OK, 'step.1.value': 'Orders' };
+    // Seen live: every browser probe of a Run showed the same page on both sides and was thrown away as main's own noise.
+    it('main that varies on them still decides on what the page showed', () => {
+        const d = decide([
+            step('base', 1, { ...OKS, console: '95', network: '["GET /a 200"]' }),
+            step('base', 2, { ...OKS, console: '93', network: '["GET /a 200","GET /b 200"]' }),
+            step('pr', 1, { ...OKS, console: '94', network: '["GET /b 200"]' }),
+        ]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+    });
+
+    it('a page that broke is a finding, whatever the console says', () => {
+        const d = decide([
+            step('base', 1, { steps: OK, console: '95' }),
+            step('base', 2, { steps: OK, console: '93' }),
+            step('pr', 1, { steps: 'ok,failed', console: '94' }),
+            step('pr', 2, { steps: 'ok,failed', console: '96' }),
+        ]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding' });
+    });
+
+    it('errors on a console that was clean on main are still compared', () => {
+        const d = decide([step('base', 1, { ...OKS, console: '0' }), step('base', 2, { ...OKS, console: '0' }), step('pr', 1, { ...OKS, console: '3' }), step('pr', 2, { ...OKS, console: '3' })]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['console'] });
+    });
+
+    it('a request main always makes and the PR never does is still compared', () => {
+        const d = decide([step('base', 1, { ...OKS, network: '["GET /a 200"]' }), step('base', 2, { ...OKS, network: '["GET /a 200"]' }), step('pr', 1, { ...OKS, network: '["GET /a 500"]' }), step('pr', 2, { ...OKS, network: '["GET /a 500"]' })]);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });
+    });
+});

@@ -47,4 +47,13 @@ describe("IntendedNote", () => {
         expect(note).toHaveTextContent("a test that already existed on main expects it");
         expect(note).not.toHaveTextContent("on main →");
     });
+
+    it("an intended change the PR's text asks for quotes the sentence", () => {
+        render(
+            <IntendedNote
+                finding={{ intendedBy: "text", intendedQuote: { quote: "An empty cart is refused.", source: "description" }, pr }}
+            />,
+        );
+        expect(screen.getByRole("note")).toHaveTextContent("An empty cart is refused.");
+    });
 });

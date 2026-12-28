@@ -541,6 +541,15 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).not.toContain('A test that already existed on main expects it.');
     });
 
+    it("quotes the sentence of the PR an intended change rests on, and asks the author to confirm it", () => {
+        const intended = { ...report().paths[0], intent: 'intended' as const, intendedBy: 'text' as const, intendedQuote: { quote: 'An empty cart is refused.', source: 'description' }, suggestionId: undefined };
+        const r = RuntimeRunReportSchema.parse(report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] }));
+        const body = renderReportComment(r, links);
+        expect(body).toMatch(/This change is what the description asks for: .*An empty cart is refused\..* Confirm this is the change you want\./);
+        expect(body).not.toContain('A test that already existed on main expects it.');
+        expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
+    });
+
     it('blocked outbound requests and an untested dependency change hold the check for a person and are listed', () => {
         const r = report({
             state: 'no_regressions',
