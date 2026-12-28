@@ -1005,6 +1005,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 'commitSha': 1,
                 'analyses': 1,
                 'readGaps': 1,
+                'applicationReport.sources.repository': 1,
                 'applicationReport.sources.secretRisks.key.state': 1,
                 'applicationReport.sources.agentRisks.severity': 1,
                 'applicationReport.catalog': 1,
@@ -1046,12 +1047,19 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 'applicationReport.sources.packages.advisories': 1,
             }),
             lastWith('infrastructure', {
+                'applicationReport.sources.repository': 1,
                 'applicationReport.sources.secretRisks.key.state': 1,
                 'applicationReport.sources.agentRisks.severity': 1,
             }),
             lastWith('cloud', { 'applicationReport.accounts.status': 1 }),
         ]);
-        const sources: any[] = infrastructure?.applicationReport?.sources ?? [];
+        // A linked repository's keys and agents are that repository's.
+        const sources: any[] = (
+            infrastructure?.applicationReport?.sources ?? []
+        ).filter(
+            ({ repository: of }: any) =>
+                !of || (of.id === repository.id && of.host === repository.host),
+        );
         const packageGaps =
             packages && packages !== doc
                 ? storedGateGaps(

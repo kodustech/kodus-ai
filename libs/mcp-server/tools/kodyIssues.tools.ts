@@ -387,8 +387,11 @@ export class KodyIssuesTools {
                         await repositoryReach(args, extra),
                     ));
                 if (!issue) return { success: false, data: null };
+                // A dismissal and its end carry who and why: both in the app.
                 if (
-                    args.status === IssueStatus.DISMISSED &&
+                    [args.status, issue.status].includes(
+                        IssueStatus.DISMISSED,
+                    ) &&
                     isScanIssue(issue)
                 ) {
                     return { success: false, data: null };
