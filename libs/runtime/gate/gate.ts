@@ -120,8 +120,11 @@ export interface GateOptions {
      * ceiling; a PR that differs only on one of them is never decided on it.
      */
     knownUnstableFields?: string[];
-    /** The probe names what the answer says (a text, or a rule of the pull request's own words): a refusal it reads is what it tests. */
-    namesAnswer?: boolean;
+    /**
+     * Who said what the answer's body holds: the planner (a text in it) or the pull request's own words (more than a status).
+     * A refusal such an expectation holds on is what the probe tests; one the planner's does not hold on is its broken request.
+     */
+    namesAnswer?: 'planner' | 'author';
 }
 
 /**
@@ -186,12 +189,14 @@ export function emptyJsonAnswer(fields: Record<string, string>): boolean {
     if (!leaves.length) return false;
     return leaves.every(([, v]) => EMPTY_JSON_LEAVES.has(v)) && leaves.some(([, v]) => v === '[]' || v === '{}');
 }
-/** The start of the reason of a probe both sides refused inside a 2xx answer: the refusal came before what the probe meant to run. */
-export const REFUSED_ON_BOTH_SIDES = 'both sides refused the request in the body of a successful answer';
+/** The reason of a probe both sides refused inside a 2xx answer: the refusal came before what the probe meant to run. */
+export const REFUSED_ON_BOTH_SIDES = 'both sides refused the request in the body of a successful answer: send a request the app accepts, or name the refusal it tests in bodyIncludes';
 /** Where an answer says how the request went: its root, a JSON-RPC result, and an MCP tool's own result inside it. */
 const REFUSED_FLAG = /^json(\.result(\.structuredContent)?)?\.(isError|success|ok|error|errors)(\.[^.]+)?$/;
+/** What a JSend envelope holds beside its status; a record has fields of its own. */
+const JSEND_FIELD = /^json\.(status|message|code|data)([.[]|$)/;
 const REFUSED_WORD: ReadonlyArray<[field: string, words: RegExp]> = [
-    // JSend's words only: at the root of a record, `failed` is its data (a job that failed).
+    // A JSend envelope only: at the root of a record, `status` is its data (a job that failed).
     ['json.status', /^"(error|fail)"$/i],
     ['json.result.structuredContent.status', /^"(error|fail|failed|failure|refused|rejected|denied)"$/i],
 ];
@@ -203,7 +208,7 @@ const REFUSED_WORD: ReadonlyArray<[field: string, words: RegExp]> = [
  */
 export function refusedJsonAnswer(fields: Record<string, string>): boolean {
     if (!/^2\d\d$/.test(fields.status ?? '')) return false;
-    if (REFUSED_WORD.some(([field, words]) => words.test(fields[field] ?? ''))) return true;
+    if (REFUSED_WORD.some(([field, words]) => words.test(fields[field] ?? '') && (field !== 'json.status' || Object.keys(fields).every((f) => !f.startsWith('json.') || JSEND_FIELD.test(f))))) return true;
     return Object.entries(fields).some(([field, value]) => {
         const [, , , flag, inside] = REFUSED_FLAG.exec(field) ?? [];
         if (flag === 'isError') return !inside && value === 'true';
@@ -516,14 +521,15 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (onBase === 'fails' && rounds.every((s) => requestFailedStatus(s.fields.status) && s.fields.status === refused)) {
             return verdict('inconclusive', `${REQUEST_FAILED_BOTH_SIDES} (status ${refused}): the probe's request is broken; fix its payload from the error it answered`, { maskedFields: masked });
         }
+        const refusedInBody = rounds.every((s) => refusedJsonAnswer(s.fields));
+        if (refusedInBody && (!opts.namesAnswer || (opts.namesAnswer === 'planner' && onBase === 'fails'))) {
+            return verdict('inconclusive', REFUSED_ON_BOTH_SIDES, { maskedFields: masked });
+        }
         if (onBase === 'fails') {
             return verdict('pre_existing', 'the expected behavior fails the same way on base and PR', { maskedFields: masked });
         }
         if (rounds.every((s) => emptyJsonAnswer(s.fields))) {
             return verdict('inconclusive', `${EMPTY_ON_BOTH_SIDES}: give it data its request selects (given requests that create the items)`, { maskedFields: masked });
-        }
-        if (!opts.namesAnswer && rounds.every((s) => refusedJsonAnswer(s.fields))) {
-            return verdict('inconclusive', `${REFUSED_ON_BOTH_SIDES}: send a request the app accepts, or name the refusal it tests in bodyIncludes`, { maskedFields: masked });
         }
         return verdict('not_reproduced', 'same result on base and PR', { maskedFields: masked });
     }

@@ -20,7 +20,7 @@ const step = (side: 'base' | 'pr', round: number, fields: Record<string, string>
 });
 
 const opts = { pinnedImageId: IMAGE };
-const decide = (steps: GateStep[], over: Partial<typeof opts> & { namesAnswer?: boolean } = {}) => decideProbe(steps, { ...opts, ...over });
+const decide = (steps: GateStep[], over: Partial<Parameters<typeof decideProbe>[1]> = {}) => decideProbe(steps, { ...opts, ...over });
 
 describe('decideProbe (ADR-050)', () => {
     it('preserves stable pixel-only evidence without calling it a regression (ADR-017)', () => {
@@ -484,13 +484,17 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
         const refused = { status: '200', ...fields };
         const steps = [step('base', 1, refused), step('base', 2, refused), step('pr', 1, refused), step('pr', 2, refused)];
         const d = decide(steps);
-        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
-        expect(d.kind === 'verdict' && d.reason.startsWith(REFUSED_ON_BOTH_SIDES)).toBe(true);
-        expect(decide(steps, { namesAnswer: true })).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive', reason: REFUSED_ON_BOTH_SIDES });
+        for (const namesAnswer of ['planner', 'author'] as const) expect(decide(steps, { namesAnswer })).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced', reason: 'same result on base and PR' });
+        // The text the planner expected is not in the refusal: its request is what broke, not something main already had. The author's own words are read as they are.
+        const failing = steps.map((s) => ({ ...s, expectedHolds: false }));
+        expect(decide(failing, { namesAnswer: 'planner' })).toMatchObject({ kind: 'verdict', verdict: 'inconclusive', reason: REFUSED_ON_BOTH_SIDES });
+        expect(decide(failing, { namesAnswer: 'author' })).toMatchObject({ kind: 'verdict', verdict: 'pre_existing' });
     });
 
     it.each([
         ['a record that says failed', { 'json.id': '1', 'json.status': '"failed"' }],
+        ['a record whose status is error', { 'json.id': '1', 'json.status': '"error"', 'json.name': '"sync"' }],
         ['an envelope with no error', { 'json.success': 'true', 'json.error': 'null', 'json.errors': '[]' }],
         ['a tool result that worked', { 'json.result.isError': 'false', 'json.result.structuredContent.status': '"queued"' }],
         ['a list whose items carry an error', { 'json.items': '[{"error":"x"}]' }],

@@ -536,7 +536,7 @@ class ProbeReplay {
                 unreachable,
             };
         }
-        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}), ...(this.args.assertions?.bodyIncludes || this.args.intent?.length ? { namesAnswer: true } : {}) });
+        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}), ...this.namesAnswer() });
         if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields, d.coldStart) };
         this.decisions++;
         if (this.decisions < this.maxRounds * 2 + 2 && this.rounds.base + d.base <= this.maxRounds && this.rounds.pr + d.pr <= this.maxRounds) {
@@ -549,6 +549,12 @@ class ProbeReplay {
             ...this.lanesOf([]),
             ...this.diffOf([], []),
         };
+    }
+
+    /** Who said what the body holds, if anyone did: a status alone says nothing of a refusal inside a 200. */
+    private namesAnswer(): { namesAnswer?: 'planner' | 'author' } {
+        if (this.args.intent?.some((i) => i.assertions.some((a) => a.kind !== 'status'))) return { namesAnswer: 'author' };
+        return this.args.assertions?.bodyIncludes ? { namesAnswer: 'planner' } : {};
     }
 
     /**
