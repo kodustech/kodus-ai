@@ -146,6 +146,7 @@ type AuthContext = {
     /**
      * The PR answered an HTML page on every round to a request no entry point of the diff backs: the app's page server
      * answered (a single-page app serves its index for any path), not the route the text names. Nothing is decided.
+     * So is the same 404/405 on every round of both sides of such a request.
      */
     pageServed?: boolean;
 };
@@ -486,7 +487,13 @@ export function decideStatedIntent<D extends VerdictLike>(
     // answered the page too: an HTML answer the PR alone gives (an error page where main answered JSON) still decides.
     const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
     const html = (s: GateStep) => HTML_MARKUP_FIELD in s.fields;
-    const pageServed = opts.entryPoint === 'unmapped' && rounds.every(html) && base.length > 0 && base.every(html);
+    // Nor did one that every round of both sides refused with the very same 404/405: nothing this diff is known to
+    // change answers there (a stand-in that does not serve the route, a path the text spells without its prefix).
+    const refusedAlike = () => {
+        const all = [...rounds, ...base].map((s) => JSON.stringify(Object.entries(s.fields).sort(([a], [b]) => (a < b ? -1 : 1))));
+        return rounds.every((s) => ['404', '405'].includes(s.fields.status!)) && new Set(all).size === 1;
+    };
+    const pageServed = opts.entryPoint === 'unmapped' && base.length > 0 && ((rounds.every(html) && base.every(html)) || refusedAlike());
     const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.

@@ -5,12 +5,16 @@ const ids = (files: Parameters<typeof extractEntryPoints>[0]) =>
     extractEntryPoints(files).map((e) => `${e.kind}|${e.id}`);
 
 describe('documentation and tests never become an unmapped entry point (run-state.ts onlyUnreachableLeft relies on it)', () => {
-    it.each(['README.md', 'docs/README.md', 'CHANGELOG.md', 'LICENSE', '.github/ISSUE_TEMPLATE/bug.md', 'src/orders/orders.spec.ts', 'test/__tests__/cart.js', 'apps/api/test/orders.test.ts'])(
+    it.each(['README.md', 'docs/README.md', 'CHANGELOG.md', 'LICENSE', '.github/ISSUE_TEMPLATE/bug.md', 'src/orders/orders.spec.ts', 'test/__tests__/cart.js', 'apps/api/test/orders.test.ts', 'src/agent/evals/pause.eval.ts', 'src/agent/evals/recordings/pause.json'])(
         '%s gives no entry point',
         (path) => {
             expect(extractEntryPoints([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toEqual([]);
         },
     );
+});
+
+it.each(['src/agent/evals/score.ts', 'src/recordings/list.json', 'src/eval.ts'])('%s is the app\'s own file and stays an entry point', (path) => {
+    expect(extractEntryPoints([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toHaveLength(1);
 });
 
 describe('changedLines', () => {

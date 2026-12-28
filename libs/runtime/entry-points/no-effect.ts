@@ -27,8 +27,11 @@ const AGENT_NOTES = /^(agents|claude|gemini)\.md$/i;
 const SERVED_DIR = /(^|\/)(public|static|assets|content|pages|app|src|www|site|templates|views)\//i;
 const GITHUB_META = /^\.github\/(ISSUE_TEMPLATE\/|PULL_REQUEST_TEMPLATE|pull_request_template|CODEOWNERS|FUNDING\.yml|SECURITY\.md|CONTRIBUTING\.md|SUPPORT\.md|dependabot\.yml$)/;
 
-/** A JS/TS test file: what it runs is the test suite, never the app. */
-const TEST_FILE = [/\.(spec|test)\.[cm]?[jt]sx?$/, /(^|\/)__tests__\//];
+/**
+ * A JS/TS test file: what it runs is the test suite, never the app. So is a model eval (`*.eval.ts`, as vitest-evals and
+ * evalite name them) and the recorded answers it replays (`evals/recordings/*.json`).
+ */
+const TEST_FILE = [/\.(spec|test|eval)\.[cm]?[jt]sx?$/, /(^|\/)__tests__\//, /(^|\/)evals\/(.+\/)?(recordings|fixtures|__fixtures__|__snapshots__)\/.+\.(json|jsonl|snap|txt)$/];
 export const isTestFile = (path: string): boolean => TEST_FILE.some((r) => r.test(path));
 
 /** Whether a path sits under a directory an app serves or bundles files from. */

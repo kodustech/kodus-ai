@@ -973,6 +973,44 @@ describe('a rule-only intent: a quoted sentence whose request needs data made fi
     });
 });
 
+describe('decideStatedIntent: a request nothing answers on either side', () => {
+    // Seen live 2026-12-28: a pull request's text says a card answers 200, the check asked for its route through an
+    // environment whose stand-in does not serve it, and both sides answered the same 404: published as "not what the PR describes".
+    const p = probe('intent-1', 'GET', '/till/history');
+    const answered = (side: 'base' | 'pr', r: number, status: number, body: string): GateStep => {
+        const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status, headers: { 'content-type': 'application/json' }, body } } as unknown as ProbeResult;
+        return { stepId: `nf${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+    };
+    const NOTHING = '{"error":"nothing answers GET /till/history here"}';
+    const said = check('intent-1', 'The card answers 200.', { kind: 'status', status: 200 });
+    const same = { verdict: 'not_reproduced' as const, reason: 'same on both sides' };
+    const decide = (steps: GateStep[], entryPoint = 'unmapped') => decideStatedIntent(same, steps, [said], { entryPoint, mismatch: true, pinnedImageId: IMAGE });
+
+    it.each([404, 405])('is no intent mismatch when both sides give the same %i on a request no entry point of the diff backs', (status) => {
+        const out = decide([answered('base', 1, status, NOTHING), answered('base', 2, status, NOTHING), answered('pr', 1, status, NOTHING)]);
+        expect(out.decision.verdict).toBe('not_reproduced');
+        expect(out.statedIntents).toEqual([expect.objectContaining({ held: 0, inconclusive: 1, failures: [] })]);
+    });
+
+    it('still decides on a route the diff changes', () => {
+        const out = decide([answered('base', 1, 404, NOTHING), answered('base', 2, 404, NOTHING), answered('pr', 1, 404, NOTHING)], 'GET /till/history');
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    it.each([
+        ['main answered it', 200, '{"rows":[]}'],
+        ['main refused it with another body', 404, '{"error":"no such store"}'],
+    ])('still decides when %s', (_name, status, body) => {
+        const out = decide([answered('base', 1, status, body), answered('base', 2, status, body), answered('pr', 1, 404, NOTHING)]);
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    it('still decides when both sides fail alike with another status', () => {
+        const out = decide([answered('base', 1, 400, NOTHING), answered('base', 2, 400, NOTHING), answered('pr', 1, 400, NOTHING)]);
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+});
+
 describe('decideStatedIntent: an HTML page answered where the text names an API route', () => {
     // A single-page app's static server answers its index.html for any path. A probe of `GET /till/history`
     // sent to it gets that page, 200 on both sides, main and the PR differing only in the bundle's hash. A sentence
