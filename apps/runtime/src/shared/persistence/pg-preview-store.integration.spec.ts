@@ -172,7 +172,7 @@ const row = (org = 'org-a', run = 'run-1', host = `p-${'a'.repeat(26)}-pr.previe
         await s.insertPreview(env);
         expect((await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7)).map((p) => p.organizationId)).toEqual(['org-a']);
         expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 8)).toEqual([]);
-        expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-1')).toHaveLength(1);
+        expect((await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-1')).map((p) => [p.organizationId, p.runId])).toEqual([['org-a', 'run-1']]);
         expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-2')).toEqual([]);
         const envs = await s.openEnvironmentPreviews('org-a', 'env-1');
         expect(envs.map((p) => p.previewId)).toEqual([env.previewId]);
