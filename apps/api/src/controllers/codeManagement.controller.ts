@@ -233,9 +233,11 @@ export class CodeManagementController {
     @Post('/repositories')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
+        // The same grant as the other writes of a connection's repository
+        // selection (the selection mode, removing a repository).
         checkPermissions({
             action: Action.Create,
-            resource: ResourceType.CodeReviewSettings,
+            resource: ResourceType.GitSettings,
         }),
     )
     @ApiOperation({
@@ -260,7 +262,60 @@ export class CodeManagementController {
             deferWebhooks?: boolean;
         },
     ) {
-        return this.createRepositoriesUseCase.execute(body);
+        // Field by field: the use case also takes options that only callers
+        // inside the API may set.
+        return this.createRepositoriesUseCase.execute({
+            repositories: body?.repositories,
+            teamId: body?.teamId,
+            connectionId: body?.connectionId,
+            type: body?.type,
+            deferWebhooks: body?.deferWebhooks,
+        });
+    }
+
+    @Post('/repositories/remove')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Delete,
+            resource: ResourceType.GitSettings,
+        }),
+    )
+    @ApiOperation({ summary: 'Remove one repository from a manual selection' })
+    public async removeRepository(
+        @Body()
+        body: {
+            teamId: string;
+            connectionId: string;
+            repositoryId: string | number;
+        },
+    ) {
+        const repositoryId =
+            typeof body?.repositoryId === 'string' ||
+            typeof body?.repositoryId === 'number'
+                ? String(body.repositoryId)
+                      .replace(/\p{Cf}/gu, '')
+                      .trim()
+                : '';
+        if (
+            typeof body?.teamId !== 'string' ||
+            !body.teamId ||
+            typeof body.connectionId !== 'string' ||
+            !body.connectionId ||
+            !repositoryId
+        ) {
+            throw new BadRequestException(
+                'Team, connection and repository are required.',
+            );
+        }
+        const connectionId = await this.memberListConnection(body.connectionId);
+        const result = await this.createRepositoriesUseCase.execute(
+            { teamId: body.teamId, connectionId },
+            repositoryId,
+        );
+        if (!result.status) throw new BadRequestException(result.message);
+        return result;
     }
 
     @Get('/repository-selection')
@@ -296,6 +351,7 @@ export class CodeManagementController {
 
     @Get('/repository-selection/preview')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Create,
@@ -308,18 +364,28 @@ export class CodeManagementController {
             'How many repositories turning on "review every repository" would add, without changing anything.',
     })
     @ApiQuery({ name: 'teamId', required: true })
+    @ApiQuery({ name: 'connectionId', required: false })
     @ApiQuery({
         name: 'includeForksAndMirrors',
         required: false,
         type: Boolean,
     })
     public async previewRepositorySelection(
-        @Query() query: { teamId: string; includeForksAndMirrors?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            includeForksAndMirrors?: string;
+        },
     ) {
+        const integrationId = await this.memberListConnection(
+            query.connectionId,
+        );
         return this.previewAllRepositoriesUseCase.execute({
             organizationAndTeamData: {
                 organizationId: this.request?.user?.organization?.uuid,
                 teamId: query.teamId,
+                ...(integrationId ? { integrationId } : {}),
             },
             includeForksAndMirrors: query.includeForksAndMirrors === 'true',
         });
@@ -618,8 +684,19 @@ export class CodeManagementController {
         description:
             'The Git connection to reset; required when the workspace has several.',
     })
+    @ApiQuery({
+        name: 'workspacePlanTo',
+        required: false,
+        description:
+            "Where the workspace plan goes when the reset connection holds it and others remain: another connection's id, or `next` (default), the next connection added, held for 30 days.",
+    })
     public async deleteIntegration(
-        @Query() query: { teamId: string; connectionId?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            workspacePlanTo?: string;
+        },
     ) {
         const organizationId = this.request?.user?.organization?.uuid;
 
@@ -633,6 +710,7 @@ export class CodeManagementController {
             organizationId,
             teamId: query.teamId,
             connectionId: query.connectionId,
+            workspacePlanTo: query.workspacePlanTo,
         });
     }
 
@@ -658,8 +736,19 @@ export class CodeManagementController {
         description:
             'The Git connection to reset; required when the workspace has several.',
     })
+    @ApiQuery({
+        name: 'workspacePlanTo',
+        required: false,
+        description:
+            "Where the workspace plan goes when the reset connection holds it and others remain: another connection's id, or `next` (default), the next connection added, held for 30 days.",
+    })
     public async deleteIntegrationAndRepositories(
-        @Query() query: { teamId: string; connectionId?: string },
+        @Query()
+        query: {
+            teamId: string;
+            connectionId?: string;
+            workspacePlanTo?: string;
+        },
     ) {
         const organizationId = this.request?.user?.organization?.uuid;
 
@@ -673,6 +762,7 @@ export class CodeManagementController {
             organizationId,
             teamId: query.teamId,
             connectionId: query.connectionId,
+            workspacePlanTo: query.workspacePlanTo,
         });
     }
 

@@ -44,6 +44,11 @@ interface TagInputProps {
     maxLength?: number;
     /** Treat "WIP" as a duplicate of "wip", for fields matched without case. */
     caseInsensitive?: boolean;
+    /**
+     * Add the typed text when the input loses focus, so a value typed and
+     * followed by a click on Save is kept instead of dropped.
+     */
+    commitOnBlur?: boolean;
     onTagsChange: (tags: string[]) => void;
     placeholder?: string;
 }
@@ -56,6 +61,7 @@ const TagInput: React.FC<TagInputProps> = ({
     maxTags,
     maxLength = DEFAULT_MAX_LENGTH,
     caseInsensitive = false,
+    commitOnBlur = false,
     placeholder = "Press Enter to add a new value",
 }) => {
     const [inputValue, setInputValue] = useState("");
@@ -111,6 +117,9 @@ const TagInput: React.FC<TagInputProps> = ({
                         setInputValue(e.target.value);
                         setError(null);
                     }}
+                    onBlur={() => {
+                        if (commitOnBlur) addTag(inputValue);
+                    }}
                     onKeyDown={(e) => {
                         if (e.key === "Enter") {
                             e.preventDefault();
@@ -151,10 +160,11 @@ const TagInput: React.FC<TagInputProps> = ({
                             size="xs"
                             variant="helper"
                             disabled={disabled}
+                            className="max-w-full"
                             aria-label={`Remove ${tag}`}
                             onClick={() => removeTag(tag)}>
-                            {tag}
-                            <X className="text-danger -mr-1 h-4 w-4" />
+                            <span className="min-w-0 wrap-anywhere">{tag}</span>
+                            <X className="text-danger -mr-1 h-4 w-4 shrink-0" />
                         </Button>
                     ))}
                 </div>

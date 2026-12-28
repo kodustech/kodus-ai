@@ -38,7 +38,7 @@ const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
     /\bsk-[A-Za-z0-9\-_]{8,}/g,
     /\bAIza[A-Za-z0-9\-_]{10,}/g,
     /\b(?:AKIA|ASIA)[A-Z0-9]{12,}/g,
-    /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+    /\bgh[pousr]_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g,
     // Account and key ids a provider echoes in billing errors, e.g. Moonshot's
     // "Your account org-… <ak-…> is suspended" (#2021). The length floor keeps
     // ordinary words such as "org-level" intact.

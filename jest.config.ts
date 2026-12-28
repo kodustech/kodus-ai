@@ -15,6 +15,16 @@ if (typeof SourceTextModule?.prototype.hasAsyncGraph !== 'function') {
     );
 }
 
+/**
+ * The Kody Runtime's integration suites (real Postgres, the Go cell, local
+ * HTTP fixtures) run in their own project, jest.integration.config.ts: in
+ * band, after a globalSetup that builds the Go cell once, and each opted in
+ * by its own variable (RUNTIME_IT_DATABASE_URL, RUNTIME_IT_GO_CELL=1). The
+ * default run leaves them out, so it stays fast and never compiles the cell
+ * or boots containers next to the unit suites (review T3).
+ */
+export const RUNTIME_INTEGRATION_SPECS = '<rootDir>/(apps/runtime|libs/runtime|libs/runtime-publish)/.+\\.integration\\.spec\\.ts$';
+
 export default {
     testEnvironment: 'node',
     // Jest defaults to one worker per core but one: a full local run takes
@@ -23,7 +33,10 @@ export default {
     // (Jest rejects `maxWorkers: undefined`, so CI leaves the key out.)
     ...(process.env.CI ? {} : { maxWorkers: '50%' }),
     // Restart a worker that holds more than 1GB between test files, so a
-    // long run does not grow until the machine swaps.
+    // long run does not grow until the machine swaps or the heap runs out
+    // (in-band, a CI shard of the suite exhausts 4 GB). Jest ignores this
+    // in-band: `pnpm run test` uses `--maxWorkers=1`, not `--runInBand` or
+    // `--detectOpenHandles`.
     workerIdleMemoryLimit: '1GB',
     setupFiles: ['<rootDir>/test/jest.setup.ts'],
     moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],
@@ -304,6 +317,7 @@ export default {
     // the same module run normally.
     testPathIgnorePatterns: [
         '/node_modules/',
+        RUNTIME_INTEGRATION_SPECS,
         '<rootDir>/apps/mcp-manager/test/e2e/',
         '<rootDir>/.stryker-tmp/',
         // Eval fixtures are snapshots of reviewed repositories, read as data

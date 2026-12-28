@@ -5,6 +5,7 @@ import { Request, Response } from 'express';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { EnqueueWebhookUseCase } from '@libs/platform/application/use-cases/webhook/enqueue-webhook.use-case';
+import { readWebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 
 @Public()
 @Controller('bitbucket')
@@ -36,6 +37,12 @@ export class BitbucketController {
             'pr:comment:added',
             'pr:merged',
             'pr:declined',
+
+            // Kody Runtime only (the handler drops them where it is off):
+            // new commits on a Data Center PR, and pushes on either.
+            'pr:from_ref_updated',
+            'repo:push',
+            'repo:refs_changed',
         ];
         if (!supportedEvents.includes(event)) {
             return res
@@ -45,13 +52,22 @@ export class BitbucketController {
 
         res.status(HttpStatus.OK).send('Webhook received');
 
+        const signature = readWebhookSignature(
+            PlatformType.BITBUCKET,
+            req.headers,
+            (req as Request & { rawBody?: Buffer }).rawBody,
+        );
+
         setImmediate(() => {
-            const isDataCenterEvent = event.startsWith('pr:');
+            // `repo:refs_changed` is Data Center's push; Cloud's is `repo:push`.
+            const isDataCenterEvent =
+                event.startsWith('pr:') || event === 'repo:refs_changed';
 
             void this.enqueueWebhookUseCase
                 .execute({
                     platformType: PlatformType.BITBUCKET,
                     event,
+                    signature,
                     payload: {
                         ...payload,
                         // Bitbucket Data Center sends the pull request under

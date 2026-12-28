@@ -16,6 +16,11 @@ import { IUserRepository } from '@libs/identity/domain/user/contracts/user.repos
 import { UserEntity } from '@libs/identity/domain/user/entities/user.entity';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/mappers';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('UserDatabaseRepository');
 
 @Injectable()
 export class UserDatabaseRepository implements IUserRepository {
@@ -138,9 +143,13 @@ export class UserDatabaseRepository implements IUserRepository {
         emails: string[],
         organizationId: string,
     ): Promise<UserEntity[]> {
+        // Letter case does not make another address: "Bob@x" is the
+        // account "bob@x" already has.
         const queryBuilder = this.userRepository.createQueryBuilder('user');
         queryBuilder
-            .where('user.email IN (:...emails)', { emails })
+            .where('LOWER(user.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
             .andWhere('user.organization.uuid != :organizationId', {
                 organizationId,
             });
@@ -191,7 +200,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return this.userRepository.count(findOneOptions);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'count failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -211,12 +224,12 @@ export class UserDatabaseRepository implements IUserRepository {
                 .getOne();
 
             // Only when the exact lookup misses, fall back to a case-insensitive
-            // match: historical rows were stored with mixed case and there is no
-            // case-folding index, so a user typing a different case (or an OAuth
-            // provider returning one) would otherwise miss their account — and
-            // OAuth would then sign them up a second, empty one. This scans, but
-            // runs only on a genuine case drift, never on the hot path. Oldest
-            // row wins so the result is deterministic if variants coexist.
+            // match: historical rows were stored with mixed case, so a user
+            // typing a different case (or an OAuth provider returning one)
+            // would otherwise miss their account — and OAuth would then sign
+            // them up a second, empty one. Sign-up runs this for every new
+            // address; IDX_users_email_lower serves it. Oldest row wins so the
+            // result is deterministic if variants coexist.
             if (!userSelected) {
                 userSelected = await this.userRepository
                     .createQueryBuilder('users')
@@ -237,8 +250,41 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'getLoginData failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
+    }
+
+    async existsByEmailIgnoringCase(email: string): Promise<boolean> {
+        // No try/catch: a failed lookup must stop sign-up, not let it create
+        // a second account. The exact match uses IDX_users_email, the
+        // case-folded one IDX_users_email_lower.
+        return this.userRepository
+            .createQueryBuilder('users')
+            .where('users.email = :email', { email })
+            .orWhere('LOWER(users.email) = LOWER(:email)', { email })
+            .getExists();
+    }
+
+    async findInOrganizationByEmailsIgnoringCase(
+        emails: string[],
+        organizationId: string,
+    ): Promise<UserEntity[]> {
+        if (emails.length === 0) return [];
+        const users = await this.userRepository
+            .createQueryBuilder('users')
+            .where('users.organization_id = :organizationId', {
+                organizationId,
+            })
+            .andWhere('LOWER(users.email) IN (:...emails)', {
+                emails: emails.map((email) => email.toLowerCase()),
+            })
+            .orderBy('users.createdAt', 'ASC')
+            .getMany();
+        return users.map((user) => mapSimpleModelToEntity(user, UserEntity));
     }
 
     async getCryptedPassword(email: string): Promise<string | undefined> {
@@ -334,25 +380,19 @@ export class UserDatabaseRepository implements IUserRepository {
                 `DELETE FROM profile_configs WHERE profile_id IN (SELECT uuid FROM profiles WHERE user_id = $1)`,
                 [uuid],
             );
-            await manager.query(
-                `DELETE FROM permissions WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM profiles WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM auth WHERE "userUuid" = $1`,
-                [uuid],
-            );
-            await manager.query(
-                `DELETE FROM team_member WHERE user_id = $1`,
-                [uuid],
-            );
-            await manager.query(`DELETE FROM users WHERE uuid = $1`, [
+            await manager.query(`DELETE FROM permissions WHERE user_id = $1`, [
                 uuid,
             ]);
+            await manager.query(`DELETE FROM profiles WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM auth WHERE "userUuid" = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM team_member WHERE user_id = $1`, [
+                uuid,
+            ]);
+            await manager.query(`DELETE FROM users WHERE uuid = $1`, [uuid]);
         });
     }
 
@@ -375,7 +415,11 @@ export class UserDatabaseRepository implements IUserRepository {
 
             return users?.map((user: any) => user.profile.uuid) || [];
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findProfileIdsByOrganizationAndRole failed',
+                context: 'UserDatabaseRepository',
+                error,
+            });
         }
     }
 }

@@ -7,6 +7,7 @@ import {
 import { PassportStrategy } from '@nestjs/passport';
 import { Request } from 'express';
 import { MultiSamlStrategy } from '@node-saml/passport-saml';
+import { isUUID } from 'class-validator';
 
 import {
     SSOConnectionTestSessionStatus,
@@ -17,8 +18,10 @@ import {
     ISSOConfigService,
     SSO_CONFIG_SERVICE_TOKEN,
 } from '../domain/contracts/ssoConfig.service.contract';
+import { SamlAssertionLedgerService } from '../services/saml-assertion-ledger.service';
 import { SSOTestSessionService } from '../services/sso-test-session.service';
 import { buildApiUrl } from '../utils/api-url.util';
+import { samlAssertionUse } from '../utils/saml-assertion-use';
 
 @Injectable()
 export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
@@ -26,6 +29,7 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
         @Inject(SSO_CONFIG_SERVICE_TOKEN)
         private readonly ssoConfigService: ISSOConfigService,
         private readonly ssoTestSessionService: SSOTestSessionService,
+        private readonly assertionLedger: SamlAssertionLedgerService,
     ) {
         // Boot-time heads-up. The strategy is always instantiated
         // (the SSO module is unconditionally loaded), but API_URL is
@@ -51,7 +55,9 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                         const relayState =
                             req?.body?.RelayState || req?.query?.RelayState;
 
-                        if (!organizationId) {
+                        // The id comes from the URL and the guard runs before
+                        // any pipe, so it is checked here.
+                        if (!organizationId || !isUUID(organizationId)) {
                             return done(
                                 new Error('No Organization ID provided'),
                             );
@@ -80,12 +86,14 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                                     issuer:
                                         samlConfig.issuer ||
                                         'kodus-orchestrator',
-                                    callbackUrl:
-                                        buildApiUrl(`/auth/sso/saml/callback/${organizationId}`),
+                                    callbackUrl: buildApiUrl(
+                                        `/auth/sso/saml/callback/${organizationId}`,
+                                    ),
                                     wantAssertionsSigned: false,
                                     identifierFormat:
                                         samlConfig.identifierFormat || null,
                                     signatureAlgorithm: 'sha256',
+                                    disableRequestedAuthnContext: true,
                                 });
                             }
                         }
@@ -97,7 +105,9 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                             },
                         });
 
-                        if (!ssoConfig) {
+                        // A switched-off configuration must not start or
+                        // finish a login; test sessions are handled above.
+                        if (!ssoConfig || !ssoConfig.active) {
                             return done(new Error('SSO config not found'));
                         }
 
@@ -108,12 +118,15 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                             issuer:
                                 ssoConfig.providerConfig.issuer ||
                                 'kodus-orchestrator',
-                            callbackUrl: buildApiUrl(`/auth/sso/saml/callback/${organizationId}`),
+                            callbackUrl: buildApiUrl(
+                                `/auth/sso/saml/callback/${organizationId}`,
+                            ),
                             wantAssertionsSigned: false,
                             identifierFormat:
                                 ssoConfig.providerConfig.identifierFormat ||
                                 null,
                             signatureAlgorithm: 'sha256',
+                            disableRequestedAuthnContext: true,
                         });
                     } catch (error) {
                         return done(error, null);
@@ -140,6 +153,17 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
             !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).toLowerCase())
         ) {
             throw new UnauthorizedException('Invalid email in SAML assertion');
+        }
+
+        // An assertion signs in once: the same response posted again is refused.
+        const use = samlAssertionUse(profile);
+        if (!use) {
+            throw new UnauthorizedException('SAML assertion has no ID');
+        }
+        // getSamlOptions already refused an organization id that is not one UUID.
+        const organizationId = String(req.params.organizationId);
+        if (!(await this.assertionLedger.useOnce(organizationId, use))) {
+            throw new UnauthorizedException('SAML assertion was already used');
         }
 
         return {

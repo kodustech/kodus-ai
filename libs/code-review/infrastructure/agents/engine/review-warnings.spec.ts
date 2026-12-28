@@ -3,6 +3,7 @@ import {
     dedupReviewWarnings,
     buildProviderFallbackWarning,
     buildRuleContextUnavailableWarning,
+    buildRuleJudgedOnDiffWarning,
     buildBadFixDowngradedWarning,
     buildCallGraphFailedWarning,
     buildConfigFileKeysIgnoredWarning,
@@ -11,6 +12,8 @@ import {
     buildPathMismatchWarning,
     buildSandboxUnavailableWarning,
     withFallbackWarnings,
+    buildHeavyLensesFailedWarning,
+    formatHeavyLensesNotices,
     type ReviewWarning,
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 
@@ -164,6 +167,138 @@ describe('buildRuleContextUnavailableWarning', () => {
         expect(out[0].ruleTitles).toEqual(['A', 'B', 'C']);
     });
 
+    it.each([
+        ['git_host_blocked', "the Git host refused Kodus's network"],
+        ['repository_access', "the Git host refused Kodus's credentials"],
+        ['sandbox_unavailable', 'no copy of the repository could be prepared'],
+        ['lookup_failed', 'reading the repository failed'],
+    ] as const)(
+        'names why the rules were skipped when the cause is %s',
+        (cause, words) => {
+            const warning = buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['No god objects'],
+                cause,
+                modelName: 'gemini',
+            });
+            expect(warning.reason).toBe(cause);
+            expect(warning.detail).toContain(words);
+            expect(warning.detail).toContain('No god objects');
+        },
+    );
+
+    it('says on which files a rule judged elsewhere was not evaluated', () => {
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['No god objects', 'Hooks stay pure'],
+            cause: 'lookup_failed',
+            partialRules: {
+                'Hooks stay pure': { files: ['src/a.ts', 'src/b.ts'], of: 10 },
+            },
+            modelName: 'gemini',
+        });
+        expect(warning.ruleSkippedFiles).toEqual({
+            'Hooks stay pure': {
+                skipped: 2,
+                of: 10,
+                files: ['src/a.ts', 'src/b.ts'],
+            },
+        });
+        expect(warning.detail).toContain(
+            'Hooks stay pure (not evaluated on 2 of 10 files: src/a.ts, src/b.ts)',
+        );
+        expect(warning.detail).not.toContain('No god objects (');
+    });
+
+    it('names at most five of the files in the detail', () => {
+        const files = Array.from({ length: 7 }, (_, i) => `src/f${i}.ts`);
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['A'],
+            cause: 'lookup_failed',
+            partialRules: { A: { files, of: 9 } },
+            modelName: 'gemini',
+        });
+        expect(warning.detail).toContain(
+            'A (not evaluated on 7 of 9 files: src/f0.ts, src/f1.ts, src/f2.ts, src/f3.ts, src/f4.ts and 2 more)',
+        );
+    });
+
+    it('keeps a rule one emitter skipped everywhere skipped everywhere when merged', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A', 'B'],
+                cause: 'lookup_failed',
+                partialRules: {
+                    A: { files: ['src/a.ts'], of: 2 },
+                    B: { files: ['src/b.ts'], of: 3 },
+                },
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A'],
+                cause: 'lookup_failed',
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out).toHaveLength(1);
+        expect(out[0].ruleTitles).toEqual(['A', 'B']);
+        expect(out[0].ruleSkippedFiles).toEqual({
+            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+        });
+    });
+
+    it('lists a rule named like an Object property as skipped everywhere', () => {
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['constructor', 'B'],
+            cause: 'lookup_failed',
+            partialRules: { B: { files: ['src/b.ts'], of: 3 } },
+            modelName: 'gemini',
+        });
+        expect(warning.detail).toBe(
+            '2 Kody Rule(s) were not evaluated because reading the repository failed during this review: constructor, B (not evaluated on 1 of 3 files: src/b.ts)',
+        );
+    });
+
+    it('drops the partial count of a rule named like an Object property that another emitter skipped everywhere', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['toString', 'B'],
+                cause: 'lookup_failed',
+                partialRules: {
+                    toString: { files: ['src/a.ts'], of: 2 },
+                    B: { files: ['src/b.ts'], of: 3 },
+                },
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['toString', 'B'],
+                cause: 'lookup_failed',
+                partialRules: { B: { files: ['src/b.ts'], of: 3 } },
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out[0].ruleSkippedFiles).toEqual({
+            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+        });
+    });
+
+    it('keeps rules skipped for different causes apart', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A'],
+                cause: 'repository_access',
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['B'],
+                cause: 'lookup_failed',
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out.map((w) => [w.reason, w.ruleTitles])).toEqual([
+            ['repository_access', ['A']],
+            ['lookup_failed', ['B']],
+        ]);
+    });
+
     it("does not alias the caller's array into the warning", () => {
         const titles = ['A'];
         const warning = buildRuleContextUnavailableWarning({
@@ -172,6 +307,32 @@ describe('buildRuleContextUnavailableWarning', () => {
         });
         titles.push('B');
         expect(warning.ruleTitles).toEqual(['A']);
+    });
+});
+
+describe('buildRuleJudgedOnDiffWarning (#2947)', () => {
+    it('records which rules were judged on the diff alone, and where, for the app', () => {
+        const warning = buildRuleJudgedOnDiffWarning({
+            rules: [
+                {
+                    title: 'Hooks stay pure',
+                    files: ['src/a.tsx', 'src/b.tsx', 'src/c.tsx'],
+                    of: 4,
+                },
+            ],
+            modelName: 'gemini',
+            agentName: 'kody-rules',
+        });
+        expect(warning).toMatchObject({
+            kind: 'RULE_JUDGED_ON_DIFF',
+            reason: 'no_symbol_to_search',
+            ruleTitles: ['Hooks stay pure'],
+            agentName: 'kody-rules',
+        });
+        expect(warning.detail).toContain('judged on the diff alone');
+        expect(warning.detail).toContain(
+            'Hooks stay pure (3 of 4 files: src/a.tsx, src/b.tsx, src/c.tsx)',
+        );
     });
 });
 
@@ -355,5 +516,117 @@ describe('kodus-config.yml keys set in the app', () => {
             formatConfigFileNotice([w('PROMPT_COMPACTED', { detail: 'x' })]),
         ).toBe('');
         expect(formatConfigFileNotice(undefined)).toBe('');
+    });
+});
+
+describe('heavy lenses failed (#2364)', () => {
+    const lenses = (ids: string[]) => ids.map((id) => `lens-${id}`);
+    const NINE = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
+    const warn = (failed: string[], ran: string[], modelName = 'gpt-x') =>
+        buildHeavyLensesFailedWarning({
+            failed: lenses(failed),
+            ran: lenses(ran),
+            modelName,
+        });
+
+    it('counts the failed lenses of those that ran', () => {
+        const [line] = formatHeavyLensesNotices([
+            warn(['a', 'b', 'c'], NINE.slice(3)),
+        ]);
+        expect(line).toBe(
+            'Heavy review: 3 of 9 specialist lenses failed, so their findings are missing.',
+        );
+    });
+
+    it('says the generalist is alone only when no lens ran in any batch', () => {
+        const [line] = formatHeavyLensesNotices([warn(NINE, [])]);
+        expect(line).toBe(
+            'Heavy review: all 9 specialist lenses failed; the findings come from the generalist alone.',
+        );
+    });
+
+    it('9 lenses failing in one batch and running in another is "on part of the PR"', () => {
+        const [line] = formatHeavyLensesNotices([warn(NINE, NINE)]);
+        expect(line).toBe(
+            'Heavy review: 9 of 9 specialist lenses failed on part of the PR, so their findings there are missing.',
+        );
+    });
+
+    it('splits the mixed case', () => {
+        const [line] = formatHeavyLensesNotices([
+            warn(['a', 'b'], ['a', ...NINE.slice(2)]),
+        ]);
+        expect(line).toBe(
+            'Heavy review: 2 of 9 specialist lenses failed, 1 of them on part of the PR, so their findings are missing.',
+        );
+    });
+
+    it('names the model and the failed lenses in detail, never an error text', () => {
+        const warning = warn(['a', 'b', 'c'], NINE.slice(3));
+        expect(warning.detail).toBe(
+            'gpt-x: 3 of 9 specialist lenses failed, so their findings are missing. Failed: a, b, c.',
+        );
+        expect(warning).toEqual({
+            kind: 'HEAVY_LENSES_FAILED',
+            reason: 'lens_failed',
+            contextWindowTokens: 0,
+            modelName: 'gpt-x',
+            detail: warning.detail,
+            lensesFailed: ['a', 'b', 'c'],
+            lensesRan: ['d', 'e', 'f', 'g', 'h', 'i'],
+            agentName: undefined,
+        });
+    });
+
+    it('dedup unions the labels per model and rebuilds detail', () => {
+        const out = dedupReviewWarnings([
+            warn(['a'], NINE.slice(1)),
+            warn(['b'], ['a', ...NINE.slice(2)]),
+            warn(['z'], NINE, 'other-model'),
+        ]);
+        expect(out).toHaveLength(2);
+        expect(out[0]).toMatchObject({
+            modelName: 'gpt-x',
+            lensesFailed: ['a', 'b'],
+        });
+        expect(out[0].detail).toBe(
+            'gpt-x: 2 of 9 specialist lenses failed on part of the PR, so their findings there are missing. Failed: a, b.',
+        );
+    });
+
+    it('Ultra gets one line per model', () => {
+        const lines = formatHeavyLensesNotices(
+            [warn(NINE, [], 'model-a'), warn(['a'], NINE.slice(1), 'model-b')],
+            { ultra: true },
+        );
+        expect(lines).toEqual([
+            "Ultra review: on model-a, all 9 specialist lenses failed; that model's findings come from its generalist alone.",
+            'Ultra review: on model-b, 1 of 9 specialist lenses failed, so their findings are missing.',
+        ]);
+    });
+
+    it('keeps Markdown, mentions and line breaks of a model name out of the Ultra line', () => {
+        const [line] = formatHeavyLensesNotices(
+            [warn(['a'], NINE.slice(1), 'evil`@team [x](http://e)\n**y**')],
+            { ultra: true },
+        );
+        expect(line).toBe(
+            'Ultra review: on evilteam xhttp://ey, 1 of 9 specialist lenses failed, so their findings are missing.',
+        );
+    });
+
+    it('keeps underscores out and the distinguishing tail of a long model name', () => {
+        const long = `provider_${'x'.repeat(100)}-v1`;
+        const [line] = formatHeavyLensesNotices([warn(['a'], NINE.slice(1), long)], {
+            ultra: true,
+        });
+        expect(line).toBe(
+            `Ultra review: on provider-${'x'.repeat(31)}...${'x'.repeat(34)}-v1, 1 of 9 specialist lenses failed, so their findings are missing.`,
+        );
+    });
+
+    it('says nothing without a failed lens', () => {
+        expect(formatHeavyLensesNotices([w('PROMPT_COMPACTED')])).toEqual([]);
+        expect(formatHeavyLensesNotices(undefined)).toEqual([]);
     });
 });

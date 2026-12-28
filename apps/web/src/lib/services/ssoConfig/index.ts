@@ -8,6 +8,9 @@ export const SSO_CONFIG_PATHS = {
     DOMAIN_VERIFICATION_REQUEST: pathToApiUrl(
         "/sso-config/domain-verification/request",
     ),
+    DOMAIN_VERIFICATION_CHECK: pathToApiUrl(
+        "/sso-config/domain-verification/check",
+    ),
     DOMAIN_VERIFICATION_CONFIRM: pathToApiUrl(
         "/sso-config/domain-verification/confirm",
     ),

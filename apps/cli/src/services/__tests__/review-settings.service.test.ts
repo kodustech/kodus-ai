@@ -353,12 +353,10 @@ describe('reviewSettingsService', () => {
             ).toMatchObject({ value: 'high', level: 'global' });
             expect(byKey.ignorePaths.level).toBe('repository_file');
             // A key no level has set yet still shows up, as unset default.
-            expect(byKey['suggestionControl.severityLimits.low']).toMatchObject(
-                {
-                    value: undefined,
-                    level: 'default',
-                },
-            );
+            expect(byKey['reviewCadence.timeWindow']).toMatchObject({
+                value: undefined,
+                level: 'default',
+            });
             expect(result.model).toEqual({
                 value: 'model-b',
                 level: 'repository',
@@ -405,7 +403,7 @@ describe('reviewSettingsService', () => {
         it('saves only the changed key at the repository, like the settings page', async () => {
             const result = await reviewSettingsService.set(
                 { repository: 'kodus-ai' },
-                'suggestionControl.severityLimits.high',
+                'reviewCadence.timeWindow',
                 '2',
             );
 
@@ -414,7 +412,7 @@ describe('reviewSettingsService', () => {
                 {
                     teamId: 'team-1',
                     configValue: {
-                        suggestionControl: { severityLimits: { high: 2 } },
+                        reviewCadence: { timeWindow: 2 },
                     },
                     repositoryId: 'repo-1',
                     directoryId: undefined,
@@ -422,7 +420,7 @@ describe('reviewSettingsService', () => {
                 },
             );
             expect(result).toMatchObject({
-                key: 'suggestionControl.severityLimits.high',
+                key: 'reviewCadence.timeWindow',
                 value: 2,
             });
         });
@@ -1195,29 +1193,24 @@ describe('reviewSettingsService', () => {
 
 describe('readLeaf', () => {
     it('reads a field inside a key the default config lacks', () => {
-        // The API formats suggestionControl.severityLimits as one leaf when
-        // the default has no node for it.
+        // The API formats an object the default has no node for as one leaf.
         const configs = {
-            suggestionControl: {
-                severityLimits: {
-                    value: { high: 2 },
-                    level: 'repository',
-                    overriddenValue: { high: 3 },
-                    overriddenLevel: 'global',
-                },
+            reviewCadence: {
+                value: { timeWindow: 2 },
+                level: 'repository',
+                overriddenValue: { timeWindow: 3 },
+                overriddenLevel: 'global',
             },
         };
 
-        expect(
-            readLeaf(configs, 'suggestionControl.severityLimits.high'),
-        ).toEqual({
+        expect(readLeaf(configs, 'reviewCadence.timeWindow')).toEqual({
             value: 2,
             level: 'repository',
             overriddenValue: 3,
             overriddenLevel: 'global',
         });
         expect(
-            readLeaf(configs, 'suggestionControl.severityLimits.low'),
+            readLeaf(configs, 'reviewCadence.pushesToTrigger'),
         ).toBeUndefined();
     });
 

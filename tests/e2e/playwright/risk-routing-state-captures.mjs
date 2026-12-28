@@ -146,7 +146,7 @@ export async function captureRiskRoutingStates({
                         ? 'Risk assessment'
                         : tab === 'routing'
                           ? 'Routing'
-                          : 'General settings',
+                          : tab === 'approval' ? 'Approval' : 'General settings',
                 exact: true,
             })
             .waitFor();
@@ -373,12 +373,13 @@ export async function captureRiskRoutingStates({
             'Risco desligado: Heavy para todos',
         );
 
-        await open('general', { pullRequestApprovalActive: false });
+        await open('approval', { pullRequestApprovalActive: false });
         await shot(
             '22-approval-off',
             'General',
             'Aprovação automática desligada',
         );
+        await open('general');
         const automatedReview = page.getByRole('switch', {
             name: 'Automated code review',
             exact: true,
@@ -399,13 +400,13 @@ export async function captureRiskRoutingStates({
             'Estado local para conferir Review Cadence; alteração não salva.',
         );
         await automatedReview.setChecked(automatedReviewBefore);
-        await open('general', { approvalPolicies: [] });
+        await open('approval', { approvalPolicies: [] });
         await shot(
             '23-approval-empty',
             'General',
             'Aprovação ligada, sem políticas',
         );
-        await open('general');
+        await open('approval');
         await shot(
             '24-approval-policies',
             'General',
@@ -428,7 +429,7 @@ export async function captureRiskRoutingStates({
             'General',
             'Resumo com risco desligado',
         );
-        await open('general');
+        await open('approval');
         await page
             .getByRole('button', { name: 'Add policy', exact: true })
             .click();
@@ -451,7 +452,7 @@ export async function captureRiskRoutingStates({
             'Políticas',
             'Condições disponíveis',
         );
-        await open('general');
+        await open('approval');
         await comparePolicyOverlayMotion({
             page,
             out,
@@ -494,7 +495,7 @@ export async function captureRiskRoutingStates({
             'Políticas',
             'Final do editor de condições',
         );
-        await open('general');
+        await open('approval');
         await editPolicy('Documentation');
         await shot('32-policy-files', 'Políticas', 'Condições de arquivos');
         await page
@@ -630,7 +631,7 @@ export async function captureRiskRoutingStates({
         await shot('41-general-mobile', 'Mobile', 'General no mobile');
         // Valid file-only conditions avoid provider-label prerequisites and
         // keep the form long enough to exercise its own scroll container.
-        await open('general', {
+        await open('approval', {
             approvalPolicies: policies.map((policy) => policy.id === 'screenshot-docs'
                 ? { ...policy, maxChangedLines: 100, lineCountExcludedFiles: ['docs/generated/**'],
                     instruction: 'Only documentation changes that leave application behavior unchanged.' }

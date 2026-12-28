@@ -6,7 +6,10 @@ import { Button } from "@components/ui/button";
 import { Link } from "@components/ui/link";
 import { formatUsd } from "@services/usage/format";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
-import { useKodusCreditBalance } from "src/features/ee/byok/_hooks/use-kodus-credit-balance";
+import {
+    KODUS_CREDITS_PATH,
+    useKodusCreditBalance,
+} from "src/features/ee/byok/_hooks/use-kodus-credit-balance";
 import { useSubscriptionStatus } from "src/features/ee/subscription/_hooks/use-subscription-status";
 
 const TrialExpiring = () => {
@@ -146,7 +149,7 @@ const CreditsExhausted = ({ neverFunded }: { neverFunded: boolean }) => {
             <div className="bg-warning/25 py-2 text-center text-sm">
                 Your Kodus model has no credits yet — reviews won&apos;t run
                 until you{" "}
-                <Link href="/byok#kodus" className="font-bold">
+                <Link href={KODUS_CREDITS_PATH} className="font-bold">
                     add credits
                 </Link>
                 .
@@ -157,7 +160,7 @@ const CreditsExhausted = ({ neverFunded }: { neverFunded: boolean }) => {
         <div className="bg-danger/30 py-2 text-center text-sm">
             Your Kodus credits are used up — reviews on Kodus-routed models are
             paused.{" "}
-            <Link href="/byok#kodus" className="font-bold">
+            <Link href={KODUS_CREDITS_PATH} className="font-bold">
                 Top up credits
             </Link>{" "}
             or{" "}
@@ -180,7 +183,7 @@ const CreditsLow = ({ balanceUsd }: { balanceUsd: number | undefined }) => (
         Your Kodus credits are running low
         {typeof balanceUsd === "number" ? ` (${formatUsd(balanceUsd)})` : ""} —
         reviews on Kodus-routed models stop when they run out.{" "}
-        <Link href="/byok#kodus" className="font-bold">
+        <Link href={KODUS_CREDITS_PATH} className="font-bold">
             Top up credits
         </Link>
         .

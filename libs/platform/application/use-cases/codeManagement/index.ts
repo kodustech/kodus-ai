@@ -1,5 +1,4 @@
 import { AutoRevokeRemovedLicenseSeatsUseCase } from './auto-revoke-removed-license-seats.use-case';
-import { BackfillAstGraphBuildUseCase } from './backfill-ast-graph-build.use-case';
 import { CarryReviewCheckToMergeQueueUseCase } from './carry-review-check-to-merge-queue.use-case';
 import { ChatWithKodyFromGitUseCase } from './chatWithKodyFromGit.use-case';
 import { CreateIntegrationUseCase } from './create-integration.use-case';
@@ -43,7 +42,6 @@ export default [
     GetMemberLabelsUseCase,
     CreateIntegrationUseCase,
     CreateRepositoriesUseCase,
-    BackfillAstGraphBuildUseCase,
     GetRepositoriesUseCase,
     GetSelectedRepositoriesUseCase,
     ChatWithKodyFromGitUseCase,

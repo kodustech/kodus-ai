@@ -12,6 +12,9 @@ import { IS_PUBLIC_KEY } from '@libs/identity/infrastructure/adapters/services/a
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 
 export const COCKPIT_ORGANIZATION_WIDE = 'cockpit:organization-wide';
+export const COCKPIT_ORGANIZATION_WIDE_REQUIRED_CODE =
+    'COCKPIT_ORGANIZATION_WIDE_REQUIRED';
+export const COCKPIT_REPOSITORY_REQUIRED_CODE = 'COCKPIT_REPOSITORY_REQUIRED';
 
 /** A Cockpit read with no repository filter: only members who see every Git connection get it. */
 export const CockpitOrganizationWide = () =>
@@ -74,10 +77,13 @@ export class CockpitConnectionScopeGuard implements CanActivate {
                 organizationWide: Boolean(organizationWide),
             },
         });
-        throw new ForbiddenException(
-            organizationWide
+        throw new ForbiddenException({
+            code: organizationWide
+                ? COCKPIT_ORGANIZATION_WIDE_REQUIRED_CODE
+                : COCKPIT_REPOSITORY_REQUIRED_CODE,
+            message: organizationWide
                 ? 'This view covers every Git connection of the workspace, and your access covers only some of them.'
                 : 'Your access covers some of the Git connections of the workspace: choose one of their repositories.',
-        );
+        });
     }
 }

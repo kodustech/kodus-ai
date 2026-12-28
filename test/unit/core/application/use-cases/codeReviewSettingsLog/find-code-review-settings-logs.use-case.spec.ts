@@ -16,6 +16,10 @@ import { AuthorizationService } from '@/core/infrastructure/adapters/services/pe
 describe('FindCodeReviewSettingsLogsUseCase', () => {
     let useCase: FindCodeReviewSettingsLogsUseCase;
     let mockService: jest.Mocked<ICodeReviewSettingsLogService>;
+    let getRepositoryScope: jest.Mock;
+
+    const lastFilter = () => mockService.findPage.mock.calls.at(-1)?.[0];
+    const inScope = { $and: [{ 'repository.id': { $in: ['repo-123'] } }] };
 
     const mockLogEntity = {
         uuid: 'test-uuid',
@@ -55,7 +59,7 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
         const mockServiceProvider = {
             provide: CODE_REVIEW_SETTINGS_LOG_SERVICE_TOKEN,
             useValue: {
-                find: jest.fn(),
+                findPage: jest.fn().mockResolvedValue({ logs: [], total: 0 }),
             },
         };
 
@@ -91,6 +95,8 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
             FindCodeReviewSettingsLogsUseCase,
         );
         mockService = module.get(CODE_REVIEW_SETTINGS_LOG_SERVICE_TOKEN);
+        getRepositoryScope = module.get(AuthorizationService)
+            .getRepositoryScope as any;
     });
 
     it('should return logs with pagination', async () => {
@@ -100,11 +106,15 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
         };
 
         const mockLogs = [mockLogEntity, mockLogEntity];
-        mockService.find.mockResolvedValue(mockLogs);
+        mockService.findPage.mockResolvedValue({
+            logs: mockLogs,
+            total: 2,
+        });
 
         const result = await useCase.execute(filters);
 
-        expect(mockService.find).toHaveBeenCalledWith({
+        expect(lastFilter()).toEqual({
+            ...inScope,
             organizationId: 'org-123',
         });
         expect(result.logs).toHaveLength(2);
@@ -124,11 +134,10 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
             repositoryId: 'repo-123',
         };
 
-        mockService.find.mockResolvedValue([]);
-
         await useCase.execute(filters);
 
-        expect(mockService.find).toHaveBeenCalledWith({
+        expect(lastFilter()).toEqual({
+            ...inScope,
             'organizationId': 'org-123',
             'teamId': 'team-123',
             'action': ActionType.CREATE,
@@ -148,16 +157,64 @@ describe('FindCodeReviewSettingsLogsUseCase', () => {
             endDate,
         };
 
-        mockService.find.mockResolvedValue([]);
-
         await useCase.execute(filters);
 
-        expect(mockService.find).toHaveBeenCalledWith({
+        expect(lastFilter()).toEqual({
+            ...inScope,
             organizationId: 'org-123',
             createdAt: {
                 $gte: startDate,
                 $lte: endDate,
             },
         });
+    });
+
+    it('asks for the requested page and answers the total of the query', async () => {
+        mockService.findPage.mockResolvedValue({
+            logs: [mockLogEntity],
+            total: 250,
+        });
+
+        const result = await useCase.execute({ page: 3 });
+
+        expect(mockService.findPage).toHaveBeenCalledWith(expect.anything(), {
+            skip: 200,
+            limit: 100,
+        });
+        expect(result).toEqual({
+            logs: [mockLogEntity],
+            total: 250,
+            page: 3,
+            limit: 100,
+            totalPages: 3,
+        });
+    });
+
+    it('searches the typed text literally', async () => {
+        getRepositoryScope.mockResolvedValue(null);
+
+        await useCase.execute({ search: 'a.b*(c)+' });
+
+        const contains = { $regex: 'a\\.b\\*\\(c\\)\\+', $options: 'i' };
+        expect(lastFilter()).toEqual({
+            organizationId: 'org-123',
+            $and: [
+                {
+                    $or: [
+                        { 'userInfo.userEmail': contains },
+                        { 'changedData.description': contains },
+                        { 'changedData.actionDescription': contains },
+                    ],
+                },
+            ],
+        });
+    });
+
+    it('does not restrict a user with access to every repository', async () => {
+        getRepositoryScope.mockResolvedValue(null);
+
+        await useCase.execute({});
+
+        expect(lastFilter()).toEqual({ organizationId: 'org-123' });
     });
 });

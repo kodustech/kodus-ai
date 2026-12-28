@@ -12,6 +12,13 @@ import type {
 // only when called in the browser.
 export const securityScansPath = () => pathToApiUrl("/security-scans");
 
+export const getSecurityScan = async (id: string): Promise<SecurityScan> => {
+    const response = await axiosAuthorized.fetcher<{ data: SecurityScan }>(
+        `${securityScansPath()}/${encodeURIComponent(id)}`,
+    );
+    return response.data;
+};
+
 export const startSecurityScan = async (
     payload: StartSecurityScanPayload,
 ): Promise<SecurityScan> => {

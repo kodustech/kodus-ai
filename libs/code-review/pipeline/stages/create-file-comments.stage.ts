@@ -1,3 +1,4 @@
+import { storedSingleCommentFindings } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-presentation';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { createLogger } from '@libs/core/log/logger';
 import {
@@ -13,9 +14,9 @@ import {
     calculateCommentStartLine,
 } from '@libs/common/utils/comment-builder.utils';
 import { resolveAddedLineAnchor } from '@libs/common/utils/resolve-added-line-anchor';
+import { resolveGitlabRange } from '@libs/common/utils/gitlab-line-range';
 import { PlatformType } from '@libs/core/domain/enums';
 import {
-    ClusteringType,
     CodeReviewConfig,
     CodeSuggestion,
     Comment,
@@ -34,9 +35,14 @@ import {
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
+import {
+    IPullRequestManagerService,
+    PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+} from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { Inject, Injectable } from '@nestjs/common';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { ICommit } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
+import { stampExecution } from '../services/kody-rules-reuse.service';
 
 @Injectable()
 export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -54,8 +60,53 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
         @Inject(SUGGESTION_SERVICE_TOKEN)
         private readonly suggestionService: ISuggestionService,
+
+        @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
+        private readonly pullRequestManagerService: IPullRequestManagerService,
     ) {
         super();
+    }
+
+    /**
+     * GitLab checks a range's line codes against the merge request's
+     * base-to-head diff. An incremental review without PR-wide settings never
+     * fetched that diff (`context.fullPrFiles`), so it is fetched here, once,
+     * and only when a GitLab note spans more than one line. If it cannot be
+     * read, the notes keep their single line.
+     */
+    private async fullDiffForGitlabRanges(
+        context: CodeReviewPipelineContext,
+        suggestions: Partial<CodeSuggestion>[],
+    ): Promise<FileChange[] | undefined> {
+        if (context.fullPrFiles) return context.fullPrFiles;
+        if (context.platformType !== PlatformType.GITLAB) return undefined;
+        if (
+            // A single line has no start line; only a range does.
+            !suggestions.some(
+                (suggestion) =>
+                    calculateCommentStartLine(suggestion) !== undefined,
+            )
+        )
+            return undefined;
+        try {
+            return await this.pullRequestManagerService.getChangedFilesMetadata(
+                context.organizationAndTeamData,
+                context.repository,
+                context.pullRequest,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the merge request diff; GitLab notes keep a single line',
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    prNumber: context.pullRequest?.number,
+                },
+            });
+            return undefined;
+        }
     }
 
     protected async executeStage(
@@ -134,8 +185,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             // Persist changed files (and any discarded suggestions) even when
             // there are no valid suggestions — otherwise PRs with nothing to
             // comment on land in Mongo with files: [].
+            let fileSuggestionsSaved = false;
             try {
-                await this.savePullRequestSuggestions(
+                fileSuggestionsSaved = await this.savePullRequestSuggestions(
                     context.organizationAndTeamData,
                     context.pullRequest,
                     context.repository,
@@ -147,6 +199,8 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     context.fileMetadata,
                     allCommits,
                     context.heavy === true,
+                    context.pipelineMetadata?.lastExecution?.uuid,
+                    this.singleCommentFindingsToSave(context),
                 );
 
                 this.logger.log({
@@ -176,6 +230,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             return this.updateContext(context, (draft) => {
                 draft.lineComments = [];
                 draft.lastAnalyzedCommit = lastAnalyzedCommit;
+                draft.fileSuggestionsSaved = fileSuggestionsSaved;
             });
         }
 
@@ -191,13 +246,17 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 },
             });
 
-            const { lineComments, lastAnalyzedCommit, promptReplyErrors } =
-                await this.finalizeReviewProcessing(
-                    context,
-                    changedFiles,
-                    validSuggestions,
-                    discardedSuggestions,
-                );
+            const {
+                lineComments,
+                lastAnalyzedCommit,
+                promptReplyErrors,
+                suggestionsSaved,
+            } = await this.finalizeReviewProcessing(
+                context,
+                changedFiles,
+                validSuggestions,
+                discardedSuggestions,
+            );
 
             this.logger.log({
                 message: `Successfully processed file comments for PR#${context.pullRequest.number}`,
@@ -221,6 +280,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 }
                 draft.lineComments = lineComments;
                 draft.lastAnalyzedCommit = lastAnalyzedCommit;
+                draft.fileSuggestionsSaved = suggestionsSaved;
             });
         } catch (error) {
             this.logger.error({
@@ -258,6 +318,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         lineComments: Array<CommentResult>;
         lastAnalyzedCommit: any;
         promptReplyErrors: Error[];
+        suggestionsSaved: boolean;
     }> {
         const {
             organizationAndTeamData,
@@ -326,11 +387,16 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 platformType,
                 (error) => promptReplyErrors.push(error),
                 pullRequest?.head?.sha,
+                await this.fullDiffForGitlabRanges(
+                    context,
+                    sortedPrioritizedSuggestions,
+                ),
             );
 
         // Save pull request suggestions — comments already posted at this point
+        let suggestionsSaved = false;
         try {
-            await this.savePullRequestSuggestions(
+            suggestionsSaved = await this.savePullRequestSuggestions(
                 organizationAndTeamData,
                 pullRequest,
                 repository,
@@ -342,6 +408,8 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 context.fileMetadata,
                 context.prAllCommits,
                 context.heavy === true,
+                context.pipelineMetadata?.lastExecution?.uuid,
+                this.singleCommentFindingsToSave(context),
             );
         } catch (error) {
             this.logger.error({
@@ -360,6 +428,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             lineComments: commentResults,
             lastAnalyzedCommit,
             promptReplyErrors,
+            suggestionsSaved,
         };
     }
 
@@ -404,34 +473,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         platformType?: PlatformType,
         onPromptReplyError?: (error: Error) => void,
         reviewedCommit?: string,
+        fullPrFiles?: FileChange[],
     ) {
         try {
-            // Children in a cluster are merged into their parent's
-            // actionStatement upstream, so we skip posting them as
-            // separate comments. Mark them with DISCARDED_BY_CLUSTERING
-            // so they still reach Mongo instead of vanishing silently
-            // — helps reconcile when a cluster link gets orphaned.
-            const relatedOrphans = sortedPrioritizedSuggestions.filter(
-                (s) => s.clusteringInformation?.type === ClusteringType.RELATED,
-            );
-            if (relatedOrphans.length > 0 && allDiscardedSuggestions) {
-                for (const orphan of relatedOrphans) {
-                    allDiscardedSuggestions.push({
-                        ...orphan,
-                        priorityStatus: PriorityStatus.DISCARDED_BY_CLUSTERING,
-                        deliveryStatus: DeliveryStatus.NOT_SENT,
-                    });
-                }
-                this.logger.log({
-                    message: `[CREATE-COMMENTS] ${relatedOrphans.length} related cluster children marked DISCARDED_BY_CLUSTERING`,
-                    context: this.stageName,
-                    metadata: {
-                        prNumber: pullRequest.number,
-                        count: relatedOrphans.length,
-                    },
-                });
-            }
-
             // Skip suggestions pointing at files deleted in this PR — posting
             // a comment on a removed file fails on every git provider (no line
             // to attach to) and creates misleading reviews.
@@ -442,10 +486,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
             const candidateSuggestions = sortedPrioritizedSuggestions.filter(
-                (suggestion) =>
-                    suggestion.clusteringInformation?.type !==
-                        ClusteringType.RELATED &&
-                    !removedFiles.has(suggestion.relevantFile),
+                (suggestion) => !removedFiles.has(suggestion.relevantFile),
             );
 
             // GitLab only: a discussion anchored on a context (unchanged) line
@@ -460,11 +501,19 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             const patchByFile = new Map(
                 changedFiles.map((file) => [file.filename, file.patch]),
             );
+            // GitLab checks a range's line codes against the merge request's
+            // base-to-head diff, not the diff since the last reviewed commit
+            // that `changedFiles` holds on an incremental review. Without the
+            // full diff the note keeps its single line.
+            const fullPatchByFile = new Map(
+                (fullPrFiles ?? []).map((file) => [file.filename, file.patch]),
+            );
 
             const lineComments: Comment[] = [];
             for (const suggestion of candidateSuggestions) {
                 let startLine = calculateCommentStartLine(suggestion);
                 let line = calculateCommentEndLine(suggestion);
+                let gitlabRange: Comment['gitlabRange'];
 
                 if (isGitlab && typeof line === 'number') {
                     const patch = patchByFile.get(suggestion.relevantFile);
@@ -476,6 +525,14 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                         );
 
                         if (!anchor) {
+                            this.logger.log({
+                                message: `Discarded finding for ${suggestion.relevantFile}: lines ${startLine ?? line}-${line} hold no added line (GitLab)`,
+                                context: CreateFileCommentsStage.name,
+                                metadata: {
+                                    organizationAndTeamData,
+                                    prNumber: pullRequest?.number,
+                                },
+                            });
                             allDiscardedSuggestions?.push({
                                 ...suggestion,
                                 priorityStatus:
@@ -503,6 +560,13 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
                         startLine = anchor.startLine;
                         line = anchor.line;
+                        // The note cannot be pinned to the defect when the
+                        // range's ends are all GitLab takes, so it highlights
+                        // the range, as GitHub and Azure do.
+                        gitlabRange = resolveGitlabRange(
+                            fullPatchByFile.get(suggestion.relevantFile) ?? '',
+                            { startLine, line },
+                        );
                     }
                 }
 
@@ -520,6 +584,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     line,
                     side: 'RIGHT',
                     suggestion,
+                    ...(gitlabRange && { gitlabRange }),
                 });
             }
 
@@ -560,6 +625,22 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         }
     }
 
+    /**
+     * Findings of `single-comment` custom agents, stored beside the file
+     * suggestions with the delivery of the PR-level comment that carried
+     * them, so the implementation check judges each one (#2964).
+     */
+    private singleCommentFindingsToSave(
+        context: CodeReviewPipelineContext,
+    ): Partial<CodeSuggestion>[] {
+        return storedSingleCommentFindings(
+            context.singleCommentFindings ?? [],
+            context.prLevelCommentResults,
+        ).map((s) =>
+            s.id ? s : { ...s, id: this.pullRequestService.newSuggestionId() },
+        );
+    }
+
     private async savePullRequestSuggestions(
         organizationAndTeamData: OrganizationAndTeamData,
         pullRequest: { number: number },
@@ -572,7 +653,9 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         fileMetadata?: Map<string, any>,
         prCommits?: Commit[],
         heavy?: boolean,
-    ) {
+        executionId?: string,
+        singleCommentFindings: Partial<CodeSuggestion>[] = [],
+    ): Promise<boolean> {
         const enrichedFiles = changedFiles.map((file) => {
             const metadata = fileMetadata?.get(file.filename);
             if (metadata) {
@@ -603,10 +686,14 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             );
 
         // Combine original prioritized suggestions with repriorized ones
-        const allPrioritizedSuggestions = [
-            ...suggestionsWithStatus,
-            ...repriorizedSuggestions,
-        ];
+        const allPrioritizedSuggestions = stampExecution(
+            [
+                ...suggestionsWithStatus,
+                ...repriorizedSuggestions,
+                ...singleCommentFindings,
+            ],
+            executionId,
+        );
 
         // Reutilizar commits do context (buscados no ValidateNewCommitsStage)
         const pullRequestCommits = prCommits || [];
@@ -621,19 +708,29 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         // `context.heavy` write fixed in agent-review.stage (#1522).
         const pullRequestWithHeavy = { ...pullRequest, heavy };
 
-        await this.pullRequestService.aggregateAndSaveDataStructure(
-            pullRequestWithHeavy,
-            repository,
-            enrichedFiles,
-            allPrioritizedSuggestions,
-            filteredDiscardedSuggestions,
-            platformType,
-            organizationAndTeamData,
-            pullRequestCommits as unknown as ICommit[],
-            undefined,
-            // `pullRequest` is the PR as the review found it: a close or merge
-            // processed while the review ran stays.
-            { keepStoredState: true },
-        );
+        // `null` when the save was skipped (too many files) or failed; a
+        // rejected file write still returns the PR.
+        let writeErrors = 0;
+        const saved =
+            await this.pullRequestService.aggregateAndSaveDataStructure(
+                pullRequestWithHeavy,
+                repository,
+                enrichedFiles,
+                allPrioritizedSuggestions,
+                stampExecution(filteredDiscardedSuggestions, executionId),
+                platformType,
+                organizationAndTeamData,
+                pullRequestCommits as unknown as ICommit[],
+                undefined,
+                // `pullRequest` is the PR as the review found it: a close or merge
+                // processed while the review ran stays.
+                {
+                    keepStoredState: true,
+                    onWriteErrors: (count) => {
+                        writeErrors += count;
+                    },
+                },
+            );
+        return !!saved && writeErrors === 0;
     }
 }

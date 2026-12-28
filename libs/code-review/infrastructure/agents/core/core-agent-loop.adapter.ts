@@ -71,10 +71,13 @@ import { buildProviderOptions } from '@libs/llm/reasoning-options';
 import { buildAgentAnomalies } from '@libs/code-review/infrastructure/agents/core/agent-anomalies';
 import {
     AstGrepOutputLog,
+    ReadFileOutputLog,
     guideSourcesFor,
     makeTargetBranchGuideLister,
     makeTargetBranchGuideReader,
     recordAstGrepOutputs,
+    recordReadFileOutputs,
+    type SpecCitationSources,
 } from '@libs/code-review/infrastructure/agents/core/convention-check';
 
 const funnelLogger = createLogger('review-funnel');
@@ -150,9 +153,26 @@ export function finderRunEnvironment(
     // What ast-grep matched in this review: a convention finding it backs
     // needs no model check.
     const astGrepLog = readGuide ? new AstGrepOutputLog() : undefined;
-    const tools = astGrepLog
+    // What readFile showed the agent: a spec linked by pattern is quoted
+    // from it (#2921). Every pass builds from this registry, the verify that
+    // runs after the gate included, so only reads before the gate count.
+    const specPatterns = input.conventionSpecs ?? [];
+    const readFileLog =
+        readGuide && specPatterns.length ? new ReadFileOutputLog() : undefined;
+    const withAstGrep = astGrepLog
         ? recordAstGrepOutputs(reviewTools, astGrepLog)
         : reviewTools;
+    const tools = readFileLog
+        ? recordReadFileOutputs(withAstGrep, readFileLog)
+        : withAstGrep;
+    const specSources: SpecCitationSources | undefined = readFileLog && {
+        patterns: specPatterns,
+        reads: readFileLog,
+        pullRequest: input.specPullRequest ?? {
+            files: (input.changedFiles ?? []).map((file) => file.filename),
+            text: '',
+        },
+    };
 
     // Reasoning/thinking config (provider-specific) → providerOptions, forwarded
     // to every model call (finder + verifier). Ported from the legacy loop.
@@ -247,6 +267,7 @@ export function finderRunEnvironment(
         readGuide,
         listGuideDir: guideSources?.listGuideDir,
         astGrepLog,
+        specSources,
         // What verify runs with (verifyFindings), as runFinderWithVerify gets it.
         verifyParams: {
             runner: finderRunner,
@@ -283,6 +304,7 @@ export async function runAgentLoopViaCore(
         readGuide,
         listGuideDir,
         astGrepLog,
+        specSources,
         verifyParams,
     } = finderRunEnvironment(input, secrets);
 
@@ -436,6 +458,7 @@ export async function runAgentLoopViaCore(
                     teamInstructions: input.teamInstructions,
                     instructionFiles: input.repoInstructions?.files,
                     astGrepLog,
+                    ...(specSources && { specs: specSources }),
                 },
             }),
             // Wire the prose-findings recovery to the internal-model fallback.

@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import {
+    Body,
+    Controller,
+    Get,
+    HttpCode,
+    HttpStatus,
+    Post,
+    Query,
+    UseGuards,
+} from '@nestjs/common';
 import { EnterpriseTierGuard } from '@libs/ee/license/guards/enterprise-tier.guard';
 import {
     Action,
@@ -44,7 +53,9 @@ export class CodeReviewSettingLogController {
     ) {}
 
     // No user JWT: kodus-service-billing calls it, signed with the shared
-    // billing secret like the /billing/events callbacks.
+    // billing secret like the /billing/events callbacks. Billing now sends
+    // seat changes to /billing/events/user-status-changed and falls back here
+    // only when that route is not deployed; drop this one once both are out.
     @Post('/status-change')
     @Public()
     @UseGuards(BillingSignatureGuard)
@@ -76,6 +87,31 @@ export class CodeReviewSettingLogController {
     @ApiOkResponse({ type: CodeReviewSettingsLogResponseDto })
     public async findCodeReviewSettingsLogs(
         @Query() filters: CodeReviewSettingsLogFiltersDto,
+    ) {
+        return await this.findCodeReviewSettingsLogsUseCase.execute(filters);
+    }
+
+    // The same read as the GET, with the filters in the body: the cloud WAF
+    // refuses a query string with text such as `docs/*` or `../src`.
+    @Post('/code-review-settings/search')
+    @HttpCode(HttpStatus.OK)
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.Logs,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Search code review settings logs',
+        description:
+            'Return audit logs for code review settings changes, with the filters in the request body.',
+    })
+    @ApiOkResponse({ type: CodeReviewSettingsLogResponseDto })
+    public async searchCodeReviewSettingsLogs(
+        @Body() filters: CodeReviewSettingsLogFiltersDto,
     ) {
         return await this.findCodeReviewSettingsLogsUseCase.execute(filters);
     }

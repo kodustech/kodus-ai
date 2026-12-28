@@ -1,6 +1,5 @@
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
-import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { createLogger } from '@libs/core/log/logger';
 import {
     IOrganizationService,
@@ -13,6 +12,11 @@ import {
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
 import { OrganizationParametersAutoJoinConfig } from '@libs/organization/domain/organizationParameters/types/organizationParameters.types';
 import { Inject, Injectable } from '@nestjs/common';
+import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import { extractEmailDomain } from '@libs/identity/domain/email-address';
+import { isPublicEmailDomain } from '@libs/ee/sso/utils/sso-domain-rules.util';
+import { isInviteOnlyInstance } from '@libs/identity/domain/user/account-admission';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
 @Injectable()
 export class GetOrganizationsByDomainUseCase implements IUseCase {
@@ -31,11 +35,24 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
      * The result carries each organization's owner email, so a requester may
      * only look up the domain of their own email (the one the web asks for on
      * choose-workspace), never enumerate arbitrary domains.
+     *
+     * Nothing is joinable on an invite-only instance, nor for an account that
+     * never proved its email on an install that cannot send one (it could not
+     * finish the join).
      */
     public async execute(
         domain: string,
-        requesterEmail: string,
+        requester:
+            Partial<Pick<IUser, 'email' | 'emailVerifiedAt'>> | undefined,
     ): Promise<Partial<IOrganization>[]> {
+        const requesterEmail = requester?.email;
+        if (
+            isInviteOnlyInstance() ||
+            (!requester?.emailVerifiedAt && !isEmailDeliveryConfigured())
+        ) {
+            return [];
+        }
+
         try {
             if (!domain) {
                 this.logger.warn({
@@ -45,11 +62,14 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
                 return [];
             }
 
-            const requesterDomain = requesterEmail?.split('@')[1];
-            if (
-                !requesterDomain ||
-                domain.toLowerCase() !== requesterDomain.toLowerCase()
-            ) {
+            const requesterDomain = extractEmailDomain(requesterEmail);
+            if (!requesterDomain || domain.toLowerCase() !== requesterDomain) {
+                return [];
+            }
+
+            // No organization owns a shared mailbox provider's domain, even
+            // one that saved it before such domains were refused.
+            if (isPublicEmailDomain(requesterDomain)) {
                 return [];
             }
 
@@ -74,8 +94,13 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
             const matchingDomains = autoJoinOrgs.filter((org) => {
                 const config =
                     org.configValue as OrganizationParametersAutoJoinConfig;
-                return config?.domains?.some(
-                    (d) => d.toLowerCase() === lowercaseDomain,
+                return (
+                    Array.isArray(config?.domains) &&
+                    config.domains.some(
+                        (d) =>
+                            typeof d === 'string' &&
+                            d.trim().toLowerCase() === lowercaseDomain,
+                    )
                 );
             });
 
@@ -119,10 +144,10 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
                 serviceName: GetOrganizationsByDomainUseCase.name,
             });
 
+            // Only what the choose-workspace screen shows.
             return organizations.map((org) => ({
                 uuid: org.uuid,
                 name: org.name,
-                owner: org.user.find((u) => u.role === Role.OWNER)?.email,
             }));
         } catch (error) {
             this.logger.error({

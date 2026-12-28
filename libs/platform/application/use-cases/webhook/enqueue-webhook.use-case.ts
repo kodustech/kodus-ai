@@ -1,6 +1,7 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { IdGenerator } from '@libs/core/utils/id-generator';
 
+import { WebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 import {
     PlatformType,
     parsePlatformType,
@@ -20,6 +21,11 @@ export interface EnqueueWebhookInput {
     event: string;
     payload: Record<string, unknown>;
     correlationId?: string;
+    /**
+     * Proof of origin read from the delivery, checked by the worker once it
+     * knows the integration.
+     */
+    signature?: WebhookSignature | null;
 }
 
 @Injectable()
@@ -49,6 +55,7 @@ export class EnqueueWebhookUseCase implements IUseCase {
                 metadata: {
                     platformType,
                     event: input.event,
+                    signature: input.signature ?? null,
                 },
                 status: JobStatus.PENDING,
                 priority: 0,
@@ -61,7 +68,7 @@ export class EnqueueWebhookUseCase implements IUseCase {
                 context: EnqueueWebhookUseCase.name,
                 error,
                 metadata: {
-                    input,
+                    input: { ...input, signature: undefined },
                 },
             });
             throw error;

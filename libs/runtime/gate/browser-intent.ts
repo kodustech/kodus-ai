@@ -1,0 +1,167 @@
+import {
+    type BrowserIntent,
+    type BrowserIntentAssertion,
+    browserIntentAssertionText,
+    evaluateBrowserIntentAssertion,
+} from '@libs/runtime/contracts/browser-intent';
+import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
+import type { Probe } from '@libs/runtime/probe/probe.schema';
+
+import type { FindingKind, GateStep, Verdict } from './gate';
+import { prRounds, type StatedIntentResult } from './stated-intent';
+
+// Browser intent checks (docs/runtime/intent-oracle.md "Browser intent
+// checks"): what the author's text says a page shows, read on a planned
+// browser probe of that page. Pure. A check explains the probe's difference
+// from main only when its assertions held on every PR round and every
+// differing step is one the sentence covers (`coveredBy`); a failed one is
+// recorded beside the planned verdict, which keeps its regression.
+
+type VerdictLike = { verdict: Verdict; reason: string; findingKind?: FindingKind; differingFields?: string[]; intendedChange?: unknown };
+type BrowserSpec = Extract<Probe['spec'], { kind: 'browser' }>;
+
+const VALUE_CHARS = 200;
+const cut = (s: string) => (s.length > VALUE_CHARS ? `${s.slice(0, VALUE_CHARS - 1)}…` : s);
+
+/** A page path as the checks compare it: the path alone, query and trailing slash aside. */
+const pagePath = (path: string) => {
+    const p = path.split(/[?#]/)[0] || '/';
+    return p.length > 1 ? p.replace(/\/+$/, '') : p;
+};
+
+/** The page a browser probe opens first; undefined for another kind or a probe that does not start with a goto. */
+function firstPage(probe: Probe): string | undefined {
+    if (probe.spec.kind !== 'browser') return undefined;
+    const first = probe.spec.steps[0];
+    return first && 'goto' in first ? pagePath(first.goto) : undefined;
+}
+
+/** The browser intent checks a planned probe gets: those of the page it opens first. */
+export function browserIntentChecksFor(planned: Probe, intents: readonly BrowserIntent[]): BrowserIntent[] {
+    const page = firstPage(planned);
+    if (page === undefined) return [];
+    return intents.filter((i) => pagePath(i.page) === page);
+}
+
+/** The indexes of the expectText steps that read exactly this selector. */
+function readingSteps(spec: BrowserSpec, selector: string): number[] {
+    return spec.steps.flatMap((s, i) => ('expectText' in s && s.expectText[0].trim() === selector.trim() ? [i] : []));
+}
+
+const ID_SELECTOR = /^#[A-Za-z][\w-]*$/;
+
+/**
+ * Whether a step's selector reads what an assertion's selector reads: the
+ * same selector, or one inside an element found by id (`#orders li` under
+ * `#orders`, a descendant or child combinator). Never a selector list, a
+ * sibling (`~`, `+`), or a descendant of a class or tag selector (another
+ * element of that class may hold the step's first match).
+ */
+export function selectorCovers(assertion: string, step: string): boolean {
+    const a = assertion.trim();
+    const s = step.trim();
+    if (s === a) return true;
+    if (!ID_SELECTOR.test(a) || s.includes(',') || !s.startsWith(a)) return false;
+    const rest = s.slice(a.length);
+    if (!/^(\s|>)/.test(rest)) return false;
+    const next = rest.trim();
+    return next.length > 0 && !/^[~+]/.test(next) && !/^>\s*$/.test(next);
+}
+
+const healthyBase = (steps: GateStep[]) => steps.filter((s) => s.executor === 'observer' && s.side === 'base');
+
+/**
+ * Which fields that differ the held assertions cover (docs "covered"):
+ * - `step.N.value` when step N is an expectText whose selector is covered, or
+ *   a step the PR passed (`ok`) on every round that main never played
+ *   (`fail:skipped` on every round: an earlier step stopped it);
+ * - `steps`, when every position whose outcome differs is such a step;
+ * - `pixels.N` only beside a covered text step: a picture alone never.
+ * Anything else (another step's value, a step the PR skipped or failed, the
+ * network, the console, the DOM) is not covered.
+ */
+function coversEveryDifference(differing: string[], spec: BrowserSpec, selectors: string[], base: GateStep[], pr: GateStep[]): boolean {
+    const coveredStep = (i: number) => {
+        const s = spec.steps[i];
+        return !!s && 'expectText' in s && selectors.some((a) => selectorCovers(a, s.expectText[0]));
+    };
+    const tokensOf = (rounds: GateStep[]) => rounds.map((r) => (r.fields.steps ?? '').split(','));
+    const b = tokensOf(base);
+    const p = tokensOf(pr);
+    // Main stopped before this step (an earlier one failed) and the PR passed it: no outcome of main to differ from.
+    const unplayedOnMain = (i: number) => p.every((t) => t[i] === 'ok') && b.every((t) => t[i] === 'fail:skipped');
+    const stepsCovered = () => {
+        const lengths = new Set([...b, ...p].map((t) => t.length));
+        if (lengths.size !== 1) return false;
+        const [length] = lengths;
+        for (let i = 0; i < length; i++) {
+            const all = new Set([...b, ...p].map((t) => t[i]));
+            if (all.size === 1 || coveredStep(i) || unplayedOnMain(i)) continue;
+            return false;
+        }
+        return true;
+    };
+    const text = differing.filter((f) => !f.startsWith('pixels.'));
+    if (!text.length) return false;
+    return text.every((f) => {
+        if (f === 'steps') return stepsCovered();
+        const m = /^step\.(\d+)\.value$/.exec(f);
+        return !!m && (coveredStep(Number(m[1])) || unplayedOnMain(Number(m[1])));
+    });
+}
+
+function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[]): StatedIntentResult {
+    const failures: StatedIntentResult['failures'] = [];
+    let held = 0;
+    let inconclusive = 0;
+    for (const a of check.assertions) {
+        const outcomes = rounds.map((r) => evaluateBrowserIntentAssertion(a, textOf(a, spec, r)));
+        const failed = outcomes.find((o) => o.outcome === 'failed');
+        if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
+        else if (!outcomes.length || outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
+        else held++;
+    }
+    return { probeId: check.id, quote: check.intent.quote, source: check.intent.source, assertions: check.assertions.length, held, inconclusive, rounds: rounds.length, failures };
+}
+
+/** The text the selector held on one round: the first expectText step that read it and has a value. */
+function textOf(a: BrowserIntentAssertion, spec: BrowserSpec, round: GateStep): string | undefined {
+    for (const i of readingSteps(spec, a.selector)) {
+        const v = round.fields[`step.${i}.value`];
+        if (v !== undefined) return v;
+    }
+    return undefined;
+}
+
+/**
+ * The planned browser probe's verdict once the checks of its page are read on
+ * its PR rounds. A failed assertion is recorded and the decision stands (the
+ * PR does not do what it says, and the difference stays a finding). A
+ * `behavior_change` becomes a `described_change` only when every assertion of
+ * every check held on every PR round, no check is from Kody's summary, and
+ * the checks cover every differing field.
+ */
+export function decideBrowserIntent<D extends VerdictLike>(
+    decision: D,
+    steps: GateStep[],
+    probe: Probe,
+    checks: readonly BrowserIntent[],
+    opts: { pinnedImageId: string },
+): { decision: D; statedIntents: StatedIntentResult[] } {
+    if (probe.spec.kind !== 'browser' || !checks.length) return { decision, statedIntents: [] };
+    const spec = probe.spec;
+    const rounds = prRounds(steps, opts.pinnedImageId);
+    if (!rounds.length) return { decision, statedIntents: [] };
+    const statedIntents = checks.map((c) => evaluate(c, spec, rounds));
+    if (statedIntents.some((r) => r.failures.length || r.inconclusive)) return { decision, statedIntents };
+    if (checks.some((c) => c.intent.source === KODY_SUMMARY_SOURCE)) return { decision, statedIntents };
+    if (decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return { decision, statedIntents };
+    const selectors = checks.flatMap((c) => c.assertions.map((a) => a.selector));
+    const base = healthyBase(steps);
+    if (!base.length || !coversEveryDifference(decision.differingFields ?? [], spec, selectors, base, rounds)) return { decision, statedIntents };
+    const { findingKind: _kind, intendedChange: _intended, ...rest } = decision;
+    return {
+        decision: { ...rest, verdict: 'described_change', reason: "every difference from main on this page is what the pull request's own text says it shows, and it held on every PR round" } as unknown as D,
+        statedIntents,
+    };
+}

@@ -8,6 +8,8 @@ export type PullRequest = {
     body: string;
     /** Exact count from the full provider PR snapshot, when exposed. */
     changedFilesCount?: number;
+    testMergeSha?: string;
+    mergePending?: boolean;
     /** Live provider labels; absent when the host does not support them. */
     labels?: string[];
     title: string;

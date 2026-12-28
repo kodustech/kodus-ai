@@ -88,6 +88,7 @@ describe('PruneRemovedLicenseSeatsUseCase', () => {
                     provide: ConnectionBillingService,
                     useValue: {
                         workspaceConnections: jest.fn().mockResolvedValue([]),
+                        planReservation: jest.fn().mockResolvedValue(null),
                     },
                 },
             ],

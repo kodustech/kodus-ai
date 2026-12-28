@@ -77,6 +77,32 @@ describe('repairBedrockModelId — an id AWS cannot serve as written', () => {
         ).toBe('us.anthropic.claude-3-7-sonnet-20250219-v1:0');
     });
 
+    // amazon.ergo-1.0: `inferenceTypesSupported: ["INFERENCE_PROFILE"]`, no
+    // ON_DEMAND. Its only profile in ap-southeast-1 is global.amazon.ergo-1.0 —
+    // apac.amazon.ergo-1.0 does not exist — so the geography prefix would build
+    // an id AWS does not know.
+    it.each([undefined, 'us-east-1', 'ap-southeast-1', 'eu-central-1'])(
+        'routes a profile-only Amazon model to the global profile: %s',
+        (region) => {
+            expect(repairBedrockModelId('amazon.ergo-1.0', region)).toBe(
+                'global.amazon.ergo-1.0',
+            );
+        },
+    );
+
+    it.each(['global.amazon.ergo-1.0', 'us.amazon.ergo-1.0'])(
+        'leaves an Ergo id already on a profile alone: %s',
+        (id) => {
+            expect(repairBedrockModelId(id, 'ap-southeast-1')).toBe(id);
+        },
+    );
+
+    it('does not route an Amazon model AWS serves on demand', () => {
+        expect(repairBedrockModelId('amazon.nova-pro-v1:0', 'us-east-1')).toBe(
+            'amazon.nova-pro-v1:0',
+        );
+    });
+
     it('leaves an empty id alone rather than inventing one', () => {
         expect(repairBedrockModelId('', 'us-east-1')).toBe('');
     });

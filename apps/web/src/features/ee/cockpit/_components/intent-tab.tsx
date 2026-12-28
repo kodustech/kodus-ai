@@ -40,7 +40,8 @@ const rangeFrom = (
     }
     const today = new Date();
     return {
-        startDate: formatDate(subDays(today, 30), "yyyy-MM-dd"),
+        // The DateRangePicker's default ("Last 15 days", get-selected-date-range.ts).
+        startDate: formatDate(subDays(today, 15), "yyyy-MM-dd"),
         endDate: formatDate(today, "yyyy-MM-dd"),
     };
 };

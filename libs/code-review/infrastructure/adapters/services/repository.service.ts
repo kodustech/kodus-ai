@@ -29,11 +29,13 @@ export class RepositoryService implements IRepositoryService {
         return this.repositoryRepository.findOrCreate(params);
     }
 
-    findByExternalId(
-        platform: string,
-        externalId: string,
-    ): Promise<RepositoryModel | null> {
-        return this.repositoryRepository.findByExternalId(platform, externalId);
+    findForConnection(params: {
+        platform: string;
+        externalId: string;
+        teamId: string;
+        integrationId?: string;
+    }): Promise<RepositoryModel | null> {
+        return this.repositoryRepository.findForConnection(params);
     }
 
     findById(uuid: string): Promise<RepositoryModel | null> {

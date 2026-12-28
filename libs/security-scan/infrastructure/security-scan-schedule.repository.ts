@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
@@ -12,7 +12,12 @@ export const SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN = Symbol.for(
 
 export type SecurityScanScheduleSettings = Pick<
     SecurityScanSchedule,
-    'cadence' | 'budget' | 'mode' | 'modelId' | 'teamId'
+    | 'cadence'
+    | 'budget'
+    | 'mode'
+    | 'modelId'
+    | 'teamId'
+    | 'includeLinkedRepositories'
 > & {
     /**
      * Omitted: the stored next run is left as it is, in the write itself, so
@@ -86,7 +91,20 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
         const write = () =>
             this.model
                 .findOneAndUpdate(
-                    { organizationId, ...sameRepository(repository) },
+                    {
+                        organizationId,
+                        ...sameRepository(repository),
+                        // Concurrent first saves must not replace an established owner.
+                        ...(settings.createdBy?.userId && {
+                            $or: [
+                                { 'createdBy.userId': null },
+                                {
+                                    'createdBy.userId':
+                                        settings.createdBy.userId,
+                                },
+                            ],
+                        }),
+                    },
                     {
                         $set: {
                             organizationId,
@@ -99,6 +117,11 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             cadence: settings.cadence,
                             budget: settings.budget,
                             mode: settings.mode,
+                            ...(settings.includeLinkedRepositories !==
+                                undefined && {
+                                includeLinkedRepositories:
+                                    settings.includeLinkedRepositories,
+                            }),
                             ...(typeof settings.enabled === 'boolean'
                                 ? { enabled: settings.enabled }
                                 : {}),
@@ -130,7 +153,26 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
         // refuses the second, which then lands as an update of the first.
         const doc = await write().catch((error) => {
             if (error?.code !== 11000) throw error;
-            return write();
+            return write().catch(async (retryError) => {
+                if (retryError?.code !== 11000) throw retryError;
+                // A conflict only when the schedule is there and owned by
+                // someone else; a duplicate key on any other index is that
+                // error, not a schedule conflict.
+                const winner = await this.model
+                    .findOne({ organizationId, ...sameRepository(repository) })
+                    .lean()
+                    .exec();
+                if (
+                    winner &&
+                    settings.createdBy?.userId &&
+                    winner.createdBy?.userId &&
+                    winner.createdBy.userId !== settings.createdBy.userId
+                )
+                    throw new ConflictException(
+                        'The schedule changed. Reload it before saving.',
+                    );
+                throw retryError;
+            });
         });
         return toSchedule(doc);
     }
@@ -241,6 +283,9 @@ function toSchedule(doc: any): SecurityScanSchedule {
         budget: doc.budget ?? {},
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
+        ...(doc.includeLinkedRepositories && {
+            includeLinkedRepositories: true,
+        }),
         enabled: doc.enabled !== false,
         nextRunAt: iso(doc.nextRunAt)!,
         ...(doc.lastRunAt ? { lastRunAt: doc.lastRunAt } : {}),

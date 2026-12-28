@@ -403,7 +403,9 @@ export async function request<T>(
             });
         }
 
-        throw new ApiError(response.status, errorMessage);
+        const errorCode =
+            typeof errorData?.code === 'string' ? errorData.code : undefined;
+        throw new ApiError(response.status, errorMessage, errorCode);
     }
 
     if (!isJson) {
@@ -544,7 +546,9 @@ export async function requestBinary(
             errorData,
         );
 
-        throw new ApiError(response.status, errorMessage);
+        const errorCode =
+            typeof errorData?.code === 'string' ? errorData.code : undefined;
+        throw new ApiError(response.status, errorMessage, errorCode);
     }
 
     const arrayBuffer = await response.arrayBuffer();

@@ -55,9 +55,15 @@ const make = (opts: {
         ),
         attributeLegacySeats: jest.fn(async () => undefined),
     };
+    const parametersService = {
+        findByKey: jest.fn(async () => null),
+        createOrUpdateConfig: jest.fn(),
+        delete: jest.fn(),
+    };
     const service = new ConnectionBillingService(
         integrationService as any,
         licenseService as any,
+        parametersService as any,
     );
     return { service, licenseService, integrationService };
 };

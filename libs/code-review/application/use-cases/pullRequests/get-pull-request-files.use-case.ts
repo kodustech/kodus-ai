@@ -1,5 +1,18 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+    GatewayTimeoutException,
+    Inject,
+    Injectable,
+    ServiceUnavailableException,
+} from '@nestjs/common';
 
+import {
+    IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    selectedRepositoriesOf,
+    selectedRepositoryById,
+} from '@libs/integrations/domain/integrations/utils/selected-repositories';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
     IPullRequestsService,
@@ -10,6 +23,7 @@ export interface GetPullRequestFilesParams {
     organizationId: string;
     teamId: string;
     repositoryId: string;
+    /** Not read: the repository is the one the workspace selected with this id. */
     repositoryName?: string;
     prNumber: number;
 }
@@ -35,6 +49,7 @@ export interface PullRequestCommitDto {
 export interface GetPullRequestFilesResult {
     files: PullRequestFileDto[];
     commits: PullRequestCommitDto[];
+    commitsUnavailable?: boolean;
 }
 
 /**
@@ -52,6 +67,8 @@ export class GetPullRequestFilesUseCase {
         private readonly codeManagementService: CodeManagementService,
         @Inject(PULL_REQUESTS_SERVICE_TOKEN)
         private readonly pullRequestsService: IPullRequestsService,
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService: IIntegrationConfigService,
     ) {}
 
     async execute(
@@ -60,35 +77,78 @@ export class GetPullRequestFilesUseCase {
         const { organizationId, teamId, repositoryId, prNumber } = params;
         const organizationAndTeamData = { organizationId, teamId };
 
-        const repoName = await this.resolveRepoName(
-            params.repositoryName,
-            repositoryId,
-            organizationAndTeamData,
-        );
-
-        let providerFiles: any[];
-        try {
-            providerFiles =
-                await this.codeManagementService.getFilesByPullRequestId({
-                    organizationAndTeamData,
-                    repository: { name: repoName, id: repositoryId },
-                    prNumber,
-                });
-        } catch {
-            // Provider call failed (rate limit, revoked token, repo the
-            // integration can't reach). Fall through to the stored snapshot.
-            providerFiles = [];
-        }
-
-        // Always read the stored snapshot — it's the source of commit metadata
-        // (the provider files call doesn't carry it) and the fallback for the
-        // diff when the provider is unreachable.
-        const stored =
-            await this.pullRequestsService.findByNumberAndRepositoryId(
-                prNumber,
-                repositoryId,
-                organizationAndTeamData,
+        // The snapshot supplies commit metadata even on a provider hit.
+        // Start it immediately so fallback doesn't add another round trip.
+        let expired = false;
+        const live = async () => {
+            try {
+                // The provider is asked about the repository the workspace
+                // selected with this id, on the connection it is selected
+                // on. One it did not select has only its stored snapshot.
+                const selected = selectedRepositoryById(
+                    await selectedRepositoriesOf(
+                        this.integrationConfigService,
+                        organizationAndTeamData,
+                    ),
+                    repositoryId,
+                );
+                // A slow repository lookup must not start a provider call
+                // after the response has already fallen back to stored patches.
+                if (!selected || expired) return null;
+                return await this.codeManagementService.getFilesByPullRequestId(
+                    {
+                        organizationAndTeamData: {
+                            ...organizationAndTeamData,
+                            integrationId: selected.integrationId,
+                        },
+                        repository: {
+                            name: selected.repository.name,
+                            id: String(selected.repository.id),
+                        },
+                        prNumber,
+                    },
+                );
+            } catch {
+                return null;
+            }
+        };
+        let timer: ReturnType<typeof setTimeout>;
+        const timeout = new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => {
+                expired = true;
+                resolve(undefined);
+            }, 12_000);
+        });
+        const [providerFiles, stored] = await Promise.all([
+            Promise.race([live(), timeout]),
+            Promise.race([
+                this.pullRequestsService
+                    .findByNumberAndRepositoryId(
+                        prNumber,
+                        repositoryId,
+                        organizationAndTeamData,
+                    )
+                    .catch(() => undefined),
+                timeout,
+            ]),
+        ]).finally(() => {
+            expired = true;
+            clearTimeout(timer);
+        });
+        const commitsUnavailable = stored === undefined;
+        if (
+            providerFiles == null &&
+            !stored?.files?.some((file) => file?.patch)
+        ) {
+            if (providerFiles === undefined) {
+                throw new GatewayTimeoutException(
+                    'Timed out loading pull request files',
+                );
+            }
+            throw new ServiceUnavailableException(
+                'Pull request files unavailable',
             );
+        }
 
         const commits = mapStoredCommits(stored);
 
@@ -104,6 +164,7 @@ export class GetPullRequestFilesUseCase {
                     previous_filename: f.previous_filename,
                 })),
                 commits,
+                ...(commitsUnavailable && { commitsUnavailable: true }),
             };
         }
 
@@ -124,30 +185,8 @@ export class GetPullRequestFilesUseCase {
                     previous_filename: f.previousName ?? f.previous_filename,
                 })),
             commits,
+            ...(commitsUnavailable && { commitsUnavailable: true }),
         };
-    }
-
-    private async resolveRepoName(
-        repositoryName: string | undefined,
-        repositoryId: string,
-        organizationAndTeamData: { organizationId: string; teamId: string },
-    ): Promise<string> {
-        if (repositoryName) {
-            return repositoryName;
-        }
-
-        const repositories = await this.codeManagementService.getRepositories({
-            organizationAndTeamData,
-        });
-        const repo = (repositories || []).find(
-            (r: any) => r?.id === repositoryId,
-        );
-        if (!repo) {
-            throw new NotFoundException(
-                `Repository not found (id: ${repositoryId})`,
-            );
-        }
-        return repo.name;
     }
 }
 

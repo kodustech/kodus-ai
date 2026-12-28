@@ -106,7 +106,7 @@ export type OrganizationLicenseActive = WithCreditBalance & {
 export type CreditBalance = {
     balanceUsd: number;
     lowThresholdUsd: number;
-    markupPct: number;
+    markupPct?: number;
     packsUsd: number[];
     minPurchaseUsd: number;
     maxPurchaseUsd: number;
@@ -179,6 +179,12 @@ export type OrganizationLicense =
     | OrganizationLicenseActive
     | OrganizationLicenseSelfHosted
     | OrganizationLicenseLicensedSelfHosted;
+
+/** The org-wide read (no team): the best plan in the organization. */
+export type OrganizationWideLicense = OrganizationLicense & {
+    /** Set when the plan is a Git connection's own, not a workspace's. */
+    connectionId?: string;
+};
 
 type PlanOrAddonPricing = {
     amount: number;

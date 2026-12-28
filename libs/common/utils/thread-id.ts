@@ -1,11 +1,15 @@
+import { createHash } from 'node:crypto';
+
 /**
  * Deterministic thread-id generator — a flow-free port of the legacy flow engine's
  * `createThreadId`. Produces a stable `TR-[prefix-]hash` id (≤ 32 chars) from
  * 1–5 identifiers, so the same PR / user / issue always maps to the same thread
  * for log/trace correlation. The agents that consume the thread now run on the
- * harness (no flow engine), so the id only needs to be stable — this keeps
- * the exact format/behavior of the legacy helper.
+ * harness (no flow engine), so the id only needs to be stable, and one of a
+ * kind: it also keys the thread's stored conversation.
  */
+
+const MAX_LENGTH = 32;
 
 export type ThreadIdentifiers = Record<string, string | number | undefined>;
 
@@ -14,21 +18,53 @@ export interface GeneratedThread {
     metadata: Record<string, unknown>;
 }
 
-const simpleHash = (str: string): string => {
+/**
+ * The id is the only key of a thread's stored conversation, so two sets of
+ * identifiers must never share one: a digest wide enough that none can be
+ * found, over the identifiers written so that no value reads as another key.
+ */
+const digestOf = (identifiers: ThreadIdentifiers): string =>
+    createHash('sha256')
+        .update(
+            JSON.stringify(
+                Object.entries(identifiers)
+                    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                    .map(([key, value]) => [key, String(value)]),
+            ),
+        )
+        .digest('hex');
+
+/**
+ * The id a thread had before the digest: a 32-bit hash, so two threads could
+ * share it. Only read, never written, so a conversation stored before the
+ * digest is still found, and only within its own organization.
+ */
+const legacyHash = (str: string): string => {
     let hash = 0;
     for (let i = 0; i < str.length; i++) {
-        const char = str.charCodeAt(i);
-        hash = (hash << 5) - hash + char;
+        hash = (hash << 5) - hash + str.charCodeAt(i);
         hash = hash & hash;
     }
     return Math.abs(hash).toString(36);
 };
 
-const sortIdentifiers = (identifiers: ThreadIdentifiers): string =>
-    Object.entries(identifiers)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, value]) => `${key}-${value}`)
-        .join('-');
+const legacyThreadId = (
+    identifiers: ThreadIdentifiers,
+    validPrefix: string,
+): string => {
+    const hash = legacyHash(
+        Object.entries(identifiers)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, value]) => `${key}-${value}`)
+            .join('-'),
+    );
+    const base = validPrefix ? `TR-${validPrefix}-${hash}` : `TR-${hash}`;
+    if (base.length <= MAX_LENGTH) return base;
+    const prefixPart = validPrefix ? `TR-${validPrefix}-` : 'TR-';
+    const available = MAX_LENGTH - prefixPart.length;
+    if (available <= 0) return validPrefix ? `TR-${validPrefix}` : 'TR';
+    return `${prefixPart}${hash.substring(0, available)}`;
+};
 
 const validatePrefix = (prefix?: string): string => {
     if (!prefix) {
@@ -67,20 +103,9 @@ const generateThreadId = (
 ): string => {
     validateIdentifiers(identifiers);
     const validPrefix = validatePrefix(prefix);
-    const sortedString = sortIdentifiers(identifiers);
-    const hash = simpleHash(sortedString);
-
-    const baseThreadId = validPrefix ? `TR-${validPrefix}-${hash}` : `TR-${hash}`;
-    if (baseThreadId.length <= 32) {
-        return baseThreadId;
-    }
-
     const prefixPart = validPrefix ? `TR-${validPrefix}-` : 'TR-';
-    const availableSpace = 32 - prefixPart.length;
-    if (availableSpace <= 0) {
-        return validPrefix ? `TR-${validPrefix}` : 'TR';
-    }
-    return `${prefixPart}${hash.substring(0, availableSpace)}`;
+
+    return `${prefixPart}${digestOf(identifiers).substring(0, MAX_LENGTH - prefixPart.length)}`;
 };
 
 /**
@@ -100,6 +125,7 @@ export function createThreadId(
             description: description || `Thread ${threadId}`,
             type,
             ...identifiers,
+            legacyThreadId: legacyThreadId(identifiers, validatePrefix(prefix)),
         },
     };
 }

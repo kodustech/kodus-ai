@@ -27,10 +27,13 @@ import {
 } from '@nestjs/swagger';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
 import { ApiArrayResponseDto } from '../dtos/api-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Integration Config')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('integration-config')
 export class IntegrationConfigController {
     constructor(
@@ -62,11 +65,13 @@ export class IntegrationConfigController {
         description:
             'A Git connection of the workspace; every connection when absent.',
     })
+    @ApiQuery({ name: 'view', required: false, enum: ['repository-list'] })
     @ApiOkResponse({ type: ApiArrayResponseDto })
     public async getIntegrationConfigsByIntegrationCategory(
         @Query('integrationCategory') integrationCategory: string,
         @Query('teamId') teamId: string,
         @Query('connectionId') connectionId?: string,
+        @Query('view') view?: string,
     ) {
         const restriction = await this.connectionAccess.restrictionFor(
             this.request?.user,
@@ -76,6 +81,7 @@ export class IntegrationConfigController {
             integrationCategory,
             teamId,
             connectionId,
+            repositoryList: view === 'repository-list',
             readableConnectionIds: readableConnectionIds(restriction),
         });
     }

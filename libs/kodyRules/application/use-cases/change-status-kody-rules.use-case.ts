@@ -87,9 +87,8 @@ export class ChangeStatusKodyRulesUseCase {
 
             const repoIds = Array.from(
                 new Set(
-                    targetRules
-                        .map((rule) => rule.repositoryId)
-                        .filter((repoId): repoId is string => !!repoId),
+                    // A rule stored without a repository is a workspace rule.
+                    targetRules.map((rule) => rule.repositoryId || 'global'),
                 ),
             );
 

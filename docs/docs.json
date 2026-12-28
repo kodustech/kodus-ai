@@ -210,6 +210,7 @@
                                     "en/how_to_deploy/deploy_kodus/postgres_pooler",
                                     "en/how_to_deploy/deploy_kodus/sandbox",
                                     "en/how_to_deploy/deploy_kodus/analytics_worker",
+                                    "en/how_to_deploy/deploy_kodus/deep_scan",
                                     "en/how_to_deploy/deploy_kodus/reverse_proxy",
                                     "en/how_to_deploy/deploy_kodus/telemetry",
                                     "en/how_to_deploy/deploy_kodus/troubleshooting",

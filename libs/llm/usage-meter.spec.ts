@@ -100,6 +100,29 @@ describe('usage meter', () => {
         ]);
     });
 
+    it('does not meter the sibling that cancelled a repair or a structured call', async () => {
+        const record = jest.fn();
+        const abort = new AbortController();
+        const failure = Object.assign(new Error('generalist'), {
+            usage: { inputTokens: 20, outputTokens: 10 },
+        });
+        await runWithUsageMeter({ record }, async () => {
+            await expect(
+                meteredRequest(
+                    async () => {
+                        abort.abort(failure);
+                        throw new Error('aborted', { cause: failure });
+                    },
+                    'fireworks:deepseek',
+                    'lens-tool-repair',
+                    abort.signal,
+                ),
+            ).rejects.toMatchObject({ cause: failure });
+            reportUsageFromError(failure, { runName: 'lens' }, abort.signal);
+        });
+        expect(record).not.toHaveBeenCalled();
+    });
+
     it('meters an extra request (a tool repair) whether it succeeds or fails', async () => {
         const seen: UsageObservation[] = [];
         await runWithUsageMeter({ record: (o) => seen.push(o) }, async () => {

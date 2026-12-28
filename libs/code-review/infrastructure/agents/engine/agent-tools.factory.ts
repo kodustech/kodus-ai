@@ -237,6 +237,193 @@ function answersNothing(result: string): boolean {
     );
 }
 
+interface CallGraphBlock {
+    header: string;
+    lines: string[];
+}
+
+function decodeXmlAttribute(value: string): string {
+    return value
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&');
+}
+
+function xmlAttributes(input: string): Record<string, string> {
+    const attrs: Record<string, string> = {};
+    for (const match of input.matchAll(/([\w-]+)="([^"]*)"/g)) {
+        attrs[match[1]] = decodeXmlAttribute(match[2]);
+    }
+    return attrs;
+}
+
+/**
+ * The graph lists only the top callers/callees of a function. Says how many
+ * were left out, so a partial list does not read as the complete one.
+ */
+function omittedNote(
+    count: string | undefined,
+    shown: number,
+    kind: 'callers' | 'callees',
+    section: string,
+): string[] {
+    const total = Number(count);
+    if (Number.isFinite(total) && total > shown) {
+        const files = section.match(
+            /<!--\s*\+\d+ callers in (\d+) files\s*-->/,
+        );
+        const where = files ? ` in ${files[1]} files` : '';
+        return [
+            `(+${total - shown} more ${kind}${where} not listed; ${shown} of ${total} shown)`,
+        ];
+    }
+    return [];
+}
+
+function parseXmlCallGraph(callGraph: string): CallGraphBlock[] {
+    const blocks: CallGraphBlock[] = [];
+
+    for (const changed of callGraph.matchAll(
+        /<ChangedFunction\b([^>]*)>([\s\S]*?)<\/ChangedFunction>/g,
+    )) {
+        const attrs = xmlAttributes(changed[1]);
+        if (!attrs.name || !attrs.file) {
+            continue;
+        }
+
+        const body = changed[2];
+        const lines: string[] = [];
+        const callersSection = body.match(
+            /<Callers\b([^>]*)>([\s\S]*?)<\/Callers>/,
+        );
+        if (callersSection) {
+            // An ambiguous caller is written as an open tag holding its
+            // <Alternatives>; a resolved one is self-closing.
+            const callers = callersSection[2].matchAll(
+                /<Caller\b([^>]*?)\s*(?:\/>|>([\s\S]*?)<\/Caller>)/g,
+            );
+            let shown = 0;
+            for (const caller of callers) {
+                const ref = xmlAttributes(caller[1]);
+                if (!ref.name || !ref.file || !ref.line) {
+                    continue;
+                }
+                shown++;
+                const confidence = ref.confidence
+                    ? `, confidence ${ref.confidence}`
+                    : '';
+                const isOpenTag = caller[2] !== undefined;
+                const alternatives = [
+                    ...(caller[2] ?? '').matchAll(/<Alt>([^<]*)<\/Alt>/g),
+                ]
+                    .map((alt) => decodeXmlAttribute(alt[1]).trim())
+                    .filter(Boolean);
+                const ambiguous = !isOpenTag
+                    ? ''
+                    : alternatives.length > 0
+                      ? `, ambiguous: could also be ${alternatives.join(', ')}`
+                      : ', ambiguous';
+                lines.push(
+                    `← ${ref.name} (${ref.file}:${ref.line}${confidence}${ambiguous})`,
+                );
+            }
+            lines.push(
+                ...omittedNote(
+                    xmlAttributes(callersSection[1]).count,
+                    shown,
+                    'callers',
+                    callersSection[2],
+                ),
+            );
+        }
+        const calleesSection = body.match(
+            /<Callees\b([^>]*)>([\s\S]*?)<\/Callees>/,
+        );
+        if (calleesSection) {
+            let shown = 0;
+            for (const callee of calleesSection[2].matchAll(
+                /<Callee\b([^>]*?)\s*\/>/g,
+            )) {
+                const ref = xmlAttributes(callee[1]);
+                if (!ref.name || !ref.file) {
+                    continue;
+                }
+                shown++;
+                const confidence = ref.confidence
+                    ? `, confidence ${ref.confidence}`
+                    : '';
+                lines.push(`→ ${ref.name} (${ref.file}${confidence})`);
+            }
+            lines.push(
+                ...omittedNote(
+                    xmlAttributes(calleesSection[1]).count,
+                    shown,
+                    'callees',
+                    calleesSection[2],
+                ),
+            );
+        }
+
+        blocks.push({ header: `${attrs.name} (${attrs.file})`, lines });
+    }
+
+    return blocks;
+}
+
+const MAX_CALL_GRAPH_MATCHES = 3;
+
+/** The function name of a block header, `name (file)`, lower-cased. */
+function blockFunctionName(header: string): string {
+    const open = header.lastIndexOf(' (');
+    return (open > 0 ? header.slice(0, open) : header).trim().toLowerCase();
+}
+
+function lastNameSegment(name: string): string {
+    return name.split(/::|[.#]/).pop() ?? name;
+}
+
+/**
+ * The blocks whose header contains the query, exact matches first: the full
+ * name (`Class.method`), then its last segment, then any other substring
+ * match, each in the graph's own order. Without the ranking, `get` would
+ * return `getAll`, `getById`... ahead of `get` itself.
+ */
+function rankCallGraphMatches(
+    blocks: CallGraphBlock[],
+    query: string,
+): CallGraphBlock[] {
+    const q = query.toLowerCase();
+    const qLast = lastNameSegment(q);
+    const rank = (block: CallGraphBlock): number => {
+        const name = blockFunctionName(block.header);
+        if (name === q) return 0;
+        if (lastNameSegment(name) === qLast) return 1;
+        return 2;
+    };
+    return blocks
+        .filter((b) => b.header.toLowerCase().includes(q))
+        .map((block, index) => ({ block, index, rank: rank(block) }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map(({ block }) => block);
+}
+
+function parseLegacyCallGraph(callGraph: string): CallGraphBlock[] {
+    const blocks: CallGraphBlock[] = [];
+    for (const raw of callGraph.split('\n')) {
+        const line = raw.replace(/\s+$/, '');
+        if (!line.trim()) continue;
+        const isChild = /^\s+[←→]/.test(line) || /^\s+\(no /.test(line);
+        if (isChild && blocks.length > 0) {
+            blocks[blocks.length - 1].lines.push(line.trim());
+        } else if (!/^Changed functions/i.test(line) && !line.startsWith(' ')) {
+            blocks.push({ header: line.trim(), lines: [] });
+        }
+    }
+    return blocks;
+}
+
 /** `owner/repo`, each part a GitHub name: no other path, query or segment. */
 const REFERENCE_REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -1787,22 +1974,12 @@ fi
     // On-demand caller/callee lookup, backed by the runtime callGraph string
     // (kodus-graph). The STANCE prompt gives the agent a REASON to pull it:
     // proving a change fulfills its intent "everywhere it touches" requires
-    // checking callers/implementations. Parsed by ←/→ markers.
+    // checking callers/implementations. New graph versions render XML; legacy
+    // graph context remains supported while older reviews are in flight.
     if (callGraph && callGraph.trim().length > 0) {
-        const blocks: Array<{ header: string; lines: string[] }> = [];
-        for (const raw of callGraph.split('\n')) {
-            const line = raw.replace(/\s+$/, '');
-            if (!line.trim()) continue;
-            const isChild = /^\s+[←→]/.test(line) || /^\s+\(no /.test(line);
-            if (isChild && blocks.length > 0) {
-                blocks[blocks.length - 1].lines.push(line.trim());
-            } else if (
-                !/^Changed functions/i.test(line) &&
-                !line.startsWith(' ')
-            ) {
-                blocks.push({ header: line.trim(), lines: [] });
-            }
-        }
+        const blocks = callGraph.includes('<ChangedFunction')
+            ? parseXmlCallGraph(callGraph)
+            : parseLegacyCallGraph(callGraph);
         if (blocks.length > 0) {
             const names = blocks.map((b) => b.header);
             tools.getCallers = mkTool(
@@ -1825,23 +2002,27 @@ fi
                 async (args: any) => {
                     const q = (args?.functionName || '').toString().trim();
                     if (!q) return 'Error: functionName is required';
-                    const hits = blocks.filter((b) =>
-                        b.header.toLowerCase().includes(q.toLowerCase()),
-                    );
+                    const hits = rankCallGraphMatches(blocks, q);
                     if (hits.length === 0) {
                         return (
                             `No call-graph entry for "${q}". ` +
                             `Changed functions in the graph: ${names.join(', ')}`
                         );
                     }
-                    return hits
-                        .slice(0, 3)
+                    const shown = hits
+                        .slice(0, MAX_CALL_GRAPH_MATCHES)
                         .map((b) =>
                             b.lines.length > 0
                                 ? `${b.header}\n${b.lines.map((l) => '  ' + l).join('\n')}`
                                 : `${b.header}\n  (no callers/callees recorded)`,
-                        )
-                        .join('\n\n');
+                        );
+                    const rest = hits.slice(MAX_CALL_GRAPH_MATCHES);
+                    if (rest.length > 0) {
+                        shown.push(
+                            `(+${rest.length} more matches: ${rest.map((b) => b.header).join(', ')}; ask with the name and file as listed, e.g. "${rest[0].header}")`,
+                        );
+                    }
+                    return shown.join('\n\n');
                 },
             );
         }

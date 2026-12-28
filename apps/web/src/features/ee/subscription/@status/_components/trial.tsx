@@ -50,7 +50,7 @@ export const Trial = ({
                 tone="neutral"
                 chip="Trial ended"
                 title="Team trial"
-                summary="Your Team trial has ended. Upgrade to keep PR reviews running."
+                summary="Your Team trial has ended. Your workspace moves to the free plan, where reviews continue on your own AI key. Connect one to keep PR reviews running, or upgrade for the Team features."
                 actions={choosePlan(true)}
             />
         );

@@ -22,10 +22,12 @@ import {
     selectShownFindings,
     type FindingsStatusFilter,
 } from "./_components/findings-list";
+import { LinkedContractFindings } from "./_components/linked-contract-findings";
+import { RepositoryCombobox } from "./_components/repository-combobox";
 import {
-    RepositoryCombobox,
-    type RepositoryOption,
-} from "./_components/repository-combobox";
+    repositoryFilter,
+    repositoryKey,
+} from "./_components/repository-filter";
 import { ScanHistoryButton } from "./_components/scan-history";
 import { ScanStatusBanner } from "./_components/scan-status-banner";
 import { SchedulesButton } from "./_components/schedules-dialog";
@@ -41,7 +43,14 @@ export default function DeepScanPage() {
     const permissions = usePermissions();
     const { organizationId } = useAuth();
     const { data: issues, isLoading } = useIssues();
-    const { data: allScans, isFetched } = useSecurityScans();
+    const { data: recentScans, isFetched } = useSecurityScans();
+    const allScans = useMemo(
+        () =>
+            recentScans.filter(
+                (scan) => scan.organizationId === organizationId,
+            ),
+        [recentScans, organizationId],
+    );
     useRefreshIssuesAsScansProgress(allScans, isFetched);
 
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
@@ -70,50 +79,46 @@ export default function DeepScanPage() {
 
     // Every repository a scan ran on or a finding is in, so two scans of
     // different repositories can be told apart.
-    const repositories = useMemo(() => {
-        const byId = new Map<string, RepositoryOption>();
-        for (const scan of allScans) {
-            byId.set(scan.repository.id, {
-                id: scan.repository.id,
-                fullName: scan.repository.fullName,
-            });
-        }
-        for (const finding of allFindings) {
-            if (!byId.has(finding.repository.id)) {
-                byId.set(finding.repository.id, {
-                    id: finding.repository.id,
-                    fullName: finding.repository.name,
-                });
-            }
-        }
-        // A shared link can name one outside the recent scans with no
-        // finding: still listed, so the filter stays visible and clearable.
-        if (repositoryId && !byId.has(repositoryId)) {
-            byId.set(repositoryId, {
-                id: repositoryId,
-                fullName: repositoryId,
-            });
-        }
-        return [...byId.values()].sort((a, b) =>
-            a.fullName.localeCompare(b.fullName),
-        );
-    }, [allScans, allFindings, repositoryId]);
+    const { options: repositories, value: selectedRepository } = useMemo(
+        () =>
+            repositoryFilter(
+                [
+                    ...allScans.map((scan) => scan.repository),
+                    ...allFindings.map((finding) => finding.repository),
+                    ...allScans.flatMap(
+                        (scan) =>
+                            scan.contractReport?.findings.flatMap((finding) =>
+                                [
+                                    finding.publisher.repository,
+                                    finding.subscriber.repository,
+                                ].map((r) => ({ ...r, name: r.fullName })),
+                            ) ?? [],
+                    ),
+                ],
+                repositoryId,
+            ),
+        [allScans, allFindings, repositoryId],
+    );
 
     // The whole page reads one repository once it is picked: the scans
     // running on it, its open findings per severity, the list.
     const scans = useMemo(
         () =>
-            repositoryId
-                ? allScans.filter((s) => s.repository.id === repositoryId)
+            selectedRepository
+                ? allScans.filter(
+                      (s) => repositoryKey(s.repository) === selectedRepository,
+                  )
                 : allScans,
-        [allScans, repositoryId],
+        [allScans, selectedRepository],
     );
     const findings = useMemo(
         () =>
-            repositoryId
-                ? allFindings.filter((f) => f.repository.id === repositoryId)
+            selectedRepository
+                ? allFindings.filter(
+                      (f) => repositoryKey(f.repository) === selectedRepository,
+                  )
                 : allFindings,
-        [allFindings, repositoryId],
+        [allFindings, selectedRepository],
     );
 
     // The list and the issue sheet's next/previous walk the same findings,
@@ -153,19 +158,6 @@ export default function DeepScanPage() {
             </Page.Header>
 
             <Page.Content>
-                {(repositories.length > 1 || repositoryId) && (
-                    <RepositoryCombobox
-                        options={repositories}
-                        value={repositoryId}
-                        onChange={(next) => setRepositoryId(next || null)}
-                        placeholder="Repository"
-                        allLabel="All repositories"
-                        size="sm"
-                        icon={<FolderIcon />}
-                        className="w-72 max-w-full"
-                    />
-                )}
-
                 <ScanStatusBanner scans={scans} filtered={!!repositoryId} />
 
                 <SeveritySummary
@@ -178,12 +170,32 @@ export default function DeepScanPage() {
                 />
 
                 <FindingsList
+                    repositoryFilter={
+                        repositories.length > 0 && (
+                            <RepositoryCombobox
+                                options={repositories}
+                                value={selectedRepository}
+                                onChange={(next) =>
+                                    setRepositoryId(next || null)
+                                }
+                                placeholder="Repository"
+                                allLabel="All repositories"
+                                size="sm"
+                                icon={<FolderIcon />}
+                                className="w-72 max-w-full"
+                            />
+                        )
+                    }
                     findings={findings}
                     shown={shown}
                     loading={isLoading}
                     status={status}
                     onStatusChange={setStatus}
                     severity={severity}
+                />
+                <LinkedContractFindings
+                    scans={allScans}
+                    selection={selectedRepository}
                 />
             </Page.Content>
 

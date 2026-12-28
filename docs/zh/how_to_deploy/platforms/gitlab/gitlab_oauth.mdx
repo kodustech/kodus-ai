@@ -71,6 +71,8 @@ API_GITLAB_TOKEN_URL="https://gitlab.com/oauth/token"
 
 对于自托管 GitLab，请将 `WEB_GITLAB_OAUTH_URL` 和 `API_GITLAB_TOKEN_URL` 中的主机替换为您的实例域名（例如 `https://gitlab.yourdomain.com/oauth/authorize` 和 `https://gitlab.yourdomain.com/oauth/token`）。
 
+登录时，API 也会读取 `WEB_OAUTH_GITLAB_CLIENT_ID` 和 `WEB_GITLAB_OAUTH_URL`。如果 Web 应用和 API 使用各自的环境（例如 Helm chart 中按服务设置的 `extraEnv`），请在两者上都进行设置。
+
 如果您只使用两者之一，则只设置对应的变量。
 
 重启 Web 应用和 API 以生效。

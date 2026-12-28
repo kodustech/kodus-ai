@@ -59,6 +59,34 @@ describe('buildRepoLookup — availability derived from the sandbox handle (KRC-
     });
 });
 
+describe('buildRepoLookup — why the repository cannot be looked at (#2947)', () => {
+    it('has no cause while available', () => {
+        expect(buildRepoLookup(realHandle()).unavailableCause).toBeUndefined();
+    });
+
+    it('carries the cause the sandbox stage recorded', () => {
+        expect(
+            buildRepoLookup(undefined, undefined, { cause: 'repository_access' })
+                .unavailableCause,
+        ).toBe('repository_access');
+    });
+
+    it('calls a missing or null sandbox with no recorded cause unavailable', () => {
+        expect(buildRepoLookup(undefined).unavailableCause).toBe(
+            'sandbox_unavailable',
+        );
+        expect(buildRepoLookup(NULL_SANDBOX_INSTANCE).unavailableCause).toBe(
+            'sandbox_unavailable',
+        );
+    });
+
+    it('calls a lookup the probe caught answering with silence a failed lookup', async () => {
+        const lookup = buildRepoLookup(realHandle({ read: async () => '' }));
+        await lookup.probe('src/a.ts');
+        expect(lookup.unavailableCause).toBe('lookup_failed');
+    });
+});
+
 describe('an unavailable lookup raises instead of answering empty (KRC-02)', () => {
     it.each([
         ['no handle', undefined],

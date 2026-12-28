@@ -1,18 +1,20 @@
 import { useMemo } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { axiosAuthorized } from "src/core/utils/axios";
+import {
+    resolveRepoCount,
+    type KodyRuleRepositoryCount,
+} from "src/core/utils/kody-rules/repo-count";
 import {
     useFetch,
     useSuspenseFetch,
     useSuspenseFetchMany,
 } from "src/core/utils/reactQuery";
 
-import {
-    resolveRepoCount,
-    type KodyRuleRepositoryCount,
-} from "src/core/utils/kody-rules/repo-count";
-
 import { KODY_RULES_PATHS } from ".";
 import {
     type KodyRule,
+    type KodyRuleAutoPauseHistoryPage,
     type KodyRulesType,
     type KodyRuleWithInheritanceDetails,
     type LibraryRule,
@@ -185,3 +187,41 @@ export const useKodyRulesCount = (
         [data, repositoryId, directoryId],
     );
 };
+
+/**
+ * Every automatic pause in a scope, newest first, a page at a time. The
+ * global scope lists every repository the member reads.
+ */
+export const useInfiniteAutoPauseHistory = (params: {
+    repositoryId?: string;
+    directoryId?: string;
+    enabled: boolean;
+}) =>
+    useInfiniteQuery({
+        queryKey: [
+            KODY_RULES_PATHS.AUTO_PAUSE_HISTORY,
+            params.repositoryId,
+            params.directoryId,
+        ],
+        enabled: params.enabled,
+        initialPageParam: undefined as string | undefined,
+        queryFn: async ({ pageParam }) => {
+            const raw = await axiosAuthorized.fetcher<unknown>(
+                KODY_RULES_PATHS.AUTO_PAUSE_HISTORY,
+                {
+                    params: {
+                        repositoryId: params.repositoryId,
+                        directoryId: params.directoryId,
+                        cursor: pageParam,
+                    },
+                },
+            );
+            // The API wraps every response in `{ data, statusCode, type }`.
+            return (
+                raw && typeof raw === "object" && "data" in raw
+                    ? (raw as { data: KodyRuleAutoPauseHistoryPage }).data
+                    : raw
+            ) as KodyRuleAutoPauseHistoryPage;
+        },
+        getNextPageParam: (lastPage) => lastPage?.nextCursor ?? undefined,
+    });

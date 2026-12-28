@@ -16,6 +16,7 @@ import {
 } from '@libs/organization/domain/team-cli-key/contracts/team-cli-key.service.contract';
 
 import { McpPrincipal, toMcpAuthInfo } from '../auth/mcp-principal';
+import { parseScope } from '../auth/mcp-repository-scope';
 import { KODUS_MCP_TOKEN_AUDIENCE } from '../utils/mcp-auth.constants';
 
 /**
@@ -97,6 +98,7 @@ export class McpAuthGuard implements CanActivate {
             kind: 'team-key',
             organizationId: data.organization.uuid,
             teamId: data.team.uuid,
+            keyId: data.keyId,
             config: data.config,
         };
     }
@@ -109,6 +111,7 @@ export class McpAuthGuard implements CanActivate {
         try {
             const claims = await this.jwt.verifyAsync<{
                 organizationId?: unknown;
+                repositories?: unknown;
             }>(token, {
                 secret,
                 algorithms: ['HS256'],
@@ -119,9 +122,16 @@ export class McpAuthGuard implements CanActivate {
                 typeof claims.organizationId === 'string' &&
                 claims.organizationId
             ) {
+                // A scope that is there but unreadable reaches no repository:
+                // it is never read as "no scope".
+                const repositories =
+                    claims.repositories === undefined
+                        ? undefined
+                        : (parseScope(claims.repositories) ?? []);
                 return {
                     kind: 'service',
                     organizationId: claims.organizationId,
+                    ...(repositories ? { repositories } : {}),
                 };
             }
         } catch {

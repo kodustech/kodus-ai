@@ -74,6 +74,29 @@ describe('replyFor', () => {
         passed: true,
     } as any;
 
+    it("says coverage is incomplete, as the comment's headline does, when a document wasn't read (#2724)", () => {
+        const reply = replyFor(
+            {
+                ...validated,
+                checks: [
+                    {
+                        task: {
+                            id: '#24',
+                            unreadDocuments: [
+                                'qa.md (over the 3-document limit)',
+                            ],
+                        },
+                    },
+                ],
+            },
+            'updated',
+            true,
+        );
+        expect(reply).toMatch(
+            /the result changed, #24 met · coverage incomplete/,
+        );
+    });
+
     it('says the comment was posted on the first run, not updated', () => {
         const reply = replyFor(validated, 'created');
         expect(reply).not.toMatch(/updated/);

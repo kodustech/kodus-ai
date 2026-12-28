@@ -180,3 +180,107 @@ describe("getTrialTerms", () => {
         await expect(getTrialTerms()).rejects.toBe(error);
     });
 });
+
+describe("the license reads", () => {
+    const billingFetchMock = () =>
+        jest.requireMock("./utils").billingFetch as jest.Mock;
+
+    beforeEach(() => {
+        billingFetchMock().mockReset();
+        authorizedFetchMock.mockReset();
+    });
+
+    it("asks billing for the organization's plan with no team, so a plan bought for any Git connection counts", async () => {
+        const answer = {
+            valid: true,
+            subscriptionStatus: "active",
+            planType: "teams_byok",
+            numberOfLicenses: 5,
+            connectionId: "conn-2",
+        };
+        billingFetchMock().mockResolvedValue(answer);
+        const { validateOrganizationWideLicense } = await import("./fetch");
+
+        await expect(validateOrganizationWideLicense()).resolves.toBe(answer);
+        const [path, config] = billingFetchMock().mock.calls[0];
+        expect(path).toBe("validate-org-license");
+        // Billing answers org-wide only when neither a team nor a connection
+        // is sent; undefined params are dropped from the query.
+        expect(config.params).toEqual({
+            organizationId: "org-1",
+            teamId: undefined,
+            connectionId: undefined,
+        });
+    });
+
+    it("hands the caller's deadline to the request", async () => {
+        billingFetchMock().mockResolvedValue({ valid: true });
+        const { validateOrganizationWideLicense } = await import("./fetch");
+        const signal = new AbortController().signal;
+
+        await validateOrganizationWideLicense({ signal });
+        expect(billingFetchMock().mock.calls[0][1].signal).toBe(signal);
+    });
+
+    it("lists a workspace's Git connections from billing, under the team", async () => {
+        const answer = {
+            primaryConnectionId: "conn-1",
+            connections: [{ connectionId: "conn-2" }],
+        };
+        billingFetchMock().mockResolvedValue(answer);
+        const { getWorkspaceConnectionLicenses } = await import("./fetch");
+        const signal = new AbortController().signal;
+
+        await expect(
+            getWorkspaceConnectionLicenses({ teamId: "team-1", signal }),
+        ).resolves.toBe(answer);
+        expect(billingFetchMock()).toHaveBeenCalledWith("connections", {
+            params: { organizationId: "org-1", teamId: "team-1" },
+            signal,
+        });
+    });
+
+    it("still asks for the workspace's plan when given a team", async () => {
+        billingFetchMock().mockResolvedValue({ valid: true });
+        const { validateOrganizationLicense } = await import("./fetch");
+
+        await validateOrganizationLicense({ teamId: "team-1" });
+        expect(billingFetchMock().mock.calls[0][1].params).toEqual({
+            organizationId: "org-1",
+            teamId: "team-1",
+            connectionId: undefined,
+        });
+    });
+
+    it("reads the install's license key on self-hosted, as the workspace read does", async () => {
+        const selfHosted = jest.requireMock("src/core/utils/self-hosted");
+        selfHosted.isSelfHosted = true;
+        try {
+            authorizedFetchMock.mockResolvedValue({
+                valid: true,
+                subscriptionStatus: "licensed-self-hosted",
+                planType: "enterprise",
+                numberOfLicenses: 50,
+            });
+            const { validateOrganizationWideLicense } = await import("./fetch");
+
+            const signal = new AbortController().signal;
+            await expect(
+                validateOrganizationWideLicense({ signal }),
+            ).resolves.toEqual({
+                valid: true,
+                subscriptionStatus: "licensed-self-hosted",
+                planType: "enterprise",
+                numberOfLicenses: 50,
+                expiresAt: undefined,
+            });
+            expect(authorizedFetchMock).toHaveBeenCalledWith(
+                "API/license/org-status",
+                { signal },
+            );
+            expect(billingFetchMock()).not.toHaveBeenCalled();
+        } finally {
+            selfHosted.isSelfHosted = false;
+        }
+    });
+});

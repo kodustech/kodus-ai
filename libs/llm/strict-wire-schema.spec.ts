@@ -21,7 +21,6 @@ import { policyEligibilityOutputSchema } from '@libs/code-review/domain/approval
 // consumer files (now exported so this governance suite can prove them
 // strict-wire-safe before they 400 a BYOK-OpenAI customer).
 import { LLMDecisionExtractionSchema as llmDecisionExtractionSchemaSession } from '@libs/cli-review/application/use-cases/classify-session.use-case';
-import { repeatedClusteringSchema } from '@libs/code-review/infrastructure/adapters/services/commentManager.service';
 import {
     severityAnalysisSchema,
     implementationCheckSchema,
@@ -117,10 +116,6 @@ describe('zodToStrictWireSchema', () => {
         [
             'LLMDecisionExtractionSchema (cli session classifier)',
             llmDecisionExtractionSchemaSession,
-        ],
-        [
-            'repeatedClusteringSchema (comment clustering)',
-            repeatedClusteringSchema,
         ],
         ['severityAnalysisSchema (llmAnalysis)', severityAnalysisSchema],
         ['implementationCheckSchema (llmAnalysis)', implementationCheckSchema],
@@ -366,7 +361,7 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
         'libs/kodyRules/infrastructure/adapters/services/kody-rule-summary.service.ts', // decomposeOutputSchema (+ compilerOutputSchema, already covered)
         // Phase 3 consumer migrations.
         'libs/cli-review/application/use-cases/classify-session.use-case.ts', // LLMDecisionExtractionSchema
-        'libs/code-review/infrastructure/adapters/services/commentManager.service.ts', // repeatedClusteringSchema
+        'libs/code-review/infrastructure/adapters/services/commentManager.service.ts', // prSummaryOutputSchema (inline)
         'libs/code-review/infrastructure/adapters/services/commentAnalysis.service.ts', // commentCategorizerSchema, commentIrrelevanceFilterSchema, kodyRulesGenerator{,DuplicateFilter,QualityFilter}Schema
         'libs/code-review/infrastructure/adapters/services/documentation-llm-planner.service.ts', // DocumentationPlannerSchema
         'libs/code-review/infrastructure/adapters/services/llmAnalysis.service.ts', // severityAnalysisSchema, implementationCheckSchema
@@ -383,6 +378,9 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
         'libs/cli-review/infrastructure/services/public-pr-grouping.service.ts', // GroupingSchema — all-required zod (no `.optional()`), so strict-wire conversion is a no-op; public-demo path on a fixed Gemini default, never OpenAI-strict.
         // Enrichment (#1821), inline zod schema.
         'libs/code-review/infrastructure/agents/engine/enrich-content.ts', // RESULT_ZOD — all-required
+        // Kody Runtime's BYOK model turn: LLM.run in LOOP mode with tools and no
+        // structured schema; the scan matches the word in its comments.
+        'libs/runtime/api/infrastructure/byok-model-turn.provider.ts',
     ]);
 
     it('every runStructuredReviewCall call site is registered (schema is under test)', () => {

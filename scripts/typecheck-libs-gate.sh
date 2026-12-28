@@ -44,19 +44,24 @@ fi
 # lives. There is no allowlist: the four pre-existing specs this gate started
 # with have been fixed, so the rule is simply that libs/ have no type errors.
 CLEAN_PATH='^libs/llm/'
+# The Kody Runtime's production code is a zero-error zone too (specs not yet):
+# `MAX_RECIPE_BYTES`, imported from a module that never exported it (TS2305),
+# read as undefined at run time, so `bytes > undefined` let a recipe of any size
+# be stored. Only a type check sees a name that is not exported.
+RUNTIME_CLEAN_PATH='^libs/(runtime|runtime-publish)/'
 
-clean_zone="$(printf '%s\n' "$output" \
-    | grep -E "${CLEAN_PATH}.*\): error TS" || true)"
+clean_zone="$( { printf '%s\n' "$output" | grep -E "${CLEAN_PATH}.*\): error TS"; \
+    printf '%s\n' "$output" | grep -E "${RUNTIME_CLEAN_PATH}.*\): error TS" | grep -vE '\.spec\.ts\('; } || true)"
 
 if [ -n "$clean_zone" ]; then
     count="$(printf '%s\n' "$clean_zone" | grep -c .)"
-    echo "❌ ${count} type error(s) in the libs/llm clean zone:"
+    echo "❌ ${count} type error(s) in the clean zone (libs/llm, Runtime production code):"
     echo ""
     printf '%s\n' "$clean_zone"
     echo ""
-    echo "libs/llm must type-check cleanly. (Gate scope: all TS codes under libs/llm,"
+    echo "libs/llm and the Runtime's production code must type-check cleanly. (Gate scope: all TS codes there,"
     echo " plus TS2304 under libs/.)"
     exit 1
 fi
 
-echo "✅ No TS2304 (undeclared name) errors in libs/, and libs/llm type-checks clean."
+echo "✅ No TS2304 (undeclared name) errors in libs/; libs/llm and the Runtime's production code type-check clean."

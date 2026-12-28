@@ -1,4 +1,10 @@
-import { buildRun, detectAuthor, sameResult } from './run-mapping';
+import {
+    buildRun,
+    detectAuthor,
+    outcomeFromRun,
+    sameResult,
+    toRunTasks,
+} from './run-mapping';
 
 describe('detectAuthor', () => {
     it('names the coding agent from a Co-Authored-By trailer', () => {
@@ -68,6 +74,267 @@ describe('buildRun: a PR waiting on its tracker (UC-22)', () => {
         const run = buildRun(request('cli'), skipped as any);
         expect(run.pendingRecheck).toBeUndefined();
         expect(run.pendingSince).toBeUndefined();
+    });
+});
+
+describe('buildRun: a judge that ran out of time (#2747)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const result = (outcome: Record<string, unknown>) =>
+        ({ outcome, references: [], attempts: [], trackers: [] }) as any;
+
+    it('keeps the model and the limit, which the PR page names', () => {
+        const run = buildRun(
+            request,
+            result({
+                kind: 'skipped',
+                reason: 'judge_timeout',
+                message: 'timed out',
+                timeout: { model: 'glm-5.3-flash', seconds: 300 },
+            }),
+        );
+
+        expect(run.skipReason).toBe('judge_timeout');
+        expect(run.timeout).toEqual({ model: 'glm-5.3-flash', seconds: 300 });
+    });
+
+    it('records no timeout for any other skip', () => {
+        const run = buildRun(
+            request,
+            result({ kind: 'skipped', reason: 'judge_failed', message: 'x' }),
+        );
+
+        expect(run).not.toHaveProperty('timeout');
+    });
+});
+
+describe('a task the judge returned nothing for, beside a checked one (#2747)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const timeout = { model: 'gpt-5.5', seconds: 300, overridden: false };
+
+    it('keeps it on the run, and a run rebuilt for a re-render carries it back', () => {
+        const run = buildRun(request, {
+            outcome: {
+                kind: 'validated',
+                checks: [],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+                notJudged: [
+                    {
+                        task: {
+                            tracker: 'Linear',
+                            id: 'KOD-2',
+                            title: 'Refund partial orders',
+                            description: 'Refund only the returned items.',
+                        },
+                        timeout,
+                    },
+                    { task: { tracker: 'Linear', id: 'KOD-3' } },
+                ],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        expect(run.notJudged).toEqual([
+            {
+                tracker: 'Linear',
+                id: 'KOD-2',
+                title: 'Refund partial orders',
+                timeout,
+            },
+            { tracker: 'Linear', id: 'KOD-3' },
+        ]);
+        expect(outcomeFromRun([], run).notJudged).toEqual([
+            {
+                task: {
+                    tracker: 'Linear',
+                    id: 'KOD-2',
+                    title: 'Refund partial orders',
+                },
+                timeout,
+            },
+            { task: { tracker: 'Linear', id: 'KOD-3' } },
+        ]);
+    });
+
+    it('is a different result once that task is checked', () => {
+        const run = (notJudged?: object[]) =>
+            ({
+                outcome: 'validated',
+                passed: true,
+                tasks: [],
+                references: [],
+                unseenFiles: [],
+                ...(notJudged ? { notJudged } : {}),
+            }) as any;
+
+        expect(
+            sameResult(
+                run([{ tracker: 'Linear', id: 'KOD-2', timeout }]),
+                run(),
+            ),
+        ).toBe(false);
+        expect(
+            sameResult(
+                run([{ tracker: 'Linear', id: 'KOD-2', timeout }]),
+                run([{ tracker: 'Linear', id: 'KOD-2' }]),
+            ),
+        ).toBe(true);
+    });
+});
+
+describe('a task too thin to check, beside a checked one (#2724)', () => {
+    const request = {
+        door: 'auto' as const,
+        organizationAndTeamData: { organizationId: 'org-1' },
+        repository: { id: 'repo-1', name: 'notes' },
+        pullRequest: { number: 12 },
+        diff: '',
+    };
+    const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+
+    it('keeps it and what Kody did not read on the run, and a re-render carries them back', () => {
+        const run = buildRun(request, {
+            outcome: {
+                kind: 'validated',
+                checks: [],
+                thinTasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#82',
+                        title: 'Signup',
+                        description: 'Sign up.',
+                        unreadDocuments: unread,
+                    },
+                ],
+                passed: true,
+                unseenFiles: [],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        const thin = {
+            tracker: 'GitHub',
+            id: '#82',
+            title: 'Signup',
+            unreadDocuments: unread,
+        };
+        expect(run.thinTasks).toEqual([thin]);
+        expect(outcomeFromRun([], run).thinTasks).toEqual([thin]);
+    });
+
+    it('is a different result when a thin task or what it left unread changed', () => {
+        const run = (thinTasks?: object[]) =>
+            ({
+                outcome: 'validated',
+                passed: true,
+                tasks: [],
+                references: [],
+                unseenFiles: [],
+                ...(thinTasks ? { thinTasks } : {}),
+            }) as any;
+        const thin = { tracker: 'GitHub', id: '#82' };
+
+        expect(sameResult(run([thin]), run())).toBe(false);
+        expect(
+            sameResult(
+                run([thin]),
+                run([{ ...thin, unreadDocuments: unread }]),
+            ),
+        ).toBe(false);
+        expect(sameResult(run([thin]), run([{ ...thin }]))).toBe(true);
+    });
+});
+
+describe('toRunTasks: documents not read (#2724)', () => {
+    it('keeps them on the run, and a run rebuilt for a re-render carries them back', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        const [task] = toRunTasks({
+            outcome: {
+                kind: 'validated',
+                checks: [
+                    {
+                        task: {
+                            tracker: 'GitHub',
+                            id: '#81',
+                            description: '',
+                            unreadDocuments: unread,
+                        },
+                        verdict: {
+                            needsMoreInfo: false,
+                            summary: '',
+                            requirements: [],
+                            outOfScope: [],
+                        },
+                        passed: true,
+                        readAt: '2026-12-04T20:00:00.000Z',
+                    },
+                ],
+                thinTasks: [],
+                passed: true,
+                unseenFiles: [],
+            },
+            references: [],
+            attempts: [],
+            trackers: [],
+        } as any);
+
+        expect(task.unreadDocuments).toEqual(unread);
+        expect(outcomeFromRun([task]).checks[0].task.unreadDocuments).toEqual(
+            unread,
+        );
+    });
+});
+
+describe('sameResult: documents left unread (#2724)', () => {
+    const runWith = (unreadDocuments?: string[]) =>
+        ({
+            outcome: 'validated',
+            passed: true,
+            headSha: 'abc',
+            tasks: [
+                {
+                    tracker: 'GitHub',
+                    id: '#81',
+                    readAt: '2026-12-04T20:00:00.000Z',
+                    passed: true,
+                    requirements: [],
+                    outOfScope: [],
+                    ...(unreadDocuments ? { unreadDocuments } : {}),
+                },
+            ],
+            references: [],
+            unseenFiles: [],
+        }) as any;
+
+    it('is a different result when what was left unread changed', () => {
+        expect(
+            sameResult(
+                runWith(['artifact #4 qa.md (over the 3-document limit)']),
+                runWith(),
+            ),
+        ).toBe(false);
+    });
+
+    it('is the same result when the same documents were left unread', () => {
+        const unread = ['artifact #4 qa.md (over the 3-document limit)'];
+        expect(sameResult(runWith(unread), runWith([...unread]))).toBe(true);
     });
 });
 

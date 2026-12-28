@@ -5,6 +5,7 @@ import {
     HttpException,
     Inject,
     Injectable,
+    Optional,
 } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
@@ -39,6 +40,107 @@ import { CodeManagementService } from '@libs/platform/infrastructure/adapters/se
 import { RepositoryConnectionService } from '@libs/platform/application/services/repository-sync/repository-connection.service';
 import { RepositorySelectionConfig } from '@libs/platform/application/services/repository-sync/repository-sync.types';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { CacheService } from '@libs/core/cache/cache.service';
+import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
+
+export const REPOSITORIES_NOT_LISTED_ERROR_KEY =
+    'REPOSITORIES_NOT_LISTED_BY_CONNECTION';
+
+/** What says which repository an entry is, and where it lives. */
+const IDENTITY_FIELDS = [
+    'id',
+    'name',
+    'full_name',
+    'http_url',
+    'organizationName',
+    'visibility',
+    'default_branch',
+    'project',
+    'workspaceId',
+] as const;
+
+type RepositoryIdentity = Partial<
+    Record<(typeof IDENTITY_FIELDS)[number], unknown>
+>;
+
+function identityOf(source: Record<string, unknown>): RepositoryIdentity {
+    const identity: RepositoryIdentity = {};
+    for (const field of IDENTITY_FIELDS) {
+        if (source?.[field] !== undefined && source?.[field] !== null) {
+            identity[field] = source[field];
+        }
+    }
+    return identity;
+}
+
+/**
+ * Other spellings of an identity field that readers of a stored entry take
+ * before the field itself. A selection does not set them: the name is the
+ * one the listing gave.
+ */
+const IDENTITY_ALIASES = ['fullName'] as const;
+
+/**
+ * What a request may say about a repository besides which one it is: the
+ * fields a listing carries about a repository that do not say where it
+ * lives. Anything else in a request's entry is not stored.
+ */
+const DESCRIPTIVE_FIELDS = [
+    'avatar_url',
+    'selected',
+    'language',
+    'lastActivityAt',
+    'directories',
+    'recentPullRequestsCount',
+    'recentPullRequestsWindowDays',
+    'archived',
+    'fork',
+    'mirror',
+] as const;
+
+const IDENTITY_KEYS = new Set<string>([
+    ...IDENTITY_FIELDS,
+    ...IDENTITY_ALIASES,
+]);
+
+/**
+ * The entry a selection stores: the identity given (the connection's
+ * listing, or what is already stored), what was already stored beside it,
+ * and the descriptive fields of the request. The request sets no identity
+ * field, not even one the listing leaves out.
+ */
+function selectionEntry(
+    requested: Record<string, unknown>,
+    stored: Record<string, unknown> | undefined,
+    identity: RepositoryIdentity,
+): Record<string, unknown> {
+    const entry: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(stored ?? {})) {
+        if (!IDENTITY_KEYS.has(key)) entry[key] = value;
+    }
+    for (const field of DESCRIPTIVE_FIELDS) {
+        if (requested?.[field] !== undefined) entry[field] = requested[field];
+    }
+    return { ...entry, ...identity };
+}
+
+function sameIdentity(
+    requested: Record<string, unknown>,
+    stored: Record<string, unknown>,
+): boolean {
+    return IDENTITY_FIELDS.every(
+        (field) =>
+            requested?.[field] === undefined ||
+            requested?.[field] === null ||
+            (typeof requested[field] === 'object'
+                ? JSON.stringify(requested[field]) ===
+                  JSON.stringify(stored?.[field])
+                : String(requested[field]) === String(stored?.[field])),
+    );
+}
+
+/** How long a connection's listing answers for the chunks of one save. */
+const LISTED_REPOSITORIES_TTL_MS = 60_000;
 
 @Injectable()
 export class CreateRepositoriesUseCase implements IUseCase {
@@ -62,9 +164,11 @@ export class CreateRepositoriesUseCase implements IUseCase {
         private readonly telemetry: TelemetryService,
         @Inject(INTEGRATION_SERVICE_TOKEN)
         private readonly integrationService: IIntegrationService,
+        @Optional()
+        private readonly cacheService?: CacheService,
     ) {}
 
-    public async execute(params: any) {
+    public async execute(params: any, removeRepositoryId?: string) {
         try {
             const teamId = params?.teamId;
             const organizationId =
@@ -95,14 +199,29 @@ export class CreateRepositoriesUseCase implements IUseCase {
                 integrationId: connection.uuid,
             };
 
+            const persisted =
+                (await this.integrationConfigService.findIntegrationConfigFormatted<
+                    Array<{ id: string | number }>
+                >(IntegrationConfigKey.REPOSITORIES, connectionTeamData)) ?? [];
             const previouslyPersistedRepoIds = new Set(
-                (
-                    (await this.integrationConfigService.findIntegrationConfigFormatted<
-                        Array<{ id: string | number }>
-                    >(IntegrationConfigKey.REPOSITORIES, connectionTeamData)) ??
-                    []
-                ).map((repo) => String(repo.id)),
+                persisted.map((repo) => String(repo.id)),
             );
+            if (removeRepositoryId !== undefined) {
+                const repositories = persisted.filter(
+                    (repo) => String(repo.id) !== removeRepositoryId,
+                );
+                if (persisted.length === 1 && !repositories.length) {
+                    throw new ConflictException(
+                        'Cannot remove the last repository.',
+                    );
+                }
+                if (repositories.length !== persisted.length - 1) {
+                    throw new ConflictException(
+                        'Repository selection changed. Reload and try again.',
+                    );
+                }
+                params = { ...params, type: 'replace', repositories };
+            }
 
             await this.assertNoRemovalInAllMode(
                 connectionTeamData,
@@ -120,9 +239,25 @@ export class CreateRepositoriesUseCase implements IUseCase {
                     ),
             );
 
+            // From here on the selection is what the connection lists, not
+            // what the request says about each repository.
+            if (!params.listedByProvider) {
+                params = {
+                    ...params,
+                    repositories: await this.asTheConnectionListsThem(
+                        connectionTeamData,
+                        params.repositories ?? [],
+                        persisted,
+                    ),
+                };
+            }
+
             await this.codeManagementService.createOrUpdateIntegrationConfig({
                 configKey: IntegrationConfigKey.REPOSITORIES,
                 configValue: params.repositories,
+                ...(removeRepositoryId !== undefined
+                    ? { expectedRepositories: persisted }
+                    : {}),
                 type: params.type,
                 // Forwarded so the adapters can tell an intermediate chunk of
                 // a chunked save from an authoritative one. Absent means
@@ -138,6 +273,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
             const selectedRepoIds: string[] = (params.repositories ?? []).map(
                 (repo: { id: string | number }) => String(repo.id),
             );
+            const selectedIds = new Set(selectedRepoIds);
             void this.telemetry.repositoriesSelected({
                 organizationId,
                 teamId,
@@ -148,7 +284,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
                     (id) => !previouslyPersistedRepoIds.has(id),
                 ).length,
                 removedCount: [...previouslyPersistedRepoIds].filter(
-                    (id) => !selectedRepoIds.includes(id),
+                    (id) => !selectedIds.has(id),
                 ).length,
             });
 
@@ -180,6 +316,9 @@ export class CreateRepositoriesUseCase implements IUseCase {
             if (teams && teams?.length > 1) {
                 this.savePlatformConfig(teamId, organizationId);
             }
+
+            // A removal has no new repositories to register, backfill or index.
+            if (removeRepositoryId !== undefined) return { status: true };
 
             const repositories = params.repositories || [];
             const reposToBackfill = repositories.filter(
@@ -227,6 +366,109 @@ export class CreateRepositoriesUseCase implements IUseCase {
             }
             throw new BadRequestException(error);
         }
+    }
+
+    /**
+     * A selection names repositories by id, and that id is what later decides
+     * which workspace a webhook delivery belongs to. So a repository that is
+     * new to the connection, or whose name or address differs from what is
+     * stored, has to be among the repositories the connection lists at the
+     * provider, and what is stored about it is what the provider says. One
+     * that is unchanged keeps what is stored.
+     */
+    private async asTheConnectionListsThem(
+        connectionTeamData: {
+            organizationId: string;
+            teamId: string;
+            integrationId: string;
+        },
+        requested: Array<Record<string, unknown>>,
+        previouslyPersisted: Array<Record<string, unknown>>,
+    ): Promise<Array<Record<string, unknown>>> {
+        const stored = new Map(
+            previouslyPersisted.map((repo) => [String(repo?.id), repo]),
+        );
+        const toConfirm = requested.filter((repo) => {
+            const known = stored.get(String(repo?.id));
+            return !known || !sameIdentity(repo, known);
+        });
+
+        if (!toConfirm.length) {
+            return requested.map((repo) => {
+                const known = stored.get(String(repo?.id));
+                return selectionEntry(repo, known, identityOf(known));
+            });
+        }
+
+        const listed = await this.listedByConnection(connectionTeamData);
+        const notListed = toConfirm.filter(
+            (repo) => !listed.has(String(repo?.id)),
+        );
+
+        if (notListed.length) {
+            this.logger.warn({
+                message:
+                    'Rejected repositories the connection does not list at the provider',
+                context: CreateRepositoriesUseCase.name,
+                metadata: {
+                    ...connectionTeamData,
+                    repositoryIds: notListed.map((repo) => String(repo?.id)),
+                },
+            });
+            throw new BadRequestException({
+                message:
+                    'Some of these repositories are not among the ones this Git connection can list. Refresh the repository list and try again.',
+                error_key: REPOSITORIES_NOT_LISTED_ERROR_KEY,
+                repositoryIds: notListed.map((repo) => String(repo?.id)),
+            });
+        }
+
+        return requested.map((repo) => {
+            const id = String(repo?.id);
+            const known = stored.get(id);
+            return selectionEntry(
+                repo,
+                known,
+                listed.get(id) ?? identityOf(known),
+            );
+        });
+    }
+
+    /** The identity of every repository the connection lists, by id. */
+    private async listedByConnection(connectionTeamData: {
+        organizationId: string;
+        teamId: string;
+        integrationId: string;
+    }): Promise<Map<string, RepositoryIdentity>> {
+        const cacheKey = `repositories-listed:${connectionTeamData.integrationId}`;
+        const cached =
+            await this.cacheService?.getFromCache<
+                Array<[string, RepositoryIdentity]>
+            >(cacheKey);
+        if (cached?.length) {
+            return new Map(cached);
+        }
+
+        const repositories: Repositories[] =
+            (await this.codeManagementService.getRepositories({
+                organizationAndTeamData: connectionTeamData,
+                options: { interactive: true },
+            })) ?? [];
+        const entries = repositories.map(
+            (repo): [string, RepositoryIdentity] => [
+                String(repo.id),
+                identityOf(repo as unknown as Record<string, unknown>),
+            ],
+        );
+
+        if (entries.length) {
+            await this.cacheService?.addToCache(
+                cacheKey,
+                entries,
+                LISTED_REPOSITORIES_TTL_MS,
+            );
+        }
+        return new Map(entries);
     }
 
     /**

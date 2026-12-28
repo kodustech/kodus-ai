@@ -16,6 +16,14 @@ const enter = (input: HTMLElement) =>
     fireEvent.keyDown(input, { key: "Enter" });
 
 describe("TagInput", () => {
+    it("removes a 200-character value by its complete accessible name", () => {
+        const tag = "a".repeat(200);
+        const onTagsChange = jest.fn();
+        render(<TagInput tags={[tag]} onTagsChange={onTagsChange} />);
+        fireEvent.click(screen.getByRole("button", { name: `Remove ${tag}` }));
+        expect(onTagsChange.mock.calls).toEqual([[[]]]);
+    });
+
     it("removes a tag with a button a keyboard and a screen reader can reach", () => {
         const onTagsChange = jest.fn();
         render(

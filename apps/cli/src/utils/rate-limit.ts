@@ -43,9 +43,24 @@ export async function checkTrialStatus(): Promise<TrialStatus> {
 }
 
 export function showTrialLimitPrompt(status: TrialStatus): void {
+    // Full for everyone: this device may not have used a single review, so
+    // its count says nothing about why it has to wait.
+    if (status.limitReason === 'capacity') {
+        const resetsAt = new Date(status.resetsAt);
+        const when = Number.isNaN(resetsAt.getTime())
+            ? 'later'
+            : `after ${resetsAt.toLocaleTimeString()}`;
+        cliInfo(`
+${chalk.bold.yellow('⚡ Trial reviews are at capacity right now')}
+   Try again ${when}, or sign up for free to review without this limit:
+   ${chalk.dim('→')} ${chalk.cyan('kodus auth login')}
+`);
+        return;
+    }
+
     const box = `
 ${chalk.yellow('╭──────────────────────────────────────────────────────────╮')}
-${chalk.yellow('│')}  ${chalk.bold.yellow('⚡ Daily limit reached')} (${status.reviewsUsed}/${status.reviewsLimit} reviews)${' '.repeat(16)}${chalk.yellow('│')}
+${chalk.yellow('│')}  ${chalk.bold.yellow('⚡ Trial limit reached')} (${status.reviewsUsed}/${status.reviewsLimit} reviews)${' '.repeat(16)}${chalk.yellow('│')}
 ${chalk.yellow('│')}                                                          ${chalk.yellow('│')}
 ${chalk.yellow('│')}  Sign up for free to unlock:                             ${chalk.yellow('│')}
 ${chalk.yellow('│')}  ${chalk.green('✓')} Unlimited reviews                                    ${chalk.yellow('│')}

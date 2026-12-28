@@ -34,6 +34,39 @@ export interface MapCandidate {
 }
 
 /**
+ * Tooling the deployed app never runs, ranked after production code: in
+ * production the pattern scan put dev scripts and mocks first (many entry
+ * points, no auth check), and a $50 scan spent most of its plan on
+ * `scripts/*.sh` and `src/mocks/*`. Narrower than the verifier's
+ * `isToolingPath` on purpose: a `tools/`, `dev/`, `ci/` or `examples/`
+ * segment inside the app is often a route or an agent tool
+ * (`app/api/tools/[id]/route.ts`, `libs/mcp-server/tools/…`), so those
+ * count only at the repository root.
+ */
+const NON_PRODUCTION_ANYWHERE =
+    /(?:^|\/)(?:mocks?|__mocks__|e2e|evals?|benchmarks?|\.claude|\.storybook|\.github|\.circleci|\.gitlab)\//i;
+const NON_PRODUCTION_AT_ROOT =
+    /^(?:scripts?|tools?|dev|devtools|ci|examples?|samples?|docs?)\//i;
+
+export function isNonProductionPath(file: string): boolean {
+    const p = file
+        .replace(/\\/g, '/')
+        .replace(/\/{2,}/g, '/')
+        .replace(/^(?:\.\/)+|^\//, '');
+    return (
+        NON_PRODUCTION_ANYWHERE.test(p) ||
+        NON_PRODUCTION_AT_ROOT.test(p) ||
+        /\.sh$/i.test(p)
+    );
+}
+
+/** Below every production candidate, whatever its pattern hits. */
+const NON_PRODUCTION_PENALTY = 200;
+
+/** A planner priority on tooling: after every production area. */
+const NON_PRODUCTION_MAX_PRIORITY = 5;
+
+/**
  * Files worth auditing, most promising first: a file where outside input
  * enters AND a dangerous operation sits scores highest; a sink alone next;
  * an entry point alone (a candidate for a missing authorization check) last.
@@ -70,7 +103,8 @@ export function rankCandidates(
             (f.entryPoints > 0 && f.sinks > 0 ? 50 : 0) +
             Math.min(f.sinks, 10) * 4 +
             Math.min(f.entryPoints, 10) * 2 -
-            (f.authChecks > 0 && f.sinks === 0 ? 5 : 0);
+            (f.authChecks > 0 && f.sinks === 0 ? 5 : 0) -
+            (isNonProductionPath(file) ? NON_PRODUCTION_PENALTY : 0);
         const sample = (hitsByFile.get(file) ?? [])
             .filter((h) => h.role !== 'auth_check')
             .slice(0, 3)
@@ -103,7 +137,8 @@ export function rankCandidates(
             sinks: 0,
             classes: [...VULN_CLASSES],
             sample: [],
-            score: -10,
+            score:
+                -10 - (isNonProductionPath(file) ? NON_PRODUCTION_PENALTY : 0),
         });
     }
     return candidates
@@ -155,7 +190,13 @@ export function mergeMapPlan(params: {
 
     const normalize = (p: string) => p.trim().replace(/^\.?\//, '');
 
-    for (const item of params.plan) {
+    // Production entries first, so a planner that lists tooling first cannot
+    // fill the limit with it and leave production files out.
+    const plan = [
+        ...params.plan.filter((i) => !isNonProductionPath(i.file.trim())),
+        ...params.plan.filter((i) => isNonProductionPath(i.file.trim())),
+    ];
+    for (const item of plan) {
         const file = normalize(item.file);
         if (
             !file ||
@@ -185,7 +226,12 @@ export function mergeMapPlan(params: {
                 .slice(0, 5),
             language: languageOf(file),
             classes: finalClasses,
-            priority: clampPriority(item.priority),
+            priority: isNonProductionPath(file)
+                ? Math.min(
+                      clampPriority(item.priority),
+                      NON_PRODUCTION_MAX_PRIORITY,
+                  )
+                : clampPriority(item.priority),
             reasons: [
                 ...(candidateByFile.has(file)
                     ? []
@@ -208,9 +254,22 @@ export function mergeMapPlan(params: {
         params.candidates.filter((c) => !seen.has(c.file)),
         params.maxUnits - units.length,
     )) {
-        units.push({ ...unit, priority: Math.min(unit.priority, 10) });
+        units.push({
+            ...unit,
+            priority: Math.min(
+                unit.priority,
+                isNonProductionPath(unit.file)
+                    ? NON_PRODUCTION_MAX_PRIORITY
+                    : 10,
+            ),
+        });
     }
-    return units;
+    // Units run in this order: tooling goes after every production area,
+    // the planner's and the heuristic's alike.
+    return [
+        ...units.filter((u) => !isNonProductionPath(u.file)),
+        ...units.filter((u) => isNonProductionPath(u.file)),
+    ];
 }
 
 function clampPriority(value: number | undefined): number {

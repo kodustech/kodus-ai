@@ -4,6 +4,8 @@ import type { Organization } from "@services/teams/types";
 export interface User {
     uuid: string;
     email: string;
+    emailVerifiedAt?: string | null;
+    emailVerificationRequired?: boolean;
     role: UserRole;
     status: UserStatus;
     organization: Organization;

@@ -18,6 +18,7 @@ import {
 import { FinishedTrialModal } from "src/features/ee/subscription/_components/finished-trial-modal";
 import { SubscriptionStatusTopbar } from "src/features/ee/subscription/_components/subscription-status-topbar";
 import { SubscriptionProvider } from "src/features/ee/subscription/_providers/subscription-context";
+import type { OrganizationLicense } from "src/features/ee/subscription/_services/billing/types";
 
 import { getLayoutData, getTeamsCached } from "./_helpers/get-layout-data";
 import { Providers } from "./providers";
@@ -38,6 +39,13 @@ const fetchTeamScoped = (teamId: string) =>
         }),
         getLayoutData(teamId),
     ]);
+
+/** What the plan panel and the gates read when billing did not answer. */
+const UNCONFIRMED_LICENSE: OrganizationLicense = {
+    valid: false,
+    subscriptionStatus: "inactive",
+    numberOfLicenses: 0,
+};
 
 export default async function Layout({ children }: React.PropsWithChildren) {
     // The selected teamId lives in a cookie (no fetch), so we can kick off the
@@ -104,6 +112,7 @@ export default async function Layout({ children }: React.PropsWithChildren) {
         permissions,
         organizationName,
         organizationLicense,
+        organizationWide,
         usersWithAssignedLicense,
         llmConfigStatus,
         featureFlags,
@@ -162,13 +171,25 @@ export default async function Layout({ children }: React.PropsWithChildren) {
                               // that actually has no key and burned its credits.
                               byok: hasByokKey,
                           } as typeof organizationLicense)
-                        : {
-                              valid: false,
-                              subscriptionStatus: "inactive",
-                              numberOfLicenses: 0,
-                          }
+                        : UNCONFIRMED_LICENSE
                 }
                 usersWithAssignedLicense={usersWithAssignedLicense}
+                organization={
+                    // Self-hosted has none: the workspace's plan is the
+                    // install's. A read billing did not answer is unknown,
+                    // the same stand-in as the workspace's, not Free.
+                    organizationWide
+                        ? {
+                              license: organizationWide.license
+                                  ? ({
+                                        ...organizationWide.license,
+                                        byok: hasByokKey,
+                                    } as typeof organizationWide.license)
+                                  : UNCONFIRMED_LICENSE,
+                              usersWithAssignedLicense: organizationWide.seats,
+                          }
+                        : undefined
+                }
                 usesKodusProvider={usesKodusProvider}>
                 <ScopeToolsProvider>
                     {/* The sidebar on the left; the banners and the page

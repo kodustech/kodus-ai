@@ -22,12 +22,6 @@ import { AuthProviders } from "./types";
 const authUrl = (route: string): string =>
     isServerSide ? pathToApiUrl(route) : apiProxyPath(route);
 
-export const checkForEmailExistence = (email: string): Promise<TODO> => {
-    return axiosApi.get(authUrl(API_ROUTES.checkForEmailExistence), {
-        params: { email },
-    });
-};
-
 export const loginEmailPassword = (credentials: {
     email: string;
     password: string;
@@ -75,8 +69,15 @@ export const completeUserInvitation = (payload: {
     return axiosApi.post(authUrl(API_ROUTES.completeUserInvitation), payload);
 };
 
-export const logout = (payload: TODO): Promise<TODO> => {
-    return axiosApi.post(authUrl(API_ROUTES.logout), payload);
+export const logout = (payload: {
+    accessToken: string;
+    refreshToken: string;
+}): Promise<TODO> => {
+    return axiosApi.post(
+        authUrl(API_ROUTES.logout),
+        { refreshToken: payload.refreshToken },
+        { headers: { Authorization: `Bearer ${payload.accessToken}` } },
+    );
 };
 
 export const refreshAccessToken = async (payload: { refreshToken: string }) => {
@@ -171,20 +172,51 @@ export const ssoCheck = async (
 
     return res.data;
 };
-export const sendForgotPasswordMail = async (email: string) => {
-    return axiosApi.post(authUrl(API_ROUTES.forgotPassword), { email });
-};
-
-export const confirmEmail = async (token: string) => {
-    return axiosAuthorized.post(authUrl(API_ROUTES.confirmEmail), {
-        token,
-    });
-};
-
-export const resendConfirmEmail = async (email: string) => {
-    return axiosAuthorized.post(authUrl(API_ROUTES.resendEmail), {
+// The API answers the same for every address; it only says whether this
+// install can send email at all.
+export const sendForgotPasswordMail = async (
+    email: string,
+): Promise<{ emailDeliveryConfigured: boolean }> => {
+    const response = await axiosApi.post(authUrl(API_ROUTES.forgotPassword), {
         email,
     });
+    return {
+        emailDeliveryConfigured:
+            response?.data?.data?.emailDeliveryConfigured !== false,
+    };
+};
+
+// The link's holder sets the account password; the answer carries the
+// account email so the page can sign in with it.
+export const confirmEmail = async (
+    token: string,
+    password: string,
+): Promise<{ email?: string; alreadyConfirmed: boolean }> => {
+    const response = await axiosAuthorized.post<{
+        data?: { email?: string; message?: string };
+    }>(authUrl(API_ROUTES.confirmEmail), {
+        token,
+        password,
+    });
+    return {
+        email: response?.data?.email,
+        // The API keeps the password of an account already confirmed.
+        alreadyConfirmed: response?.data?.message === "Email already confirmed",
+    };
+};
+
+export const resendConfirmEmail = async (
+    email: string,
+): Promise<{ emailDeliveryConfigured: boolean }> => {
+    const response = await axiosAuthorized.post<{
+        data?: { emailDeliveryConfigured?: boolean };
+    }>(authUrl(API_ROUTES.resendEmail), {
+        email,
+    });
+    return {
+        emailDeliveryConfigured:
+            response?.data?.emailDeliveryConfigured !== false,
+    };
 };
 
 export const resetPassword = async (newPassword: string, token: string) => {
@@ -197,7 +229,7 @@ export const resetPassword = async (newPassword: string, token: string) => {
 export const getOrganizationsByDomain = async (domain: string) => {
     try {
         const data = await axiosAuthorized.fetcher<
-            { uuid: string; name: string; owner?: string }[]
+            { uuid: string; name: string }[]
         >(authUrl(API_ROUTES.getOrganizationsByDomain), {
             params: { domain },
         });

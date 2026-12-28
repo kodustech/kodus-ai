@@ -1,3 +1,8 @@
+jest.mock('@libs/core/infrastructure/config/log/sentry', () => ({
+    ...jest.requireActual('@libs/core/infrastructure/config/log/sentry'),
+    reportMessageToSentry: jest.fn().mockResolvedValue(undefined),
+}));
+import * as sentry from '@libs/core/infrastructure/config/log/sentry';
 import { KodusCreditsSweepCronProvider } from '../kodusCreditsSweep.cron';
 
 describe('KodusCreditsSweepCronProvider', () => {
@@ -7,6 +12,28 @@ describe('KodusCreditsSweepCronProvider', () => {
     });
     afterEach(() => {
         jest.restoreAllMocks();
+    });
+
+    it('alerts once for rejected sweeps and partial journal failures', async () => {
+        const report = jest.mocked(sentry.reportMessageToSentry).mockClear();
+        const cron = new KodusCreditsSweepCronProvider(
+            {
+                listOrganizationsWithKodusCredential: async () => ['a', 'b'],
+                sweepOrganization: async (org: string) => {
+                    if (org === 'b') return { failed: 3 };
+                    throw new Error(
+                        'Kodus credits require a unique spanId index',
+                    );
+                },
+            } as any,
+            {
+                acquire: async () => ({ release: async () => undefined }),
+            } as any,
+        );
+        await cron.handleCron();
+        expect(report.mock.calls).toEqual([
+            ['Kodus credits sweeps failed', { extra: { failed: 2, total: 2 } }],
+        ]);
     });
 
     it('holds the sweep lock longer than the schedule, so a slow run is not overlapped', async () => {

@@ -1,6 +1,6 @@
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
-import { rebaseInterdiff } from './rebase-interdiff';
+import { completePatch, rebaseInterdiff } from './rebase-interdiff';
 
 const file = (
     filename: string,
@@ -78,22 +78,33 @@ describe('rebaseInterdiff', () => {
         expect(result.files).toEqual([]);
     });
 
-    it('keeps only the hunk the rebase rewrote, with its own header', () => {
+    // A rewritten reviewed line is a removal too, and reviews its file whole
+    // (#2872, see below); a line the rebase added keeps the narrowing.
+    it('keeps only the hunk the rebase added to, with its own header', () => {
         const previous = [file('src/a.ts', `${hunkA}\n${hunkB}`)];
-        const rewrittenB = hunk(
-            '@@ -40,3 +41,4 @@ function b()',
+        const extendedB = hunk(
+            '@@ -40,3 +41,5 @@ function b()',
             ' const z = 3;',
+            '+log(z);',
             '+log(z, "resolved");',
             ' return z;',
         );
 
         const result = rebaseInterdiff(
-            [file('src/a.ts', `${hunkA}\n${rewrittenB}`)],
+            [file('src/a.ts', `${hunkA}\n${extendedB}`)],
             previous,
         );
 
         expect(result.files).toHaveLength(1);
-        expect(result.files[0].patch).toBe(rewrittenB);
+        expect(result.files[0].patch).toBe(
+            hunk(
+                '@@ -40,3 +41,5 @@ function b()',
+                ' const z = 3;',
+                ' log(z);',
+                '+log(z, "resolved");',
+                ' return z;',
+            ),
+        );
         expect(result.files[0].additions).toBe(1);
         expect(result.files[0].deletions).toBe(0);
         expect(result.files[0].changes).toBe(1);
@@ -151,7 +162,14 @@ describe('rebaseInterdiff', () => {
 
     it('drops a removed line that was already reviewed from a hunk that stays', () => {
         const before = hunk('@@ -1,3 +1,3 @@', ' a', '-old', '+mid', ' c');
-        const after = hunk('@@ -1,3 +1,3 @@', ' a', '-old', '+new', ' c');
+        const after = hunk(
+            '@@ -1,3 +1,4 @@',
+            ' a',
+            '-old',
+            '+mid',
+            '+new',
+            ' c',
+        );
 
         const result = rebaseInterdiff(
             [file('src/a.ts', after)],
@@ -159,7 +177,7 @@ describe('rebaseInterdiff', () => {
         );
 
         expect(result.files[0].patch).toBe(
-            hunk('@@ -1,2 +1,3 @@', ' a', '+new', ' c'),
+            hunk('@@ -1,3 +1,4 @@', ' a', ' mid', '+new', ' c'),
         );
         expect(result.files[0].deletions).toBe(0);
     });
@@ -167,8 +185,14 @@ describe('rebaseInterdiff', () => {
     it('keeps a whole file too rewritten to compare cheaply, and names it', () => {
         const lines = (prefix: string) =>
             Array.from({ length: 5000 }, (_, i) => `+${prefix}${i}`);
+        // Every reviewed line is still there, so nothing went missing; the
+        // lines added since are too many to compare within the bound.
         const before = hunk('@@ -0,0 +1,5000 @@', ...lines('old'));
-        const after = hunk('@@ -0,0 +1,5000 @@', ...lines('new'));
+        const after = hunk(
+            '@@ -0,0 +1,10000 @@',
+            ...lines('old'),
+            ...lines('new'),
+        );
         const current = file('package-lock.json', after);
 
         const result = rebaseInterdiff(
@@ -212,6 +236,112 @@ describe('rebaseInterdiff', () => {
         const result = rebaseInterdiff([renamed], [file('src/a.ts', hunkA)]);
 
         expect(result.files).toEqual([]);
+        // The lines are the same; the path is not what the review saw.
+        expect(result.renamedFiles).toEqual(['src/b.ts']);
+    });
+
+    it('names no rename when the reviewed diff already had it', () => {
+        const renamed = () =>
+            file('src/b.ts', hunkA, {
+                status: 'renamed',
+                previous_filename: 'src/a.ts',
+            });
+
+        const result = rebaseInterdiff([renamed()], [renamed()]);
+
+        expect(result.renamedFiles).toEqual([]);
+    });
+
+    it('names a file the host lists with another status than the reviewed diff', () => {
+        const result = rebaseInterdiff(
+            [file('src/a.ts', hunkA, { status: 'added' })],
+            [file('src/a.ts', hunkA)],
+        );
+
+        // The lines are the same; what the host says of the file is not.
+        expect(result.unchangedFiles).toEqual(['src/a.ts']);
+        expect(result.statusChangedFiles).toEqual(['src/a.ts']);
+    });
+
+    it('names a file whose patch was cut, now or in the reviewed diff', () => {
+        const whole = hunk('@@ -1,3 +1,3 @@', ' a', '-b', '+B', ' c');
+        const cut = hunk('@@ -1,3 +1,3 @@', ' a', '-b', '+B');
+
+        expect(
+            rebaseInterdiff([file('src/a.ts', cut)], [file('src/a.ts', whole)])
+                .incompleteFiles,
+        ).toEqual(['src/a.ts']);
+        expect(
+            rebaseInterdiff([file('src/a.ts', whole)], [file('src/a.ts', cut)])
+                .incompleteFiles,
+        ).toEqual(['src/a.ts']);
+        expect(
+            rebaseInterdiff(
+                [file('src/a.ts', whole)],
+                [file('src/a.ts', whole)],
+            ).incompleteFiles,
+        ).toEqual([]);
+    });
+
+    it('names no reshaped file when a rebase only moved the line numbers', () => {
+        const moved = (patch: string) =>
+            patch.replace(/@@ -(\d+)/g, (_m, n) => `@@ -${Number(n) + 7}`);
+        const result = rebaseInterdiff(
+            [file('src/a.ts', moved(`${hunkA}\n${hunkB}`))],
+            [file('src/a.ts', `${hunkA}\n${hunkB}`)],
+        );
+
+        expect(result.unchangedFiles).toEqual(['src/a.ts']);
+        expect(result.reshapedFiles).toEqual([]);
+    });
+
+    it('names a file whose change moved to a spot with the same neighbours', () => {
+        // Two identical blocks: the change was in the first, now the second.
+        const reviewed = hunk(
+            '@@ -1,6 +1,7 @@',
+            ' if (a) {',
+            '   go();',
+            '+  log();',
+            ' }',
+            ' if (a) {',
+            '   go();',
+            ' }',
+        );
+        const now = hunk(
+            '@@ -1,6 +1,7 @@',
+            ' if (a) {',
+            '   go();',
+            ' }',
+            ' if (a) {',
+            '   go();',
+            '+  log();',
+            ' }',
+        );
+
+        const result = rebaseInterdiff(
+            [file('src/a.ts', now)],
+            [file('src/a.ts', reviewed)],
+        );
+
+        expect(result.reshapedFiles).toEqual(['src/a.ts']);
+    });
+
+    it('names a file whose change has other lines around it', () => {
+        const result = rebaseInterdiff(
+            [file('src/a.ts', hunkA.replace(' const x = 1;', ' const x = 2;'))],
+            [file('src/a.ts', hunkA)],
+        );
+
+        expect(result.reshapedFiles).toEqual(['src/a.ts']);
+    });
+
+    it('names no status change when the host lists the file as before', () => {
+        const result = rebaseInterdiff(
+            [file('src/a.ts', hunkA)],
+            [file('src/a.ts', hunkA)],
+        );
+
+        expect(result.statusChangedFiles).toEqual([]);
     });
 
     it('treats two hunks that merged into one as unchanged when each change was there before', () => {
@@ -507,7 +637,7 @@ describe('rebaseInterdiff', () => {
         expect(result.files).toEqual([]);
     });
 
-    it('names the file when the push drops a line the review had added (#2319)', () => {
+    it('reviews whole the file whose push dropped a line the review had added (#2319, #2872)', () => {
         const before = hunk(
             '@@ -1,3 +1,4 @@ function pay()',
             ' const order = find(id);',
@@ -527,12 +657,64 @@ describe('rebaseInterdiff', () => {
             [file('src/pay.ts', before)],
         );
 
-        // What is left to review is unchanged, and that was the bug: the run
-        // skipped with "No changed files". The removal itself has to be
-        // reviewed, so the file is named for a full review instead.
-        expect(result.files).toEqual([]);
-        expect(result.unchangedFiles).toEqual(['src/pay.ts']);
+        // Narrowed, nothing is left and the run would skip with "No changed
+        // files" (#2319). The removal cannot be shown as a line, so the file's
+        // whole current diff is reviewed, and nothing else (#2872).
+        expect(result.files).toEqual([file('src/pay.ts', after)]);
+        expect(result.unchangedFiles).toEqual([]);
         expect(result.revertedFiles).toEqual(['src/pay.ts']);
+        expect(result.hunksKept).toBe(1);
+    });
+
+    it('keeps the interdiff for the other files when an amend edits one reviewed line (#2872)', () => {
+        const reviewedA = hunk(
+            '@@ -0,0 +1,5 @@',
+            '+export function a(order) {',
+            '+  if (!order) return;',
+            '+  log(order.id);',
+            '+  return order;',
+            '+}',
+        );
+        const amendedA = hunk(
+            '@@ -0,0 +1,5 @@',
+            '+export function a(order) {',
+            '+  if (!order) return;',
+            '+  log(order.id, "paid");',
+            '+  return order;',
+            '+}',
+        );
+        const reviewedB = hunk(
+            '@@ -0,0 +1,2 @@',
+            '+export const b = 1;',
+            '+log(b);',
+        );
+
+        const result = rebaseInterdiff(
+            [file('src/a.ts', amendedA), file('src/b.ts', reviewedB)],
+            [file('src/a.ts', reviewedA), file('src/b.ts', reviewedB)],
+        );
+
+        expect(result.files).toEqual([file('src/a.ts', amendedA)]);
+        expect(result.revertedFiles).toEqual(['src/a.ts']);
+        expect(result.partialFiles).toEqual([]);
+        expect(result.unchangedFiles).toEqual(['src/b.ts']);
+    });
+
+    it('reviews nothing for a stacked PR whose earlier diff still carried the lower branch (#2872)', () => {
+        // Read against a rewritten lower branch, the earlier diff of the
+        // upper PR holds the lower PR's file too. That file is not in the PR
+        // now, so there is nothing of it to review, as on a normal push.
+        const upper = hunk('@@ -0,0 +1 @@', '+export const upper = 1;');
+        const lower = hunk('@@ -0,0 +1 @@', '+export const lower = 1;');
+
+        const result = rebaseInterdiff(
+            [file('upper.ts', upper)],
+            [file('lower.ts', lower), file('upper.ts', upper)],
+        );
+
+        expect(result.files).toEqual([]);
+        expect(result.unchangedFiles).toEqual(['upper.ts']);
+        expect(result.revertedFiles).toEqual(['lower.ts']);
     });
 
     it('names a file whose changes the push took out of the PR diff entirely', () => {
@@ -580,10 +762,10 @@ describe('rebaseInterdiff', () => {
             [file('src/a.ts', before)],
         );
 
-        // The moved change is reviewed again in its new place, and the file is
-        // named too: from the two diffs alone a move is indistinguishable from
-        // a line removed here and an identical one added there (#2319).
-        expect(result.files).toHaveLength(1);
+        // From the two diffs alone a move is indistinguishable from a line
+        // removed here and an identical one added there (#2319): the file is
+        // named and reviewed whole.
+        expect(result.files).toEqual([file('src/a.ts', after)]);
         expect(result.revertedFiles).toEqual(['src/a.ts']);
     });
 
@@ -627,7 +809,22 @@ describe('rebaseInterdiff', () => {
         expect(result.files).toHaveLength(1);
     });
 
-    it('names a file whose comparison gave up on size, when a line also went missing', () => {
+    it('names a file it could not read that left the PR apart from the reverted ones (#2896)', () => {
+        const before = hunk('@@ -1,3 +1,4 @@', ' a', '+guard();', ' c');
+
+        const result = rebaseInterdiff(
+            [file('src/a.ts', before)],
+            [file('src/a.ts', before), file('logo.png', undefined)],
+        );
+
+        // Nothing to review is left, yet the PR lost a file whose change
+        // could not be read.
+        expect(result.files).toEqual([]);
+        expect(result.revertedFiles).toEqual([]);
+        expect(result.droppedFiles).toEqual(['logo.png']);
+    });
+
+    it('reviews whole a file that lost a line without running the bounded comparison', () => {
         const big = (prefix: string) =>
             Array.from({ length: 5000 }, (_, i) => `+${prefix}${i}`);
         const before = hunk('@@ -0,0 +1,5001 @@', '+guard();', ...big('old'));
@@ -638,10 +835,75 @@ describe('rebaseInterdiff', () => {
             [file('src/a.ts', before)],
         );
 
-        // The comparison exceeds its bound, so the file is reviewed whole...
-        expect(result.uncomparedFiles).toEqual(['src/a.ts']);
-        // ...and the removal is still reported: it must not depend on a
-        // comparison that gave up (#2319 review finding).
+        // The removal is reported whatever the comparison would do (#2319
+        // review finding), and a file reviewed whole is not compared at all.
         expect(result.revertedFiles).toEqual(['src/a.ts']);
+        expect(result.files).toEqual([file('src/a.ts', after)]);
+        expect(result.uncomparedFiles).toEqual([]);
+    });
+});
+
+describe('completePatch', () => {
+    it('takes a patch whose hunks carry the lines their headers count', () => {
+        expect(
+            completePatch(
+                `${hunk('@@ -1,3 +1,4 @@ fn', ' a', '-b', '+B', '+C', ' c')}\n${hunk('@@ -10 +11 @@', '-x', '+y')}\n`,
+            ),
+        ).toBe(true);
+    });
+
+    it('takes the headers the diff library writes before the first hunk', () => {
+        expect(
+            completePatch(
+                [
+                    'Index: a.ts',
+                    '===================================================================',
+                    '--- a.ts',
+                    '+++ a.ts',
+                    '@@ -1,2 +1,2 @@',
+                    '-a',
+                    '+b',
+                    ' c',
+                    '\\ No newline at end of file',
+                ].join('\n'),
+            ),
+        ).toBe(true);
+    });
+
+    it('refuses a hunk short of the lines its header counts, even with a final newline', () => {
+        // -1,3 +1,3 carrying two lines a side: the final newline is not a
+        // context line standing in for the third.
+        expect(completePatch(`${hunk('@@ -1,3 +1,3 @@', ' a', ' b')}\n`)).toBe(
+            false,
+        );
+    });
+
+    it('takes context lines a host sent without their leading space', () => {
+        expect(
+            completePatch(hunk('@@ -1,3 +1,3 @@', ' a', '', '-b', '+B')),
+        ).toBe(true);
+        expect(
+            completePatch(`${hunk('@@ -1,2 +1,2 @@', '-b', '+B', '')}\n`),
+        ).toBe(true);
+    });
+
+    it('refuses a hunk cut short or longer than its header counts', () => {
+        expect(completePatch(hunk('@@ -1,3 +1,3 @@', ' a', '-b', '+B'))).toBe(
+            false,
+        );
+        expect(
+            completePatch(
+                hunk('@@ -1,2 +1,2 @@', ' a', '-b', '+B', ' c', ' d'),
+            ),
+        ).toBe(false);
+        expect(
+            completePatch(
+                `${hunk('@@ -1,2 +1,2 @@', '-b', '+B')}\n${hunk('@@ -9,2 +9,2 @@', ' x', '-y', '+Y', ' z')}`,
+            ),
+        ).toBe(false);
+    });
+
+    it('has nothing to check without a patch', () => {
+        expect(completePatch(undefined)).toBe(true);
     });
 });

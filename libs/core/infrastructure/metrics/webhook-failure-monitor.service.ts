@@ -50,21 +50,7 @@ export class WebhookFailureMonitorService {
                 now.getTime() - this.windowMinutes * 60 * 1000,
             );
 
-            const result = await this.jobRepository
-                .createQueryBuilder('job')
-                .select(
-                    "COUNT(*) FILTER (WHERE job.status = 'FAILED')",
-                    'failed',
-                )
-                .addSelect(
-                    "COUNT(*) FILTER (WHERE job.status IN ('COMPLETED', 'FAILED'))",
-                    'total',
-                )
-                .where('job.workflowType = :type', {
-                    type: WorkflowType.WEBHOOK_PROCESSING,
-                })
-                .andWhere('job.updatedAt >= :since', { since })
-                .getRawOne();
+            const result = await this.readWindowCounts(since);
 
             const failed = parseInt(result?.failed ?? '0', 10);
             const total = parseInt(result?.total ?? '0', 10);
@@ -115,11 +101,13 @@ export class WebhookFailureMonitorService {
             // the heartbeat only went quiet (issue #2582). The report leaves
             // the machine, so it names the error and its code, never the
             // driver's free-form message; that stays in the log above.
+            // A statement timeout is the database under load: say that, so
+            // the incident does not read as webhooks failing (2026-12-10).
+            const report = isStatementTimeout(error)
+                ? `Webhook failure rate not measured: the database cancelled the query at its statement timeout on ${WINDOW_QUERY_ATTEMPTS} attempts (${describeError(error)}). This is database load, not a webhook failure.`
+                : `Webhook failure monitor could not run: ${describeError(error)}`;
             await this.incidentManager
-                .failHeartbeat(
-                    'API_BETTERSTACK_HEARTBEAT_WEBHOOK_URL',
-                    `Webhook failure monitor could not run: ${describeError(error)}`,
-                )
+                .failHeartbeat('API_BETTERSTACK_HEARTBEAT_WEBHOOK_URL', report)
                 .catch((heartbeatError) =>
                     // BetterStack unreachable too: say so, or the monitor
                     // goes quiet again (issue #2582).
@@ -134,6 +122,47 @@ export class WebhookFailureMonitorService {
             await this.releaseCronLock(lock);
         }
     }
+
+    /**
+     * Counts the window's finished and failed webhook jobs. A statement
+     * timeout means the database is overloaded, not that webhooks fail, so a
+     * timed-out read is tried again before the run is reported as failed. Three
+     * attempts at the 30 s timeout plus the waits stay inside the 4 min lock.
+     */
+    private async readWindowCounts(
+        since: Date,
+    ): Promise<{ failed?: string; total?: string } | undefined> {
+        for (let attempt = 1; ; attempt++) {
+            try {
+                return await this.jobRepository
+                    .createQueryBuilder('job')
+                    .select(
+                        "COUNT(*) FILTER (WHERE job.status = 'FAILED')",
+                        'failed',
+                    )
+                    .addSelect(
+                        "COUNT(*) FILTER (WHERE job.status IN ('COMPLETED', 'FAILED'))",
+                        'total',
+                    )
+                    .where('job.workflowType = :type', {
+                        type: WorkflowType.WEBHOOK_PROCESSING,
+                    })
+                    .andWhere('job.updatedAt >= :since', { since })
+                    .getRawOne();
+            } catch (error) {
+                if (
+                    !isStatementTimeout(error) ||
+                    attempt >= WINDOW_QUERY_ATTEMPTS
+                ) {
+                    throw error;
+                }
+                await this.sleep(WINDOW_QUERY_RETRY_DELAY_MS);
+            }
+        }
+    }
+
+    private sleep = (ms: number): Promise<void> =>
+        new Promise((resolve) => setTimeout(resolve, ms));
 
     private async getFailureBreakdown(since: Date): Promise<{
         topErrors: string[];
@@ -238,6 +267,17 @@ export class WebhookFailureMonitorService {
             extra,
         );
     }
+}
+
+const WINDOW_QUERY_ATTEMPTS = 3;
+const WINDOW_QUERY_RETRY_DELAY_MS = 10_000;
+
+/** Postgres 57014 (query_canceled): the statement hit its timeout. */
+function isStatementTimeout(error: unknown): boolean {
+    const code =
+        (error as { driverError?: { code?: unknown } })?.driverError?.code ??
+        (error as { code?: unknown })?.code;
+    return code === '57014';
 }
 
 function describeError(error: unknown): string {

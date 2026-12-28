@@ -14,7 +14,9 @@ describe('GitlabController', () => {
             execute: jest.fn().mockResolvedValue(undefined),
         } as any;
 
-        controller = new GitlabController(enqueueWebhookUseCase);
+        controller = new GitlabController(enqueueWebhookUseCase, {
+            query: jest.fn(),
+        });
 
         mockResponse = {
             status: jest.fn().mockReturnThis(),
@@ -44,11 +46,41 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Merge Request Hook',
                 payload: {
                     object_kind: 'merge_request',
                     object_attributes: { iid: 1 },
                 },
+            });
+        });
+
+        it('should enqueue "Push Hook" event (a default-branch push sets a Runtime environment up again)', async () => {
+            const payload = {
+                object_kind: 'push',
+                project: { id: 7, default_branch: 'main' },
+                ref: 'refs/heads/main',
+                after: 'a'.repeat(40),
+            };
+            mockRequest = {
+                headers: { 'x-gitlab-event': 'Push Hook' },
+                body: payload,
+            };
+
+            controller.handleWebhook(
+                mockRequest as Request,
+                mockResponse as Response,
+            );
+
+            expect(mockResponse.send).toHaveBeenCalledWith('Webhook received');
+
+            await new Promise((resolve) => setImmediate(resolve));
+
+            expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
+                platformType: 'GITLAB',
+                signature: null,
+                event: 'Push Hook',
+                payload,
             });
         });
 
@@ -73,6 +105,7 @@ describe('GitlabController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITLAB',
+                signature: null,
                 event: 'Note Hook',
                 payload: {
                     object_kind: 'note',
@@ -83,10 +116,10 @@ describe('GitlabController', () => {
     });
 
     describe('unsupported events - should NOT enqueue', () => {
-        it('should ignore "Push Hook" event', async () => {
+        it('should ignore "Pipeline Hook" event', async () => {
             mockRequest = {
-                headers: { 'x-gitlab-event': 'Push Hook' },
-                body: { object_kind: 'push', ref: 'refs/heads/main' },
+                headers: { 'x-gitlab-event': 'Pipeline Hook' },
+                body: { object_kind: 'pipeline' },
             };
 
             controller.handleWebhook(

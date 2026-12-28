@@ -167,7 +167,9 @@ export const SpendLimitSection = ({
         setScope(data.scope ?? "total");
         setPrices(
             Object.fromEntries(
-                data.models.map((m) => [m.model, seedPrices(m)]),
+                data.models
+                    .filter((m) => !m.kodus)
+                    .map((m) => [m.model, seedPrices(m)]),
             ),
         );
     }, [data]);
@@ -178,19 +180,27 @@ export const SpendLimitSection = ({
     // Month-to-date spend keyed by model — annotates the per-model breakdown.
     const spendByModel = useMemo(
         () =>
-            new Map((status?.byModel ?? []).map((s) => [s.model, s.spentUsd])),
+            new Map((status?.byModel ?? []).map((s) => [s.model, s])),
         [status],
     );
+
+    const monthlyCost = (model: ResolvedModelPricing) => {
+        const spend = spendByModel.get(model.model);
+        if (!spend || scope !== "per-model") return undefined;
+        const gateway = spend.kodusSpentUsd ?? 0;
+        return model.kodus ? gateway : spend.spentUsd - gateway;
+    };
 
     // A model is unpriceable only when its current values aren't a valid price
     // AND the catalog can't price it either (so it can't fall back).
     const unpriceableModels = useMemo(
         () =>
             models
-                .filter(
-                    (m) =>
-                        !isModelPriceable(prices[m.model] ?? seedPrices(m)) &&
-                        !m.catalogRates,
+                .filter((m) =>
+                    m.kodus
+                        ? !m.priced
+                        : !isModelPriceable(prices[m.model] ?? seedPrices(m)) &&
+                          !m.catalogRates,
                 )
                 .map((m) => m.model),
         [models, prices],
@@ -209,7 +219,9 @@ export const SpendLimitSection = ({
         const seededScope = data?.scope ?? "total";
         const seededPrices = data
             ? Object.fromEntries(
-                  data.models.map((m) => [m.model, seedPrices(m)]),
+                  data.models
+                      .filter((m) => !m.kodus)
+                      .map((m) => [m.model, seedPrices(m)]),
               )
             : {};
         return (
@@ -258,6 +270,7 @@ export const SpendLimitSection = ({
     const buildOverrides = (): ManualPricingOverrides => {
         const overrides: ManualPricingOverrides = {};
         for (const model of models) {
+            if (model.kodus) continue;
             const current = prices[model.model];
             if (!current) continue;
 
@@ -512,16 +525,15 @@ export const SpendLimitSection = ({
                             </p>
                             {models.map((model) => (
                                 <ModelPricingCard
-                                    key={model.model}
+                                    key={JSON.stringify([
+                                        model.model,
+                                        !!model.kodus,
+                                    ])}
                                     model={model}
                                     prices={
                                         prices[model.model] ?? seedPrices(model)
                                     }
-                                    monthlySpend={
-                                        scope === "per-model"
-                                            ? spendByModel.get(model.model)
-                                            : undefined
-                                    }
+                                    monthlySpend={monthlyCost(model)}
                                     onChange={(field, value) =>
                                         updatePrice(model.model, field, value)
                                     }
@@ -695,6 +707,36 @@ function ModelPricingCard({
     onChange: (field: PriceField, value: string) => void;
     onRevert: () => void;
 }) {
+    if (model.kodus) {
+        const fields = seedPrices(model);
+        return (
+            <Card>
+                <CardHeader>{model.model} · Kodus · Read-only</CardHeader>
+                <CardContent className="text-text-secondary text-xs">
+                    {model.priced ? (
+                        <>
+                            <p>Primary rate per 1M tokens (USD)</p>
+                            <p>
+                                {PRICE_FIELDS.map(
+                                    ({ key, label }) =>
+                                        label + " " + (fields[key] || "0"),
+                                ).join(" · ")}
+                            </p>
+                            <p>
+                                Spend uses the rate charged for each call,
+                                including fallback.
+                            </p>
+                        </>
+                    ) : (
+                        "Kodus rate unavailable"
+                    )}
+                    {monthlySpend !== undefined && (
+                        <p>{formatUsd(monthlySpend)} this month</p>
+                    )}
+                </CardContent>
+            </Card>
+        );
+    }
     const catalog = catalogFieldsOf(model);
     const matchesCatalog = catalog ? fieldsEqual(prices, catalog) : false;
 

@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { IntegrationConfigService } from './integrationConfig.service';
 
@@ -11,6 +12,26 @@ const createDeferred = <T>() => {
 };
 
 describe('IntegrationConfigService', () => {
+    it('preserves the conflict when another writer changed the selection', async () => {
+        const service = new IntegrationConfigService({
+            findOne: jest.fn().mockResolvedValue({ uuid: 'config-1' }),
+            replaceRepositoriesIfUnchanged: jest.fn().mockResolvedValue(false),
+        } as any);
+        await expect(
+            service.createOrUpdateConfig(
+                IntegrationConfigKey.REPOSITORIES,
+                [{ id: 'b' }],
+                'integration-1',
+                { organizationId: 'org-1', teamId: 'team-1' },
+                'replace',
+                [{ id: 'a' }, { id: 'b' }],
+            ),
+        ).rejects.toMatchObject({
+            constructor: ConflictException,
+            status: 409,
+            message: 'Repository selection changed. Reload and try again.',
+        });
+    });
     it('waits for repository config updates before resolving', async () => {
         const deferred = createDeferred<any>();
         const repository = {
@@ -215,5 +236,23 @@ describe('IntegrationConfigService.repositoryIdsListedByOtherConnections', () =>
         );
 
         expect([...ids].sort()).toEqual(['1', '2', '42']);
+    });
+
+    it('uses the caller-provided server when the connection has no stored repository list yet', async () => {
+        const repository = {
+            findRepositoryListsOfOrganization: jest
+                .fn()
+                .mockResolvedValue(lists.slice(1)),
+        } as any;
+        const service = new IntegrationConfigService(repository);
+
+        const ids = await service.repositoryIdsListedByOtherConnections(
+            'org-1',
+            'mine',
+            { platform: 'GITLAB' as any, host: 'https://git.a.io' },
+        );
+
+        // Only other-same-server (id 2) matches git.a.io; git.b.io (42) and Forgejo (1) do not collide.
+        expect([...ids]).toEqual(['2']);
     });
 });

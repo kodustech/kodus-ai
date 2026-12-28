@@ -10,6 +10,9 @@ import { join } from 'path';
  * in 1.x) and from the file system's directory order, so it differed
  * between versions and between macOS and Linux. Listing the files sorted
  * makes ties run in file-name order everywhere.
+ *
+ * Test files are skipped: a spec left in the directory would otherwise be
+ * loaded as a migration, and its top-level `describe` stops the whole run.
  */
 export function sortedMigrationFiles(directory: string): string[] {
     let entries: string[];
@@ -23,7 +26,8 @@ export function sortedMigrationFiles(directory: string): string[] {
         .filter(
             (name) =>
                 (name.endsWith('.ts') || name.endsWith('.js')) &&
-                !name.endsWith('.d.ts'),
+                !name.endsWith('.d.ts') &&
+                !/\.(spec|test)\.[jt]s$/.test(name),
         )
         .sort()
         .map((name) => join(directory, name));

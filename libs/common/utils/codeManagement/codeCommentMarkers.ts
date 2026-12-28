@@ -22,6 +22,12 @@ const EXACT_MARKERS = [
  */
 const PATTERN_MARKERS = [
     /@?kody\s+(start(-review)?|review)\b|start-review/i,
+    // The `@kody runtime` command itself, anchored: a human thread that only
+    // mentions "Kody Runtime" stays in what the review reads.
+    /^\s*@kody\s+runtime(?=\s|$)/i,
+    // The Kody Runtime's own comments and replies (`<!-- kody-runtime:comment -->`,
+    // `<!-- kody-runtime:comment env=… -->`, `<!-- kody-runtime:skipped:… -->`).
+    /<!--\s*kody-runtime:/i,
 ] as const;
 
 /**
@@ -60,6 +66,56 @@ export const KODY_REVIEW_COMMAND_PATTERN =
 export const KODY_REVIEW_MARKER_PATTERN = /<!--\s*kody-codereview\s*-->/i;
 export const KODY_MENTION_NON_REVIEW_PATTERN =
     /^\s*@kody\b(?!\s+(start-review|review)(?=\s|$))/i;
+
+/**
+ * Kody Proof on-demand trigger (`@kody proof`, with `@kody runtime` kept as an
+ * alias). Not a review command: the GitHub handler hands it to the Runtime
+ * trigger, which checks who asked and starts a Run when the repository is in an
+ * environment. Anywhere else it stays what it was before: a chat mention.
+ */
+export const KODY_RUNTIME_COMMAND_PATTERN =
+    /^\s*@kody\s+(?:proof|runtime)(?=\s|$)/i;
+
+/**
+ * `@kody proof --all`: the Proof Run and a Proof Flows run (the repository's e2e suite, in its own lifecycle with its own
+ * check) on the same PR, started together and never tied to each other. Plain `@kody proof` runs the Proof agent only.
+ */
+export const KODY_RUNTIME_ALL_COMMAND_PATTERN =
+    /^\s*@kody\s+(?:proof|runtime)(?=\s)[ \t]+[^\n]*?(?<![\w-])--all(?![\w-])/i;
+
+export const isRuntimeAllCommand = (text: string | undefined | null): boolean => !!text && KODY_RUNTIME_ALL_COMMAND_PATTERN.test(text);
+
+const KODY_RUNTIME_COMMAND_LINE_PATTERN = /^\s*@kody\s+(?:proof|runtime)(?=\s|$)([^\n]*)/i;
+const RUNTIME_ENVIRONMENT_NAME_TOKEN = /^[\w.-]{1,128}$/;
+/** At most this many environments a comment names: more is a sentence, not a list of names. */
+export const RUNTIME_COMMAND_MAX_ENVIRONMENTS = 8;
+
+/**
+ * `@kody proof legacy mobile`: the environments of the repository the comment names, on the command's own line, lower
+ * case. Flags (`--all`) are not names; a name with spaces is written with dashes (runtimeEnvironmentNameKey). Absent
+ * when it names none: the PR's changes choose the environments (each environment's scope).
+ */
+export const runtimeCommandEnvironments = (text: string | undefined | null): string[] | undefined => {
+    const line = text ? KODY_RUNTIME_COMMAND_LINE_PATTERN.exec(text)?.[1] : undefined;
+    if (!line) return undefined;
+    const tokens = line.trim().split(/[\s,]+/).filter((t) => t && !t.startsWith('-'));
+    if (!tokens.length || tokens.length > RUNTIME_COMMAND_MAX_ENVIRONMENTS || !tokens.every((t) => RUNTIME_ENVIRONMENT_NAME_TOKEN.test(t))) return undefined;
+    return [...new Set(tokens.map((t) => t.toLowerCase()))];
+};
+
+/** What a `@kody proof` comment asks beyond the Proof Run: Proof Flows (`--all`) and the environments it names. */
+export const runtimeCommandOptions = (text: string | undefined | null): { flows?: true; environments?: string[] } => {
+    const environments = runtimeCommandEnvironments(text);
+    return { ...(isRuntimeAllCommand(text) ? { flows: true as const } : {}), ...(environments ? { environments } : {}) };
+};
+
+/** How a comment writes an environment's name: lower case, spaces as dashes ("Self hosted" is `self-hosted`). */
+export const runtimeEnvironmentNameKey = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, '-');
+
+export const isRuntimeCommand = (text: string | undefined | null): boolean => {
+    if (!text) return false;
+    return KODY_RUNTIME_COMMAND_PATTERN.test(text);
+};
 
 /**
  * Force re-review flag. Customers add `--force` to bypass the "no new

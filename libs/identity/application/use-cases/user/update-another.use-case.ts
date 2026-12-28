@@ -1,6 +1,6 @@
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { createLogger } from '@libs/core/log/logger';
@@ -29,6 +29,7 @@ import { ActionType } from '@libs/core/infrastructure/config/types/general/codeR
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
 @Injectable()
 export class UpdateAnotherUserUseCase implements IUseCase {
@@ -101,6 +102,12 @@ export class UpdateAnotherUserUseCase implements IUseCase {
                     'Target user is not a member of the organization team',
                 );
             }
+
+            await this.ensureAnActiveOwnerRemains(
+                targetUser,
+                data,
+                organization.uuid,
+            );
 
             const previousRole = targetUser.role;
 
@@ -200,6 +207,39 @@ export class UpdateAnotherUserUseCase implements IUseCase {
                 context: UpdateAnotherUserUseCase.name,
             });
             throw error;
+        }
+    }
+
+    // Only owners can change roles, so an organization left without an
+    // active owner cannot get one back.
+    private async ensureAnActiveOwnerRemains(
+        targetUser: IUser,
+        { role, status }: UpdateAnotherUserDto,
+        organizationId: string,
+    ): Promise<void> {
+        const isActiveOwner =
+            targetUser.role === Role.OWNER &&
+            targetUser.status === STATUS.ACTIVE;
+        const leavesOwnership =
+            (role && role !== Role.OWNER) ||
+            (status && status !== STATUS.ACTIVE);
+
+        if (!isActiveOwner || !leavesOwnership) {
+            return;
+        }
+
+        const activeOwners = await this.usersService.find(
+            { organization: { uuid: organizationId }, role: Role.OWNER },
+            [STATUS.ACTIVE],
+        );
+        const otherActiveOwners = (activeOwners ?? []).filter(
+            (owner) => owner.uuid !== targetUser.uuid,
+        );
+
+        if (otherActiveOwners.length === 0) {
+            throw new BadRequestException(
+                'The organization must keep at least one active owner',
+            );
         }
     }
 }

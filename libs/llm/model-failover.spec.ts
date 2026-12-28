@@ -392,6 +392,26 @@ describe('the failed attempt is recorded ON the error', () => {
     const providerSlot = (model: string, provider: string): NormalizedModel =>
         ({ model, byokModelId: model, provider, apiKey: 'enc' }) as any;
 
+    it('attributes an independent failure racing cancellation to the active slot', async () => {
+        const caller = new AbortController();
+        const failure = err('TRANSIENT');
+        const runOne = jest.fn(async () => {
+            caller.abort(err('TRANSIENT'));
+            throw failure;
+        });
+        await expect(
+            runWithModelFailover([slot('primary'), slot('backup')], runOne, {
+                ...opts,
+                signal: caller.signal,
+            }),
+        ).rejects.toBe(failure);
+        expect(runOne).toHaveBeenCalledTimes(1);
+        expect(readAttemptedSlot(failure)).toStrictEqual({
+            model: 'primary',
+            provider: 'openai',
+        });
+    });
+
     it('names the FALLBACK when the fallback is what failed', async () => {
         // The whole point. Downstream reporting otherwise re-reads the slot
         // resolved before the run and names the primary — a model that did not

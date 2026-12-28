@@ -23,9 +23,6 @@ const MOCK_DEFAULTS = {
         business_logic: false,
     },
     suggestionControl: {
-        groupingMode: 'file',
-        limitationType: 'by_file',
-        maxSuggestions: 15,
         severityLevelFilter: 'all',
         applyFiltersToKodyRules: false,
     },
@@ -215,39 +212,20 @@ describe('CodeReviewConfigLogHandler', () => {
     // ─── Suggestion control ───
 
     describe('suggestion control', () => {
-        it('detects groupingMode change', async () => {
+        it('writes no entry when only retired keys drop out', async () => {
             await callHandler(
-                { suggestionControl: { groupingMode: 'file' } },
-                { suggestionControl: { groupingMode: 'full' } },
+                {
+                    suggestionControl: {
+                        groupingMode: 'full',
+                        limitationType: 'pr',
+                        maxSuggestions: 3,
+                        severityLimits: { high: 2 },
+                    },
+                },
+                { suggestionControl: {} },
             );
 
-            const data = extractChangedData(mockUnified.saveLogEntry);
-            expect(data).toHaveLength(1);
-            expect(data[0].description).toContain('Grouping Mode');
-        });
-
-        it('detects limitationType change', async () => {
-            await callHandler(
-                { suggestionControl: { limitationType: 'by_file' } },
-                { suggestionControl: { limitationType: 'by_pr' } },
-            );
-
-            const data = extractChangedData(mockUnified.saveLogEntry);
-            expect(data).toHaveLength(1);
-            expect(data[0].description).toContain('Limitation Type');
-        });
-
-        it('detects maxSuggestions numeric change', async () => {
-            await callHandler(
-                { suggestionControl: { maxSuggestions: 15 } },
-                { suggestionControl: { maxSuggestions: 25 } },
-            );
-
-            const data = extractChangedData(mockUnified.saveLogEntry);
-            expect(data).toHaveLength(1);
-            expect(data[0].description).toContain('Max Suggestions');
-            expect(data[0].description).toContain('15');
-            expect(data[0].description).toContain('25');
+            expect(mockUnified.saveLogEntry).not.toHaveBeenCalled();
         });
 
         it('detects severityLevelFilter change', async () => {
@@ -763,7 +741,7 @@ describe('CodeReviewConfigLogHandler — deterministic units', () => {
         it('returns the defaults unchanged when the delta is null', () => {
             const result = h().resolveAgainstParent(null);
             expect(result.pullRequestApprovalActive).toBe(false);
-            expect(result.suggestionControl.maxSuggestions).toBe(15);
+            expect(result.suggestionControl.severityLevelFilter).toBe('all');
             expect(result.summary.behaviourForExistingDescription).toBe(
                 'concatenate',
             );
@@ -772,26 +750,35 @@ describe('CodeReviewConfigLogHandler — deterministic units', () => {
         it('overlays the delta on top of the defaults (nested merge preserved)', () => {
             const result = h().resolveAgainstParent({
                 pullRequestApprovalActive: true,
-                suggestionControl: { maxSuggestions: 42 },
+                suggestionControl: { severityLevelFilter: 'high' },
             });
 
             expect(result.pullRequestApprovalActive).toBe(true);
             // overridden nested key
-            expect(result.suggestionControl.maxSuggestions).toBe(42);
+            expect(result.suggestionControl.severityLevelFilter).toBe('high');
             // sibling nested key survives from defaults
-            expect(result.suggestionControl.groupingMode).toBe('file');
+            expect(result.suggestionControl.applyFiltersToKodyRules).toBe(
+                false,
+            );
         });
 
         it('fills a key the delta leaves out from the parent, not the defaults', () => {
             const result = h().resolveAgainstParent(
                 { pullRequestApprovalActive: true },
-                { runOnDraft: true, suggestionControl: { maxSuggestions: 7 } },
+                {
+                    runOnDraft: true,
+                    suggestionControl: { severityLevelFilter: 'critical' },
+                },
             );
 
             expect(result.pullRequestApprovalActive).toBe(true);
             expect(result.runOnDraft).toBe(true);
-            expect(result.suggestionControl.maxSuggestions).toBe(7);
-            expect(result.suggestionControl.groupingMode).toBe('file');
+            expect(result.suggestionControl.severityLevelFilter).toBe(
+                'critical',
+            );
+            expect(result.suggestionControl.applyFiltersToKodyRules).toBe(
+                false,
+            );
         });
     });
 

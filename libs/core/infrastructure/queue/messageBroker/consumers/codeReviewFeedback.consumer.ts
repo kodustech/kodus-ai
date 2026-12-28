@@ -1,3 +1,8 @@
+import { RUN_BUDGET_MS } from '@libs/code-review/application/use-cases/codeReviewFeedback/get-reactions.use-case';
+import {
+    ReactionSyncDeadlineError,
+    ReactionSyncAbortedError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import {
     RabbitSubscribe,
     MessageHandlerErrorBehavior,
@@ -7,7 +12,10 @@ import { Injectable } from '@nestjs/common';
 import { ConsumeMessage } from 'amqplib';
 
 import { SaveCodeReviewFeedbackUseCase } from '@libs/code-review/application/use-cases/codeReviewFeedback/save-feedback.use-case';
-import { createRabbitMQErrorHandlerWithFallback } from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
+import {
+    createRabbitMQErrorHandlerWithFallback,
+    QueueContinuation,
+} from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 
 /**
@@ -52,6 +60,8 @@ export class CodeReviewFeedbackConsumer {
         },
     })
     async handleSyncCodeReviewReactions(message: any, amqpMsg: ConsumeMessage) {
+        // Count feedback loading and PR aggregation against the read budget.
+        const deadline = Date.now() + RUN_BUDGET_MS;
         const payload = message?.payload;
         const headers = amqpMsg?.properties?.headers;
         const messageId = amqpMsg?.properties?.messageId;
@@ -94,7 +104,10 @@ export class CodeReviewFeedbackConsumer {
 
                     try {
                         await this.withTimeout(
-                            this.saveCodeReviewFeedbackUseCase.execute(payload),
+                            this.saveCodeReviewFeedbackUseCase.execute(
+                                payload,
+                                deadline,
+                            ),
                             this.handlerTimeoutMs,
                             'syncCodeReviewReactions',
                         );
@@ -131,6 +144,47 @@ export class CodeReviewFeedbackConsumer {
                             },
                         });
 
+                        // The retry publisher forwards the raw AMQP content.
+                        // Only narrow it after partial results were persisted.
+                        if (
+                            (error instanceof ReactionSyncDeadlineError ||
+                                error instanceof ReactionSyncAbortedError) &&
+                            amqpMsg &&
+                            error.unreadRefs.length &&
+                            error.unreadRefs.every(
+                                (ref) =>
+                                    ref.repositoryId &&
+                                    Number.isInteger(ref.number),
+                            )
+                        ) {
+                            amqpMsg.content = Buffer.from(
+                                JSON.stringify({
+                                    ...message,
+                                    payload: {
+                                        ...payload,
+                                        pullRequestRefs: error.unreadRefs,
+                                        automationExecutionsPRs: [
+                                            ...new Set(
+                                                error.unreadRefs.map(
+                                                    (ref) => ref.number,
+                                                ),
+                                            ),
+                                        ],
+                                    },
+                                }),
+                            );
+                            // Legacy messages contain only PR numbers, which can
+                            // repeat across repositories. Use the fetched batch size.
+                            const previousSize =
+                                payload.pullRequestRefs?.length ||
+                                error.batchSize;
+                            if (
+                                error.unreadRefs.length < previousSize &&
+                                error.unreadRefs.length < error.batchSize
+                            ) {
+                                throw new QueueContinuation(error);
+                            }
+                        }
                         throw error;
                     }
                 } else {

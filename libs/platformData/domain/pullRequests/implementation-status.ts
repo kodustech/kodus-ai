@@ -76,9 +76,21 @@ export type ImplementationUnmeasuredReason =
     /** Only the whole PR's diff (or no patch) was available, not the changes since the last review. */
     | 'diff_unavailable';
 
+/**
+ * How the check reads a push, stored on each record so a rate can be told
+ * apart by method. Records without one were written by version 1 (#2449).
+ * 2: a file whose diff since the review is unreadable (a base-branch merge
+ * past the provider's compare cap, a patch the provider left out) is read at
+ * the reviewed commit and at the head; a patch too big for the model keeps
+ * only the hunks near the suggestion (#2964).
+ */
+export const IMPLEMENTATION_CHECK_VERSION = 2;
+
 /** The last implementation check that looked at a suggestion. */
 export interface ImplementationCheckRecord {
     checkedAt: string;
+    /** `IMPLEMENTATION_CHECK_VERSION` of the check that wrote it; absent = 1. */
+    version?: number;
     outcome: 'decided' | 'unmeasured';
     /**
      * The last status a check decided, also when it did not overwrite a higher

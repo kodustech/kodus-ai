@@ -136,6 +136,7 @@ const STEP_EVALS = {
     },
     'implementation-check': {
         smoke: ['implementation-check'],
+        files: require('./nightly-evals').byId('implementation-check').files,
         primary: {
             id: 'implementation-check',
             label: 'Verdicts right',

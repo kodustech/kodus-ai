@@ -12,9 +12,8 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { type CodeReviewFormType } from "../_types";
 import {
-    buildCodeReviewSettingsHydrationKey,
     buildCodeReviewSettingsScopeKey,
-    shouldHydrateCodeReviewForm,
+    shouldResetCodeReviewFormForScopeChange,
 } from "../_utils/settings-shell";
 import {
     useCodeReviewConfig,
@@ -75,11 +74,7 @@ export default function Layout(props: React.PropsWithChildren) {
             ),
         [config, defaultCodeReviewConfig?.v2PromptOverrides, language],
     );
-    const hydrationKey = useMemo(
-        () => buildCodeReviewSettingsHydrationKey(scopeKey, language),
-        [language, scopeKey],
-    );
-    const hydratedStateKeyRef = useRef(hydrationKey);
+    const appliedScopeRef = useRef(scopeKey);
     const appliedFormValuesRef = useRef(initialFormValues);
 
     const canEdit = usePermission(
@@ -124,9 +119,9 @@ export default function Layout(props: React.PropsWithChildren) {
 
     useEffect(() => {
         if (
-            !shouldHydrateCodeReviewForm(
-                hydratedStateKeyRef.current,
-                hydrationKey,
+            !shouldResetCodeReviewFormForScopeChange(
+                appliedScopeRef.current,
+                scopeKey,
             )
         ) {
             if (appliedFormValuesRef.current === initialFormValues) return;
@@ -146,9 +141,9 @@ export default function Layout(props: React.PropsWithChildren) {
         }
 
         form.reset(initialFormValues);
-        hydratedStateKeyRef.current = hydrationKey;
+        appliedScopeRef.current = scopeKey;
         appliedFormValuesRef.current = initialFormValues;
-    }, [form, hydrationKey, initialFormValues]);
+    }, [form, scopeKey, initialFormValues]);
 
     const scrollToDirtyField = useCallback(() => {
         const dirtyKey = findFirstDirtyFieldOutsidePromptOverrides(

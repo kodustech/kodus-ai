@@ -103,6 +103,7 @@ function setup(renamed = false) {
         { findOne: async () => null } as any,
         { findByKey: async () => null } as any,
         {} as any,
+        { report: async () => undefined } as any,
     );
     const risk = new AssessPrRiskStage(
         new PrRiskAssessmentService(

@@ -91,6 +91,7 @@ export function buildOrchestratorInput(
             !context.pipelineMetadata?.forceFullRerun &&
             !!context.lastExecution?.lastAnalyzedCommit,
         prFilePaths: context.prFilePaths,
+        specPullRequestFiles: context.specPullRequestFiles,
         // remoteCommands is undefined when no sandbox is available (e.g. trial
         // mode). The agent loop detects the empty-tools case and switches to a
         // self-contained analysis variant.
@@ -101,7 +102,9 @@ export function buildOrchestratorInput(
         // success — so a consumer that needs to distinguish "found nothing"
         // from "could not look" reads this instead. Always built, so a
         // consumer never has to guess what an absent field meant.
-        repoLookup: buildRepoLookup(context.sandboxHandle, moduleLogger),
+        repoLookup: buildRepoLookup(context.sandboxHandle, moduleLogger, {
+            cause: context.sandboxUnavailableCause,
+        }),
         prNumber: computed.prNumber,
         repositoryId: computed.repositoryId,
         repositoryFullName:

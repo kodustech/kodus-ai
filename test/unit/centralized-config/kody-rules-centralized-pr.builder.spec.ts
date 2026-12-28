@@ -33,6 +33,28 @@ describe('formatRuleToYaml — enabled field', () => {
     });
 });
 
+describe('formatRuleToYaml — severity', () => {
+    const base = { title: 'No console.log', rule: 'Do not commit console.log' };
+
+    it.each(['Low', 'Medium', 'High', 'Critical', 'high'])(
+        'writes %s in the lowercase form the sync accepts',
+        (severity) => {
+            const parsed = yaml.load(
+                formatRuleToYaml({ ...base, severity }),
+            ) as Record<string, unknown>;
+            expect(parsed.severity).toBe(severity.toLowerCase());
+        },
+    );
+
+    it('omits severity when the rule has none', () => {
+        const parsed = yaml.load(formatRuleToYaml(base)) as Record<
+            string,
+            unknown
+        >;
+        expect('severity' in parsed).toBe(false);
+    });
+});
+
 describe('formatRuleToYaml — Nest class instances', () => {
     const base = { title: 'No console.log', rule: 'Do not commit console.log' };
 

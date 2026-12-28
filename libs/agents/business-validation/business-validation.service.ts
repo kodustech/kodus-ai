@@ -2,6 +2,16 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
+import {
+    type IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    selectedRepositoriesByFullName,
+    selectedRepositoriesOf,
+    selectedRepositoryById,
+    storedFullNameOf,
+} from '@libs/integrations/domain/integrations/utils/selected-repositories';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     pullRequestSessionId,
@@ -36,6 +46,7 @@ import type {
     BusinessValidationRequest,
     BusinessValidationResult,
     FoundTask,
+    NotJudgedTask,
     ResolutionAttempt,
     Task,
     TaskCheck,
@@ -238,6 +249,9 @@ export class BusinessValidationService {
         @Optional() private readonly byokErrorCounter?: ByokErrorCounter,
         @Optional() private readonly notifications?: NotificationService,
         @Optional() private readonly rateLimiter?: NotificationRateLimiter,
+        @Optional()
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService?: IIntegrationConfigService,
     ) {}
 
     async validate(
@@ -265,8 +279,22 @@ export class BusinessValidationService {
                             : undefined,
                     door: request.door,
                 },
+                input: {
+                    door: request.door,
+                    pullRequestId,
+                    taskInput: request.taskInput,
+                },
             },
             () => this.run(request),
+            (result) => ({
+                outcome: result.outcome.kind,
+                passed:
+                    result.outcome.kind === 'validated'
+                        ? result.outcome.passed
+                        : undefined,
+                references: result.references.length,
+                trackers: result.trackers,
+            }),
         );
     }
 
@@ -332,7 +360,15 @@ export class BusinessValidationService {
             try {
                 resolution = await resolveTasks(wanted, trackers, {
                     organizationAndTeamData: request.organizationAndTeamData,
-                    repository: this.repositoryOf(request),
+                    ...(await this.repositoryToRead(
+                        request.organizationAndTeamData,
+                        request.repository,
+                    )),
+                    referableRepositories: await this.referableRepositories(
+                        wanted,
+                        request.organizationAndTeamData,
+                        request.repository,
+                    ),
                     signal: request.signal,
                 });
             } finally {
@@ -387,11 +423,15 @@ export class BusinessValidationService {
                 { kind: 'skipped' }
             >['reason'],
             message: string,
+            timeout?: JudgeTimeout,
         ): Promise<BusinessValidationOutcome> => ({
             kind: 'skipped',
             reason,
             // Only a door that answers needs the text in the team's language.
             message: this.answers(request) ? await translate(message) : message,
+            // The PR page names a timeout's model and limit too: the
+            // automatic review posts nothing on the PR (#2747).
+            ...(timeout ? { timeout } : {}),
         });
 
         // A bot's PR (a dependency bump) has no task to name.
@@ -588,37 +628,44 @@ export class BusinessValidationService {
         const thinAfterJudge = judged
             .filter((c): c is { thin: Task } => !!c && 'thin' in c)
             .map((c) => c.thin);
-        const timedOut = judged.find(
-            (c): c is { timedOut: JudgeTimeout } => !!c && 'timedOut' in c,
+        // A task the judge failed or ran out of time on stays named beside
+        // the others, or a multi-task PR reads as fully checked (#2747).
+        const notJudged: NotJudgedTask[] = judged.flatMap((c, i) =>
+            !c
+                ? [{ task: judgeable[i].task }]
+                : 'timedOut' in c
+                  ? [{ task: judgeable[i].task, timeout: c.timedOut }]
+                  : [],
         );
+        const allThin = [...thinAfterJudge, ...thin];
+        if (!checks.length && allThin.length) {
+            return {
+                kind: 'task_too_thin',
+                tasks: allThin,
+                message: await translate(
+                    messages.taskTooThinMessage(allThin, notJudged),
+                ),
+                ...(notJudged.length ? { notJudged } : {}),
+            };
+        }
         if (!checks.length) {
-            if (thinAfterJudge.length) {
-                return {
-                    kind: 'task_too_thin',
-                    tasks: [...thinAfterJudge, ...thin],
-                    message: await translate(
-                        messages.taskTooThinMessage([
-                            ...thinAfterJudge,
-                            ...thin,
-                        ]),
-                    ),
-                };
-            }
-            if (timedOut) {
-                return skip(
-                    'judge_timeout',
-                    messages.judgeTimeoutMessage(timedOut.timedOut),
-                );
-            }
-            return skip('judge_failed', messages.judgeFailedMessage());
+            const timedOut = notJudged.find((n) => n.timeout)?.timeout;
+            return timedOut
+                ? skip(
+                      'judge_timeout',
+                      messages.judgeTimeoutMessage(timedOut),
+                      timedOut,
+                  )
+                : skip('judge_failed', messages.judgeFailedMessage());
         }
 
         return {
             kind: 'validated',
             checks,
-            thinTasks: [...thinAfterJudge, ...thin],
+            thinTasks: allThin,
             passed: checks.every((c) => c.passed),
             unseenFiles,
+            ...(notJudged.length ? { notJudged } : {}),
         };
     }
 
@@ -966,6 +1013,11 @@ export class BusinessValidationService {
             resolution = await resolveTasks(references.slice(0, 1), trackers, {
                 organizationAndTeamData,
                 ...(repository ? { repository } : {}),
+                referableRepositories: await this.referableRepositories(
+                    references.slice(0, 1),
+                    organizationAndTeamData,
+                    repository,
+                ),
             });
         } finally {
             await this.release(
@@ -1193,10 +1245,143 @@ export class BusinessValidationService {
         }
     }
 
-    private repositoryOf(request: BusinessValidationRequest) {
-        return request.repository
-            ? repositoryForLookup(request.repository)
-            : undefined;
+    /**
+     * The repositories a reference to another repository may be read from:
+     * those the workspace selected on the Git connection of the PR's own
+     * repository, or every selected one when no repository is given. Read
+     * only when a reference names a repository; none when the selection
+     * cannot be read or does not hold the PR's repository.
+     */
+    private async referableRepositories(
+        references: TaskReference[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        own?: { id?: string; owner?: string; name: string; fullName?: string },
+    ): Promise<Array<{ owner: string; name: string }>> {
+        if (
+            !this.integrationConfigService ||
+            !references.some(
+                (reference) =>
+                    reference.kind === 'git_issue' && reference.repository,
+            )
+        ) {
+            return [];
+        }
+        try {
+            const selected = await selectedRepositoriesOf(
+                this.integrationConfigService,
+                organizationAndTeamData,
+            );
+            let pool = selected;
+            if (own) {
+                const lookup = repositoryForLookup(own);
+                const named = selectedRepositoriesByFullName(
+                    selected,
+                    `${lookup.owner}/${lookup.name}`,
+                );
+                const entry = own.id
+                    ? selectedRepositoryById(selected, own.id)
+                    : named.length === 1
+                      ? named[0]
+                      : undefined;
+                pool = entry
+                    ? selected.filter(
+                          (candidate) =>
+                              candidate.integrationId === entry.integrationId,
+                      )
+                    : [];
+            }
+            return pool.flatMap((candidate) => {
+                const full = storedFullNameOf(candidate.repository);
+                const cut = full?.lastIndexOf('/') ?? -1;
+                return full && cut > 0
+                    ? [{ owner: full.slice(0, cut), name: full.slice(cut + 1) }]
+                    : [];
+            });
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Business validation could not read the selected repositories',
+                context: BusinessValidationService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                },
+            });
+            return [];
+        }
+    }
+
+    /**
+     * The repository a bare issue number (`#12`) is read from: the one the
+     * run is about, when the workspace selected it. A run can be asked about
+     * a repository by what a request says of it; one the workspace did not
+     * select has no issue read, with the name the request gave or any other.
+     * Selected under its id with another name, it is read as it is stored.
+     */
+    private async repositoryToRead(
+        organizationAndTeamData: OrganizationAndTeamData,
+        own?: { id?: string; owner?: string; name: string; fullName?: string },
+    ): Promise<{
+        repository?: { owner?: string; name: string };
+        repositoryOutsideSelection?: true;
+    }> {
+        if (!own) return {};
+        const lookup = repositoryForLookup(own);
+        // Not wired (a module that never reads a selection): as given.
+        if (!this.integrationConfigService) return { repository: lookup };
+        try {
+            const selected = await selectedRepositoriesOf(
+                this.integrationConfigService,
+                organizationAndTeamData,
+            );
+            const named = lookup.owner
+                ? selectedRepositoriesByFullName(
+                      selected,
+                      `${lookup.owner}/${lookup.name}`,
+                  )
+                : [];
+            const byId =
+                own.id !== undefined && own.id !== null && own.id !== ''
+                    ? selected.filter(
+                          (entry) =>
+                              String(entry.repository.id) === String(own.id),
+                      )
+                    : [];
+            if (named.length || (byId.length && !lookup.owner)) {
+                return { repository: lookup };
+            }
+            if (byId.length === 1) {
+                const stored = byId[0].repository;
+                const full = storedFullNameOf(stored);
+                const cut = full?.lastIndexOf('/') ?? -1;
+                if (full && cut > 0) {
+                    return {
+                        repository: {
+                            owner: full.slice(0, cut),
+                            name: full.slice(cut + 1),
+                        },
+                    };
+                }
+                // Stored without its owner: there is none to compare with.
+                return {
+                    repository:
+                        stored.name.toLowerCase() === lookup.name.toLowerCase()
+                            ? lookup
+                            : { name: stored.name },
+                };
+            }
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Business validation could not read the selected repositories',
+                context: BusinessValidationService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                },
+            });
+        }
+        return { repositoryOutsideSelection: true };
     }
 
     private async loadDiff(
@@ -1411,6 +1596,9 @@ export class BusinessValidationService {
                     ? {
                           verdicts: outcome.checks.map(verdictLine),
                           thinTasks: outcome.thinTasks.map((t) => t.id),
+                          notJudged: (outcome.notJudged ?? []).map(
+                              (n) => n.task.id,
+                          ),
                           unseenFiles: outcome.unseenFiles.length,
                       }
                     : {}),

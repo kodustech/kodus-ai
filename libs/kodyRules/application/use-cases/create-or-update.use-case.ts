@@ -162,7 +162,7 @@ export class CreateOrUpdateKodyRulesUseCase {
                 const centralizedEnabledForScope =
                     await this.isCentralizedEnabledForRuleMutation(
                         organizationAndTeamData,
-                        kodyRule.repositoryId,
+                        kodyRule,
                     );
 
                 if (centralizedEnabledForScope) {
@@ -333,8 +333,8 @@ export class CreateOrUpdateKodyRulesUseCase {
      * toggled child — demanding write access on the parent would mean a
      * repo admin cannot opt their own repo out of an inherited global
      * rule ("Error disabling inheritance" 403). When the ONLY change vs
-     * the stored rule is inheritance.exclude/include, authorize against
-     * the toggled ids instead.
+     * the stored rule is inheritance.exclude/include, and the stored rule
+     * is global, authorize against the toggled ids instead.
      */
     private async resolveAuthorizationRepoIds(
         kodyRule: CreateKodyRuleDto,
@@ -360,8 +360,27 @@ export class CreateOrUpdateKodyRulesUseCase {
             existing,
             kodyRule,
         );
+        if (toggledIds) {
+            // Only a global rule is inherited by repositories. A rule kept
+            // in a repository is inherited by that repository's own
+            // directories, so its toggle is that repository's to make.
+            return this.isGlobalScope(existing.repositoryId)
+                ? toggledIds
+                : [existing.repositoryId];
+        }
 
-        return toggledIds ?? ruleScope;
+        // An update writes over the stored rule, so the caller needs the
+        // scope the rule is in as well as the one the request names.
+        return [
+            ...new Set([
+                existing.repositoryId || 'global',
+                ...(ruleScope ?? []),
+            ]),
+        ];
+    }
+
+    private isGlobalScope(repositoryId?: string): boolean {
+        return !repositoryId || repositoryId === 'global';
     }
 
     /**
@@ -698,19 +717,56 @@ export class CreateOrUpdateKodyRulesUseCase {
         }
     }
 
+    /**
+     * Read from the config the rule's PR would have gone to: the one of its
+     * repository's Git connection, or of the connection whose own config
+     * synced it. Another connection's config does not govern the rule.
+     */
     private async isCentralizedEnabledForRuleMutation(
         organizationAndTeamData: OrganizationAndTeamData,
-        repositoryId?: string,
+        kodyRule: CreateKodyRuleDto,
     ): Promise<boolean> {
         const resolvedOrgAndTeamData = await this.resolveTeamContextIfMissing(
             organizationAndTeamData,
-            repositoryId,
+            kodyRule.repositoryId,
         );
+
+        const ruleSource =
+            kodyRule.centralizedConfig ??
+            (kodyRule.uuid
+                ? (
+                      (await this.kodyRulesService.findById(
+                          kodyRule.uuid,
+                          organizationAndTeamData.organizationId,
+                      )) as Partial<IKodyRule> | null
+                  )?.centralizedConfig
+                : undefined);
+
+        const scopedOrgAndTeamData =
+            await this.centralizedConfigPrService.scopeToRepositoryConnection(
+                resolvedOrgAndTeamData,
+                kodyRule.repositoryId,
+                ruleSource,
+            );
 
         const centralizedRepository =
             await this.centralizedConfigPrService.getCentralizedRepositoryIfEnabled(
-                resolvedOrgAndTeamData,
+                scopedOrgAndTeamData,
             );
+
+        if (centralizedRepository) {
+            this.logger.warn({
+                message:
+                    'Kody rule mutation reached the direct write while its centralized config is enabled',
+                context: CreateOrUpdateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: scopedOrgAndTeamData.teamId,
+                    integrationId: scopedOrgAndTeamData.integrationId,
+                    repositoryId: kodyRule.repositoryId,
+                },
+            });
+        }
 
         return Boolean(centralizedRepository);
     }
@@ -799,11 +855,11 @@ export class CreateOrUpdateKodyRulesUseCase {
                         },
                     ];
 
-                    // native carrier for the reference-detection chain.
+                    // Reference detection is rule upkeep: the ruleGeneration task.
                     const [byokConfig, subscriptionStatus] = await Promise.all([
                         this.permissionValidationService.resolveTaskSlot(
                             detectionOrgData,
-                            LLM_TASK.codeReview,
+                            LLM_TASK.ruleGeneration,
                         ),
                         this.permissionValidationService.getSubscriptionStatus(
                             detectionOrgData,

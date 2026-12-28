@@ -114,6 +114,11 @@ describe('config remote messages | language | skills', () => {
             items: [],
             changed: true,
         });
+        vi.mocked(customAgentsService.removeKnowledge).mockResolvedValue({
+            level: 'repository',
+            items: [],
+            changed: true,
+        });
         vi.mocked(reviewLanguageService.set).mockResolvedValue({
             team: 'Core',
             language: 'pt-BR',
@@ -200,6 +205,41 @@ describe('config remote messages | language | skills', () => {
             ['main-review'],
             false,
             { team: undefined, repo: 'global', directory: undefined },
+            { kind: undefined },
+        );
+    });
+
+    it('passes --kind to remove and link, for a path that is a doc and a spec (#2921)', async () => {
+        await run(
+            'skills',
+            'remove',
+            'global',
+            'openspec/changes',
+            '--kind',
+            'spec',
+        );
+        await run(
+            'skills',
+            'link',
+            'global',
+            'openspec/changes',
+            'security',
+            '--kind',
+            'spec',
+        );
+
+        const target = { team: undefined, repo: 'global', directory: undefined };
+        expect(customAgentsService.removeKnowledge).toHaveBeenCalledWith(
+            ['openspec/changes'],
+            target,
+            { kind: 'spec' },
+        );
+        expect(customAgentsService.linkKnowledge).toHaveBeenCalledWith(
+            'openspec/changes',
+            ['security'],
+            true,
+            target,
+            { kind: 'spec' },
         );
     });
 

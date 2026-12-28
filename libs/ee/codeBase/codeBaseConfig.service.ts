@@ -101,7 +101,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         // Unused since fine-tuning left; kept so the evals that build this
         // service by position keep the same arguments on both sides.
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
-        private readonly organizationParametersService: IOrganizationParametersService,
+        organizationParametersService: IOrganizationParametersService,
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService: IParametersService,
         @Inject(forwardRef(() => KODY_RULES_SERVICE_TOKEN))
@@ -117,6 +117,27 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
     }
 
     @ValidateCodeManagementIntegration()
+    async getApprovalLabelConfig(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        files: Pick<FileChange, 'filename'>[],
+    ) {
+        const parameter = await this.parametersService.findOne({
+            configKey: ParametersKey.CODE_REVIEW_CONFIG,
+            team: { uuid: organizationAndTeamData.teamId },
+            active: true,
+        });
+        // Resolve the branch lazily inside getKodusConfigFile only for file-backed settings.
+        return this.getMergedCodeReviewConfigs(
+            organizationAndTeamData,
+            repository,
+            parameter?.configValue,
+            undefined,
+            files,
+        );
+    }
+
+    @ValidateCodeManagementIntegration({ repositoryArgIndex: 1 })
     async getConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },
@@ -539,6 +560,8 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                         'approvalPolicies',
                         'approvalLabels',
                         'approvalAuthors',
+                        'humanReviewLabelEnabled',
+                        'humanReviewLabelName',
                         'approvalSensitivePaths',
                     ].some((key) => directory.configs?.[key] !== undefined),
             ),

@@ -173,6 +173,29 @@ export async function registerOauthClient(
     return { clientId, clientSecret };
 }
 
+/** Microsoft Entra sign-in hosts: global, US Government and China clouds. */
+const ENTRA_HOSTS = new Set([
+    'login.microsoftonline.com',
+    'login.microsoftonline.us',
+    'login.partner.microsoftonline.cn',
+    'login.chinacloudapi.cn',
+]);
+
+/**
+ * Microsoft Entra's v2.0 endpoints take the resource from the scopes and
+ * refuse an authorization request whose `resource` is not exactly the host
+ * the scopes name (AADSTS9010010: `https://mcp.dev.azure.com/{org}` against
+ * `https://mcp.dev.azure.com/.default`), before the user signs in. The v1
+ * endpoints (`/oauth2/authorize`) still need `resource`.
+ */
+function takesResourceFromScopes(endpoint: string): boolean {
+    const url = new URL(endpoint);
+    return (
+        ENTRA_HOSTS.has(url.hostname.toLowerCase()) &&
+        url.pathname.includes('/oauth2/v2.0/')
+    );
+}
+
 export function buildAuthorizationUrl(params: {
     authorizationEndpoint: string;
     clientId: string;
@@ -199,7 +222,7 @@ export function buildAuthorizationUrl(params: {
         redirect_uri: redirectUri,
         code_challenge: challenge,
         code_challenge_method: 'S256',
-        resource,
+        ...(takesResourceFromScopes(authorizationEndpoint) ? {} : { resource }),
         state,
         ...(oauthScopes?.length > 0 ? { scope: oauthScopes.join(' ') } : {}),
     });

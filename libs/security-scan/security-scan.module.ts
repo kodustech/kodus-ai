@@ -1,4 +1,10 @@
 import { forwardRef, Module } from '@nestjs/common';
+import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
+import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
+import { LicenseModule } from '@libs/ee/license/license.module';
+import { UserCoreModule } from '@libs/identity/modules/user-core.module';
+import { PermissionsModule } from '@libs/identity/modules/permissions.module';
+import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { JOB_QUEUE_SERVICE_TOKEN } from '@libs/core/workflow/domain/contracts/job-queue.service.contract';
@@ -57,6 +63,11 @@ import {
             },
         ]),
         SandboxModule,
+        UserCoreModule,
+        forwardRef(() => CodebaseModule),
+        forwardRef(() => PermissionsModule),
+        forwardRef(() => ParametersModule),
+        forwardRef(() => LicenseModule),
         forwardRef(() => PlatformModule),
         forwardRef(() => PermissionValidationModule),
         AnalyticsModule,
@@ -78,6 +89,7 @@ import {
             provide: JOB_QUEUE_SERVICE_TOKEN,
             useClass: WorkflowJobQueueService,
         },
+        LinkedRabbitContracts,
         SecurityScanJobProcessor,
         {
             provide: SECURITY_SCAN_QUEUE_PROBE_TOKEN,

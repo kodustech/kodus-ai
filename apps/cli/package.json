@@ -48,7 +48,7 @@
     "author": "Kodus",
     "license": "MIT",
     "dependencies": {
-        "@inquirer/prompts": "^8.8.1",
+        "@inquirer/prompts": "^10.0.0",
         "boxen": "^9.0.0",
         "chalk": "^6.0.1",
         "clipboardy": "^5.3.2",
@@ -76,7 +76,7 @@
         "vitest": "^5.1.2"
     },
     "engines": {
-        "node": ">=22.19.0"
+        "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
     },
     "packageManager": "pnpm@11.29.0",
     "files": [

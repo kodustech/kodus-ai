@@ -302,7 +302,11 @@ export class ReferenceDetectorService {
             byokConfig: byokSlot,
             system: systemPrompt,
             user: userPrompt,
-            runName: 'detectExternalReferences',
+            // A rule's references are rule upkeep: its own run name counts it
+            // as Rule Generation on the managed model, where no route is set.
+            runName: isRuleMode
+                ? 'kody-rules.reference-detection'
+                : 'detectExternalReferences',
             defaultModelOverride,
             organizationId: organizationAndTeamData.organizationId,
             telemetryMetadata: {

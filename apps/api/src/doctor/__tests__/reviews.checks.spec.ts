@@ -1,8 +1,11 @@
+import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
+import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import {
     MIN_DEGRADED_RUNS,
     recentReviewsCheck,
     recentSuggestionsCheck,
     ReviewRun,
+    skipReasonOf,
     SuggestionsDeps,
 } from '../checks/reviews.checks';
 import { DoctorContext, DoctorResult, DoctorTeam } from '../doctor.types';
@@ -217,6 +220,21 @@ describe('recent reviews (#2066)', () => {
         expect(problems(allSkipped)).toEqual([]);
     });
 
+    it('names a rebase that only took reviewed changes out of the PR (#2872)', () => {
+        expect(
+            skipReasonOf(
+                StageMessageHelper.skippedWithReason(
+                    PipelineReasons.COMMITS.REBASE_ONLY_REMOVALS,
+                    'The rebase took the reviewed changes to src/pay.ts out of the PR',
+                ),
+            ),
+        ).toEqual({
+            kind: 'settings',
+            label: 'rebase only removed changes',
+            fix: undefined,
+        });
+    });
+
     describe('skips that are not settings', () => {
         const skippedFor = (message: string) => (): ReviewRun => ({
             ...full(),
@@ -287,7 +305,7 @@ describe('recent reviews (#2066)', () => {
             expect(line(results, 'reviews.not_run')).toBeUndefined();
             expect(line(results, 'reviews.command_skipped')).toMatchObject({
                 status: 'info',
-                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true); the regular reviews were not affected.',
+                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true); the regular reviews were not affected.',
             });
         });
 
@@ -349,6 +367,21 @@ describe('recent reviews (#2066)', () => {
             expect(line(results, 'reviews.full')).toBeUndefined();
         });
 
+        it('failed Heavy lenses get their own line, not other_losses (#2364)', async () => {
+            const lensesFailed = (): ReviewRun => ({
+                ...full(),
+                warningKinds: ['HEAVY_LENSES_FAILED'],
+            });
+            const results = await recentReviewsCheck(
+                deps({ list: [...runs(7), ...runs(3, lensesFailed)] }),
+            ).run(ctx());
+
+            expect(line(results, 'reviews.heavy_lenses')).toMatchObject({
+                title: '3 of 10 reviews ran Heavy mode with some specialist lenses failing.',
+            });
+            expect(line(results, 'reviews.other_losses')).toBeUndefined();
+        });
+
         it('a kind no line explains is still a loss, never "ran in full"', async () => {
             const lost = (): ReviewRun => ({
                 ...full(),
@@ -386,6 +419,22 @@ describe('recent reviews (#2066)', () => {
             );
             expect(problems(results)).toEqual([]);
             expect(line(benign, 'reviews.full')?.status).toBe('ok');
+        });
+
+        it('a rule judged on the diff alone is a note, not a loss (#2947)', async () => {
+            const onDiff = (): ReviewRun => ({
+                ...full(),
+                warningKinds: ['RULE_JUDGED_ON_DIFF'],
+            });
+            const results = await recentReviewsCheck(
+                deps({ list: runs(4, onDiff) }),
+            ).run(ctx());
+
+            expect(line(results, 'reviews.kody_rules_on_diff')?.status).toBe(
+                'info',
+            );
+            expect(line(results, 'reviews.other_losses')).toBeUndefined();
+            expect(problems(results)).toEqual([]);
         });
     });
 

@@ -37,4 +37,8 @@ export const REQUIREMENT_STATE_LABEL: Record<string, string> = {
     check_manually: "Check manually",
     not_in_task: "Not in task",
     accepted: "Accepted",
+    /** A task Kody didn't check: too thin, or no answer from the model. */
+    not_checked: "Not checked",
+    /** A document of the task Kody didn't read, so didn't check. */
+    not_read: "Not read",
 };

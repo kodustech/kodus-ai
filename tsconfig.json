@@ -89,7 +89,6 @@
         "dist",
         "apps/web",
         "apps/cli",
-        "apps/try",
         "test/unit/web",
         "ormlogs.log",
         "**/*.map"

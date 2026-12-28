@@ -88,6 +88,24 @@ function setup(approvalActive: boolean, provider = PlatformType.GITHUB) {
     return { run, save, stored, authorization, code, centralized };
 }
 
+it('stores Runtime in the shared review configuration and removes the repo value on inherit', async () => {
+    const global = setup(true);
+    await global.run({ runtimeEnabled: true });
+    expect(global.save.mock.calls[0][1].configs.runtimeEnabled).toBe(true);
+
+    const repo = setup(true);
+    Object.assign(repo.stored.configs, { runtimeEnabled: true });
+    await repo.run({ runtimeEnabled: false }, { repositoryId: 'repo' });
+    expect(repo.save.mock.calls[0][1].repositories[0].configs.runtimeEnabled).toBe(false);
+
+    const inherited = setup(true);
+    Object.assign(inherited.stored.configs, { runtimeEnabled: true });
+    inherited.stored.repositories[0].configs = { runtimeEnabled: false };
+    await inherited.run({}, { repositoryId: 'repo', inheritFields: ['runtimeEnabled'] });
+    expect(inherited.save.mock.calls[0][1].repositories[0].configs).not.toHaveProperty('runtimeEnabled');
+    expect(inherited.save.mock.calls[0][1].configs.runtimeEnabled).toBe(true);
+});
+
 it('sends a restore-only request to the centralized file mutation', async () => {
     const { run, stored, centralized } = setup(true);
     Object.assign(stored.configs, { riskAssessmentActive: false });

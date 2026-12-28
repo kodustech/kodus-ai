@@ -51,7 +51,7 @@ export class KodusApiClient {
     private organizationId?: string;
     private teamId?: string;
 
-    constructor(private config: TestConfig) {
+    constructor(config: TestConfig) {
         this.client = axios.create({
             baseURL: config.apiBaseUrl,
             headers: {

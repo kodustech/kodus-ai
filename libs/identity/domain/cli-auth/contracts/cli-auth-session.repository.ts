@@ -17,7 +17,8 @@ export interface ICliAuthSessionRepository {
         uuid: string,
         data: CompleteCliAuthSession,
     ): Promise<ICliAuthSession | null>;
-    markConsumed(uuid: string): Promise<void>;
+    /** True only for the caller that moved the session from completed to consumed. */
+    markConsumed(uuid: string): Promise<boolean>;
     markDenied(uuid: string): Promise<void>;
     expirePending(now: Date): Promise<number>;
 }

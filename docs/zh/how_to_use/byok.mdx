@@ -88,7 +88,7 @@ Test 还会根据模型自身的规则检查您的调优,并返回具体消息,�
 - **Default model**:每个任务都使用的那一个模型,除非被覆盖。
 - **Fallback model**:当任务的模型失败时(密钥无效或过期、没有额度、访问被拒绝,或提供商宕机(在其自身重试之后)),Kody 会在一个*不同的*模型上重新运行该调用一次。没有备用模型时,审查会失败。
 - **Risk assessment model**、**Balanced model** 和 **Heavy model**:用于[风险评估](/zh/how_to_use/code_review/configs/risk)和各个审查模式的模型。**Heavy model** 在团队版和企业版上可用。在您选择之前,它们都使用默认模型。
-- **Other task models**(展开它):**Kody Rules**、**PR Summary**、**Conversation**、**Business Rules** 和 **Custom Agents** 都可以各自运行不同的模型,例如为摘要使用更便宜的模型。无法完成某个任务的模型会在该行中被禁用,并带有提示。
+- **Other task models**(展开它):**Kody Rules**、**Rule Generation**、**PR Summary**、**Conversation**、**Business Rules** 和 **Custom Agents** 都可以各自运行不同的模型,例如为摘要使用更便宜的模型。无法完成某个任务的模型会在该行中被禁用,并带有提示。
 
 点击 **Save settings** 保存,或点击 **Reset** 放弃您的修改。**Repository overrides** 面板列出为单个仓库、目录和自定义 agent 设置的模型。您可以用 **Routing** 上的范围选择器设置仓库或目录的模型;参见[路由](/zh/how_to_use/code_review/configs/routing)。
 

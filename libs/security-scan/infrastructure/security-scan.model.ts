@@ -87,6 +87,12 @@ export class SecurityScanModel extends CoreDocument {
     @Prop({ type: String })
     public modelId?: string;
 
+    @Prop({ type: Boolean })
+    public includeLinkedRepositories?: boolean;
+
+    @Prop({ type: Object })
+    public contractReport?: import('../domain/rabbit-contract').RabbitContractReport;
+
     @Prop({ type: String })
     public mode?: SecurityScanMode;
 

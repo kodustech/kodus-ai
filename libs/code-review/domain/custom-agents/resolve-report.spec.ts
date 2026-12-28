@@ -104,6 +104,30 @@ describe('custom agent resolve report', () => {
         ]);
     });
 
+    it('counts no spec: a spec pattern loads nothing (#2921)', () => {
+        const doc = {
+            path: 'openspec/changes',
+            kind: 'doc' as const,
+            linkedTo: [{ agentId: 'refunds' }],
+        };
+        const spec = { ...doc, kind: 'spec' as const };
+
+        const budgets = knowledgeBudgets([doc, spec], [
+            { ...doc, found: true, issues: [], tokens: 100 },
+            { ...spec, found: true, issues: [], documents: 4 },
+        ] as any);
+
+        expect(budgets).toEqual([
+            expect.objectContaining({
+                target: 'agent:refunds',
+                skills: 0,
+                docs: 1,
+                docTokens: 100,
+                over: [],
+            }),
+        ]);
+    });
+
     it('counts a stored repository that is not a string as this repository, instead of throwing', () => {
         const item = {
             path: 'docs/ledger.md',

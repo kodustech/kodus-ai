@@ -71,4 +71,29 @@ describe('MiniMax M3.1 reasoning level on the Anthropic endpoint', () => {
             expect(wire.body?.temperature).toBeUndefined();
         },
     );
+
+    // #2893: MiniMax-M4 has the same contract as the 3.1 line on this
+    // endpoint ("MiniMax-M4, MiniMax-M3.1-Flash: always thinks. If `type` is
+    // sent it must be `adaptive`; `disabled` returns HTTP 400").
+    it.each([undefined, 'none'])(
+        'never sends a disable to MiniMax-M4 with %p saved',
+        async (effort) => {
+            const wire = await captureByokWire({
+                ...slot(effort),
+                model: 'MiniMax-M4',
+            });
+            expect(wire.body).toBeDefined();
+            expect(wire.body?.thinking).toBeUndefined();
+            expect(wire.body?.output_config?.effort).toBeUndefined();
+        },
+    );
+
+    it('sends a MiniMax-M4 level as adaptive thinking with output_config.effort', async () => {
+        const wire = await captureByokWire({
+            ...slot('high'),
+            model: 'MiniMax-M4',
+        });
+        expect(wire.body?.thinking).toEqual({ type: 'adaptive' });
+        expect(wire.body?.output_config).toEqual({ effort: 'high' });
+    });
 });

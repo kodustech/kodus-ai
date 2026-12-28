@@ -42,4 +42,6 @@ WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
 WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
 ```
 
-Reinicie a aplicação web para aplicar as alterações.
+A aplicação web e a API leem essas variáveis. Se cada uma tem o próprio ambiente (por exemplo, `extraEnv` por serviço no chart do Helm), defina nas duas.
+
+Reinicie a aplicação web e a API para aplicar as alterações.

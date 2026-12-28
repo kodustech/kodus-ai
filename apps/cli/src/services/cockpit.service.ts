@@ -38,6 +38,67 @@ export type CockpitOptions = DateRangeInput & {
     team?: string;
 };
 
+export const SUGGESTION_IMPLEMENTATION_STATUSES = [
+    'implemented',
+    'partially_implemented',
+    'not_implemented',
+    'not_measured',
+] as const;
+
+export type SuggestionImplementationStatus =
+    (typeof SUGGESTION_IMPLEMENTATION_STATUSES)[number];
+
+export type CockpitSuggestionsOptions = CockpitOptions & {
+    category?: string;
+    severity?: string;
+    status?: string;
+    rule?: string;
+    agent?: string;
+    search?: string;
+    page?: number | string;
+    pageSize?: number | string;
+};
+
+export type CockpitSuggestionItem = {
+    suggestionId: string;
+    repository: string | null;
+    repositoryId: string | null;
+    filePath: string | null;
+    category: string | null;
+    severity: string | null;
+    implementationStatus: string | null;
+    notMeasured?: boolean;
+    summary: string | null;
+    existingCode: string | null;
+    improvedCode: string | null;
+    language: string | null;
+    pullRequestId: string;
+    prNumber: number | null;
+    commentId: number | null;
+    createdAt: string | null;
+    customAgentId?: string | null;
+    customAgentName?: string | null;
+    singleCommentId?: string | null;
+};
+
+export type CockpitSuggestionsResult = {
+    team: { id: string; name: string };
+    range: DateRange;
+    repository: { id: string; fullName: string } | null;
+    filters: {
+        category?: string;
+        severity?: string;
+        status?: SuggestionImplementationStatus;
+        ruleId?: string;
+        customAgentId?: string;
+        search?: string;
+    };
+    total: number;
+    page: number;
+    pageSize: number;
+    items: CockpitSuggestionItem[];
+};
+
 export type CockpitTabResult = {
     tab: CockpitTab;
     team: { id: string; name: string };
@@ -212,6 +273,16 @@ function kodusReviewRequests(params: QueryParams): MetricRequest[] {
         {
             key: 'implementationRateByCategory',
             path: path('charts/implementation-rate-by-category'),
+            params,
+        },
+        {
+            key: 'implementationRateByCustomAgent',
+            path: path('charts/implementation-rate-by-custom-agent'),
+            params,
+        },
+        {
+            key: 'timelineMarkers',
+            path: path('charts/timeline-markers'),
             params,
         },
         {
@@ -424,6 +495,228 @@ class CockpitService {
             hidden,
         };
     }
+
+    async getSuggestions(
+        options: CockpitSuggestionsOptions = {},
+    ): Promise<CockpitSuggestionsResult> {
+        const range = resolveDateRange(options);
+        const status = parseSuggestionStatus(options.status);
+        const page = parsePositiveInt(options.page, '--page', 1);
+        const pageSize = parsePositiveInt(
+            options.pageSize,
+            '--page-size',
+            20,
+            100,
+        );
+
+        const context = await userContextService.resolve('Cockpit', {
+            team: options.team,
+        });
+
+        let visibility: CockpitMetricsVisibility | null;
+        try {
+            visibility = await cockpitApi.getMetricsVisibility(
+                context.accessToken,
+            );
+        } catch (error) {
+            if (isForbidden(error)) {
+                throw cockpitForbiddenError(error);
+            }
+            if (error instanceof ApiError && error.statusCode === 404) {
+                visibility = null;
+            } else {
+                throw error;
+            }
+        }
+        if (!isTabVisible('kodus-review', visibility)) {
+            throw new CommandError(
+                'INVALID_INPUT',
+                "The 'kodus-review' tab is turned off in this organization's Cockpit settings.",
+            );
+        }
+
+        const repository: TeamRepository | null = options.repo
+            ? await resolveTeamRepository(context, options.repo)
+            : null;
+        const fullName = repository
+            ? repositoryFullName(repository)
+            : undefined;
+
+        const category = options.category?.trim() || undefined;
+        const severity = options.severity?.trim().toLowerCase() || undefined;
+        const ruleId = options.rule?.trim() || undefined;
+        const customAgentId = options.agent?.trim() || undefined;
+        const search = options.search?.trim() || undefined;
+
+        const params: QueryParams = {
+            organizationId: context.organizationId,
+            // `/review-analytics/suggestions` filters with `BETWEEN $2::timestamptz AND $3::timestamptz`;
+            // convert local calendar day bounds to UTC ISO so evening suggestions west of UTC are included.
+            startDate: localDayStartIso(range.startDate),
+            endDate: localDayEndIso(range.endDate),
+            repository: fullName,
+            category,
+            severity,
+            ruleId,
+            customAgentId,
+            implementationStatus: status,
+            search,
+            page,
+            pageSize,
+        };
+
+        let payload: {
+            total?: unknown;
+            page?: unknown;
+            pageSize?: unknown;
+            items?: unknown;
+        };
+        try {
+            payload = await cockpitApi.get(
+                context.accessToken,
+                '/review-analytics/suggestions',
+                params,
+            );
+        } catch (error) {
+            if (isForbidden(error)) {
+                throw cockpitForbiddenError(error);
+            }
+            throw error;
+        }
+
+        if (
+            !payload ||
+            typeof payload.total !== 'number' ||
+            !Number.isFinite(payload.total) ||
+            !Array.isArray(payload.items)
+        ) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'Unexpected response from /review-analytics/suggestions.',
+            );
+        }
+
+        const resolvedPage =
+            typeof payload.page === 'number' && Number.isFinite(payload.page)
+                ? payload.page
+                : page;
+        const resolvedPageSize =
+            typeof payload.pageSize === 'number' &&
+            Number.isFinite(payload.pageSize)
+                ? payload.pageSize
+                : pageSize;
+
+        const filters: CockpitSuggestionsResult['filters'] = {};
+        if (category) {
+            filters.category = category;
+        }
+        if (severity) {
+            filters.severity = severity;
+        }
+        if (status) {
+            filters.status = status;
+        }
+        if (ruleId) {
+            filters.ruleId = ruleId;
+        }
+        if (customAgentId) {
+            filters.customAgentId = customAgentId;
+        }
+        if (search) {
+            filters.search = search;
+        }
+
+        return {
+            team: { id: context.teamId, name: context.teamName },
+            range,
+            repository:
+                repository && fullName ? { id: repository.id, fullName } : null,
+            filters,
+            total: payload.total,
+            page: resolvedPage,
+            pageSize: resolvedPageSize,
+            items: payload.items as CockpitSuggestionItem[],
+        };
+    }
+}
+
+function localDayStartIso(ymd: string): string {
+    return new Date(`${ymd}T00:00:00`).toISOString();
+}
+
+function localDayEndIso(ymd: string): string {
+    return new Date(`${ymd}T23:59:59.999`).toISOString();
+}
+
+const COCKPIT_REPOSITORY_REQUIRED_CODE = 'COCKPIT_REPOSITORY_REQUIRED';
+
+function cockpitForbiddenError(error: ApiError): CommandError {
+    if (error.errorCode === COCKPIT_REPOSITORY_REQUIRED_CODE) {
+        return new CommandError(
+            'API_REQUEST_FAILED',
+            'Your access covers only some Git connections: pass --repo <owner/name>.',
+            1,
+            { statusCode: 403 },
+        );
+    }
+    return new CommandError(
+        'API_REQUEST_FAILED',
+        'Cockpit is not available for this user or plan.',
+        1,
+        { statusCode: 403 },
+    );
+}
+
+function parseSuggestionStatus(
+    value?: string,
+): SuggestionImplementationStatus | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+        return undefined;
+    }
+    if (
+        !(SUGGESTION_IMPLEMENTATION_STATUSES as readonly string[]).includes(
+            normalized,
+        )
+    ) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `Invalid value for --status: '${value}'. Use one of: ${SUGGESTION_IMPLEMENTATION_STATUSES.join(', ')}.`,
+        );
+    }
+    return normalized as SuggestionImplementationStatus;
+}
+
+function parsePositiveInt(
+    value: number | string | undefined,
+    flag: string,
+    fallback: number,
+    max?: number,
+): number {
+    if (value === undefined) {
+        return fallback;
+    }
+    const trimmed = typeof value === 'string' ? value.trim() : value;
+    if (trimmed === '') {
+        return fallback;
+    }
+    const parsed = typeof trimmed === 'number' ? trimmed : Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `Invalid value for ${flag}: '${value}'. Use a positive integer.`,
+        );
+    }
+    if (max !== undefined && parsed > max) {
+        throw new CommandError(
+            'INVALID_INPUT',
+            `Invalid value for ${flag}: '${value}'. Maximum is ${max}.`,
+        );
+    }
+    return parsed;
 }
 
 export const cockpitService = new CockpitService();

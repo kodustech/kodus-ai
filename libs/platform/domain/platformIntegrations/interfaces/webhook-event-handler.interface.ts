@@ -1,3 +1,4 @@
+import { WebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
@@ -15,6 +16,8 @@ export interface IWebhookEventParams {
      * team that reviews the PR instead of resolving the repository again.
      */
     organizationAndTeamData?: OrganizationAndTeamData;
+    /** What the delivery carried to prove its origin; null when nothing. */
+    signature?: WebhookSignature | null;
 }
 
 /**

@@ -1,0 +1,28 @@
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 86B done
+#1 DONE 0.4s
+#2 [internal] load .dockerignore
+#2 transferring context: 2B done
+#2 DONE 0.1s
+#3 importing cache manifest from registry.example:5000/kodus-ci/o-test/e-test/cache:s-smoke
+#3 inferred cache manifest type: application/vnd.oci.image.manifest.v1+json done
+#3 DONE 0.0s
+#4 [internal] load build context
+#4 transferring context: 600.20kB 0.0s done
+#4 DONE 0.2s
+#5 [1/2] COPY a.txt /a.txt
+#5 CACHED
+#6 [2/2] COPY b.txt /b.txt
+#6 CACHED
+#7 exporting to docker image format
+#7 exporting layers done
+#7 ...
+#6 [2/2] COPY b.txt /b.txt
+#6 sha256:1a672b239bc62a55bd644fb60a45c9673c006b4e2d6c74adcce13c1a74cfb8ec 125B / 125B 0.0s done
+#6 DONE 0.9s
+#7 exporting to docker image format
+#7 sending tarball done
+#7 DONE 0.4s
+#8 exporting cache to registry
+#8 writing cache image manifest sha256:ebcec81c5397b231867a3f1bc3cdd6f639e5143b889aed584d2c90aa6da486ce 0.0s done
+#8 DONE 0.2s

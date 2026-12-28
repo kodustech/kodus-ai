@@ -34,13 +34,23 @@ export interface ConversationAppendMeta {
     readonly correlationId?: string;
 }
 
+/** Who a thread's record belongs to. */
+export interface ConversationOwner {
+    readonly organizationId?: string;
+}
+
 /** Read/append persistence for a thread's conversation. Implementations are
  *  infra (Mongo, in-memory for tests); the harness only knows this seam. */
 export interface ConversationStore {
-    /** Prior turns for `threadId`, oldest first. Empty array if none. */
-    load(threadId: string): Promise<readonly ConversationMessage[]>;
+    /** Prior turns for `threadId`, oldest first. Empty array if none. With an
+     *  owner, only a record that owner wrote is read. */
+    load(
+        threadId: string,
+        owner?: ConversationOwner,
+    ): Promise<readonly ConversationMessage[]>;
 
-    /** Append `turns` to `threadId` (upsert by thread), refreshing activity
+    /** Append `turns` to `threadId` (upsert by thread and, when `meta` names
+     *  one, by organization: another's record is never written), refreshing activity
      *  timestamps and `meta`. Never throws on a persistence error in a way that
      *  should abort the agent — callers treat the record as best-effort. */
     append(

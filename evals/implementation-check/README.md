@@ -4,7 +4,7 @@
 > - **Runs:** every PR against the scripted model (`evals/wiring-smoke.js`); nightly on one model when a file it loads changed (`evals/nightly-evals.js`); weekly on every tier-0 model against its floor (`evals/weekly.js`, part `review`); in `evals/experiment.js --step=implementation-check`.
 > - **Run it:** `node evals/implementation-check/run.js --model=claude-sonnet-5-5 --repeats=2`
 > - **Gate:** `--gate` fails below the model's floor in `targets.json` (share of verdicts right); exit 2 when more than 5% of verdicts did not measure.
-> - **Cost:** one model call per case per repeat, a few thousand tokens each (39 cases).
+> - **Cost:** one model call per case per repeat, a few thousand tokens each (49 cases).
 
 `run.js` drives `SuggestionService.checkImplementedSuggestions`, the method the
 implementation-verification processor calls with the PR's saved suggestions and
@@ -38,6 +38,8 @@ follow-up edits written by hand, so the right status is known by construction:
 | same file edited elsewhere (control) | not implemented |
 | suggested lines edited, problem kept (control) | not implemented |
 | one of two asks done | partially implemented |
+
+The eight base-merge cases supply both file snapshots to the same fallback as the processor. Two additional cases append a distant generated hunk at runtime. The narrowed patch can prove a visible fix. A missing fix stays unmeasured because the rest of the patch was omitted.
 
 Three cases check several suggestions in one push, and two start from a recorded
 partial that a later push leaves alone, which must stay partial.

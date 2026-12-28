@@ -6,6 +6,8 @@ icon: "plug"
 
 <Snippet file="deploy-basic-setup.mdx" />
 
+For repository security scans, see [Deep Scan (Alpha)](/en/how_to_deploy/deploy_kodus/deep_scan).
+
 ## Environment Variables Configuration
 
 Use this section to fill your `.env`. Start with the public URLs, then set up the LLM provider, databases and RabbitMQ, and finally add provider-specific settings. `./scripts/generate-secrets.sh` already filled the secrets.
@@ -33,6 +35,16 @@ WEB_PORT_API=3001
 
   The browser talks to the web app, and the web app's server calls the API. When `WEB_PORT_API` is set, the web app calls `http://<WEB_HOSTNAME_API>:<WEB_PORT_API>`, so it must be a plain HTTP address that the web container can reach. Do not set it to a public HTTPS address with port 443. `install.sh` warns when `WEB_HOSTNAME_API` is `localhost`. You can ignore that warning: Git providers reach Kodus through the webhook URLs below, not through this variable.
 </Info>
+
+### Who can create an account
+
+By default anyone who reaches the web app can sign up. A new account gets its own organization and sees nothing of yours. Joining your organization by email domain (auto-join) needs a proven email: the confirmation link when email delivery is set up, otherwise a sign-in through GitHub, GitLab or your SSO.
+
+If the web app is reachable from the internet, close sign-up after the first account. People then join through an invitation or your SSO:
+
+```env
+API_SIGNUP_INVITE_ONLY=true
+```
 
 ### LLM Provider Configuration
 

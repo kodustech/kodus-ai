@@ -33,7 +33,13 @@ import {
 } from "@services/custom-agents/types";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { BookOpenIcon, PlusIcon, SparklesIcon, Trash2Icon } from "lucide-react";
+import {
+    BookOpenIcon,
+    ListChecksIcon,
+    PlusIcon,
+    SparklesIcon,
+    Trash2Icon,
+} from "lucide-react";
 import { useUnsavedChangesGuard } from "src/core/hooks/use-unsaved-changes-guard";
 import { CustomAgentsPageGate } from "src/features/ee/custom-agents/custom-agents-plan-gate";
 
@@ -125,8 +131,10 @@ function SkillsContent() {
     // A guide of another repository is for custom agents only: the main
     // review has no quote gate to check a rule it cites. A link saved before
     // stays visible so it can be unchecked; saving refuses it.
+    // The main review follows no guide of another repository, and no spec
+    // (it has no quote check); an existing link stays visible to be removed.
     const offersTarget = (item: KnowledgeItem, target: KnowledgeLinkTarget) =>
-        !item.repository ||
+        (!item.repository && item.kind !== "spec") ||
         target !== KNOWLEDGE_MAIN_REVIEW_TARGET ||
         isLinked(item, target);
     const backHref = reviewScopeHref(repositoryId, directoryId);
@@ -276,6 +284,8 @@ function SkillsContent() {
                                 <div className="flex items-start gap-2">
                                     {item.kind === "skill" ? (
                                         <SparklesIcon className="text-text-tertiary mt-0.5 size-4 shrink-0" />
+                                    ) : item.kind === "spec" ? (
+                                        <ListChecksIcon className="text-text-tertiary mt-0.5 size-4 shrink-0" />
                                     ) : (
                                         <BookOpenIcon className="text-text-tertiary mt-0.5 size-4 shrink-0" />
                                     )}
@@ -283,12 +293,24 @@ function SkillsContent() {
                                         <span className="text-text-primary text-sm">
                                             {itemReport?.name ?? item.path}
                                         </span>
-                                        <span className="text-text-tertiary truncate font-mono text-xs">
-                                            {item.path}
-                                        </span>
+                                        {(itemReport?.name ?? item.path) !==
+                                            item.path && (
+                                            <span className="text-text-tertiary truncate font-mono text-xs">
+                                                {item.path}
+                                            </span>
+                                        )}
                                         {itemReport?.description && (
                                             <span className="text-text-secondary text-xs">
                                                 {itemReport.description}
+                                            </span>
+                                        )}
+                                        {item.kind === "spec" && (
+                                            <span className="text-text-secondary text-xs">
+                                                Spec for custom agents: the one
+                                                a pull request changes or names
+                                                is quoted once the agent reads
+                                                it. Add a spec from an
+                                                agent&apos;s page.
                                             </span>
                                         )}
                                         <span className="flex flex-wrap gap-1">

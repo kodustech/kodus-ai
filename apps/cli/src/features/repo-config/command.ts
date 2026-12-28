@@ -50,6 +50,7 @@ import {
     skillsRemoveAction,
     type MessagesSetOptions,
     type SkillsAddOptions,
+    type SkillsPickOptions,
     type SkillsListOptions,
 } from './review-extras-actions.js';
 
@@ -81,6 +82,9 @@ type RepositoryConfigHandlers = {
         options?: ConfigRepoAddOptions,
     ) => Promise<void>;
 };
+
+const KNOWLEDGE_KIND_PICK_HELP =
+    'skill, doc or spec: which item, when the path is more than one kind';
 
 export function registerRepositoryConfigCommand(
     command: Command,
@@ -810,7 +814,7 @@ function registerReviewExtrasCommands(command: Command): void {
     )
         .option(
             '--kind <kind>',
-            'skill or doc (inferred from the path when omitted)',
+            'skill, doc or spec (skill or doc is inferred from the path when omitted; a spec is a folder or pattern like openspec/changes/**)',
         )
         .option(
             '--link <target>',
@@ -835,12 +839,13 @@ function registerReviewExtrasCommands(command: Command): void {
                 `Remove skills or docs from a scope. ${REPOSITORY_ARGUMENT_HELP}`,
             ),
     )
+        .option('--kind <kind>', KNOWLEDGE_KIND_PICK_HELP)
         .option('--json', 'Output the result as JSON')
         .action(
             async (
                 repository: string,
                 paths: string[],
-                actionOptions: ReviewSettingsTargetOptions,
+                actionOptions: SkillsPickOptions,
             ) => {
                 await skillsRemoveAction(repository, paths, actionOptions);
             },
@@ -857,13 +862,14 @@ function registerReviewExtrasCommands(command: Command): void {
                     `${linked ? 'Make' : 'Stop'} the main review ('main-review') or agents ${linked ? 'follow' : 'following'} one skill or doc. ${REPOSITORY_ARGUMENT_HELP}`,
                 ),
         )
+            .option('--kind <kind>', KNOWLEDGE_KIND_PICK_HELP)
             .option('--json', 'Output the result as JSON')
             .action(
                 async (
                     repository: string,
                     path: string,
                     targets: string[],
-                    actionOptions: ReviewSettingsTargetOptions,
+                    actionOptions: SkillsPickOptions,
                 ) => {
                     await skillsLinkAction(
                         repository,

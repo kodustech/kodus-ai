@@ -12,17 +12,58 @@ export const PULL_REQUEST_MANAGER_SERVICE_TOKEN = Symbol(
  * Which diff `getChangedFiles` returned: the changes since the reviewed commit
  * (`incremental`), the PR's changes since then rebuilt after a rebase
  * (`interdiff`), the whole PR because neither could be read (`full`), or the
- * whole PR because there was no reviewed commit to start from (`none`).
+ * whole PR because there was no reviewed commit to start from (`none`), or
+ * files read at the reviewed commit and at the head and diffed here
+ * (`contents`), when the provider's diff could not say what changed.
  */
-export type ChangedFilesSource = 'incremental' | 'interdiff' | 'full' | 'none';
+export type ChangedFilesSource =
+    | 'incremental'
+    | 'interdiff'
+    | 'full'
+    | 'none'
+    | 'contents';
+
+/**
+ * What the last review read the PR against: its base branch, and the base
+ * commit when it was stored (#2872). The commit reads the earlier PR diff as
+ * it was reviewed even after the base branch was rewritten or retargeted.
+ */
+export type ReviewedBase = { branch?: string; sha?: string };
 
 export type ChangedFilesOptions = {
     onDiffSource?: (source: ChangedFilesSource) => void;
     /** The files the diff deleted; they are left out of the files returned. */
     onRemovedFiles?: (filenames: string[]) => void;
+    /**
+     * Keep compare hunks outside the PR's current diff. The implementation
+     * check reads them: a push can revert a reviewed change back to base and
+     * that hunk is no longer in the PR diff (#2838).
+     */
+    includeAllCompareHunks?: boolean;
 };
 
 export interface IPullRequestManagerService {
+    /**
+     * What changed in each of `filenames` between two commits, read at both
+     * and diffed here: files that changed (with their patch), files deleted
+     * by `toSha`, files that could not be read at one of them; undefined
+     * when the platform cannot read a file at an exact commit.
+     */
+    getFilePatchesBetweenCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        filenames: string[];
+        fromSha: string;
+        toSha: string;
+    }): Promise<
+        | {
+              files: Pick<FileChange, 'filename' | 'patch'>[];
+              removed: string[];
+              unreadable: string[];
+          }
+        | undefined
+    >;
+
     getPullRequestDetails(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: any; fullName?: string },
@@ -40,7 +81,7 @@ export interface IPullRequestManagerService {
         pullRequest: any,
         ignorePaths: string[],
         lastCommit?: string,
-        reviewedBaseBranch?: string,
+        reviewedBase?: ReviewedBase,
         options?: ChangedFilesOptions,
     ): Promise<FileChange[]>;
 
@@ -58,8 +99,9 @@ export interface IPullRequestManagerService {
         },
         pullRequest: any,
         lastCommit?: string,
-        /** Base branch of the last review; a retargeted PR is read whole. */
-        reviewedBaseBranch?: string,
+        /** What the last review read the PR against. A PR retargeted since
+         *  then is read whole, unless the base commit was stored. */
+        reviewedBase?: ReviewedBase,
     ): Promise<FileChange[]>;
 
     /**
@@ -85,7 +127,9 @@ export interface IPullRequestManagerService {
 
     /**
      * After a rebase: the current PR files with only the hunks that were not
-     * in the PR diff at `previousHeadSha`. Null when that diff can't be read.
+     * in the PR diff at `previousHeadSha`, read against `reviewedBaseSha`
+     * when given, else the base branch's tip. Null when that diff can't be
+     * read.
      */
     getRebaseInterdiff(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -97,10 +141,13 @@ export interface IPullRequestManagerService {
         },
         pullRequest: any,
         previousHeadSha: string,
+        reviewedBaseSha?: string,
     ): Promise<
         | (RebaseInterdiffResult & {
               /** The current PR diff the interdiff was read from. */
               currentFiles: FileChange[];
+              /** What the earlier diff was read against. */
+              previousDiffBase: 'reviewed_sha' | 'base_branch';
           })
         | null
     >;

@@ -71,6 +71,8 @@ API_GITLAB_TOKEN_URL="https://gitlab.com/oauth/token"
 
 Para GitLab auto-gerenciado, substitua o host em `WEB_GITLAB_OAUTH_URL` e `API_GITLAB_TOKEN_URL` pelo domínio da sua instância (ex.: `https://gitlab.yourdomain.com/oauth/authorize` e `https://gitlab.yourdomain.com/oauth/token`).
 
+A API também lê `WEB_OAUTH_GITLAB_CLIENT_ID` e `WEB_GITLAB_OAUTH_URL` para o login. Se o app web e a API têm ambientes separados (por exemplo, `extraEnv` por serviço no chart do Helm), defina nos dois.
+
 Se você usa apenas um dos dois, defina somente as variáveis dele.
 
 Reinicie a aplicação web e a API para aplicar as alterações.

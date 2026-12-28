@@ -2,6 +2,10 @@
  * @license
  * Kodus Tech. All rights reserved.
  */
+import {
+    readyForHumanReview,
+    humanReviewCandidate,
+} from '@libs/code-review/domain/approval/ready-for-human-review';
 
 import type { RequestedReviewMode } from '@libs/code-review/domain/review-mode';
 import type { ReviewCommandAccess } from '@libs/platform/application/services/commenter-access';
@@ -78,13 +82,6 @@ export class CodeReviewHandlerService {
             [ReviewStatusReaction.ERROR]: ForgejoReaction.CONFUSED,
             [ReviewStatusReaction.SKIP]: ForgejoReaction.EYES,
         },
-    };
-
-    private readonly statusToCommentMap = {
-        [ReviewStatusReaction.ERROR]:
-            '[😕](https://docs.kodus.io/how_to_use/en/code_review/flow#what-each-emoji-means)',
-        [ReviewStatusReaction.SKIP]:
-            '[👀](https://docs.kodus.io/how_to_use/en/code_review/flow#what-each-emoji-means)',
     };
 
     constructor(
@@ -368,14 +365,35 @@ export class CodeReviewHandlerService {
             }
 
             const finalStatus = classifiedStatus;
+            const humanReview =
+                readyForHumanReview(classifiedResult) ??
+                (classifiedStatus.status === AutomationStatus.SKIPPED
+                    ? result.rebasedHumanReview
+                    : undefined);
+            const candidate =
+                classifiedStatus.status === AutomationStatus.SUCCESS &&
+                result.unresolvedHumanReview &&
+                humanReviewCandidate(classifiedResult);
 
             return {
                 lastAnalyzedCommit: result?.lastAnalyzedCommit,
+                // The base commit the review read the PR against, as
+                // ResolveConfigStage filled it in; a rebase reads the earlier
+                // diff against it (#2872).
+                reviewedBaseSha: result?.pullRequest?.base?.sha || undefined,
                 commentId: result?.initialCommentData?.commentId,
                 noteId: result?.initialCommentData?.noteId,
                 threadId: result?.initialCommentData?.threadId,
                 automaticReviewStatus: result?.automaticReviewStatus,
+                humanReview,
+                pendingHumanReview: candidate
+                    ? { ...candidate, ...result.unresolvedHumanReview }
+                    : undefined,
+                unchangedReviewedHead:
+                    classifiedStatus.status === AutomationStatus.SKIPPED &&
+                    result.unchangedReviewedHead === true,
                 approvalDecision: result?.approvalDecision,
+                kodyApproved: result?.kodyApproved,
                 approvalRisk: result?.approvalRisk,
                 riskAssessment: result?.riskAssessment,
                 reviewRoutingReason: result?.reviewRoutingReason,
@@ -596,7 +614,7 @@ export class CodeReviewHandlerService {
                 platformType === PlatformType.AZURE_REPOS ||
                 platformType === PlatformType.BITBUCKET
             ) {
-                const comment = this.statusToCommentMap[status];
+                const comment = statusComment(status, context);
 
                 if (!comment) {
                     return;
@@ -629,6 +647,10 @@ export class CodeReviewHandlerService {
                         },
                         prNumber: pullRequest.number,
                         body: comment,
+                        // A status note asks nothing of the author: on Azure
+                        // an open thread would hold a "resolve all comments"
+                        // policy, and the PR's auto-complete with it.
+                        resolved: true,
                     });
                 }
                 return;
@@ -733,4 +755,62 @@ export class CodeReviewHandlerService {
             });
         }
     }
+}
+
+const STATUS_EMOJI_DOCS =
+    'https://docs.kodus.io/how_to_use/en/code_review/flow#what-each-emoji-means';
+
+/** Longest skip reason a status comment shows. */
+const MAX_STATUS_REASON_CHARS = 500;
+
+/**
+ * The comment that stands in for a status reaction on a platform without PR
+ * reactions (Azure Repos, Bitbucket): it says why, since a bare emoji in a
+ * comment reads as an unanswered question. The skip reason is the stage's own
+ * message, the one the GitHub check run already shows; a failure gets no raw
+ * error text in the PR.
+ */
+export function statusComment(
+    status: ReviewStatusReaction,
+    context: Pick<CodeReviewPipelineContext, 'statusInfo'>,
+): string | undefined {
+    if (status === ReviewStatusReaction.SKIP) {
+        const reason = context.statusInfo?.message?.trim();
+        const cut =
+            reason && reason.length > MAX_STATUS_REASON_CHARS
+                ? `${reason.slice(0, MAX_STATUS_REASON_CHARS)}…`
+                : reason;
+        const shown = cut && plainText(cut);
+        return [
+            shown
+                ? `👀 Kody skipped this review: ${shown}`
+                : '👀 Kody skipped this review.',
+            '',
+            `<sub>[What Kody's status marks mean](${STATUS_EMOJI_DOCS})</sub>`,
+        ].join('\n');
+    }
+    if (status === ReviewStatusReaction.ERROR) {
+        return [
+            '😕 Kody could not finish this review. The Kodus app has the details, and `@kody start-review` tries again.',
+            '',
+            `<sub>[What Kody's status marks mean](${STATUS_EMOJI_DOCS})</sub>`,
+        ].join('\n');
+    }
+    return undefined;
+}
+
+/**
+ * A reason can carry text from the PR (file names, title keywords): shown as
+ * text on the comment's one line, never as HTML, a link, a mention or a block
+ * of its own (a line break would let it start a heading or a quote). The bot's
+ * own handle stays as typed, so a command a reason names works when copied; it
+ * cannot run from here, since every command must start its comment.
+ */
+function plainText(text: string): string {
+    return text
+        .replace(/\s+/g, ' ')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/[\\`*_[\]]/g, (c) => `\\${c}`)
+        .replace(/@(?!kody\b)/gi, '@\u200b');
 }

@@ -156,7 +156,11 @@ export class IssuesController {
         if (!(await this.deepScanGate.isEnabledFor(organizationId))) {
             throw new ForbiddenException(DEEP_SCAN_NOT_ENABLED_MESSAGE);
         }
-        return await this.buildFixPromptUseCase.execute(body.ids);
+        return await this.buildFixPromptUseCase.execute(
+            body.ids,
+            body.remediationSections,
+            body.remediationSections ? body.header : undefined,
+        );
     }
 
     @Get(':id')

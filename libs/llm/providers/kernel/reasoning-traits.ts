@@ -344,7 +344,11 @@ export function resolveCompatibleReasoningTraits(
     // or `disabled`; `MiniMax-M3.1-Flash-Preview` returns thinking blocks with
     // the field omitted and 400s on `disabled`. Only the 3.1 line reasons on
     // every call (`alwaysReasons`); what is sent is the same for both.
-    if (family === 'minimax' && /minimax[-_.]?m3/.test(m)) {
+    //
+    // `MiniMax-M4` has the 3.1 contract (#2893; platform.minimax.io, Anthropic
+    // API: "MiniMax-M4, MiniMax-M3.1-Flash: always thinks ... `disabled`
+    // returns HTTP 400"), so it takes the same traits.
+    if (family === 'minimax' && /minimax[-_.]?m[34]/.test(m)) {
         return {
             thinksByDefault: false,
             canDisableThinking: false,
@@ -360,7 +364,7 @@ export function resolveCompatibleReasoningTraits(
             // Anthropic protocol (platform.minimax.io, Anthropic SDK: "if
             // `type` is sent it must be `adaptive`"; effort low..max). M3 has
             // no level: thinking is off unless `adaptive` is sent.
-            ...(/minimax[-_.]?m3\.[1-9]/.test(m)
+            ...(/minimax[-_.]?(m3\.[1-9]|m4)/.test(m)
                 ? { alwaysReasons: true, adaptiveEffort: true }
                 : {}),
         };

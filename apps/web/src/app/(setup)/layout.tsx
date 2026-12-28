@@ -22,9 +22,11 @@ import { OrganizationProvider } from "src/features/organization/_providers/organ
 import { SetupGithubStars } from "./_components/setup-github-stars";
 import { SetupUserNav } from "./_components/setup-user-nav";
 import { SetupProgressSaver } from "./setup/_components/setup-step-tracker";
-
-/** OAuth providers redirect here after authorization; must run even when onboarding is finished. */
-const MCP_OAUTH_CALLBACK_PATH = "/setup/mcp/oauth";
+import {
+    MCP_OAUTH_CALLBACK_PATH,
+    mustWaitForOwner,
+    WAITING_FOR_OWNER_PATH,
+} from "./setup/_config/setup-access";
 
 export default async function Layout(props: React.PropsWithChildren) {
     const [teams, organizationId, organizationName, session] =
@@ -72,6 +74,18 @@ export default async function Layout(props: React.PropsWithChildren) {
                 redirect("/");
             }
         }
+    }
+
+    // Only the owner sets up the workspace; the API refuses everyone else's
+    // setup writes. Anyone else waits until the owner is done.
+    if (
+        session?.user?.role &&
+        mustWaitForOwner(
+            session.user.role,
+            await getCurrentPathnameOnServerComponents(),
+        )
+    ) {
+        redirect(WAITING_FOR_OWNER_PATH);
     }
 
     return (

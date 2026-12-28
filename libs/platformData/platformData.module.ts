@@ -11,6 +11,7 @@ import { PULL_REQUESTS_REPOSITORY_TOKEN } from './domain/pullRequests/contracts/
 import { PULL_REQUESTS_SERVICE_TOKEN } from './domain/pullRequests/contracts/pullRequests.service.contracts';
 import { SavePullRequestUseCase } from './application/use-cases/pullRequests/save.use-case';
 import { BackfillHistoricalPRsUseCase } from './application/use-cases/pullRequests/backfill-historical-prs.use-case';
+import { ReconcilePullRequestStateUseCase } from './application/use-cases/pullRequests/reconcile-pull-request-state.use-case';
 import { PlatformModule } from '@libs/platform/modules/platform.module';
 import { IntegrationConfigModule } from '@libs/integrations/modules/config.module';
 import { PermissionsModule } from '@libs/identity/modules/permissions.module';
@@ -68,6 +69,7 @@ import {
         },
         SavePullRequestUseCase,
         BackfillHistoricalPRsUseCase,
+        ReconcilePullRequestStateUseCase,
         {
             provide: CODE_AREA_RISK_MAP_SERVICE_TOKEN,
             useClass: CodeAreaRiskMapService,
@@ -82,6 +84,7 @@ import {
         PULL_REQUESTS_SERVICE_TOKEN,
         SavePullRequestUseCase,
         BackfillHistoricalPRsUseCase,
+        ReconcilePullRequestStateUseCase,
         CODE_AREA_RISK_MAP_SERVICE_TOKEN,
         REFRESH_CODE_AREA_RISK_MAP_SERVICE_TOKEN,
     ],

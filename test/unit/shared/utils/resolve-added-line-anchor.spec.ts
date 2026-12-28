@@ -1,5 +1,6 @@
 import {
     resolveAddedLineAnchor,
+    touchesRemovedLine,
     AddedLineAnchor,
 } from '@/shared/utils/resolve-added-line-anchor';
 
@@ -60,7 +61,7 @@ const TWO_HUNKS_PATCH = `@@ -10,4 +10,5 @@ function alpha()
 describe('resolve-added-line-anchor', () => {
     /**
      * BEHAVIOR — the spec of the fix (in-range only, no distance cap).
-     * The anchor GitLab uses is `startLine ?? line`; the covered span is
+     * The anchor GitLab uses is `line` (the range's last line); the covered span is
      * `[startLine ?? line, line]`. Snap only ever lands inside that span;
      * otherwise the comment is discarded.
      */
@@ -79,9 +80,9 @@ describe('resolve-added-line-anchor', () => {
             });
         });
 
-        it('preserves a multi-line anchor whose start is already an added line', () => {
-            // anchor = startLine = 1032 (added) → kept, range preserved,
-            // even though the end line 1035 is a context line.
+        it('snaps a range whose start is added but whose end is a context line', () => {
+            // GitLab anchors on `line` (1035, context), not on the start, so
+            // the note would lose its Resolve control. Snap onto the added 1032.
             const result = resolveAddedLineAnchor(
                 DOCBLOCK_PATCH,
                 'InvoiceRenderer.php',
@@ -89,9 +90,9 @@ describe('resolve-added-line-anchor', () => {
             );
 
             expect(result).toEqual<AddedLineAnchor>({
-                line: 1035,
-                startLine: 1032,
-                snapped: false,
+                line: 1032,
+                startLine: undefined,
+                snapped: true,
             });
         });
 
@@ -125,13 +126,13 @@ describe('resolve-added-line-anchor', () => {
         });
 
         it('snaps to the added line nearest the anchor when several sit in the span', () => {
-            // span [10,15] covers added lines 11 and 14; anchor 10 → nearest is 11.
+            // span [10,15] covers added lines 11 and 14; anchor 15 → nearest is 14.
             expect(
                 resolveAddedLineAnchor(TWO_ADDS_PATCH, 'build.ts', {
                     startLine: 10,
                     line: 15,
                 })?.line,
-            ).toBe(11);
+            ).toBe(14);
 
             // anchor 13 (context), span [13,15] covers only 14 → snaps to 14.
             expect(
@@ -192,5 +193,57 @@ describe('resolve-added-line-anchor', () => {
 
             expect(result).toBeNull();
         });
+    });
+});
+
+/**
+ * #2941: a GitLab finding on lines a change removed has no added line to
+ * anchor to. `touchesRemovedLine` says whether a removal-only run sits in a
+ * range or directly next to it.
+ */
+describe('touchesRemovedLine', () => {
+    // The removal falls between new lines 5 and 6.
+    it.each([
+        [{ start: 5, end: 5 }, true],
+        [{ start: 6, end: 6 }, true],
+        [{ start: 4, end: 5 }, true],
+        [{ start: 7, end: 7 }, false],
+        [{ start: 1, end: 4 }, false],
+    ])('a pure removal: range %j is %s', (range, expected) => {
+        expect(touchesRemovedLine(DELETION_ONLY_PATCH, range)).toBe(expected);
+    });
+
+    // `-old` / `+new` is an edit of a line that still exists.
+    const SWAP_PATCH = `@@ -10,3 +10,3 @@ function edit()
+   before();
+-  old();
++  edited();
+   after();`;
+
+    it.each([
+        ['above', { start: 10, end: 10 }],
+        ['on', { start: 11, end: 11 }],
+        ['below', { start: 12, end: 12 }],
+    ])('a one-line swap never counts: range %s it', (_, range) => {
+        expect(touchesRemovedLine(SWAP_PATCH, range)).toBe(false);
+    });
+
+    it('does not count a change that only moves the end-of-file newline', () => {
+        const patch = `@@ -1,2 +1,2 @@
+ keep();
+-last();
+\\ No newline at end of file
++last();`;
+        expect(touchesRemovedLine(patch, { start: 1, end: 2 })).toBe(false);
+    });
+
+    it('finds a removal in a later hunk and at the top of a hunk', () => {
+        const patch = `${TWO_ADDS_PATCH}
+@@ -40,3 +42,2 @@ function tail()
+-  dropped();
+   keep1();
+   keep2();`;
+        expect(touchesRemovedLine(patch, { start: 41, end: 41 })).toBe(true);
+        expect(touchesRemovedLine(patch, { start: 20, end: 30 })).toBe(false);
     });
 });

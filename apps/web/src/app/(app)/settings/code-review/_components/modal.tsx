@@ -77,6 +77,10 @@ import {
 import { Controller, useForm } from "react-hook-form";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 
 import type { FormattedDirectoryCodeReviewConfig } from "../_types";
@@ -483,7 +487,9 @@ export const KodyRuleAddOrUpdateItemModal = ({
 
             toast({
                 title: "Error",
-                description: `An error occurred while ${rule?.uuid ? "updating" : "creating"} the ${entityLabel.toLowerCase()}. Please try again later.`,
+                description: isBlockedBeforeApi(error)
+                    ? BLOCKED_BEFORE_API_MESSAGE
+                    : `An error occurred while ${rule?.uuid ? "updating" : "creating"} the ${entityLabel.toLowerCase()}. Please try again later.`,
                 variant: "alert",
             });
 

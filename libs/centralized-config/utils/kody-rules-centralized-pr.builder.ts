@@ -122,7 +122,9 @@ export function formatRuleToYaml(rule: Partial<IKodyRule>): string {
     const ruleForYaml = {
         title: rule.title,
         rule: rule.rule,
-        ...(rule.severity ? { severity: rule.severity } : {}),
+        // Generated rules carry the model's casing (`High`); rule files use the
+        // documented lowercase values.
+        ...(rule.severity ? { severity: rule.severity.toLowerCase() } : {}),
         ...(rule.scope ? { scope: rule.scope } : {}),
         ...(rule.path ? { path: rule.path } : {}),
         ...(rule.examples ? { examples: rule.examples } : {}),

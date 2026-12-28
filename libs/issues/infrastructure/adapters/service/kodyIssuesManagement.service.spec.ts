@@ -206,6 +206,28 @@ describe('KodyIssuesManagementService', () => {
         ]);
     });
 
+    it('leaves the findings of a single-comment agent out of the issues', async () => {
+        const valid = await (
+            service as any
+        ).filterValidSuggestionsFromPrByStatus([
+            {
+                path: 'src/main.ts',
+                suggestions: [
+                    mockSuggestion,
+                    {
+                        ...mockSuggestion,
+                        id: 'single-comment-finding',
+                        singleCommentId: 'pr-level-1',
+                    },
+                ],
+            },
+        ]);
+
+        expect(valid.map((s: { id: string }) => s.id)).toEqual([
+            'suggestion-1',
+        ]);
+    });
+
     describe('mergeSuggestionsIntoIssues', () => {
         beforeEach(() => {
             // The stored PR's author differs from the webhook context's, so

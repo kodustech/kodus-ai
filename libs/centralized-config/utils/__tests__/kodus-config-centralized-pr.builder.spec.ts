@@ -292,3 +292,42 @@ describe('buildKodusConfigCentralizedMutationRequest — DTO payloads', () => {
         expect(upsertContent(request)).toBe(yaml.dump(plain));
     });
 });
+
+describe('buildKodusConfigCentralizedMutationRequest — retired suggestionControl keys', () => {
+    const retired = {
+        groupingMode: 'smart',
+        limitationType: 'pr',
+        maxSuggestions: 3,
+        severityLimits: { high: 2 },
+    };
+
+    it.each([
+        ['repository scope', {}],
+        ['directory group', { folders: [{ path: 'src' }] }],
+    ])('never writes them into the file (%s)', (_scope, extra) => {
+        const request = buildKodusConfigCentralizedMutationRequest({
+            ...dtoBase,
+            ...extra,
+            configFileContent: {
+                runOnDraft: false,
+                suggestionControl: { ...retired, severityLevelFilter: 'high' },
+            },
+        } as any);
+
+        expect(yaml.load(upsertContent(request))).toEqual({
+            runOnDraft: false,
+            suggestionControl: { severityLevelFilter: 'high' },
+        });
+    });
+
+    it('deletes the file when the retired keys were all it had', () => {
+        const request = buildKodusConfigCentralizedMutationRequest({
+            ...dtoBase,
+            configFileContent: { suggestionControl: { ...retired } },
+        } as any);
+
+        expect((request.files as any)({ repositoryFolder: 'my-repo' })).toEqual(
+            [{ path: 'my-repo/kodus-config.yml', operation: 'delete' }],
+        );
+    });
+});

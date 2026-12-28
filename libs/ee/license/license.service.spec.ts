@@ -265,6 +265,135 @@ describe('LicenseService.unassignLicenses', () => {
         });
         expect(post).not.toHaveBeenCalled();
     });
+
+    it('warns with the reason billing gave for each seat it kept', async () => {
+        const post = jest.fn().mockResolvedValue({
+            successful: [{ git_id: 'a' }],
+            failed: [
+                {
+                    user: { gitId: 'b', gitTool: 'forgejo' },
+                    error: 'invalid input value for enum',
+                },
+            ],
+        });
+        const service = makeService(post);
+        const warn = jest.fn();
+        (service as any).logger = { warn, error: jest.fn(), log: jest.fn() };
+
+        expect(
+            await service.unassignLicenses(orgTeam, ['a', 'b'], 'FORGEJO'),
+        ).toEqual({ revoked: ['a'], failed: ['b'] });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith({
+            message: 'Billing refused to release the seats',
+            context: 'LicenseService',
+            serviceName: 'LicenseService unassignLicenses',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                gitTool: 'forgejo',
+                failedGitIds: ['b'],
+                refusals: [
+                    {
+                        gitId: 'b',
+                        reason: 'invalid input value for enum',
+                    },
+                ],
+            },
+        });
+    });
+
+    it('does not warn when billing releases every seat', async () => {
+        const post = jest.fn().mockResolvedValue({
+            successful: [{ git_id: 'a' }],
+            failed: [],
+        });
+        const service = makeService(post);
+        const warn = jest.fn();
+        (service as any).logger = { warn, error: jest.fn(), log: jest.fn() };
+
+        await service.unassignLicenses(orgTeam, ['a'], 'github');
+
+        expect(warn).not.toHaveBeenCalled();
+    });
+});
+
+/**
+ * Billing answers a refused seat inside a 201, as `failed: [{ user, error }]`.
+ * Auto-assign only sees `false`, so the reason has to be logged here or it is
+ * lost: an unknown git tool and a full seat pool look the same otherwise.
+ */
+describe('LicenseService.assignLicense', () => {
+    const orgTeam = {
+        organizationId: 'org-1',
+        teamId: 'team-1',
+        integrationId: 'conn-1',
+    } as any;
+
+    const makeService = (post: jest.Mock) => {
+        const service = new LicenseService();
+        const warn = jest.fn();
+        (service as any).licenseRequest = { post };
+        (service as any).logger = { warn, error: jest.fn(), log: jest.fn() };
+        return { service, warn };
+    };
+
+    it('assigns the seat with the provider as a lowercased gitTool', async () => {
+        const post = jest
+            .fn()
+            .mockResolvedValue({ successful: [{ git_id: '7' }], failed: [] });
+        const { service, warn } = makeService(post);
+
+        expect(await service.assignLicense(orgTeam, '7', 'FORGEJO')).toBe(true);
+        expect(post.mock.calls[0][1].users).toEqual([
+            { gitId: '7', gitTool: 'forgejo', licenseStatus: 'active' },
+        ]);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('returns false and warns with the reason when billing refuses the seat', async () => {
+        const post = jest.fn().mockResolvedValue({
+            successful: [],
+            failed: [
+                {
+                    user: { gitId: '7', gitTool: 'forgejo' },
+                    error: 'invalid input value for enum billing.user_licenses_git_tool_enum: "forgejo"',
+                },
+            ],
+        });
+        const { service, warn } = makeService(post);
+
+        expect(await service.assignLicense(orgTeam, '7', 'FORGEJO')).toBe(
+            false,
+        );
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith({
+            message: 'Billing refused the seat',
+            context: 'LicenseService',
+            serviceName: 'LicenseService assignLicense',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'conn-1',
+                userGitId: '7',
+                gitTool: 'forgejo',
+                refusals: [
+                    {
+                        gitId: '7',
+                        reason: 'invalid input value for enum billing.user_licenses_git_tool_enum: "forgejo"',
+                    },
+                ],
+            },
+        });
+    });
+
+    it('returns false without a refusal warn when the billing call throws', async () => {
+        const post = jest.fn().mockRejectedValue(new Error('network down'));
+        const { service, warn } = makeService(post);
+
+        expect(await service.assignLicense(orgTeam, '7', 'github')).toBe(false);
+        expect(warn).not.toHaveBeenCalled();
+    });
 });
 
 describe('LicenseService.getAllUsersEverWithLicense', () => {

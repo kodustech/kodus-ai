@@ -1,13 +1,10 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type {
-    LLMConfigStatus,
-    LLMProviderModel,
-} from "@services/organizationParameters/fetch";
+import type { LLMConfigStatus } from "@services/organizationParameters/fetch";
 import { PlatformConfigValue } from "@services/parameters/types";
 import { CustomMessageConfig } from "@services/pull-request-messages/types";
-import { FEATURE_FLAGS } from "src/core/config/feature-flags";
+import type { LayoutFeatureFlags } from "src/core/config/feature-flags";
 import { hasRoutingProvider } from "src/features/ee/byok/_components/routing/routing-state";
 
 import { useCodeReviewRouteParams } from "../_hooks";
@@ -119,14 +116,8 @@ export const DefaultCodeReviewConfigProvider = (
     </DefaultCodeReviewConfigContext.Provider>
 );
 
-const FeatureFlagsContext = createContext<
-    Partial<{
-        [K in keyof typeof FEATURE_FLAGS]: boolean | undefined;
-    }>
->(
-    {} as Partial<{
-        [K in keyof typeof FEATURE_FLAGS]: boolean | undefined;
-    }>,
+const FeatureFlagsContext = createContext<LayoutFeatureFlags>(
+    {} as LayoutFeatureFlags,
 );
 
 export const useFeatureFlags = () => {
@@ -135,9 +126,7 @@ export const useFeatureFlags = () => {
 
 export const FeatureFlagsProvider = (
     props: React.PropsWithChildren & {
-        featureFlags: Partial<{
-            [K in keyof typeof FEATURE_FLAGS]: boolean | undefined;
-        }>;
+        featureFlags: LayoutFeatureFlags;
     },
 ) => (
     <FeatureFlagsContext.Provider value={props.featureFlags}>
@@ -145,22 +134,14 @@ export const FeatureFlagsProvider = (
     </FeatureFlagsContext.Provider>
 );
 
-/**
- * Data the BYOK model selector needs — the LLM config status (BYOK / env /
- * none) and the provider's model catalog. Both are server-fetched in the
- * settings layout and provided here so the selector renders fully with the
- * rest of the page: no client round-trip, no loading skeleton.
- */
 export type CodeReviewModelData = {
     llmConfigStatus: LLMConfigStatus | null;
-    byokModels: LLMProviderModel[];
     isCheckingProvider?: boolean;
     providerStatusError?: boolean;
 };
 
 const CodeReviewModelDataContext = createContext<CodeReviewModelData>({
     llmConfigStatus: null,
-    byokModels: [],
 });
 
 export const useCodeReviewModelData = () => {

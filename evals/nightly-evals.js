@@ -32,7 +32,12 @@ const NIGHTLY_EVALS = [
         stage: 'implementation-check',
         run: ['evals/implementation-check/run.js', '--repeats=1'],
         sets: { controlled: ['--set=controlled'], full: null },
-        files: ['evals/implementation-check/targets.json', 'evals/implementation-check/cases.json'],
+        // Snapshot cases load these modules after the three-case wiring smoke.
+        files: [
+            'evals/implementation-check/targets.json',
+            'libs/code-review/workflow/implementation-files.ts',
+            'libs/code-review/infrastructure/adapters/services/pullRequestManager.service.ts',
+        ],
     },
     {
         id: 'review-rounds',

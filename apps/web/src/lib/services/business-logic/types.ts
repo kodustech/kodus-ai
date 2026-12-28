@@ -206,20 +206,59 @@ export type IntentPullRequest = {
     details: Array<{ state?: string; text: string }>;
 };
 
+/** Mirrors `JudgeTimeout` in libs/agents/business-validation/business-validation.types.ts. */
+export type BusinessLogicTimeout = {
+    /** The team's own model; absent when Kodus runs the judge. */
+    model?: string;
+    seconds: number;
+    /** The repository or directory sets its own model, which wins over Routing. */
+    overridden?: boolean;
+};
+
 /** Mirrors `PullRequestBusinessLogic` in libs/agents/business-validation/runs/pull-request-view.ts. */
 export type PullRequestBusinessLogic = {
-    status: "met" | "gaps" | "not_checked";
+    /** `open`: the check passes with something left that isn't to fix. */
+    status: "met" | "open" | "gaps" | "not_checked";
     checkedAt: string;
     headSha?: string;
     checks: number;
     notChecked?: NotCheckedReason;
     /** The exact reason, for advice that fits it; older APIs leave it out. */
     notCheckedReason?: string;
+    /** For a judge that ran out of time: the model and the limit. */
+    timeout?: BusinessLogicTimeout;
+    /** Tasks the model failed or ran out of time on, beside the checked ones. */
+    notJudged?: Array<{
+        tracker: string;
+        id: string;
+        title?: string;
+        url?: string;
+        timeout?: BusinessLogicTimeout;
+    }>;
+    /** Tasks too thin to check beside the checked ones, with what Kody didn't read. */
+    thinTasks?: Array<{
+        tracker: string;
+        id: string;
+        title?: string;
+        url?: string;
+        unreadDocuments?: string[];
+    }>;
+    /** A re-check after this result that was skipped; the result still stands. */
+    skippedSince?: {
+        checkedAt: string;
+        notChecked?: NotCheckedReason;
+        notCheckedReason?: string;
+        timeout?: BusinessLogicTimeout;
+    };
     tasks: Array<{
         tracker: string;
         id: string;
         title?: string;
         url?: string;
+        /** Documents of the task not read in full, by name and why. */
+        unreadDocuments?: string[];
+        /** The PR says it is part of the task: what's missing isn't to fix here. */
+        partOf?: boolean;
         requirements: Array<{
             requirement: string;
             source?: string;

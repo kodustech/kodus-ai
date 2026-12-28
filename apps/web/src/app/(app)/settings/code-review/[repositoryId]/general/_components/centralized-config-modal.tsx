@@ -141,8 +141,11 @@ export const CentralizedConfigModal = ({
         "saving" | "syncing" | "downloading" | null
     >(null);
 
-    const { data: repositories = [], isLoading: isLoadingRepos } =
-        useGetSelectedRepositories(teamId);
+    const {
+        data: repositories = [],
+        isLoading: isLoadingRepos,
+        isError: reposFailed,
+    } = useGetSelectedRepositories(teamId, open);
 
     // Initial reset when modal opens (Prevents status from disappearing on data refresh)
     const hasInitialized = useRef(false);
@@ -383,7 +386,16 @@ export const CentralizedConfigModal = ({
                                 <p className="font-medium">
                                     Selected repository
                                 </p>
-                                {persistedEnabled ? (
+                                {isLoadingRepos ||
+                                (reposFailed && !repositories.length) ? (
+                                    <p
+                                        role="status"
+                                        className="text-text-secondary text-xs">
+                                        {isLoadingRepos
+                                            ? "Loading repositories…"
+                                            : "Could not load repositories. Reopen to retry."}
+                                    </p>
+                                ) : persistedEnabled ? (
                                     <p className="text-primary font-semibold">
                                         {repositories.find(
                                             (r) => r.id === selectedRepoId,

@@ -203,6 +203,24 @@ describe('ListPastReviewersUseCase', () => {
         expect(result).toEqual([{ id: '10', name: 'Ten' }]);
     });
 
+    it('passes the project the provider listed with each repository to the PR lookup', async () => {
+        const project = { id: 'project-9', name: 'Platform' };
+        const { useCase, codeManagementService } = build({
+            repos: [{ id: 'r1', name: 'repo-1', project }],
+            prsByRepo: { r1: [author(3, 'Carol')] },
+        });
+
+        await useCase.execute({ teamId: 'team-1' });
+
+        expect(
+            codeManagementService.getPullRequestsByRepository,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                repository: { id: 'r1', name: 'repo-1', project },
+            }),
+        );
+    });
+
     it('still returns PR authors when the members call fails', async () => {
         const { useCase, codeManagementService } = build({
             repos: [{ id: 'r1', name: 'repo-1' }],

@@ -31,7 +31,10 @@ const SECRET_PATTERNS: SecretPattern[] = [
     { name: 'openai-project', pattern: /\bsk-proj-[A-Za-z0-9_-]{8,}/g },
     { name: 'openai', pattern: /\bsk-[A-Za-z0-9]{16,}/g },
     { name: 'github-pat', pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g },
-    { name: 'github-token', pattern: /\bgh[pousr]_[A-Za-z0-9]{16,}/g },
+    {
+        name: 'github-token',
+        pattern: /\bgh[pousr]_[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*/g,
+    },
     { name: 'gitlab-token', pattern: /\bglpat-[A-Za-z0-9_-]{16,}/g },
     { name: 'slack-token', pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
     { name: 'google-api-key', pattern: /\bAIza[A-Za-z0-9_-]{30,}/g },

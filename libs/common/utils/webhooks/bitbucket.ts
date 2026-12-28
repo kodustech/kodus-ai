@@ -60,7 +60,7 @@ export class BitbucketMappedPlatform implements IMappedPlatform {
             data = {
                 ...data,
                 repository: payload?.pullrequest?.toRef?.repository,
-                url: '',
+                url: payload.pullrequest.links?.self?.[0]?.href,
                 head: {
                     repo: {
                         fullName:

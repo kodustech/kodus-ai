@@ -12,6 +12,7 @@ import { KodyRuleDetectorCompilerService } from '@libs/ee/kodyRules/service/kody
 import { KodyRulesService } from '@libs/ee/kodyRules/service/kodyRules.service';
 import { CreateOrUpdateKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/create-or-update.use-case';
 import { BackfillRuleDetectorsUseCase } from '@libs/kodyRules/application/use-cases/backfill-rule-detectors.use-case';
+import { FindRulesInOrganizationByRuleFilterKodyRulesUseCase } from '@libs/kodyRules/application/use-cases/find-rules-in-organization-by-filter.use-case';
 import {
     IKodyRule,
     KodyRulesStatus,
@@ -81,7 +82,13 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                 undefined,
                 undefined,
                 undefined,
-                { getCentralizedRepositoryIfEnabled: jest.fn() } as any,
+                {
+                    getCentralizedRepositoryIfEnabled: jest.fn(),
+                    scopeToRepositoryConnection: jest.fn(
+                        async (organizationAndTeamData) =>
+                            organizationAndTeamData,
+                    ),
+                } as any,
                 undefined,
                 compiler,
                 { kodyRuleChanged: jest.fn() } as any,
@@ -119,8 +126,19 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                         },
                     }),
                 } as any,
+                {
+                    findIntegrationConfigFormatted: async () => [
+                        { id: repositoryId },
+                    ],
+                } as any,
                 save,
-                undefined,
+                new FindRulesInOrganizationByRuleFilterKodyRulesUseCase(
+                    rules,
+                    undefined,
+                    { findByIds: async () => [] } as any,
+                    undefined,
+                    undefined,
+                ),
             );
         }, 30_000);
 

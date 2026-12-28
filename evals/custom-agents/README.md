@@ -4,7 +4,7 @@
 > - **Runs:** on every PR in `evals/wiring-smoke.js` against the scripted model (what the review hands each agent); nightly when one of its files changed and weekly on every tier-0 model (`evals/nightly-evals.js`, `evals/weekly.js`), gated only for a model with floors in `targets.json`.
 > - **Run it:** `node evals/custom-agents/run.js --model=<id>` · `--cases=<id,...>` · `node evals/custom-agents/mutations/run.js` breaks each property on purpose
 > - **Gate:** `--gate` fails when the overall share or any one property falls below the model's floors in `evals/custom-agents/targets.json`.
-> - **Cost:** one review per case (each agent's finder and verify), 10 cases; none under the scripted model.
+> - **Cost:** one review per case (each agent's finder and verify), 29 cases; none under the scripted model.
 
 Custom review agents (#2172) are team-defined reviewers that run beside the
 built-in ones. The eval runs production's review stage on small pull requests
@@ -38,7 +38,7 @@ every PR.
 | P3 scope | Nothing is posted on a file outside the agent's globs | this eval: 3 checks (a real model), 3 dispatch checks; `custom-agent-scope.spec.ts`, `review-orchestrator.custom-agents.spec.ts` |
 | P4 explicit glob reaches an ignored file (#37) | An include glob with a literal segment whose last segment says more than `*` or `**` (`db/migrations/**/*.ts`, not `db/migrations/**`) reaches a file the team's ignorePaths set aside; a secret file (`.env*`, `*.pem`, `*.key`, ...) never | this eval: 2 flags, 1 control (a real model), 3 dispatch checks; `custom-agent-scope.spec.ts`, `review-orchestrator.custom-agents.spec.ts`, `fetch-changed-files.stage.spec.ts`, `agent-review.stage.custom-agents.spec.ts` |
 | P5 floor → cap → dedup | The agent's severity floor and comment limit apply before dedup, so a finding they drop never takes a native one with it | `agent-review.stage.custom-agents.spec.ts` |
-| P6 quote gate | A convention finding quotes only a guide linked to the agent or the agent's instructions; one resting on a tool's output or on a record in a team system the agent reads (`Tracker issue IRR-12`) is checked as a bug instead (#2384) | `convention-check.spec.ts`, `convention-second-pass.spec.ts` |
+| P6 quote gate | A convention finding quotes only a guide linked to the agent, the agent's instructions, or a spec of this pull request the agent read (P15); one resting on a tool's output or on a record in a team system the agent reads (`Tracker issue IRR-12`) is checked as a bug instead (#2384) | `convention-check.spec.ts`, `convention-second-pass.spec.ts` |
 | P7 disabled | A disabled agent, or one a directory turns off with `enabled: false`, does not run | this eval: 1 dispatch check; `agent-review.stage.custom-agents.spec.ts`, `directory-custom-agents-cascade.spec.ts` |
 | P8 rules repository (#2329) | A guide linked from another repository (`owner/repo:path`) is read at that repository's configured ref or default branch, never one the PR controls, and a finding quoting it passes the quote gate however the model spells the path, when that names one linked guide. Such a guide is for custom agents only: the main review never reads it | `other-repository-knowledge.spec.ts`, `convention-check.other-repository.spec.ts`, `review-knowledge.spec.ts` |
 | P9 a finished run reads as finished (#2384) | An agent that delivered a whole result, in its first pass or in the synthesis rescue, is not reported as "ended without submitting a result"; one that ran out of steps or had its turn cut still is | `incomplete-and-unverified.spec.ts` |
@@ -46,6 +46,7 @@ every PR.
 | P11 linked guides on the local sandbox | An agent whose rules are skills and docs linked to it posts the violation it finds, quoting the guide, on the local sandbox (self-hosted without an E2B key, whose command channel refuses git); it stays quiet on a near miss | `convention-check.local-sandbox.spec.ts`; this eval: 2 flags and 1 control (a real model) |
 | P12 repository instruction files | With repository instructions on, a rule quoted from the CLAUDE.md or AGENTS.md the review loaded from the target branch passes the quote gate; a quote not in the file, or a file the review did not load, is still dropped. A team running only custom agents still gets the files | `convention-check.repo-instructions.spec.ts`, `convention-second-pass.spec.ts`, `agent-review.stage.repo-instructions.spec.ts`; this eval: 1 flag and 1 control (a real model) |
 | P13 Architecture template | The built-in Architecture template, saved unchanged, flags a domain module that depends on the web layer, a backend shared module that imports from a controller and a controller that computes a business rule itself, and stays quiet on the same changes written right and on a shared frontend component built on the UI primitives (the direction a web app's shared components already follow); a real defect another reviewer owns stays unflagged (P2). The text is read from `apps/web/src/lib/services/custom-agents/drafts.ts`; `EVAL_TEMPLATES_FILE` scores another revision's copy on the same cases | this eval: 3 flags, 3 controls, 1 lane check (a real model, `architecture-cases.js`); `architecture-template.spec.ts` (the CLI offers the web's text) |
+| P15 specs, one per pull request (#2921) | An agent linked to a spec folder (`openspec/changes`, kind `spec`) posts a requirement of the spec its pull request adds, edits or names in its description, quoting what it read, and stays quiet when the code follows it; a rule only another open change's spec, an archived change or an unlinked doc states is no source, so nothing is posted on it | this eval: 2 flags, 4 controls (a real model, `spec-cases.js`); `convention-check.specs.spec.ts`, `spec-pattern.spec.ts`, `convention-second-pass.spec.ts`, `fetch-changed-files.stage.spec.ts` (the full file list a spec must belong to) |
 | P14 a convention shown by the code (#2551) | A convention that cites an existing code file as the pattern to follow is verified as a bug when the file on the target branch holds the quoted code, and posted when the change departs from it; nothing is posted when the change follows it, and a quote the file does not hold is dropped | this eval: 1 flag, 1 control (a real model, `code-pattern-cases.js`); `convention-second-pass.spec.ts` |
 
 A finding on a file outside the agent's files is also dropped by the mapper
@@ -95,6 +96,10 @@ clean after each one.
 | P13 | `P13-architecture-direction-rule-dropped.patch`: the Architecture template (web and CLI) loses its dependency-direction rule | `architecture-template.spec.ts` | red: 1 of 3 failed (2026-11-13, `mutations/run.js --only=P13 --skip-model`, tree restored) |
 | P13 | same | this eval on `deepseek-v4-flash@fireworks` and `kimi-k2.7-code@fireworks` (the break is main's template, scored through `EVAL_TEMPLATES_FILE`) | P13's 5 cases, 3 runs per model: broken 31/36, fixed 31/36. The domain-imports-web-layer flag over that round and 5 more runs per model of it and the frontend control: broken 10/16, fixed 14/16; the frontend control quiet 16/16 on both. A wider wording ("a domain, model or shared module … UI component") had kimi flag the frontend control 3 of 3 (2026-11-13). The backend shared-module flag, 3 runs per model: broken 6/6, fixed 6/6 (the layer-boundary rule already covers it, and naming "backend shared code" again scored 5/6) |
 | P14 | `P14-code-file-citation-dropped.patch`: a code-file citation goes to the quote gate again | `convention-second-pass.spec.ts`, this eval on a real model | red: 3 of 13 failed (2026-11-12, `fix/custom-agents-code-file-citation`); model: see the PR |
+| P15 | `P15-spec-unread-citable.patch`: a spec the agent never opened is quotable | `convention-check.specs.spec.ts`, `convention-second-pass.spec.ts` | red: 3 of 39 failed (2026-12-10, `--only=P15 --skip-model`) |
+| P15 | `P15-spec-pattern-ignored.patch`: every document reads as a spec, whatever the pattern | `convention-check.specs.spec.ts` | red: 1 of 18 failed, "keeps refusing a document outside every linked pattern" |
+| P15 | `P15-spec-membership-ignored.patch`: a spec need not belong to the pull request | `convention-check.specs.spec.ts`, `spec-pattern.spec.ts` | red: 6 of 34 failed |
+| P15 | same | this eval on `deepseek-v4.1-flash` through an OpenAI-compatible proxy, P15's 6 cases, 1 run | red: 5/6, `spec-archived` posts the SMS branch quoting the archived change (fixed: 6/6 in both runs) |
 
 P5 was not falsifiable at first: with the floor and cap moved after dedup, the
 stage spec stayed green (20 of 20). Its two ordering tests scripted the dedup
@@ -117,6 +122,20 @@ model's behaviour depends on it.
   findings name no file of the case, so every flag check is wrong and every
   quiet and dispatch check right. 30 model calls, 14,000 tokens in and 1,400
   out per run, no cache. Floors in `targets.json` equal what it observed.
+- **P15 on a real model** (2026-12-10, #2921): `deepseek-v4.1-flash` through an
+  OpenAI-compatible proxy (a BYOK `openai_compatible` slot; the Fireworks route
+  had no key), P15's 6 cases. Main, before the `spec` kind: 3/6 and 4/6; every
+  quote of the pull request's spec was dropped as "not a guide linked to this
+  review" (the one flag main got came as a plain bug finding), and each run a
+  quiet case posted the SMS rule as a plain bug (`spec-other-change`, then
+  `spec-archived`). This change: 6/6 and 6/6; with the sentence that a rule
+  only another change's spec states is reported under no kind (added after a
+  local review posted one as a bug): 5/6 and 6/6. The flags passed the quote
+  gate quoting the spec the agent read, and quotes of another change's spec
+  were dropped as "not part of this pull request". A quiet case posting the
+  rule as a plain bug, which the bug verifier keeps, happens on both sides
+  (main 2 of 8 quiet-case runs, this change 1 of 16); it is not fixed here.
+  About 0.5M tokens in (0.45M cached) and 15k out per run.
 - **deepseek-v4-flash@fireworks** (the nightly model): **not measured**. Two
   runs on 2026-10-19 exited 2: no Fireworks key in the environment or
   `~/.kodus-dev/config`. No floor is written for it, so its nightly and weekly

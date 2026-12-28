@@ -1,4 +1,8 @@
 import { redirect } from "next/navigation";
+import {
+    isApiErrorBody,
+    reportBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { isServerSide } from "src/core/utils/server-side";
 import { addSearchParamsToUrl } from "src/core/utils/url";
 
@@ -108,6 +112,10 @@ export const typedFetch = async <Data>(
                 // ignore JSON parse errors, keep body undefined
             }
 
+            if (response.status === 403 && !isApiErrorBody(errorBody)) {
+                reportBlockedBeforeApi(urlWithParams, configRest.method);
+            }
+
             throw new TypedFetchError(
                 response.status,
                 response.statusText,
@@ -116,7 +124,13 @@ export const typedFetch = async <Data>(
             );
         }
 
-        return (await response.json()) as Data;
+        // A 204 (e.g. a DELETE) or an empty body is a success with no data.
+        if (response.status === 204 || response.status === 205) {
+            return undefined as Data;
+        }
+        const text = await response.text();
+        if (!text) return undefined as Data;
+        return JSON.parse(text) as Data;
     } catch (error) {
         // Re-throw the error with more context if it's a network error
         if (

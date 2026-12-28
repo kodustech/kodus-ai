@@ -16,6 +16,7 @@ import { CentralizedConfigReadOnlyAlert } from "../../_components/centralized-co
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import { type CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import { useCodeReviewRouteParams } from "../../../_hooks";
 
 /**
@@ -87,6 +88,7 @@ export default function LinkedRepositoriesPage() {
             toast({
                 title: "Error",
                 description:
+                    reviewSettingsSaveErrorMessage(error) ??
                     "An error occurred while saving the settings. Please try again.",
                 variant: "danger",
             });

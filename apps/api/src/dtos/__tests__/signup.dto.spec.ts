@@ -24,6 +24,26 @@ describe('SignUpDTO', () => {
         await expect(run(signUp)).resolves.toMatchObject(signUp);
     });
 
+    it.each(['jane.doe+tag@sub.corp.co.uk', 'user_name-1@acme-labs.io'])(
+        'accepts standard email %j',
+        async (email) => {
+            await expect(run({ ...signUp, email })).resolves.toMatchObject({
+                ...signUp,
+                email,
+            });
+        },
+    );
+
+    it.each([
+        '"jane"@example.com',
+        'jane@a@example.com',
+        'jane doe@example.com',
+    ])('rejects malformed email %j', async (email) => {
+        await expect(run({ ...signUp, email })).rejects.toBeInstanceOf(
+            BadRequestException,
+        );
+    });
+
     it('rejects an organizationId: signup never joins an existing organization', async () => {
         await expect(
             run({ ...signUp, organizationId: 'org-1' }),
