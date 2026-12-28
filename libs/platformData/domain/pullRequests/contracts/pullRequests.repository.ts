@@ -204,6 +204,11 @@ export interface IPullRequestsRepository {
         organizationId: string,
         repositoryIds: string[],
     ): Promise<Array<{ id: string; name: string; username: string }>>;
+    // Accounts in the organization's most recent pull requests, with the emails
+    // the provider confirmed are theirs, in lower case.
+    findRecentGitAccounts(
+        organizationId: string,
+    ): Promise<Array<{ id: string; name: string; emails: string[] }>>;
     hasStoredPullRequests(
         organizationId: string,
         repositoryIds: string[],

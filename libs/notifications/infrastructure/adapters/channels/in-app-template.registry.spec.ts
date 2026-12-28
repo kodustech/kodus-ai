@@ -37,6 +37,23 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             ownerContact: 'owner@acme.com',
             authorUsername: 'kodus',
         },
+        [NotificationEvent.REVIEW_CRITICAL_PROBLEMS]: {
+            repoName: 'acme/api',
+            prNumber: 1,
+            count: 4,
+            problems: ['The refund is paid twice.'],
+        },
+        [NotificationEvent.PROOF_REGRESSION]: {
+            repoName: 'acme/api',
+            prNumber: 1,
+            runId: 'run-1',
+        },
+        [NotificationEvent.DEEP_SCAN_SERIOUS_PROBLEMS]: {
+            repoName: 'acme/api',
+            newProblems: 1,
+            openCritical: 0,
+            openHigh: 2,
+        },
         [NotificationEvent.IDE_RULES_SYNCED]: {
             repoName: 'acme/api',
             rulesCount: 12,
@@ -146,6 +163,14 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(result.body.length).toBeGreaterThan(0);
         },
     );
+
+    it('review.critical_problems: names the first ones and counts the rest', () => {
+        const { title, body } = IN_APP_TEMPLATE_REGISTRY[
+            NotificationEvent.REVIEW_CRITICAL_PROBLEMS
+        ](PAYLOADS[NotificationEvent.REVIEW_CRITICAL_PROBLEMS]);
+        expect(title).toBe('4 critical problems in acme/api #1');
+        expect(body).toBe('• The refund is paid twice.\nand 3 more');
+    });
 
     describe('integration.code_host_credential_rejected', () => {
         const build = (m: Record<string, unknown>) =>

@@ -31,6 +31,9 @@ import {
     ISSUES_SERVICE_TOKEN,
 } from '@libs/issues/domain/contracts/issues.service.contract';
 import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
+import { NotificationService } from '@libs/notifications/application/notification.service';
+import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
+import { recipientByUser } from '@libs/notifications/domain/recipient';
 import {
     IKodyIssuesManagementService,
     KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN,
@@ -141,6 +144,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
         private readonly linkedContracts?: LinkedRabbitContracts,
+        private readonly notifications?: NotificationService,
     ) {}
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
@@ -953,12 +957,66 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             outcome: counts,
             finishedAt: new Date().toISOString(),
         });
+        await this.notifySeriousProblems(scan, counts);
 
         return {
             status: 'finished',
             outcome: counts,
             spend: foldingMeter.committedSpend(),
         };
+    }
+
+    /**
+     * Tells the team when a scan found something new and critical or high
+     * problems are open. Best effort: the scan is finished either way.
+     */
+    private async notifySeriousProblems(
+        scan: SecurityScanRecord,
+        { created, reopened }: SecurityScanOutcomeCounts,
+    ): Promise<void> {
+        const newProblems = created + reopened;
+        if (!newProblems) return;
+        const { organizationId, teamId, repository, requestedBy } = scan;
+        try {
+            const open = await this.issuesService.findOpenScanFindings({
+                organizationId,
+                repositoryPlatform: repository.platform as PlatformType,
+                repositoryHost: repository.host ?? '',
+                repositoryId: repository.id,
+            });
+            const openWith = (severity: string) =>
+                open.filter((f) => f.severity.toLowerCase() === severity)
+                    .length;
+            const openCritical = openWith('critical');
+            const openHigh = openWith('high');
+            if (!openCritical && !openHigh) return;
+            await this.notifications?.emit({
+                event: NotificationEvent.DEEP_SCAN_SERIOUS_PROBLEMS,
+                payload: {
+                    repoName: repository.name,
+                    repositoryId: repository.id,
+                    newProblems,
+                    openCritical,
+                    openHigh,
+                },
+                organizationId,
+                teamId,
+                recipients: requestedBy?.userId
+                    ? recipientByUser(requestedBy.userId)
+                    : undefined,
+            });
+        } catch (error) {
+            logger.warn({
+                message: `Security scan ${scan.uuid} finished, but its notification could not be sent`,
+                context: SecurityScanJobProcessor.name,
+                error,
+                metadata: {
+                    scanId: scan.uuid,
+                    organizationId,
+                    repositoryId: repository.id,
+                },
+            });
+        }
     }
 
     /**

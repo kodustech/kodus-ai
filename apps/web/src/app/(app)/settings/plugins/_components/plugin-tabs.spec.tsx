@@ -11,6 +11,7 @@ jest.mock("next/navigation", () => ({
 jest.mock("./chat-settings", () => ({
     ChatSettings: ({ platform }: { platform: string }) => <p>{platform}</p>,
 }));
+jest.mock("./people", () => ({ People: () => <p>who is who</p> }));
 
 const tabs = (
     <PluginTabs>
@@ -32,6 +33,7 @@ describe("PluginTabs", () => {
         render(tabs);
         expect(screen.getByText("slack")).toBeInTheDocument();
         expect(screen.getByText("discord")).toBeInTheDocument();
+        expect(screen.getByText("who is who")).toBeInTheDocument();
         expect(screen.queryByText("the tools")).not.toBeInTheDocument();
     });
 

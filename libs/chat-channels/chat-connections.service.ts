@@ -12,7 +12,7 @@ import {
 import { decrypt, encrypt } from '@libs/common/utils/crypto';
 import { createLogger } from '@libs/core/log/logger';
 
-import type { ChatApp, ChatWorkspace } from './chat-app';
+import type { ChatApp, ChatPosition, ChatWorkspace } from './chat-app';
 import { ChatApps } from './chat-apps';
 import type { ChatPlatform } from './chat-channels.types';
 import {
@@ -22,6 +22,7 @@ import {
 import {
     ChatChannelsRepository,
     type ChatConnection,
+    type PostedNotice,
 } from './persistence/chat-channels.repository';
 
 /** The signed-in member doing this. */
@@ -270,6 +271,26 @@ export class ChatConnectionsService {
             workspaceId,
         );
         return connection ? workspaceOf(connection) : undefined;
+    }
+
+    /** The notice Kody posted there, when that message is one. */
+    async notice(
+        platform: ChatPlatform,
+        position: ChatPosition,
+    ): Promise<PostedNotice | undefined> {
+        return (
+            (await this.repository.findNotice(platform, position)) ?? undefined
+        );
+    }
+
+    async latestNotice(
+        platform: ChatPlatform,
+        channelId: string,
+    ): Promise<PostedNotice | undefined> {
+        return (
+            (await this.repository.findLatestNotice(platform, channelId)) ??
+            undefined
+        );
     }
 
     /** The platform says Kody was removed from a workspace. */

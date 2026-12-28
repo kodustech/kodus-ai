@@ -173,7 +173,9 @@ async function runCase(c, { operations, workspace, judgeKey }) {
             teamId: TEAM,
         },
         threadId: `eval-${c.id}`,
-        channel: 'web',
+        channel: c.notice || c.inChannel ? 'slack' : 'web',
+        ...(c.inChannel ? { chatChannelId: c.inChannel } : {}),
+        ...(c.notice ? { notice: c.notice } : {}),
         session: { authorization: `Bearer ${c.id}` },
     });
     if (

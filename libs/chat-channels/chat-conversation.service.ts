@@ -77,7 +77,7 @@ export class ChatConversationService {
     ) {}
 
     async reply(message: IncomingChatMessage): Promise<OutgoingChatMessage[]> {
-        const { from, text, threadId } = message;
+        const { from, text, threadId, channelId, notice } = message;
 
         const member = await this.memberFor(from);
         if ('missing' in member) return [this.wayIn(member.missing, from)];
@@ -101,6 +101,12 @@ export class ChatConversationService {
                 { prefix: 'MBR' },
             ).id,
             channel: from.platform,
+            chatChannelId: channelId,
+            // One of another organization that had this chat before says
+            // nothing to this one.
+            ...(notice?.organizationId === member.organizationId
+                ? { notice }
+                : {}),
             session: member.session,
         });
 

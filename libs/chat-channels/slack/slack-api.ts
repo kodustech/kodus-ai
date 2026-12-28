@@ -1,6 +1,21 @@
-import type { ChatAuthorizationResult, ChatWorkspace } from '../chat-app';
+import type {
+    ChatAuthorizationResult,
+    ChatNotice,
+    ChatPerson,
+    ChatPlace,
+    ChatPosition,
+    ChatWorkspace,
+} from '../chat-app';
+import { cut } from '../chat-text';
 
 const TIMEOUT_MS = 10_000;
+/** Pages of 200: more channels than any team invites Kody to. */
+const MAX_PAGES = 10;
+/** Slack refuses a block above 3000 characters, escapes included. */
+const NOTICE_BODY = 1_500;
+
+/** Slack does not say it is a bot. */
+const SLACKBOT = 'USLACKBOT';
 
 /** What Kody asks for in a workspace: read where it is, write, know people. */
 const BOT_SCOPES = [
@@ -15,12 +30,6 @@ const BOT_SCOPES = [
     'users:read',
     'users:read.email',
 ];
-
-export interface SlackPerson {
-    name: string;
-    /** Only when Slack vouches for it, and they belong to the workspace. */
-    email?: string;
-}
 
 interface SlackUser {
     id: string;
@@ -54,12 +63,100 @@ export class SlackApi {
         token: string,
         workspaceId: string,
         by: { user: string } | { email: string },
-    ): Promise<SlackPerson | undefined> {
+    ): Promise<ChatPerson | undefined> {
         const { user } = await this.call<{ user: SlackUser }>(
             'user' in by ? 'users.info' : 'users.lookupByEmail',
             { token, ...by },
         );
         return personOf(user, workspaceId);
+    }
+
+    /** Everybody in the workspace, up to 10,000. */
+    async everyone(token: string, workspaceId: string): Promise<ChatPerson[]> {
+        const found: ChatPerson[] = [];
+        let cursor = '';
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const answer = await this.call<{
+                members: SlackUser[];
+                response_metadata?: { next_cursor?: string };
+            }>('users.list', {
+                token,
+                limit: '1000',
+                ...(cursor ? { cursor } : {}),
+            });
+            for (const user of answer.members) {
+                const person = personOf(user, workspaceId);
+                if (person) found.push(person);
+            }
+            cursor = answer.response_metadata?.next_cursor ?? '';
+            if (!cursor) break;
+        }
+        return found;
+    }
+
+    /** The channels Kody was invited to: elsewhere it cannot write. */
+    async channels(token: string): Promise<ChatPlace[]> {
+        const found: ChatPlace[] = [];
+        let cursor = '';
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const answer = await this.call<{
+                channels: ChatPlace[];
+                response_metadata?: { next_cursor?: string };
+            }>('users.conversations', {
+                token,
+                types: 'public_channel,private_channel',
+                exclude_archived: 'true',
+                limit: '200',
+                ...(cursor ? { cursor } : {}),
+            });
+            found.push(
+                ...answer.channels.map(({ id, name }) => ({ id, name })),
+            );
+            cursor = answer.response_metadata?.next_cursor ?? '';
+            if (!cursor) break;
+        }
+        return found;
+    }
+
+    /** To a channel, or to a person by their id: Slack takes either. */
+    async post(
+        token: string,
+        to: string,
+        notice: ChatNotice,
+    ): Promise<ChatPosition> {
+        const { title, body, link, hint, mentions } = notice;
+        const text = [
+            [...mentions.map((id) => `<@${id}>`), `*${escaped(title)}*`].join(
+                ' ',
+            ),
+            escaped(cut(body, NOTICE_BODY)),
+            link ? `<${link.url}|${escaped(link.label)}>` : '',
+        ]
+            .filter(Boolean)
+            .join('\n');
+        const { channel, ts } = await this.call<{
+            channel: string;
+            ts: string;
+        }>('chat.postMessage', {
+            token,
+            channel: to,
+            // What a phone notification shows.
+            text: escaped(title),
+            blocks: JSON.stringify([
+                { type: 'section', text: { type: 'mrkdwn', text } },
+                ...(hint
+                    ? [
+                          {
+                              type: 'context',
+                              elements: [{ type: 'mrkdwn', text: hint }],
+                          },
+                      ]
+                    : []),
+            ]),
+            unfurl_links: 'false',
+            unfurl_media: 'false',
+        });
+        return { channelId: channel, messageId: ts };
     }
 
     /** The page of Slack that adds Kody to a workspace. */
@@ -209,22 +306,38 @@ export class SlackRefusal extends Error {
 function personOf(
     user: SlackUser,
     workspaceId: string,
-): SlackPerson | undefined {
+): ChatPerson | undefined {
     const belongs =
         user.team_id === workspaceId ||
         user.enterprise_user?.teams?.includes(workspaceId);
-    if (!belongs || user.is_stranger || user.deleted || user.is_bot) {
+    if (
+        !belongs ||
+        user.is_stranger ||
+        user.deleted ||
+        user.is_bot ||
+        user.id === SLACKBOT
+    ) {
         return undefined;
     }
     const { profile } = user;
     return {
+        id: user.id,
         name:
             profile?.display_name || profile?.real_name || user.name || user.id,
+        ...(user.name ? { handle: user.name } : {}),
         ...(profile?.email && user.is_email_confirmed !== false
             ? { email: profile.email }
             : {}),
     };
 }
+
+/** Read as text: no link, no mention, and no `*` closing the bold early. */
+const escaped = (text: string) =>
+    text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('*', '∗');
 
 const page = (address: string, query: Record<string, string>) =>
     `${address}?${new URLSearchParams(query)}`;

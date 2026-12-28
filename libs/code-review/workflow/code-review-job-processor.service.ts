@@ -349,8 +349,7 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
                 message:
                     'Failed to tell the user their review request was dropped',
                 context: CodeReviewJobProcessorService.name,
-                error:
-                    notifyError instanceof Error ? notifyError : undefined,
+                error: notifyError instanceof Error ? notifyError : undefined,
                 metadata: { jobId: job.id },
             });
         }
@@ -449,13 +448,15 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
             // Owners are the config-driven audience (defaultRoles in the
             // catalog); only the PR author is passed as a directed recipient.
             const recipients: NotificationRecipient[] = [];
-            if (authorEmail) {
-                const prAuthor = await this.prAuthorRecipientResolver.resolve(
-                    { email: authorEmail, login: authorLogin },
-                    organizationId,
-                );
-                if (prAuthor) recipients.push(prAuthor);
-            }
+            const prAuthor = await this.prAuthorRecipientResolver.resolve(
+                {
+                    id: author?.id ?? author?.uuid,
+                    email: authorEmail,
+                    login: authorLogin,
+                },
+                organizationId,
+            );
+            if (prAuthor) recipients.push(prAuthor);
 
             const isAIEmptyBodyError =
                 error?.message?.includes('Last error: <none>');
@@ -473,6 +474,7 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
                     correlationId,
                 },
                 organizationId,
+                teamId: jobPayload.organizationAndTeamData?.teamId,
                 recipients,
                 correlationId,
             });

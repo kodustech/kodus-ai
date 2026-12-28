@@ -1,8 +1,12 @@
+import type { NotificationChannel } from '../enums';
 import { INotificationDelivery } from '../interfaces/notification-delivery.interface';
 
 export interface INotificationDeliveryRepository {
     create(
-        delivery: Omit<INotificationDelivery, 'uuid' | 'createdAt' | 'updatedAt'>,
+        delivery: Omit<
+            INotificationDelivery,
+            'uuid' | 'createdAt' | 'updatedAt'
+        >,
     ): Promise<INotificationDelivery>;
 
     /**
@@ -29,14 +33,18 @@ export interface INotificationDeliveryRepository {
     /**
      * Atomically claim a batch of pending deliveries whose nextAttemptAt
      * has elapsed. Uses SELECT … FOR UPDATE SKIP LOCKED so concurrent
-     * workers don't double-process the same row.
+     * workers don't double-process the same row. Rows of the channels this
+     * process cannot deliver on are left for one that can.
      */
     claimRetryBatch(
         limit: number,
         lockedBy: string,
+        exceptChannels?: NotificationChannel[],
     ): Promise<INotificationDelivery[]>;
 
-    findByCorrelationId(correlationId: string): Promise<INotificationDelivery[]>;
+    findByCorrelationId(
+        correlationId: string,
+    ): Promise<INotificationDelivery[]>;
 }
 
 export const NOTIFICATION_DELIVERY_REPOSITORY_TOKEN = Symbol.for(

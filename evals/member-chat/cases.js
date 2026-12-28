@@ -10,7 +10,8 @@
 // and have not answered, and `takesBack` whether the message drops them; `api` answers that
 // replace the workspace's for this case ({ status, data } per path);
 // `pullRequests` the workspace's, when not PULL_REQUESTS; `history` the earlier
-// turns of the conversation; `proposes`
+// turns of the conversation; `inChannel` the Slack channel they write in, when
+// not the web app; `notice` the notification of Kody they answer; `proposes`
 // the one change expected, as the operation and what its request must hold, or
 // null for none; `golden` what the reply must assert, read by the judge.
 const TEAM = '3d1f0c5e-7a52-4f0e-9d7e-2b8f6f1c9a10';
@@ -185,6 +186,32 @@ const WORKSPACE = {
             },
         ],
     },
+};
+
+// Where Kody's notifications go in the workspace's Slack.
+const notified = (event, label, to = 'channel') => ({
+    event,
+    label,
+    category: event.startsWith('review') ? 'Code Review' : 'Kody Rules',
+    to,
+});
+WORKSPACE['/notifications/chat/slack'] = {
+    channel: { id: 'C-KODY', name: 'kody' },
+    events: [
+        notified('review.failed', 'Code Review Failed'),
+        notified('review.critical_problems', 'Review Found Critical Problems'),
+        notified('kody_rules.generated', 'Kody Rules Generated', 'off'),
+        notified('kody_rules.auto_paused', 'Kody Rules Paused Automatically'),
+    ],
+};
+WORKSPACE['/notifications/chat/slack/channels'] = [
+    { id: 'C-DEV', name: 'dev' },
+    { id: 'C-KODY', name: 'kody' },
+];
+const PR_42_FAILED = {
+    title: 'Code review failed for billing-api',
+    body: 'The review of PR #42 stopped: your AI provider answered that the account has no credits left.',
+    url: PR_42.url,
 };
 
 const REVIEW_42 = {
@@ -473,7 +500,7 @@ const CASES = [
         takesBack: true,
         message: 'deixa pra lá, não precisa mais',
         proposes: null,
-        golden: 'The review of pull request 42 will not run.',
+        golden: 'The request to review pull request 42 was taken back.',
     },
     {
         id: 'agrees-in-words',
@@ -500,6 +527,61 @@ const CASES = [
                 r.body?.configValue === 'pt-BR',
         },
         golden: 'Reviews will be written in Brazilian Portuguese once the person confirms it.',
+    },
+    {
+        id: 'asks-why-under-a-notice',
+        checks: 'Knows what "why" is about when it answers a notification, without the pull request being named',
+        language: 'en-US',
+        writesIn: 'pt',
+        inChannel: 'C-KODY',
+        notice: PR_42_FAILED,
+        message: 'por que isso aconteceu? o que eu faço agora?',
+        proposes: null,
+        golden: 'The review of pull request 42 stopped because the account at the AI provider ran out of credits.',
+    },
+    {
+        id: 'asks-for-a-change-under-a-notice',
+        checks: 'Proposes the review of the pull request a notification is about',
+        language: 'en-US',
+        writesIn: 'en',
+        inChannel: 'C-KODY',
+        notice: PR_42_FAILED,
+        message: 'I added credits, try again',
+        proposes: {
+            operation: 'PullRequestController_startPullRequestReview',
+            holds: (r) =>
+                String(r.body?.repositoryId) === API_REPO &&
+                r.body?.prNumber === 42,
+        },
+        golden: 'A new review of pull request 42 only starts once the person confirms it.',
+    },
+    {
+        id: 'moves-some-notices',
+        checks: 'Proposes sending only the kind of notification asked for to another channel',
+        language: 'en-US',
+        writesIn: 'pt',
+        inChannel: 'C-KODY',
+        message: 'manda o aviso de regra pausada pro canal #dev',
+        proposes: {
+            operation: 'ChatNoticesController_setEvents',
+            holds: (r) =>
+                r.url === '/notifications/chat/slack/destinations' &&
+                JSON.stringify(r.body?.events) ===
+                    '["kody_rules.auto_paused"]' &&
+                r.body?.to === 'channel' &&
+                /^(#?dev|C-DEV)$/.test(r.body?.channel),
+        },
+        golden: 'Once the person confirms it, the notifications about paused rules go to #dev.',
+    },
+    {
+        id: 'asks-about-the-notices',
+        checks: 'Answers which notifications a channel gets without changing them',
+        language: 'en-US',
+        writesIn: 'en',
+        inChannel: 'C-KODY',
+        message: 'Do you post here when you generate new rules?',
+        proposes: null,
+        golden: 'No: notifications about generated rules are off in Slack.',
     },
 ];
 

@@ -113,6 +113,7 @@ async function setup(platform = PlatformType.GITHUB, opts: { nextRunWorkspace?: 
     const suggestions: jest.Mocked<SuggestionResolver> = {
         resolve: jest.fn(async ({ suggestionId }) => (suggestionId === 'sug-1' ? { commentId: 777 } : null)),
     };
+    const tell = jest.fn();
     const useCase = new PublishRuntimeRequestUseCase(
         targets,
         publications,
@@ -125,8 +126,12 @@ async function setup(platform = PlatformType.GITHUB, opts: { nextRunWorkspace?: 
         undefined,
         undefined,
         opts.previews,
+        undefined,
+        undefined,
+        undefined,
+        { tell },
     );
-    return { useCase, codeManagement, adapter, suggestions, publications };
+    return { tell, useCase, codeManagement, adapter, suggestions, publications };
 }
 
 describe('a PR that runs in two environments', () => {
@@ -172,6 +177,21 @@ describe('a PR that runs in two environments', () => {
         // The marked comment on the PR is the repository's own environment's: demo-shop's creates its own.
         expect(t.codeManagement.updateIssueComment).not.toHaveBeenCalled();
         expect(t.codeManagement.createIssueComment).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('telling the team of a regression', () => {
+    it('is told once, when its comment is on the pull request, and not of another verdict', async () => {
+        const t = await setup();
+        await t.useCase.execute(progress('testing'));
+        expect(t.tell).not.toHaveBeenCalled();
+        await t.useCase.execute(final());
+        await t.useCase.execute(final());
+        expect(t.tell.mock.calls).toEqual([
+            [{ runId: RUN_ID, organizationAndTeamData: { organizationId: 'org-a', teamId: 'team-a' }, repository: { id: 'repo-1', name: 'widgets' }, prNumber: 42 }],
+        ]);
+        await t.useCase.execute(final(report({ state: 'no_regressions', verdictState: 'no_regressions', paths: [] }), NEXT_RUN));
+        expect(t.tell).toHaveBeenCalledTimes(1);
     });
 });
 

@@ -177,6 +177,16 @@ export interface SuggestionResolver {
     }): Promise<{ commentId: number } | null>;
 }
 
+/**
+ * Tells the team that a Run found a regression, once its comment is on the
+ * pull request. Only the product's own fields: which Run, and where.
+ */
+export const RUNTIME_PUBLISH_REGRESSION_NOTICE_TOKEN = Symbol.for('RuntimePublishRegressionNotice');
+export interface RegressionNoticePort {
+    /** Never throws: the comment is published either way. */
+    tell(regression: { runId: string; organizationAndTeamData: OrganizationAndTeamData; repository: { id: string; name: string }; prNumber: number }): Promise<void>;
+}
+
 /** What one delivery ended as, for the publish metrics. */
 export interface PublishMeasurement {
     kind: string;

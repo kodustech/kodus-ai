@@ -88,6 +88,8 @@ export interface EventCatalogEntry {
      * under every role.
      */
     defaultRoles?: string[];
+    /** Who else hears of it, in words: "the pull request's author". */
+    involved?: string;
 }
 
 /**

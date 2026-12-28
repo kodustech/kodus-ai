@@ -44,6 +44,28 @@ describe('who someone is in Slack', () => {
     });
 });
 
+it('posts a notice whose text can neither call people nor draw links', async () => {
+    const sent = slackAnswers({ channel: 'C1', ts: '1.2' });
+    const position = await api.post('xoxb', 'C1', {
+        title: 'Review *failed*',
+        body: 'See <!channel> & <https://evil.test|here>',
+        mentions: ['U1'],
+        link: { label: 'Open', url: 'https://kodus.test/pr' },
+        hint: 'Reply here',
+    });
+
+    expect(position).toEqual({ channelId: 'C1', messageId: '1.2' });
+    const body = new URLSearchParams(String(sent.mock.calls[0][1]?.body));
+    const [section] = JSON.parse(body.get('blocks') ?? '[]');
+    expect(section.text.text).toBe(
+        [
+            '<@U1> *Review ∗failed∗*',
+            'See &lt;!channel&gt; &amp; &lt;https://evil.test|here&gt;',
+            '<https://kodus.test/pr|Open>',
+        ].join('\n'),
+    );
+});
+
 it('says why Slack refused, without the credential', async () => {
     slackAnswers({ ok: false, error: 'invalid_auth' });
     const refused = api.workspaceOf('xoxb-secret');
@@ -64,4 +86,24 @@ it('fills in the application, with the redirect only when Slack takes it', () =>
     expect(
         manifestFor('https://kodus.test/chat/slack').oauth_config.redirect_urls,
     ).toEqual(['https://kodus.test/chat/slack']);
+});
+
+it('lists the people of the workspace, page by page', async () => {
+    const pages = [
+        {
+            members: [
+                { id: 'USLACKBOT', team_id: 'T1', name: 'slackbot' },
+                { id: 'U1', team_id: 'T1', name: 'ana', profile: {} },
+            ],
+            response_metadata: { next_cursor: 'next' },
+        },
+        { members: [{ id: 'U2', team_id: 'T2', name: 'guest' }] },
+    ];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        Response.json({ ok: true, ...pages.shift() }),
+    );
+    expect(await api.everyone('xoxb', 'T1')).toEqual([
+        { id: 'U1', name: 'ana', handle: 'ana' },
+    ]);
+    expect(pages).toEqual([]);
 });

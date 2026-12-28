@@ -971,7 +971,7 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             expect.objectContaining({
                 event: NotificationEvent.REVIEW_AUTO_APPROVED,
                 organizationId: 'org-1',
-                recipients: { kind: 'user', userId: 'user-1' },
+                recipients: [{ kind: 'user', userId: 'user-1' }],
                 payload: expect.objectContaining({
                     prUrl: 'https://github.com/acme/api/pull/42',
                     repoName: 'acme/api',
@@ -981,13 +981,60 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
         );
     });
 
-    it('does not emit when author is a bot / external (resolver returns null)', async () => {
+    it('names nobody when the author is a bot or external: only the chat can hear of it', async () => {
         prAuthorResolver.resolve.mockResolvedValueOnce(null);
 
         await stage.execute(makeContext());
 
         expect(codeManagement.approvePullRequest).toHaveBeenCalled();
-        expect(notificationService.emit).not.toHaveBeenCalled();
+        expect(notificationService.emit).toHaveBeenCalledWith(
+            expect.objectContaining({ teamId: 'team-1', recipients: [] }),
+        );
+    });
+
+    describe('critical problems left on the PR', () => {
+        const critical = (summary: string, deliveryStatus = 'sent') => ({
+            comment: {
+                suggestion: {
+                    severity: 'critical',
+                    oneSentenceSummary: summary,
+                },
+            },
+            deliveryStatus,
+        });
+        const finish = (lineComments: object[]) =>
+            stage.execute(makeContext({ lineComments: lineComments as any }));
+
+        it('tells the author and the team, naming the first ones', async () => {
+            prAuthorResolver.resolve.mockResolvedValueOnce({
+                kind: 'user',
+                userId: 'user-1',
+            });
+            await finish([
+                ...['a', 'b', 'c', 'd'].map((name) => critical(name)),
+                critical('never posted', 'failed'),
+            ]);
+
+            expect(notificationService.emit).toHaveBeenCalledTimes(1);
+            expect(notificationService.emit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    event: NotificationEvent.REVIEW_CRITICAL_PROBLEMS,
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                    recipients: [{ kind: 'user', userId: 'user-1' }],
+                    payload: expect.objectContaining({
+                        prNumber: 42,
+                        count: 4,
+                        problems: ['a', 'b', 'c'],
+                    }),
+                }),
+            );
+        });
+
+        it('says nothing of one that never reached the PR', async () => {
+            await finish([critical('never posted', 'failed')]);
+            expect(notificationService.emit).not.toHaveBeenCalled();
+        });
     });
 
     it('does not emit when approval is skipped due to existing line comments', async () => {

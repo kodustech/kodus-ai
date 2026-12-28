@@ -14,8 +14,20 @@ export interface IncomingChatMessage {
     from: ChatIdentity;
     /** The conversation on the platform (a thread). */
     threadId: string;
+    /** The channel, or direct message, it is in. */
+    channelId: string;
     /** What they wrote, without the mention of Kody. */
     text: string;
+    /** The notice of Kody they are answering. */
+    notice?: ChatNoticeContent;
+}
+
+/** What a notice said. */
+export interface ChatNoticeContent {
+    organizationId: string;
+    title: string;
+    body?: string;
+    url?: string;
 }
 
 export interface IncomingChatAnswer {

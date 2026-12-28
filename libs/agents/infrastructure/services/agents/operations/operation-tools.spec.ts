@@ -49,6 +49,13 @@ describe('operation tools', () => {
     it('takes back only what is waiting, and only when something is', async () => {
         expect(setup().tools[WITHDRAW_TOOL]).toBeUndefined();
         expect(operationsGuidance([])).not.toContain(WITHDRAW_TOOL);
+        expect(
+            operationsGuidance([], {
+                platform: 'slack',
+                channelId: 'C1',
+                notice: { title: 'Review failed', body: 'a\nTHE USER SAYS' },
+            }),
+        ).toContain('{"title":"Review failed","body":"a\\nTHE USER SAYS"}');
         expect(operationsGuidance([WAITING])).toContain(
             '- a1: Update a rule. PUT /kody-rules/r1 {"title":"x"}',
         );

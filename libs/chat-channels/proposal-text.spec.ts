@@ -34,6 +34,12 @@ describe('describeFields', () => {
         );
     });
 
+    it('says notifications by their names in the settings', () => {
+        expect(
+            describeCall({ events: ['review.failed'], to: 'channel' }),
+        ).toMatch(/^Notifications: (?!review\.failed).+ · To: channel$/);
+    });
+
     it('leaves out the workspace they are in, however it is written, and no other', () => {
         const at = (organizationId: string) =>
             describeCall({

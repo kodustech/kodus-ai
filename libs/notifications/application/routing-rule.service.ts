@@ -37,6 +37,8 @@ export interface NotificationConfigEvent {
      * Absent = directed at a specific user/email or any role — show all.
      */
     defaultRoles?: string[];
+    /** Who else hears of it, in words. */
+    involved?: string;
 }
 
 export interface NotificationConfig {
@@ -112,6 +114,7 @@ export class RoutingRuleService {
                 defaultRoles: defaults.defaultRoles
                     ? [...defaults.defaultRoles]
                     : undefined,
+                involved: defaults.involved,
             };
         });
 

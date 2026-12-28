@@ -54,7 +54,7 @@ import {
 } from '../dtos/chat-connections.dto';
 import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
-const Platform = () =>
+export const Platform = () =>
     Param(
         'platform',
         new ParseEnumPipe(

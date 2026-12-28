@@ -32,6 +32,8 @@ import { Action, ResourceType } from "@services/permissions/types";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { apiErrorMessage } from "src/core/utils/api-error";
 
+import { ChatNotices } from "./chat-notices";
+
 const TRY_AGAIN = "Something went wrong. Try again in a moment.";
 const ICONS = { slack: SvgSlack, discord: SvgDiscord };
 const CHOOSE: Record<ChatPlatform, string> = {
@@ -145,6 +147,8 @@ export function ChatSettings({ platform }: { platform: ChatPlatform }) {
                           connectButton("account", `Connect my ${name}`)}
                 </Row>
             )}
+
+            {workspace && <ChatNotices platform={platform} teamId={teamId} />}
 
             <ConfirmModal
                 open={Boolean(confirming)}
@@ -292,7 +296,7 @@ function SetUp({
                     </li>
                 </>
             )}
-            <li>Restart the Kodus API.</li>
+            <li>Restart Kodus.</li>
         </ol>
     );
 }

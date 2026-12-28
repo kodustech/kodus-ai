@@ -16,6 +16,7 @@ import { AnalyticsModule } from '@libs/analytics/modules/analytics.module';
 import { SpendLimitModule } from '@libs/analytics/modules/spend-limit.module';
 import { IssuesModule } from '@libs/issues/issues.module';
 import { IntegrationConfigModule } from '@libs/integrations/modules/config.module';
+import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { OrganizationModule } from '@libs/organization/modules/organization.module';
 
 import {
@@ -75,6 +76,7 @@ import {
         forwardRef(() => IssuesModule),
         forwardRef(() => IntegrationConfigModule),
         forwardRef(() => OrganizationModule),
+        NotificationModule,
     ],
     providers: [
         {

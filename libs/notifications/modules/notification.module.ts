@@ -158,6 +158,7 @@ import { WorkflowCoreModule } from '@libs/core/workflow/modules/workflow-core.mo
     exports: [
         ByokErrorCounter,
         EmitBillingNotificationUseCase,
+        NotificationDispatcherService,
         NotificationService,
         NotificationQueryService,
         NotificationRateLimiter,

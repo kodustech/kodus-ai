@@ -62,11 +62,13 @@ function setup({
         { createMemberSession: async () => session } as any,
         { findInOrganizationByEmailsIgnoringCase: findByEmail } as any,
     );
-    const say = (text: string, who = from, threadId = 'th') =>
+    const say = (text: string, who = from, more = {}) =>
         service.reply({
             from: who,
-            threadId,
+            threadId: 'th',
+            channelId: 'channel-1',
             text,
+            ...more,
         });
     return { service, chat, answer, say, findByEmail };
 }
@@ -87,6 +89,7 @@ describe('ChatConversationService', () => {
                 message: 'review PR 12',
                 userId: 'user-1',
                 channel: 'discord',
+                chatChannelId: 'channel-1',
                 organizationAndTeamData: {
                     organizationId: 'org-1',
                     teamId: 'team-1',
@@ -125,6 +128,27 @@ describe('ChatConversationService', () => {
             }),
         ]);
         expect(chat).not.toHaveBeenCalled();
+    });
+
+    it('says which notice they are answering, unless it was for another organization', async () => {
+        const { chat, say } = setup();
+        const notice = {
+            organizationId: 'org-1',
+            title: 'Review failed',
+            body: 'No credits.',
+            url: 'https://x',
+        };
+        await say('why?', from, { notice });
+        await say('why?', from, {
+            notice: { ...notice, organizationId: 'org-2' },
+        });
+
+        const [ours, theirs] = chat.mock.calls.map(([input]) => input.notice);
+        expect(ours).toMatchObject({
+            title: 'Review failed',
+            body: 'No credits.',
+        });
+        expect(theirs).toBeUndefined();
     });
 
     describe('in Slack, where people are known by their email', () => {

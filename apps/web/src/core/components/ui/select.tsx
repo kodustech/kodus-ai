@@ -105,8 +105,11 @@ SelectLabel.displayName = SelectPrimitive.Label.displayName;
 const SelectItem = React.forwardRef<
     React.ComponentRef<typeof SelectPrimitive.Item>,
     React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item> &
-        Partial<React.ComponentPropsWithoutRef<typeof Button>>
->(({ className, children, ...props }, ref) => (
+        Partial<React.ComponentPropsWithoutRef<typeof Button>> & {
+            /** Shown in the list only, not once it is chosen. */
+            description?: React.ReactNode;
+        }
+>(({ className, children, description, ...props }, ref) => (
     <SelectPrimitive.Item
         ref={ref}
         className={cn(
@@ -114,6 +117,7 @@ const SelectItem = React.forwardRef<
             "select-item-selected:bg-card-lv3",
             "select-item-focused:ring-1 select-item-focused:ring-primary-light",
             "select-item-disabled:bg-transparent select-item-disabled:text-text-placeholder/30",
+            description && "h-auto min-h-(--button-height) py-2 text-left",
             className,
         )}
         {...props}
@@ -128,7 +132,18 @@ const SelectItem = React.forwardRef<
                     <CheckIcon />
                 </SelectPrimitive.ItemIndicator>
             }>
-            <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+            {description ? (
+                <span className="flex flex-col gap-0.5">
+                    <SelectPrimitive.ItemText>
+                        {children}
+                    </SelectPrimitive.ItemText>
+                    <span className="text-text-secondary text-xs whitespace-normal">
+                        {description}
+                    </span>
+                </span>
+            ) : (
+                <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+            )}
         </Button>
     </SelectPrimitive.Item>
 ));

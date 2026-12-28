@@ -1,4 +1,9 @@
-import type { ChatApp, ChatSignIn, ChatWorkspace } from '../chat-app';
+import type {
+    ChatApp,
+    ChatNotice,
+    ChatSignIn,
+    ChatWorkspace,
+} from '../chat-app';
 import type { ChatIdentity } from '../chat-channels.types';
 import { createAppUrl, SlackApi, SlackRefusal } from './slack-api';
 import { openSlack } from './slack-line';
@@ -82,6 +87,26 @@ export class SlackApp implements ChatApp {
             }
             throw error;
         }
+    }
+
+    everyone(workspace: ChatWorkspace) {
+        return this.api.everyone(this.tokenOf(workspace), workspace.id);
+    }
+
+    channels(workspace: ChatWorkspace) {
+        return this.api.channels(this.tokenOf(workspace));
+    }
+
+    notify(
+        workspace: ChatWorkspace,
+        to: Parameters<ChatApp['notify']>[1],
+        notice: ChatNotice,
+    ) {
+        return this.api.post(
+            this.tokenOf(workspace),
+            'channelId' in to ? to.channelId : to.chatUserId,
+            notice,
+        );
     }
 
     async leave(workspace: ChatWorkspace): Promise<void> {

@@ -9,6 +9,11 @@ import {
     IChannelAdapter,
     NotificationDeliveryContext,
 } from '../domain/contracts/channel-adapter.contract';
+import type {
+    ChatNoticeQuery,
+    ChatNotices,
+    ChatNoticeTarget,
+} from '../domain/contracts/chat-notices.contract';
 import { INotificationDeliveryRepository } from '../domain/contracts/notification-delivery.repository.contract';
 import { IRoutingRuleRepository } from '../domain/contracts/routing-rule.repository.contract';
 import {
@@ -34,7 +39,7 @@ jest.mock('@libs/core/log/logger', () => ({
 // Helper to build a test-bed dispatcher with mocked collaborators.
 // Returns the SUT plus the mocks so individual tests can configure
 // behavior and assert on calls.
-const makeDispatcher = () => {
+const makeDispatcher = (chat?: ChatNotices) => {
     const emailAdapter: IChannelAdapter & { deliver: jest.Mock } = {
         channel: NotificationChannel.EMAIL,
         deliver: jest.fn().mockResolvedValue(undefined),
@@ -45,12 +50,10 @@ const makeDispatcher = () => {
     };
 
     const deliveryRepo: jest.Mocked<INotificationDeliveryRepository> = {
-        create: jest
-            .fn()
-            .mockImplementation(async (row) => ({
-                ...row,
-                uuid: `delivery-${row.channel}-${Math.random().toString(36).slice(2, 8)}`,
-            })),
+        create: jest.fn().mockImplementation(async (row) => ({
+            ...row,
+            uuid: `delivery-${row.channel}-${Math.random().toString(36).slice(2, 8)}`,
+        })),
         updateStatus: jest.fn().mockResolvedValue(undefined),
         scheduleRetry: jest.fn().mockResolvedValue(undefined),
         claimRetryBatch: jest.fn().mockResolvedValue([]),
@@ -96,6 +99,7 @@ const makeDispatcher = () => {
                 .fn()
                 .mockRejectedValue(new Error('no read scope in this spec')),
         } as unknown as ConnectionAccessService,
+        chat,
     );
 
     return {
@@ -258,8 +262,7 @@ describe('NotificationDispatcherService', () => {
 
     describe('audience-driven events (defaultRoles)', () => {
         // SPEND_LIMIT_THRESHOLD_REACHED → defaultRoles [OWNER], informational.
-        const SPEND_THRESHOLD =
-            NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED;
+        const SPEND_THRESHOLD = NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED;
         // SPEND_LIMIT_EXCEEDED_FINAL → defaultRoles [OWNER], critical.
         const SPEND_EXCEEDED = NotificationEvent.SPEND_LIMIT_EXCEEDED_FINAL;
 
@@ -651,8 +654,7 @@ describe('NotificationDispatcherService', () => {
         // A defaultRoles event that ALSO carries an explicit directed
         // recipient: the directed user is delivered even when their role is
         // not a default role, while the config audience is gated as usual.
-        const SPEND_THRESHOLD =
-            NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED; // defaultRoles [OWNER]
+        const SPEND_THRESHOLD = NotificationEvent.SPEND_LIMIT_THRESHOLD_REACHED; // defaultRoles [OWNER]
 
         it('delivers to the directed recipient AND the config audience', async () => {
             const t = makeDispatcher();
@@ -1070,9 +1072,10 @@ describe('NotificationDispatcherService', () => {
             });
 
             // Find the call whose metadata contains the alert tag.
-            const alertCall = errorSpy.mock.calls.find((args) =>
-                args[0]?.metadata?.alert ===
-                'critical_notification_terminal_failure',
+            const alertCall = errorSpy.mock.calls.find(
+                (args) =>
+                    args[0]?.metadata?.alert ===
+                    'critical_notification_terminal_failure',
             );
             expect(alertCall).toBeDefined();
             expect(alertCall[0].metadata.severity).toBe('page');
@@ -1122,9 +1125,7 @@ describe('NotificationDispatcherService', () => {
             const handleSpy = jest
                 .spyOn(t.dispatcher, 'handleDeliveryFailure')
                 .mockResolvedValue(undefined);
-            t.emailAdapter.deliver.mockRejectedValueOnce(
-                new Error('bounced'),
-            );
+            t.emailAdapter.deliver.mockRejectedValueOnce(new Error('bounced'));
 
             await t.dispatcher.redeliver(baseDelivery as any, 3);
 
@@ -1194,5 +1195,132 @@ describe('NotificationDispatcherService', () => {
             // user-2 still got delivered.
             expect(t.deliveryRepo.create).toHaveBeenCalled();
         });
+    });
+});
+
+describe('NotificationDispatcherService in the chat', () => {
+    const target: ChatNoticeTarget = {
+        platform: NotificationChannel.SLACK,
+        organizationId: 'org-1',
+        workspaceId: 'T1',
+        to: { channelId: 'C1' },
+        mentions: ['U1'],
+    };
+    const owner = { uuid: 'owner-1', email: 'owner@acme.com', role: 'owner' };
+    const dev = { uuid: 'dev-1', email: 'dev@acme.com', role: 'contributor' };
+    const failed = (recipients: NotificationMessage['recipients']) =>
+        baseMessage({
+            event: NotificationEvent.REVIEW_FAILED,
+            payload: {
+                prUrl: 'https://github.com/acme/api/pull/7',
+                repoName: 'api',
+                reason: 'boom',
+            },
+            teamId: 'team-1',
+            recipients,
+        });
+
+    const makeChat = () => {
+        const asked: { mentions: string[]; direct: string[] }[] = [];
+        const ids = (people: { userId: string }[]) =>
+            people.map(({ userId }) => userId);
+        const chat = {
+            targetsOf: jest.fn(async (query: ChatNoticeQuery) => {
+                asked.push({
+                    mentions: ids(await query.mentions()),
+                    direct: ids(await query.direct()),
+                });
+                return [target];
+            }),
+            post: jest.fn(async () => undefined),
+        };
+        const t = makeDispatcher(chat);
+        t.usersService.find.mockImplementation(
+            async (filter: any) =>
+                [owner, dev].filter(
+                    ({ uuid }) => !filter?.uuid || filter.uuid === uuid,
+                ) as any,
+        );
+        return { ...t, chat, asked };
+    };
+
+    it('posts one message, whoever else it goes to, and records it to retry', async () => {
+        const t = makeChat();
+        await t.dispatcher.dispatchToChat(
+            failed([{ kind: 'user', userId: 'dev-1' }]),
+        );
+
+        expect(t.chat.targetsOf).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: NotificationEvent.REVIEW_FAILED,
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            }),
+        );
+        expect(t.asked[0].mentions).toEqual(['dev-1']);
+        expect(t.chat.post).toHaveBeenCalledTimes(1);
+        expect(t.chat.post).toHaveBeenCalledWith(
+            target,
+            expect.objectContaining({
+                event: NotificationEvent.REVIEW_FAILED,
+                title: expect.any(String),
+            }),
+        );
+        expect(t.deliveryRepo.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                channel: NotificationChannel.SLACK,
+                metadata: { target },
+            }),
+        );
+    });
+
+    it('is retried when the platform refuses it', async () => {
+        const t = makeChat();
+        t.chat.post.mockRejectedValue(new Error('ratelimited'));
+        await t.dispatcher.dispatchToChat(
+            failed([{ kind: 'user', userId: 'dev-1' }]),
+        );
+
+        expect(t.deliveryRepo.scheduleRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends nothing, to be called again, when the chat cannot be read', async () => {
+        const t = makeChat();
+        t.chat.targetsOf.mockRejectedValue(new Error('mongo down'));
+        await expect(
+            t.dispatcher.dispatchToChat(
+                failed([{ kind: 'user', userId: 'dev-1' }]),
+            ),
+        ).rejects.toThrow('mongo down');
+        expect(t.deliveryRepo.create).not.toHaveBeenCalled();
+    });
+
+    // Webhooks dispatches too, and has no chat: it goes through its own queue.
+    it('is not part of the dispatch to people', async () => {
+        const t = makeChat();
+        await t.dispatcher.dispatch(
+            failed([{ kind: 'user', userId: 'dev-1' }]),
+        );
+        expect(t.inAppAdapter.deliver).toHaveBeenCalled();
+        expect(t.chat.targetsOf).not.toHaveBeenCalled();
+    });
+
+    it('keeps account events out of it', async () => {
+        const t = makeChat();
+        await t.dispatcher.dispatchToChat(
+            baseMessage({
+                event: NotificationEvent.AUTH_FORGOT_PASSWORD,
+                recipients: [{ kind: 'user', userId: 'dev-1' }],
+            }),
+        );
+        expect(t.chat.targetsOf).not.toHaveBeenCalled();
+    });
+
+    it('leaves the retries of the chat alone where there is none', () => {
+        expect(makeDispatcher().dispatcher.channelsNotDeliveredHere).toEqual([
+            NotificationChannel.SLACK,
+            NotificationChannel.DISCORD,
+        ]);
+        expect(makeChat().dispatcher.channelsNotDeliveredHere).toEqual([]);
     });
 });

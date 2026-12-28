@@ -1,17 +1,17 @@
 import { forwardRef, Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
 
 import { AgentsModule } from '@libs/agents/modules/agents.module';
 import { IntegrationConfigModule } from '@libs/integrations/modules/config.module';
 import { AuthModule } from '@libs/identity/modules/auth.module';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
+import { TeamMembersModule } from '@libs/organization/modules/teamMembers.module';
+import { PlatformModule } from '@libs/platform/modules/platform.module';
 
-import { ChatApps } from './chat-apps';
 import { ChatConnectionsService } from './chat-connections.service';
 import { ChatConversationService } from './chat-conversation.service';
 import { ChatGatewayService } from './chat-gateway.service';
-import { CHAT_CHANNELS_MODELS } from './persistence/chat-channels.models';
-import { ChatChannelsRepository } from './persistence/chat-channels.repository';
+import { ChatNoticesModule } from './notices/chat-notices.module';
+import { PeopleService } from './people/people.service';
 
 /** Only for the API: Kody's operations exist, and are called, there. */
 @Module({
@@ -20,15 +20,16 @@ import { ChatChannelsRepository } from './persistence/chat-channels.repository';
         forwardRef(() => AuthModule),
         forwardRef(() => IntegrationConfigModule),
         forwardRef(() => UserCoreModule),
-        MongooseModule.forFeature(CHAT_CHANNELS_MODELS),
+        forwardRef(() => TeamMembersModule),
+        forwardRef(() => PlatformModule),
+        ChatNoticesModule,
     ],
     providers: [
-        ChatApps,
-        ChatChannelsRepository,
         ChatConnectionsService,
         ChatConversationService,
         ChatGatewayService,
+        PeopleService,
     ],
-    exports: [ChatConnectionsService],
+    exports: [ChatConnectionsService, PeopleService],
 })
 export class ChatChannelsModule {}

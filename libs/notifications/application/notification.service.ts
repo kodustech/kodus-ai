@@ -12,7 +12,7 @@ import {
 } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import { MetricsCollectorService } from '@libs/core/infrastructure/metrics/metrics-collector.service';
 
-import { EVENT_DEFAULTS } from '../domain/catalog/defaults';
+import { EVENT_DEFAULTS, isConfigurable } from '../domain/catalog/defaults';
 import {
     NotificationEvent,
     NotificationPayloadMap,
@@ -43,6 +43,8 @@ export interface EmitNotificationInput<E extends NotificationEvent> {
     correlationId?: string;
     /** The repository the event is about; narrows the config-driven audience. */
     repository?: { id?: string; name?: string };
+    /** The team it happened in: only the chats it connected hear of it. */
+    teamId?: string;
 }
 
 /**
@@ -84,12 +86,10 @@ export class NotificationService {
               ? input.recipients
               : [input.recipients];
 
-        // Events that declare defaultRoles derive their audience from config
-        // at dispatch time, so empty recipients is expected. For everything
-        // else, no recipients means there is nothing to deliver.
-        const usesConfigAudience =
-            !!EVENT_DEFAULTS[input.event]?.defaultRoles;
-        if (recipients.length === 0 && !usesConfigAudience) {
+        // Without recipients, an event still reaches the roles it declares
+        // and the organization's chat, both read at dispatch time. Only a
+        // SYSTEM event has nobody else to go to.
+        if (recipients.length === 0 && !isConfigurable(input.event)) {
             this.logger.warn({
                 message: `emit called with no recipients — skipping ${input.event}`,
                 context: NotificationService.name,
@@ -117,6 +117,7 @@ export class NotificationService {
                     ...(input.repository
                         ? { repository: input.repository }
                         : {}),
+                    ...(input.teamId ? { teamId: input.teamId } : {}),
                 },
             });
 

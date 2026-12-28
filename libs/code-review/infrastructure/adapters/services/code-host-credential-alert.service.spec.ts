@@ -127,6 +127,7 @@ describe('CodeHostCredentialAlertService', () => {
         expect(notificationService.emit).toHaveBeenCalledWith({
             event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
             organizationId: 'org-1',
+            teamId: 'team-1',
             payload: {
                 platform: 'Bitbucket Cloud',
                 httpStatus: 401,

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Heading } from "@components/ui/heading";
+import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
@@ -15,6 +16,10 @@ import {
 } from "@components/ui/tooltip";
 import { useAsyncAction } from "@hooks/use-async-action";
 import {
+    useSetNoticeEvents,
+    type NoticeEventsChange,
+} from "@services/chat-connections/notices";
+import {
     useNotificationConfig,
     useRoutingRules,
     useUpsertRoutingRules,
@@ -26,7 +31,7 @@ import type {
     RoutingRule,
     UpsertRoutingRulePayload,
 } from "@services/notifications/types";
-import { Undo2 } from "lucide-react";
+import { Info, Undo2 } from "lucide-react";
 import {
     Controller,
     FormProvider,
@@ -34,7 +39,16 @@ import {
     useFormContext,
     useWatch,
 } from "react-hook-form";
+import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { cn } from "src/core/utils/components";
+
+import {
+    ChatDestination,
+    destinationOf,
+    toChange,
+    useChatColumns,
+    type ChatColumn,
+} from "./_components/chat-column";
 
 type EventDef = EventCatalogEntry;
 
@@ -56,6 +70,8 @@ type ChannelMap = Record<string, boolean>;
 type EventMap = Record<string, ChannelMap>;
 type FormValues = {
     rules: Record<string, EventMap>;
+    /** Where each event goes in Slack and Discord, the same for every role. */
+    chat: Record<string, Record<string, string>>;
 };
 
 // Event names contain dots (e.g. "auth.email_confirmation"), which collide
@@ -81,6 +97,7 @@ const buildDefaults = (
     configurableEvents: EventDef[],
     roles: NotificationConfig["roles"],
     channels: NotificationConfig["channels"],
+    chatColumns: ChatColumn[],
 ): FormValues => {
     const byEvent: Record<string, Record<string, Record<string, boolean>>> = {};
     for (const rule of rules) {
@@ -88,7 +105,20 @@ const buildDefaults = (
         byEvent[rule.event][rule.role] = rule.channels;
     }
 
-    const result: FormValues = { rules: {} };
+    const result: FormValues = {
+        rules: {},
+        chat: Object.fromEntries(
+            chatColumns.map(({ platform, events }) => [
+                platform,
+                Object.fromEntries(
+                    events.map((ev) => [
+                        toFormKey(ev.event),
+                        destinationOf(ev),
+                    ]),
+                ),
+            ]),
+        ),
+    };
     for (const role of roles) {
         const roleEntry: EventMap = {};
         for (const ev of configurableEvents) {
@@ -114,15 +144,47 @@ const buildDefaults = (
     return result;
 };
 
+/** What to ask for, with the events of a platform that go to one place together. */
+const chatChanges = (
+    dirty: Record<string, Record<string, boolean | undefined> | undefined>,
+    chosen: FormValues["chat"],
+): NoticeEventsChange[] =>
+    Object.keys(dirty).flatMap((platform) => {
+        const byDestination = new Map<string, string[]>();
+        for (const key of Object.keys(dirty[platform] ?? {})) {
+            const destination = chosen[platform][key];
+            byDestination.set(destination, [
+                ...(byDestination.get(destination) ?? []),
+                fromFormKey(key),
+            ]);
+        }
+        return [...byDestination].map(([destination, events]) => ({
+            platform: platform as ChatColumn["platform"],
+            events,
+            ...toChange(destination),
+        }));
+    });
+
 export default function NotificationsConfigPage() {
     const { data: rules, isLoading: rulesLoading } = useRoutingRules();
     const { data: config, isLoading: configLoading } = useNotificationConfig();
+    const { teamId } = useSelectedTeamId();
+    const chats = useChatColumns(teamId);
 
-    if (rulesLoading || configLoading || !rules || !config) {
+    if (rulesLoading || configLoading || chats.loading || !rules || !config) {
         return <NotificationsSkeleton />;
     }
 
-    return <NotificationsForm rules={rules} config={config} />;
+    return (
+        <NotificationsForm
+            // Another team has its own Slack and Discord.
+            key={teamId}
+            rules={rules}
+            config={config}
+            teamId={teamId}
+            chats={chats}
+        />
+    );
 }
 
 function NotificationsSkeleton() {
@@ -163,11 +225,16 @@ function NotificationsSkeleton() {
 function NotificationsForm({
     rules,
     config,
+    teamId,
+    chats,
 }: {
     rules: RoutingRule[];
     config: NotificationConfig;
+    teamId: string;
+    chats: ReturnType<typeof useChatColumns>;
 }) {
     const upsertMutation = useUpsertRoutingRules();
+    const setNoticeEvents = useSetNoticeEvents(teamId);
     const [selectedRole, setSelectedRole] = useState<string>(
         config.roles[0]?.value ?? "*",
     );
@@ -212,8 +279,15 @@ function NotificationsForm({
     }, [config.events]);
 
     const defaults = useMemo(
-        () => buildDefaults(rules, configurableEvents, roles, channels),
-        [rules, configurableEvents, roles, channels],
+        () =>
+            buildDefaults(
+                rules,
+                configurableEvents,
+                roles,
+                channels,
+                chats.columns,
+            ),
+        [rules, configurableEvents, roles, channels, chats.columns],
     );
 
     // Set of "${role}|${event}" pairs that currently have an explicit DB row.
@@ -291,12 +365,19 @@ function NotificationsForm({
                     }
                 }
 
-                if (payload.length === 0) {
+                const changes = chatChanges(dirtyFields.chat ?? {}, data.chat);
+
+                if (payload.length === 0 && changes.length === 0) {
                     reset(data);
                     return;
                 }
 
-                await upsertMutation.mutateAsync(payload);
+                if (payload.length > 0) {
+                    await upsertMutation.mutateAsync(payload);
+                }
+                if (changes.length > 0) {
+                    await setNoticeEvents.mutateAsync(changes);
+                }
                 reset(data);
 
                 toast({
@@ -315,13 +396,16 @@ function NotificationsForm({
 
     // Grid template for table rows: event-label column flex + one fixed
     // column per channel. Re-uses the standard row padding/gap from
-    // ROW_GRID. Computed once per render of the form.
-    const rowGridStyle = useMemo(
-        () => ({
-            gridTemplateColumns: `1fr repeat(${channels.length}, 100px)`,
-        }),
-        [channels.length],
-    );
+    // ROW_GRID. Slack and Discord hold a channel's name, so they are wider.
+    const gridFor = (chatColumns: ChatColumn[]) => ({
+        gridTemplateColumns: [
+            "1fr",
+            ...channels.map(() => (chatColumns.length ? "64px" : "100px")),
+            ...chatColumns.map(() => "168px"),
+        ].join(" "),
+    });
+
+    const columnsFor = (role: string) => (role === "*" ? chats.columns : []);
 
     return (
         <Page.Root>
@@ -364,13 +448,17 @@ function NotificationsForm({
                                 <TabsContent
                                     key={role.value}
                                     value={role.value}>
+                                    <ChatNote role={role.value} {...chats} />
                                     <RolePanel
                                         role={role.value}
                                         groupedEvents={groupedEvents}
                                         channels={channels}
                                         categoryLabels={categoryLabels}
                                         criticalityLabels={criticalityLabels}
-                                        rowGridStyle={rowGridStyle}
+                                        chatColumns={columnsFor(role.value)}
+                                        rowGridStyle={gridFor(
+                                            columnsFor(role.value),
+                                        )}
                                     />
                                 </TabsContent>
                             ))}
@@ -382,8 +470,52 @@ function NotificationsForm({
     );
 }
 
+/** What the table alone does not say about Slack and Discord. */
+function ChatNote({
+    role,
+    columns,
+    withoutChannel,
+    failed,
+}: { role: string } & ReturnType<typeof useChatColumns>) {
+    if (role !== "*") {
+        if (columns.length === 0) return null;
+        const names = columns.map(({ name }) => name).join(" and ");
+        return (
+            <p className="text-text-secondary mt-4 text-sm text-pretty">
+                {names} {columns.length > 1 ? "are" : "is"} set in All Roles: a
+                message in a channel is the same for everybody.
+            </p>
+        );
+    }
+    return (
+        <>
+            {failed.length > 0 && (
+                <p role="alert" className="text-danger mt-4 text-sm">
+                    Could not load what goes to {failed.join(" and ")}. Try
+                    again in a moment.
+                </p>
+            )}
+            {withoutChannel.length > 0 && (
+                <p className="text-text-secondary mt-4 text-sm text-pretty">
+                    To get these in {withoutChannel.join(" and ")} too, choose a
+                    channel in{" "}
+                    <Link href="/settings/plugins?tab=chat">Plugins</Link>.
+                </p>
+            )}
+            {columns.length > 0 && (
+                <p className="text-text-secondary mt-4 text-sm text-pretty">
+                    A direct message only reaches those Kody knows there. See
+                    who is who in{" "}
+                    <Link href="/settings/plugins?tab=chat">Plugins</Link>.
+                </p>
+            )}
+        </>
+    );
+}
+
 interface RowProps {
     channels: NotificationConfig["channels"];
+    chatColumns: ChatColumn[];
     rowGridStyle: React.CSSProperties;
 }
 
@@ -391,6 +523,7 @@ function RolePanel({
     role,
     groupedEvents,
     channels,
+    chatColumns,
     categoryLabels,
     criticalityLabels,
     rowGridStyle,
@@ -412,6 +545,7 @@ function RolePanel({
                     }
                     events={events}
                     channels={channels}
+                    chatColumns={chatColumns}
                     criticalityLabels={criticalityLabels}
                     rowGridStyle={rowGridStyle}
                 />
@@ -425,6 +559,7 @@ function CategorySection({
     categoryLabel,
     events,
     channels,
+    chatColumns,
     criticalityLabels,
     rowGridStyle,
 }: RowProps & {
@@ -441,6 +576,7 @@ function CategorySection({
             <div className="bg-card-lv2 divide-y rounded-xl">
                 <CategoryHeaderRow
                     channels={channels}
+                    chatColumns={chatColumns}
                     rowGridStyle={rowGridStyle}
                 />
                 {events.map((ev) => (
@@ -449,6 +585,7 @@ function CategorySection({
                         role={role}
                         event={ev}
                         channels={channels}
+                        chatColumns={chatColumns}
                         criticalityLabels={criticalityLabels}
                         rowGridStyle={rowGridStyle}
                     />
@@ -458,7 +595,7 @@ function CategorySection({
     );
 }
 
-function CategoryHeaderRow({ channels, rowGridStyle }: RowProps) {
+function CategoryHeaderRow({ channels, chatColumns, rowGridStyle }: RowProps) {
     return (
         <div className={ROW_GRID} style={rowGridStyle}>
             <span className="text-text-tertiary text-xs font-medium">
@@ -471,6 +608,27 @@ function CategoryHeaderRow({ channels, rowGridStyle }: RowProps) {
                     {ch.label}
                 </span>
             ))}
+            {chatColumns.map(({ platform, name }) => (
+                <span
+                    key={platform}
+                    className="text-text-tertiary flex items-center justify-center gap-1 text-xs font-medium">
+                    {name}
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <button
+                                type="button"
+                                aria-label={`How ${name} works here`}>
+                                <Info className="size-3" />
+                            </button>
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-64">
+                            The same for every role. A channel gets one message;
+                            a direct message goes to each person the event is
+                            for.
+                        </TooltipContent>
+                    </Tooltip>
+                </span>
+            ))}
         </div>
     );
 }
@@ -479,6 +637,7 @@ function EventRow({
     role,
     event,
     channels,
+    chatColumns,
     criticalityLabels,
     rowGridStyle,
 }: RowProps & {
@@ -514,6 +673,9 @@ function EventRow({
                 <div key={ch.value} className="flex justify-center">
                     <ChannelToggle role={role} event={event} channel={ch} />
                 </div>
+            ))}
+            {chatColumns.map((column) => (
+                <ChatCell key={column.platform} column={column} event={event} />
             ))}
         </div>
     );
@@ -581,6 +743,39 @@ function OverrideIndicator({
                 </TooltipContent>
             </Tooltip>
         </div>
+    );
+}
+
+function ChatCell({ column, event }: { column: ChatColumn; event: EventDef }) {
+    const { data: config } = useNotificationConfig();
+    const notice = column.events.find((ev) => ev.event === event.event);
+    // Keeps the place of a kind that does not go to the chat.
+    if (!notice) return <span />;
+    return (
+        <Controller<FormValues>
+            name={`chat.${column.platform}.${toFormKey(event.event)}`}
+            render={({ field }) => (
+                <ChatDestination
+                    column={column}
+                    event={notice}
+                    audience={[
+                        ...(event.defaultRoles ?? []).map((role) => {
+                            const label =
+                                config?.roles.find(
+                                    ({ value }) => value === role,
+                                )?.label ?? role;
+                            return `${label.toLowerCase()}s`;
+                        }),
+                        ...(event.involved ? [event.involved] : []),
+                    ]}
+                    value={
+                        (field.value as unknown as string | undefined) ??
+                        destinationOf(notice)
+                    }
+                    onChange={field.onChange}
+                />
+            )}
+        />
     );
 }
 

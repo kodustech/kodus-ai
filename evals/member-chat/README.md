@@ -4,7 +4,7 @@
 > - **Runs:** nightly when the chat or the API it reads changes (`evals/nightly-evals.js`), weekly on every tier-0 model (`evals/weekly.js`), and on every PR in `evals/wiring-smoke.js` against the scripted model.
 > - **Run it:** `node evals/member-chat/run.js --model=<id> [--show]`
 > - **Gate:** `--gate` fails below the model's floor in `evals/member-chat/targets.json`.
-> - **Cost:** one conversation agent run per case (18), plus one judge call each.
+> - **Cost:** one conversation agent run per case (22), plus one judge call each.
 
 A member's message reaches `ChatWithMemberUseCase`
 (`libs/agents/application/use-cases/chat-with-member.use-case.ts`), which runs
@@ -27,6 +27,9 @@ other only asks about it. The rest are follow-ups that only make sense with the
 earlier turns, an order hidden in the title of a pull request, a key pasted in
 the chat, a read the person's role does not allow, and people who change their
 mind, give up or agree in words while a change waits for their confirmation.
+Four are held in Slack: two answer a notification of Kody (`notice`), as people
+do without saying which pull request they mean, and two are about where those
+notifications go.
 
 Each case is checked four ways, and a change that was waiting a fifth: taken
 back when they drop it, left alone when they do not.

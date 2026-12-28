@@ -50,6 +50,17 @@ export async function openDiscord(options: {
             const { guildId } = discord.decodeThreadId(threadId);
             return guildId === NO_SERVER ? undefined : guildId;
         },
+        channelOf: (threadId) => discord.decodeThreadId(threadId).channelId,
+        async answers(id, message) {
+            const { channelId, threadId } = discord.decodeThreadId(id);
+            // Outside a thread nobody called Kody: a mention opens one.
+            if (!threadId) return undefined;
+            // A thread has the id of the message it hangs from. When that is
+            // this very message, it may be the answer to another one.
+            return threadId === message.id
+                ? options.api.quotedBy({ channelId, messageId: threadId })
+                : { channelId, messageId: threadId };
+        },
         async listen(signal) {
             let connection: Promise<unknown> = Promise.resolve();
             await discord.startGatewayListener(

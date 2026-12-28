@@ -1458,6 +1458,8 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                 context;
             const author = pullRequest?.user as
                 | {
+                      id?: string | number;
+                      uuid?: string;
                       email?: string;
                       username?: string;
                       login?: string;
@@ -1484,7 +1486,11 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
 
             const authorRecipient =
                 await this.prAuthorRecipientResolver.resolve(
-                    { email: author?.email, login: author?.username },
+                    {
+                        id: author?.id ?? author?.uuid,
+                        email: author?.email,
+                        login: author?.login ?? author?.username,
+                    },
                     organizationAndTeamData.organizationId,
                 );
 
@@ -1529,6 +1535,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                     authorUsername,
                 },
                 organizationId: organizationAndTeamData.organizationId,
+                teamId: organizationAndTeamData.teamId,
                 recipients,
             });
         } catch (error) {
