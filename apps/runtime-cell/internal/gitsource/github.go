@@ -19,10 +19,8 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
-var (
-	// A GitHub owner or repository name: no separator, never "." or "..".
-	nameSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
-)
+// A GitHub owner or repository name: no separator, never "." or "..".
+var nameSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
 
 // GitHub is the GitHub REST API of one base (https://api.github.com, or a
 // GitHub Enterprise /api/v3).

@@ -48,7 +48,7 @@ describe('source ticket answered as the forge\'s signed link', () => {
         const link = (commit: string) => `https://codeload.github.com/acme/shop/legacy.tar.gz/${commit}?token=SIGNEDtoken123`;
         const ask = (location: string) => world({ location }).useCase.link({ body: { ticket: ticket(), sha: sha256, ...expected } });
         await expect(ask(link(sha256))).resolves.toEqual({ url: link(sha256) });
-        await expect(ask(link(sha256.slice(0, 40)))).resolves.toMatchObject({ url: null });
+        await expect(ask(link(sha256.slice(0, 40)))).resolves.toEqual({ url: null, reason: 'link_not_allowed' });
     });
 
     it('a ticket of another org is 403 source_mismatch before any lookup, and a repository no longer connected is 403', async () => {
