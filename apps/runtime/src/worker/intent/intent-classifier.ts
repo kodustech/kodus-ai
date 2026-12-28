@@ -208,7 +208,8 @@ export class IntentClassifier implements FindingIntentClassifier {
             if (answer.intent === 'intended' && answer.quote && ctx.sources.length && mayBeIntended(finding, ctx.serverErrors) && !quoteOf(answer, ctx.sources)) {
                 const again = await this.copyAgain(() => ask([{ role: 'assistant', content: res.text }, { role: 'user', content: COPY_AGAIN }]));
                 if (again) {
-                    answer = { ...parseIntent(again.text), testId: answer.testId };
+                    const second = parseIntent(again.text);
+                    answer = { ...second, testId: second.testId ?? answer.testId };
                     usage = addUsage(usage, again.usage);
                 }
             }

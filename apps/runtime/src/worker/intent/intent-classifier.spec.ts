@@ -158,19 +158,32 @@ describe('IntentClassifier', () => {
         it('is asked for once more, and the second copy is held to the same check', async () => {
             const { gateway, sent } = turns(WRONG, QUOTED);
             const d = await new IntentClassifier(gateway).classify(refused, ctx());
-            expect(d).toMatchObject({ intent: 'intended', quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' }, usage: { inputTokens: 20, outputTokens: 4 } });
+            expect(d).toEqual({
+                intent: 'intended',
+                quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' },
+                reason: "the PR's description asks for this change",
+                usage: { inputTokens: 20, outputTokens: 4 },
+            });
             expect(sent.map((r) => r.messages.map((m) => m.role))).toEqual([['system', 'user'], ['system', 'user', 'assistant', 'user']]);
             expect(sent[1].messages[2].content).toBe(WRONG);
         });
 
         it.each([
-            ['wrong again', WRONG],
-            ['given up', '{"intent":"uncertain"}'],
-            ['lost to an error', new LlmBudgetExceededError('spent')],
-        ])('leaves the finding uncertain when the second copy is %s, with no third turn', async (_, second) => {
+            ['wrong again', WRONG, "intended without a sentence of the PR's own text that asks for it"],
+            ['given up', '{"intent":"uncertain"}', 'classifier: uncertain'],
+            ['lost to an error', new LlmBudgetExceededError('spent'), "intended without a sentence of the PR's own text that asks for it"],
+        ])('leaves the finding uncertain when the second copy is %s, with no third turn', async (_, second, reason) => {
             const { gateway, sent } = turns(WRONG, second);
-            expect((await new IntentClassifier(gateway).classify(refused, ctx())).intent).toBe('uncertain');
+            expect(await new IntentClassifier(gateway).classify(refused, ctx())).toMatchObject({ intent: 'uncertain', reason });
             expect(sent).toHaveLength(2);
+        });
+
+        it.each([
+            ['only on the second turn', WRONG, `{"intent":"intended","testId":"${preExisting.testId}"}`],
+            ['only on the first turn', WRONG.replace('}', `,"testId":"${preExisting.testId}"}`), WRONG],
+        ])('names the test the model gave %s', async (_, first, second) => {
+            const { gateway } = turns(first, second);
+            expect(await new IntentClassifier(gateway).classify(refused, ctx())).toMatchObject({ intent: 'uncertain', testId: preExisting.testId });
         });
 
         it('takes no second turn when there is no text to quote', async () => {
