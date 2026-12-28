@@ -625,6 +625,14 @@ describe('a held status explains a planned probe of the same request shape (kr-s
         expect(out.decision).not.toHaveProperty('findingKind');
     });
 
+    it('main failing the same request with a 5xx keeps the finding: the text naming the new status takes nothing from an error that is gone', () => {
+        const planned = probe('post-order-omitted-quantity', 'POST', '/orders', { item: 'widget' });
+        const { checks } = statedIntentChecksFor({ probe: planned, entryPoint: 'POST /orders' }, intents);
+        const { decision, steps } = replay(planned, { status: 500, body: { error: 'Internal server error' } }, { status: 201, body: { id: 3, item: 'widget', quantity: 1 } });
+        const out = decideStatedIntent(decision, steps, checks, { entryPoint: 'POST /mapped', mismatch: false, pinnedImageId: IMAGE });
+        expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+    });
+
     it('another key set, another query or another route gets nothing', () => {
         for (const planned of [
             { probe: probe('p', 'POST', '/orders', { item: 'widget', quantity: 2 }), entryPoint: 'POST /orders' },

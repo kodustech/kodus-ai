@@ -17,7 +17,7 @@ import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import type { FindingKind, GateStep, Verdict } from './gate';
 import { HTML_MARKUP_FIELD } from './html-fields';
-import { LATEST_IMAGE } from './gate';
+import { clearsServerError, LATEST_IMAGE } from './gate';
 import { isReworded, type Rewording, rewordingsOf } from './reworded-message';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
@@ -561,8 +561,9 @@ export function decideStatedIntent<D extends VerdictLike>(
     if (leaves && !leaves.undescribed.length && !leaves.truncated) {
         return { decision: { ...rest, verdict: 'described_change', reason: "every difference from main is what the pull request's own text says, and it held on every PR round" } as D, statedIntents };
     }
-    // A success whose body the text does not prove: not proven either way (never over a change the diff already marks intended).
-    const unproven = decision.intendedChange ? undefined : unprovenSuccess(differing, fieldRead, explaining, steps, rounds);
+    // A success whose body the text does not prove: not proven either way. Never over a change the diff already marks intended, nor
+    // where main answered 5xx on every round: nothing that worked broke, and the text naming the new status takes nothing from that.
+    const unproven = decision.intendedChange || clearsServerError(steps) ? undefined : unprovenSuccess(differing, fieldRead, explaining, steps, rounds);
     if (unproven) return { decision: { ...rest, verdict: 'inconclusive', reason: unproven } as D, statedIntents };
     return leaves ? { decision, statedIntents, leaves } : { decision, statedIntents };
 }
