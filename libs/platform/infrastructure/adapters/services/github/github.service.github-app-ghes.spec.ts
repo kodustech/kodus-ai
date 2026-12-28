@@ -567,4 +567,40 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             );
         });
     });
+
+    describe('revoking an installation token', () => {
+        let fetchSpy: jest.SpyInstance;
+
+        beforeEach(() => {
+            fetchSpy = jest
+                .spyOn(globalThis, 'fetch')
+                .mockResolvedValue(new Response(null, { status: 204 }));
+        });
+
+        afterEach(() => {
+            fetchSpy.mockRestore();
+        });
+
+        it('deletes it on the App host', async () => {
+            const svc = createService({
+                API_GITHUB_APP_HOST: 'https://ghe.example.com',
+            });
+
+            await svc.revokeInstallationToken('ghs_token');
+
+            const [request] = fetchSpy.mock.calls[0];
+            expect(String(request.url ?? request)).toBe(
+                'https://ghe.example.com/api/v3/installation/token',
+            );
+        });
+
+        it('deletes it on api.github.com without API_GITHUB_APP_HOST', async () => {
+            await createService({}).revokeInstallationToken('ghs_token');
+
+            const [request] = fetchSpy.mock.calls[0];
+            expect(String(request.url ?? request)).toBe(
+                'https://api.github.com/installation/token',
+            );
+        });
+    });
 });

@@ -44,6 +44,7 @@ const narrow = (overrides: Record<string, unknown> = {}) => ({
 function makeService(opts: {
     authDetail?: Record<string, unknown>;
     response?: Record<string, unknown>;
+    env?: Record<string, string>;
 }) {
     const cacheService = {
         getFromCache: jest.fn(),
@@ -59,7 +60,7 @@ function makeService(opts: {
         {} as any,
         { createOrUpdateConfig: jest.fn() } as any,
         cacheService as any,
-        { get: jest.fn() } as unknown as ConfigService,
+        { get: (key: string) => opts.env?.[key] } as unknown as ConfigService,
     );
     jest.spyOn(service, 'getGithubAuthDetails').mockResolvedValue({
         authToken: '',
@@ -374,6 +375,21 @@ describe('GithubService.streamRepositoryTarball', () => {
         expect(t.revoke).toHaveBeenCalledWith(TOKEN);
     });
 
+    // Issue 2198: the App lives on API_GITHUB_APP_HOST, so its tarball does too.
+    it('an App installation on GHES downloads from the App host through the guarded fetch, never from api.github.com', async () => {
+        mockGuardedFetch.mockResolvedValue(tarballResponse(200));
+        const t = makeService({ env: { API_GITHUB_APP_HOST: 'https://ghe.example.test/' } });
+
+        const out = await t.service.streamRepositoryTarball({ organizationAndTeamData: org, repositoryId: '42', sha });
+
+        expect(out).toMatchObject({ status: 200, apiHost: 'ghe.example.test' });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(mockGuardLabels).toEqual(['Git server']);
+        expect(mockGuardedFetch.mock.calls[0][0]).toBe(`https://ghe.example.test/api/v3/repositories/42/tarball/${sha}`);
+        expect(mockGuardedFetch.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${TOKEN}`);
+        expect(t.revoke).toHaveBeenCalledWith(TOKEN);
+    });
+
     it('revokes the minted token when GitHub refuses or the download fails', async () => {
         for (const answer of [() => Promise.resolve(tarballResponse(404)), () => Promise.reject(new Error('socket hang up'))]) {
             fetchMock.mockImplementationOnce(answer);
@@ -424,7 +440,10 @@ describe('GithubService.repositorySourceApiHost (part of the Runtime source scop
         const pat = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x') } });
         const ghes = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_x'), host: 'https://GHES.example.test/' } });
 
+        const appOnGhes = makeService({ env: { API_GITHUB_APP_HOST: 'https://GHE.example.test/' } });
+
         await expect(app.service.repositorySourceApiHost(org)).resolves.toBe('api.github.com');
+        await expect(appOnGhes.service.repositorySourceApiHost(org)).resolves.toBe('ghe.example.test');
         await expect(pat.service.repositorySourceApiHost(org)).resolves.toBe('api.github.com');
         await expect(ghes.service.repositorySourceApiHost(org)).resolves.toBe('ghes.example.test');
 

@@ -3776,7 +3776,7 @@ export class GithubService
         ) {
             credential = decrypt(githubAuthDetail.authToken);
         } else if (githubAuthDetail?.authMode === AuthMode.OAUTH) {
-            // The Kodus GitHub App lives on github.com (createOctokitInstance).
+            // The App's server is API_GITHUB_APP_HOST, github.com when unset.
             credential = (
                 await this.issueRepositoryDownloadToken({
                     organizationAndTeamData,
@@ -3914,10 +3914,11 @@ export class GithubService
     /**
      * The API host streamRepositoryTarball downloads from for this connection,
      * read from the stored connection only (GitHub is not called):
-     * `api.github.com` for the Kodus GitHub App and a PAT without a GHES host,
-     * else the GHES host. Part of the Runtime source scope, so a source staged
-     * from one host is never served for another. A connection with neither an
-     * App nor a PAT throws RepositoryDownloadTokenError `unsupported_auth`.
+     * `api.github.com` for a PAT without a GHES host and for the App when
+     * API_GITHUB_APP_HOST is unset, else the GHES host. Part of the Runtime
+     * source scope, so a source staged from one host is never served for
+     * another. A connection with neither an App nor a PAT throws
+     * RepositoryDownloadTokenError `unsupported_auth`.
      */
     async repositorySourceApiHost(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -3937,7 +3938,7 @@ export class GithubService
         return this.sourceApiOf(githubAuthDetail).apiHost;
     }
 
-    /** The REST base and host of a source download: the GHES server of a PAT that names one, else github.com (the App lives there). */
+    /** The REST base and host of a source download: the GHES server of a PAT that names one, the server the App lives on (API_GITHUB_APP_HOST) for an installation, else github.com. */
     private sourceApiOf(githubAuthDetail: GithubAuthDetail | undefined): {
         apiBase: string;
         apiHost: string;
@@ -3946,7 +3947,9 @@ export class GithubService
         const ghesBase =
             githubAuthDetail?.authMode === AuthMode.TOKEN
                 ? this.getGithubApiBaseUrl(githubAuthDetail.host)
-                : undefined;
+                : githubAuthDetail?.authMode === AuthMode.OAUTH
+                  ? this.getGithubApiBaseUrl(this.getGithubAppHost())
+                  : undefined;
         const apiBase = ghesBase ?? GITHUB_COM_API_BASE;
         return {
             apiBase,
@@ -3955,11 +3958,13 @@ export class GithubService
         };
     }
 
-    /** Best effort: a revoked token is dead even if the caller dropped it. */
+    /** Best effort: a revoked token is dead even if the caller dropped it. It is always an App token, so it goes to the App's server. */
     private async revokeInstallationToken(token: string): Promise<void> {
+        const appBaseUrl = this.getGithubApiBaseUrl(this.getGithubAppHost());
         try {
             await new Octokit({
                 auth: token,
+                ...(appBaseUrl && { baseUrl: appBaseUrl }),
                 request: { timeout: INTEGRATION_REQUEST_TIMEOUT_MS },
             }).request('DELETE /installation/token');
         } catch (error) {
