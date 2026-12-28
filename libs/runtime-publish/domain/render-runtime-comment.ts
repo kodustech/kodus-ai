@@ -966,9 +966,17 @@ export function behaviorChange(base: Observed | undefined, pr: Observed | undefi
     return undefined;
 }
 
+/** The most files the likely cause names; the rest are counted. */
+const LIKELY_CAUSE_FILES = 5;
+
 /** Where the regression most likely comes from, from the mapping the Run kept: the changed file the route reaches, else the route's own code. */
 const likelyCause = (p: ReportPath) => {
-    if (p.via) return `Likely cause: this PR's change to ${p.alsoVia?.length ? `one of the files this route reaches: ${[p.via, ...p.alsoVia].slice(0, 5).map(code).join(', ')}` : `${code(p.via)}, which this route reaches`}.`;
+    if (p.via && p.alsoVia?.length) {
+        const files = [p.via, ...p.alsoVia];
+        const more = files.length - LIKELY_CAUSE_FILES;
+        return `Likely cause: this PR's change to one of the files this route reaches: ${files.slice(0, LIKELY_CAUSE_FILES).map(code).join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+    }
+    if (p.via) return `Likely cause: this PR's change to ${code(p.via)}, which this route reaches.`;
     if (p.entryPoint !== OUTSIDE_DIFF) return "Likely cause: this PR's change to the code behind this route.";
     return undefined;
 };

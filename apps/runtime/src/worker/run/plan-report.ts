@@ -70,7 +70,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
     return fitBudget(report);
 }
 
-/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the candidates, then the given texts, then probes last (counted). */
+/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the candidates, then the given texts and the further files of each probe, then probes last (counted). */
 function fitBudget(r: RunPlanReport): RunPlanReport {
     const fits = () => bytes(r) <= PLAN_REPORT_MAX_BYTES;
     if (fits()) return r;
@@ -83,6 +83,8 @@ function fitBudget(r: RunPlanReport): RunPlanReport {
     delete r.candidates;
     if (fits()) return r;
     r.probes = r.probes.map(({ given: _g, ...p }) => p);
+    if (fits()) return r;
+    r.probes = r.probes.map(({ alsoVia: _a, ...p }) => p);
     let omitted = r.probesOmitted ?? 0;
     while (!fits() && r.probes.length) {
         r.probes = r.probes.slice(0, -1);

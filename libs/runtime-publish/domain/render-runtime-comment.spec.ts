@@ -489,7 +489,7 @@ describe('renderReportComment (screen 7)', () => {
                     {
                         entryPoint: 'GET /api/health',
                         via: 'pkg/api/health.go',
-                        alsoVia: ['pkg/api/ping.go', 'pkg/db/ping.go'],
+                        alsoVia: ['pkg/api/ping.go', 'pkg/db/ping.go', 'c.go', 'd.go', 'e.go', 'f.go'],
                         probeId: 'health',
                         verdict: 'finding',
                         findingKind: 'behavior_change',
@@ -501,8 +501,8 @@ describe('renderReportComment (screen 7)', () => {
             }),
             links,
         );
-        expect(body).toContain('`GET /api/health` (reaches `pkg/api/health.go` and 2 more changed files)');
-        expect(body).toContain('one of the files this route reaches: `pkg/api/health.go`, `pkg/api/ping.go`, `pkg/db/ping.go`');
+        expect(body).toContain('`GET /api/health` (reaches `pkg/api/health.go` and 6 more changed files)');
+        expect(body).toContain('one of the files this route reaches: `pkg/api/health.go`, `pkg/api/ping.go`, `pkg/db/ping.go`, `c.go`, `d.go` and 2 more.');
     });
 
     it("shows what a probe outside the PR's paths sent, with the marker, and keeps it out of coverage", () => {

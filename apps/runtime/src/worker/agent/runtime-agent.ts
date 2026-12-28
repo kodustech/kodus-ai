@@ -219,7 +219,10 @@ export class RuntimeAgent {
     ) {}
 
     async plan(input: AgentInput): Promise<AgentPlan> {
-        if (!this.planner) return this.planInTwoTurns(input);
+        if (!this.planner) {
+            const plan = await this.planInTwoTurns(input);
+            return { ...plan, probes: eachCheckOnce(plan.probes) };
+        }
         const asked = { rounds: 0 };
         const plan = await this.planOnHarness(input, this.planner, asked);
         return { ...plan, probes: eachCheckOnce(plan.probes), rounds: asked.rounds };
