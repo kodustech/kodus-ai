@@ -258,6 +258,30 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(finished.inputTokens).toBe(900 + 1_000 + 700 + 700);
     });
 
+    it.each([
+        ['is inconclusive when the plan saw the stated status on the route', 400, 'inconclusive', 0],
+        ['stays a mismatch when no request to the route got it', 200, 'intent_mismatch', 1],
+    ])('a stated refusal the author asked for with a wrong request %s', async (_when, planned, verdict, told) => {
+        const quote = 'An `id` that is no number, as `GET /orders/x`, is refused with 400.';
+        const turn: RecordedTurn = {
+            ...authored('/orders/x'),
+            text: JSON.stringify({ probes: [{ quote, source: 'description', request: { method: 'GET', path: '/orders/x' }, assertions: [{ kind: 'status', status: 400 }] }] }),
+        };
+        const shop: FakeEnvironment = {
+            ...SCENARIOS.shop,
+            probes: {
+                'order-1': { base: () => json(200, order1), pr: () => json(planned, planned === 200 ? order1 : { error: 'invalid id' }) },
+                'intent-1': { base: () => json(422, { error: 'expand is required' }), pr: () => json(422, { error: 'expand is required' }) },
+            },
+        };
+        const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), turn, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: quote } });
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const intent = (await h.projection.get(h.req.runId))!.probes!.find((p) => p.probeId === 'intent-1')!;
+        expect(intent.verdict).toBe(verdict);
+        expect(intent.statedIntents ?? []).toHaveLength(told);
+    });
+
     it('run.finished counts the intent probes apart from the planner\'s: the decided probes are never more than those played', async () => {
         const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), authored('/orders/2')]);
         await seed(h);

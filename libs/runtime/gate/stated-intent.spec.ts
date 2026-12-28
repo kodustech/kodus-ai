@@ -4,7 +4,7 @@ import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 import { decideNewEndpoint, decideProbe, type GateDecision, type GateStep } from './gate';
 import { expectedHolds, normalizeFields } from './probe-fields';
 import { leafSpelledByDiff } from './intended-change';
-import { claimsNoAuth, decideStatedIntent, INTENT_AUTH_REFUSED, leavesOfFinding, type StatedIntentCheck, statedIntentChecksFor } from './stated-intent';
+import { claimsNoAuth, decideStatedIntent, INTENT_AUTH_REFUSED, leavesOfFinding, refusedForAnotherReason, type StatedIntentCheck, statedIntentChecksFor } from './stated-intent';
 
 // The kr-shop pairs of docs/runtime/intent-oracle.md, 2026-11-18: each feature
 // as a PR with a planted bug and as a correct PR with the same description.
@@ -1103,5 +1103,30 @@ describe('decideStatedIntent: an HTML page answered where the text names an API 
         expect(gated.verdict).toBe(verdict);
         expect(out.decision.verdict).toBe(verdict);
         expect(out.statedIntents.every((s) => s.failures.length === 0)).toBe(true);
+    });
+});
+
+// Seen live (2026-12-28): the text gave `GET /menu` a 400 for a bad id. The planner's requests got it; the author's sent both ids at once, or left a
+// field out, and were refused with 422 on main and on the PR alike: four "not what the PR describes" on a PR that does what it says.
+describe('refusedForAnotherReason', () => {
+    const p = probe('intent-1', 'GET', '/menu?storeId=..&slug=..');
+    const steps = (base: number, pr: number, more: GateStep[] = []) => [round(p, 'base', 1, base, {}), round(p, 'base', 2, base, {}), round(p, 'pr', 1, pr, {}), ...more];
+    const says = (status: number, over = {}): IntentAssertion[] => [{ kind: 'status', status, ...over }];
+    const HELD = [{ base: 502, pr: 400 }];
+
+    it('a request both sides refuse alike proves nothing once the route gave the stated status to another one', () => {
+        expect(refusedForAnotherReason(says(400), steps(422, 422), HELD)).toBe('both sides refused this request with 422, for something else in it; another request to this route got the 400 the text describes');
+    });
+
+    it.each<[string, IntentAssertion[], GateStep[], Array<{ base: number; pr: number }>]>([
+        ['no other request got it', says(400), steps(422, 422), []],
+        ['main gave it to the other request too', says(400), steps(422, 422), [{ base: 400, pr: 400 }]],
+        ['the sides answered differently', says(400), steps(502, 422), HELD],
+        ['the PR let the request through', says(400), steps(200, 200), HELD],
+        ['a round answered another status', says(400), steps(422, 422, [round(p, 'pr', 2, 500, {})]), HELD],
+        ['the text also states what the answer holds', [...says(400), { kind: 'includes', path: '$.error', value: 'bad id' } as IntentAssertion], steps(422, 422), HELD],
+        ['the text states a success', says(201), steps(422, 422), [{ base: 404, pr: 201 }]],
+    ])('stays a mismatch when %s', (_when, assertions, played, onRoute) => {
+        expect(refusedForAnotherReason(assertions, played, onRoute)).toBeUndefined();
     });
 });

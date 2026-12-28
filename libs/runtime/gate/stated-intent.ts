@@ -439,6 +439,23 @@ const mainReachedHandler = (status: string | undefined, addedByDiff: boolean) =>
 /** The reason of an intent probe the app's authentication refused (report.ts reads it as not authenticated). */
 export const INTENT_AUTH_REFUSED = "the app refused this PR's request with 401/403 before what the pull request's text describes";
 
+/**
+ * Why an intent probe that failed its stated refusal proves nothing, or undefined when it does. The author writes the
+ * request from the text alone: one with a field too many or too few is refused for that, alike on both sides, before
+ * what the text is about. Only when the PR did answer the stated status to a planned request of the same route
+ * (`onRoute`, main answering another): with no such answer, the refusal may be all the PR does, and stays a mismatch.
+ */
+export function refusedForAnotherReason(assertions: readonly IntentAssertion[], steps: readonly GateStep[], onRoute: ReadonlyArray<{ base: number; pr: number }>): string | undefined {
+    const refusal = (status: number) => status >= 400 && status < 500;
+    const [stated, ...others] = new Set(assertions.map((a) => (a.kind === 'status' && !a.anyOfClass ? a.status : 0)));
+    if (others.length || !refusal(stated) || !onRoute.some((c) => c.pr === stated && c.base !== stated)) return undefined;
+    const answered = steps.filter((s) => s.executor === 'observer' && healthy(s));
+    if (!(['base', 'pr'] as const).every((side) => answered.some((s) => s.side === side))) return undefined;
+    const [got, ...more] = new Set(answered.map((s) => Number(s.fields.status)));
+    if (more.length || !refusal(got) || got === stated) return undefined;
+    return `both sides refused this request with ${got}, for something else in it; another request to this route got the ${stated} the text describes`;
+}
+
 /** Verdicts an intent mismatch may stand in for: a comparison that found no failure of its own. */
 const MISMATCH_OVER: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'pre_existing', 'new_endpoint', 'inconclusive']);
 

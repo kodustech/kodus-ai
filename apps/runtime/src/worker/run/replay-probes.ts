@@ -15,6 +15,7 @@ import {
     clearsServerError,
     decideBrowserIntent,
     decideStatedIntent,
+    refusedForAnotherReason,
     leavesOfFinding,
     ownIntentCheckFor,
     routeFailedFor,
@@ -418,7 +419,12 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) }),
             ...(probe.spec.kind === 'http' && probe.spec.body ? { requestBody: probe.spec.body } : {}),
         };
-        const { decision, statedIntents, leaves } = decideStatedIntent(skewed, steps, [check], reading);
+        const read = decideStatedIntent(skewed, steps, [check], reading);
+        // The plan's verdicts are in: what this PR answered to its requests of the same route tells a wrong request from a promise not kept.
+        const elsewhere = read.decision.verdict === 'intent_mismatch' && !skewed.differingFields?.length && entryPoint !== 'unmapped'
+            ? refusedForAnotherReason(ip.intentAssertions, steps, t.verdicts.flatMap((v) => (v.source !== 'intent' && v.entryPoint === entryPoint && v.statusChange ? [v.statusChange] : [])))
+            : undefined;
+        const { decision, statedIntents, leaves } = elsewhere ? { ...read, decision: { ...read.decision, verdict: 'inconclusive' as const, reason: elsewhere }, statedIntents: [] } : read;
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
         const exercised = exercisedOf(ip.probe.spec);
         t.verdicts.push({
