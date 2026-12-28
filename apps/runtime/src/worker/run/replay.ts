@@ -354,7 +354,8 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const gate = toGateStep({ publicService: target, ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
-    if (args.evidence) {
+    // A leak found once the Run was stopped is told, not written: the refused write would lose it.
+    if (args.evidence && !(leaked && stopped?.()?.aborted)) {
         const body = 'code' in result ? { ...head(gate.stepId), stage: 'probe', error: envErrorEvidence(result) } : { ...head(gate.stepId), result };
         await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId: gate.stepId }, body);
     }
@@ -480,7 +481,7 @@ class ProbeReplay {
      * as this probe's fault and nothing after it is applied; it is thrown once every earlier probe is decided.
      */
     async absorb(side: 'base' | 'pr', out: RoundOut, keepNow = side === 'base'): Promise<void> {
-        if (this.fault) return;
+        if (this.fault && !haltsRun(out)) return;
         try {
             if ('claimFailure' in out) throwClaimLeaseFailure(out.claimFailure);
             // Thrown from what the step recorded, so a resumed workflow stops at the same round.
@@ -505,6 +506,8 @@ class ProbeReplay {
 
     /** Nothing more of this probe is played or applied: the first halt is kept and thrown when the probe is first undecided. */
     halt(error: unknown, side?: 'base' | 'pr'): void {
+        // The Run's time ending says less than what the other side found: a canary or a security violation takes its place.
+        if (this.fault?.error instanceof RunDeadlineError && (error instanceof CanaryLeakError || error instanceof SecurityViolationError)) this.fault = undefined;
         this.fault ??= { error, ...(side ? { side } : {}) };
         this.pending = { base: 0, pr: 0 };
     }
