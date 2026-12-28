@@ -94,6 +94,15 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
         private readonly permissionValidationService: PermissionValidationService,
     ) {}
 
+    private markSynced(params: contextToGenerateIssues) {
+        return this.pullRequestsService.updateSyncedWithIssuesFlag(
+            params.pullRequest.number,
+            params.repository.id,
+            params.organizationAndTeamData.organizationId,
+            true,
+        );
+    }
+
     async processClosedPr(params: contextToGenerateIssues): Promise<void> {
         try {
             // Validação centralizada de permissões
@@ -115,6 +124,7 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
             if (!params.prFiles?.length) {
                 if (params.pullRequest.merged === true)
                     await this.resolveExistingIssues(params, [], byokConfig);
+                await this.markSynced(params);
                 return;
             }
             const issuesConfig = await this.parametersService.findByKey(
@@ -187,12 +197,7 @@ export class KodyIssuesManagementService implements IKodyIssuesManagementService
                     byokConfig,
                 );
 
-            await this.pullRequestsService.updateSyncedWithIssuesFlag(
-                params.pullRequest.number,
-                params.repository.id,
-                params.organizationAndTeamData.organizationId,
-                true,
-            );
+            await this.markSynced(params);
         } catch (error) {
             this.logger.error({
                 message: `Error processing closed PR#${params.pullRequest.number}`,

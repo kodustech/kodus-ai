@@ -23,10 +23,15 @@ export type StackId =
     | 'gcp'
     | 'azure';
 
+const NEST = /(^|\/)nest-cli\.json$|\.controller\.ts$|\.module\.ts$/;
+/** What only NestJS names so: Angular calls its modules `*.module.ts` too. */
+const NEST_ONLY = /(^|\/)nest-cli\.json$|\.controller\.ts$/;
+const ANGULAR = /(^|\/)angular\.json$|\.component\.ts$/;
+
 /** Files whose presence says the repository uses a framework. */
 const MARKERS: [StackId, RegExp][] = [
     ['nextjs', /(^|\/)next\.config\.(js|mjs|cjs|ts)$/],
-    ['nestjs', /(^|\/)nest-cli\.json$|\.module\.ts$/],
+    ['nestjs', NEST],
     ['express', /(^|\/)(app|server)\.(js|ts)$/],
     ['django', /(^|\/)manage\.py$|(^|\/)settings\.py$/],
     ['flask', /(^|\/)(app|wsgi)\.py$/],
@@ -64,6 +69,7 @@ export function detectStacks(files: string[]): StackId[] {
         if (!has(re)) continue;
         if (['flask', 'fastapi', 'django'].includes(id) && !python) continue;
         if (['express', 'nestjs', 'nextjs'].includes(id) && !node) continue;
+        if (id === 'nestjs' && !has(NEST_ONLY) && has(ANGULAR)) continue;
         found.add(id);
     }
     // A NestJS app also has app.ts or server.ts; the more specific wins.

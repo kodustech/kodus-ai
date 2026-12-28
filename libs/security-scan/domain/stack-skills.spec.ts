@@ -13,6 +13,19 @@ it('finds frameworks by their own files, never a generic name alone', () => {
             'schema.graphql',
         ]).sort(),
     ).toEqual(['go', 'graphql', 'nestjs', 'nextjs']);
+    // Angular names its modules as NestJS does.
+    const angular = [
+        'package.json',
+        'web/app.module.ts',
+        'web/app.component.ts',
+    ];
+    expect(detectStacks([...angular, 'api/server.ts'])).toEqual(['express']);
+    expect(detectStacks([...angular, 'api/users.controller.ts'])).toEqual([
+        'nestjs',
+    ]);
+    expect(detectStacks(['package.json', 'src/app.module.ts'])).toEqual([
+        'nestjs',
+    ]);
     // app.py without a Python package file is a script, not a Flask app.
     expect(detectStacks(['app.py'])).toEqual([]);
     expect(detectStacks(['requirements.txt', 'app.py'])).toEqual(['flask']);

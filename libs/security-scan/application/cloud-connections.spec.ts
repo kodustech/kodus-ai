@@ -544,6 +544,25 @@ describe('ignored issues of an account check', () => {
         });
     });
 
+    it('leaves out of the limit the issues past their review date', async () => {
+        const marks = (days: number) =>
+            Array.from({ length: 500 }, (_, i) => ({
+                key: 'k' + i,
+                reason: 'r',
+                at: new Date(1000),
+                until: new Date(Date.now() + days * 86_400_000),
+            }));
+        const one = { key: 'new', reason: 'r' };
+        const full = build([report({ ignored: marks(30) })]);
+        await expect(
+            full.store.ignore(org, shared.id, one, who),
+        ).rejects.toThrow('undo older ignored issues');
+        const past = build([report({ ignored: marks(-1) })]);
+        await expect(
+            past.store.ignore(org, shared.id, one, who),
+        ).resolves.toEqual({ ignored: true });
+    });
+
     it('asks for a deep scan with the cloud first when no check was stored', async () => {
         const { store } = build([]);
         await expect(

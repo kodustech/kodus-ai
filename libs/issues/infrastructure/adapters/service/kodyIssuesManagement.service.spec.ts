@@ -582,6 +582,21 @@ describe('KodyIssuesManagementService', () => {
                 issuesServiceMock.resolveOpenReviewIssues,
             ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['review-1']);
         });
+        it.each([true, false])(
+            'marks a closed PR with no stored files as synced (merged: %s)',
+            async (merged) => {
+                await service.processClosedPr({
+                    ...baseParams,
+                    prFiles: [],
+                    pullRequest: { ...mockPullRequest, merged },
+                });
+
+                expect(
+                    pullRequestsServiceMock.updateSyncedWithIssuesFlag,
+                ).toHaveBeenCalledWith(42, 'repo-123', 'org-uuid', true);
+            },
+        );
+
         it('never asks the model whether a scan finding is still in the pull request', async () => {
             pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
                 [{ filename: 'src/main.ts', fileContent: 'fixed' }],
