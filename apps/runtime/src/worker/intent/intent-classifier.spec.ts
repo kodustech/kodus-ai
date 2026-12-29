@@ -112,6 +112,13 @@ describe('IntentClassifier', () => {
         expect((await new IntentClassifier(llm(answer).gateway).classify(refused, ctx())).intent).toBe('uncertain');
     });
 
+    it('a quote cut right after the word that denies it backs nothing', async () => {
+        const answer = '{"intent":"intended","source":"description","quote":"refuse an order with an empty cart"}';
+        const said = (text: string) => new IntentClassifier(llm(answer).gateway).classify(refused, ctx({ sources: [{ source: 'description', text }] }));
+        expect((await said('From now on we refuse an order with an empty cart.')).intent).toBe('intended');
+        expect((await said('We must not refuse an order with an empty cart.')).intent).toBe('uncertain');
+    });
+
     it('a 5xx on both sides is never intended, though the statuses do not differ', async () => {
         const said = JSON.stringify({ intent: 'intended', source: 'description', quote: 'An order with an empty cart is now refused instead of created.' });
         const verdict = { ...finding(), statusChange: undefined };
@@ -156,8 +163,8 @@ describe('IntentClassifier', () => {
             return { gateway, sent };
         };
 
-        it('by one word needs no second turn: the sentence kept is the one the author wrote', async () => {
-            const { gateway, sent } = turns('{"intent":"intended","source":"description","quote":"An order with an empty cart is refused instead of created."}');
+        it('by an article needs no second turn: the sentence kept is the one the author wrote', async () => {
+            const { gateway, sent } = turns('{"intent":"intended","source":"description","quote":"The order with empty cart is now refused instead of created."}');
             expect(await new IntentClassifier(gateway).classify(refused, ctx())).toMatchObject({
                 intent: 'intended',
                 quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' },

@@ -10,7 +10,7 @@ import { requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import { HttpProbeSchema, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { redactPatterns } from '@libs/runtime/redaction';
 
-import { nearQuoteOf } from './near-quote';
+import { isDeniedBefore, nearQuoteOf } from './near-quote';
 
 // The intent author (docs/runtime/intent-oracle.md): an agent beside the test
 // planner that writes what the PR says it does as HTTP probes with closed
@@ -826,7 +826,7 @@ function citeProblem(at: string, { quote, source }: { quote: string; source: str
 
 type AuthorSources = ReadonlyArray<{ source: string; text: string }>;
 
-/** The quote as its source holds it: word for word, or the span it copies with a slip (near-quote.ts); as written when neither is there. */
+/** The quote as its source holds it: word for word, or the span it copies but for a joining word (near-quote.ts); as written when neither is there. */
 function heldQuoteOf({ quote, source }: { quote: string; source: string }, sources: AuthorSources): string {
     const text = normalized(sources.find((s) => s.source === source)?.text ?? '');
     const quoted = normalized(quote);
@@ -838,6 +838,7 @@ export function authorQuoteProblem(cite: { quote: string; source: string }, sour
     if (cite.source === KODY_SUMMARY_SOURCE) return "intent: the quote is from Kody's summary, which is written from the diff";
     const held = { ...cite, quote: heldQuoteOf(cite, sources) };
     const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
+    if (isDeniedBefore(held.quote, texts.get(cite.source) ?? '')) return `intent: the ${cite.source} denies the quote right before it`;
     return citeProblem('intent', held, texts) ?? quoteProblem('intent', held, new Map(sources.map((s) => [s.source, s.text])));
 }
 
