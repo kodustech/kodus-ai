@@ -2,7 +2,7 @@ import type { GateStep, StatedIntentCheck } from '@libs/runtime/gate';
 import { expectedHolds, normalizeFields } from '@libs/runtime/gate/probe-fields';
 import type { EnvError, ProbeOutcome } from '@libs/runtime/environment';
 import type { BrowserRefusal } from '@libs/runtime/contracts/enums';
-import type { Probe } from '@libs/runtime/probe';
+import type { Probe, ProbeResult } from '@libs/runtime/probe';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 
 // The gate step of one observer round: its result's compared fields
@@ -25,6 +25,12 @@ function exitedOf(result: EnvError, publicService?: string): Pick<GateStep, 'exi
 export function browserRefusalOf(steps: readonly GateStep[]): BrowserRefusal | undefined {
     return steps.find((s) => s.side === 'pr' && s.browserRefusal)?.browserRefusal ?? steps.find((s) => s.browserRefusal)?.browserRefusal;
 }
+
+/**
+ * The pages a browser probe stood on, as the requests that would serve them. A single-page app opens `/counter/menu` from
+ * `/` without asking for it, so the request log alone says no probe reached that page.
+ */
+const pagesOf = (result: ProbeResult) => (result.browser?.steps ?? []).flatMap((s) => (s.ok && s.page ? [{ method: 'GET', route: s.page }] : []));
 
 export function toGateStep(args: {
     probe: Probe;
@@ -108,7 +114,7 @@ export function toGateStep(args: {
         expectedHolds: expectedHolds(probe, result, args.assertions, args.intent),
         // Round 1 follows the side's first reset: the gate may set it aside when only it differs (GateStep.warmup).
         ...(round === 1 ? { warmup: true } : {}),
-        requests: (result.requests ?? []).map((r) => ({ method: r.method, route: r.route })),
+        requests: [...(result.requests ?? []).map((r) => ({ method: r.method, route: r.route })), ...pagesOf(result)],
         ...(args.givenWrites?.length ? { givenWrites: args.givenWrites } : {}),
         ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
         ...(args.afterReset ? { afterReset: true } : {}),

@@ -92,6 +92,19 @@ func planInPlace(rec *recipe.Recipe, services map[string]canonicalService, p *da
 	return plan, ""
 }
 
+// pgOwnSettingsSQL gives the database `to` what a template copy leaves behind:
+// the grants on the database itself (GRANT CONNECT ... ON DATABASE) and its
+// ALTER DATABASE or ALTER ROLE ... IN DATABASE settings, a search_path or a
+// value the app's row policies read. The catalogs are written as they are: a
+// list setting does not survive being quoted again. Only a superuser may, so
+// a database with none of them asks for nothing more than before.
+const pgOwnSettingsSQL = `SELECT EXISTS (SELECT FROM pg_database d WHERE d.datname = :'from' AND (d.datacl IS NOT NULL OR EXISTS (SELECT FROM pg_db_role_setting s WHERE s.setdatabase = d.oid))) AS own \gset
+\if :own
+UPDATE pg_database t SET datacl = f.datacl FROM pg_database f WHERE t.datname = :'to' AND f.datname = :'from';
+INSERT INTO pg_db_role_setting SELECT t.oid, s.setrole, s.setconfig FROM pg_db_role_setting s JOIN pg_database f ON f.oid = s.setdatabase, pg_database t WHERE f.datname = :'from' AND t.datname = :'to';
+\endif
+`
+
 // pgGoldenSQL makes <db>_kodus_golden from <db>: new connections to <db> are
 // refused, the open ones ended (a template copy needs none), the copy made
 // with the owner of <db>, and <db> opens again. psql variables db and g.
@@ -100,7 +113,9 @@ ALTER DATABASE :"db" ALLOW_CONNECTIONS false;
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'db' AND pid <> pg_backend_pid();
 DROP DATABASE IF EXISTS :"g" WITH (FORCE);
 CREATE DATABASE :"g" TEMPLATE :"db" OWNER :"owner" ALLOW_CONNECTIONS false;
-ALTER DATABASE :"db" ALLOW_CONNECTIONS true;
+\set from :db
+\set to :g
+` + pgOwnSettingsSQL + `ALTER DATABASE :"db" ALLOW_CONNECTIONS true;
 `
 
 // pgResetSQL gives <db> back what its golden copy holds. The first statement
@@ -114,16 +129,29 @@ ALTER DATABASE :"db" ALLOW_CONNECTIONS false;
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'db' AND pid <> pg_backend_pid();
 DROP DATABASE :"db" WITH (FORCE);
 CREATE DATABASE :"db" TEMPLATE :"g" OWNER :"owner";
-`
+\set from :g
+\set to :db
+` + pgOwnSettingsSQL
 
 func (o *dockerDataOps) inPlace() bool { return o.golden && o.plan.inPlace != nil }
+
+// maintenanceDB is the database the scripts connect to: a session can neither
+// close nor drop the database it is in, so an app that keeps its data in
+// `postgres` (the image's default) is reset from template1. A script is the
+// only session there and ends with it.
+func maintenanceDB(db string) string {
+	if db == "postgres" {
+		return "template1"
+	}
+	return "postgres"
+}
 
 // psql runs sql against the maintenance database of a Postgres service.
 func (o *dockerDataOps) psql(ctx context.Context, pg pgInPlace, db, sql string) error {
 	pctx, cancel := context.WithTimeout(ctx, o.plan.wait)
 	defer cancel()
 	_, err := o.d.d.ExecInput(pctx, o.targets[pg.service].container, []byte(sql),
-		"psql", "-qtAX", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", pg.user, "-d", "postgres",
+		"psql", "-qtAX", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", pg.user, "-d", maintenanceDB(db),
 		"-v", "db="+db, "-v", "g="+db+goldenSuffix)
 	return err
 }
@@ -193,6 +221,12 @@ func (d *Driver) takeInPlaceGolden(ctx context.Context, ref driver.MachineRef, o
 		if m.dataPlan != nil {
 			d.log().Info("data.inplace.off", "machine", ref.MachineID, "reason", m.dataPlan.inPlaceWhy)
 		}
+		return false
+	}
+	if m.setup && m.output != nil && len(m.output.volumes) > 0 {
+		// Its volumes are baked: a golden database would double the data every
+		// claim copies, and each claim makes its own.
+		d.log().Info("data.inplace.off", "machine", ref.MachineID, "reason", "a setup whose volumes are baked")
 		return false
 	}
 	at := d.clock.Now()

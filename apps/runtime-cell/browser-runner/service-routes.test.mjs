@@ -13,7 +13,7 @@ test('a closed map of services and loopback ports is accepted as sent',()=>{
 });
 test('the reachable name is the service name under the cell\'s suffix and nothing else',()=>{
  assert.equal(impl.reachableName('api'),'api.svc.kody.internal');
- for(const services of[{api:'api.example.com'},{api:'app.kody.internal'},{api:'other.svc.kody.internal'},{api:'127.0.0.1'},{api:7}])assert.throws(()=>impl.checkNetwork({services}),JobError,JSON.stringify(services));
+ for(const services of[{api:'api.example.com'},{api:'app.localhost'},{api:'other.svc.kody.internal'},{api:'127.0.0.1'},{api:7}])assert.throws(()=>impl.checkNetwork({services}),JobError,JSON.stringify(services));
 });
 test('refuses what is not a closed map',()=>{
  const bad=[null,[],'x',{services:[]},{services:null},{services:'x'},{extra:1},{services:{},loopback:[]},{services:{},loopback:null},{services:{},loopback:{8080:'api'}},

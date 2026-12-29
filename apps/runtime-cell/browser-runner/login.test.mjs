@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { checkJob, JobError } from './steps.mjs';
+import { checkJob, JobError, GOTO_TIMEOUT_MS, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 import { checkLogin, LoginError, maskerOf, scrubHar, signIn } from './login.mjs';
 
 // Synthetic values, never a real credential.
 const EMAIL = 'qa@example.test';
 const PASSWORD = 'synthetic-pass-0001';
 const login = (extra = {}) => ({ path: '/login', emailSelector: '#email', passwordSelector: '#password', submitSelector: 'button[type=submit]', signedInSelector: '#user-menu', email: EMAIL, password: PASSWORD, ...extra });
-const job = (extra = {}) => ({ steps: [{ goto: '/' }], viewport: { width: 1280, height: 720 }, origin: 'http://app.kody.internal:3000', timeoutMs: 30_000, ...extra });
+const job = (extra = {}) => ({ steps: [{ goto: '/' }], viewport: { width: 1280, height: 720 }, origin: 'http://app.localhost:3000', timeoutMs: 30_000, ...extra });
 
 test('a job without login is as before, a valid login is carried', () => {
     assert.equal(checkJob(job()).login, undefined);
@@ -51,28 +51,49 @@ test('the kept HAR has no cookie or authorization value and no credential', () =
 });
 
 function fakeBrowser({ failOn } = {}) {
+    const waits = [];
     const calls = [];
     const page = {
         goto: async (url, o) => { calls.push(['goto', url, o.timeout]); if (failOn === 'goto') throw new Error(`boom ${PASSWORD}`); },
         locator: (sel) => ({ first: () => ({
             fill: async (v) => { calls.push(['fill', sel, v]); if (failOn === sel) throw new Error(`boom ${v}`); },
             click: async () => { calls.push(['click', sel]); if (failOn === sel) throw new Error('boom'); },
-            waitFor: async ({ state }) => { calls.push(['waitFor', sel, state]); if (failOn === sel) throw new Error('boom'); },
+            waitFor: async ({ state, timeout }) => { calls.push(['waitFor', sel, state]); waits.push(timeout); if (failOn === sel) throw new Error('boom'); },
         }) }),
     };
-    const context = { newPage: async () => page, storageState: async () => ({ cookies: [{ name: 'sid', value: 'state' }], origins: [] }), close: async () => calls.push(['close']) };
-    return { calls, browser: { newContext: async (o) => { calls.push(['context', o]); return context; } } };
+    const context = { newPage: async () => page, storageState: async (o) => { calls.push(['state', o]); return { cookies: [{ name: 'sid', value: 'state' }], origins: [] }; }, close: async () => calls.push(['close']) };
+    return { calls, waits, browser: { newContext: async (o) => { calls.push(['context', o]); return context; } } };
 }
-const guardFake = (calls) => async () => ({ check() {}, bindPage() { calls.push(['bind']); }, async finish() { calls.push(['finish']); } });
-const args = (f) => ({ browser: f.browser, login: login(), origin: 'http://app.kody.internal:3000', options: { viewport: { width: 1280, height: 720 } }, guard: {}, timeout: 5_000, install: guardFake(f.calls) });
+const guardFake = (calls) => async () => ({ check() {}, bindPage() { calls.push(['bind']); }, retire() { calls.push(['retire']); } });
+const args = (f) => ({ browser: f.browser, login: login(), origin: 'http://app.localhost:3000', options: { viewport: { width: 1280, height: 720 } }, guard: {}, timeout: 5_000, install: guardFake(f.calls) });
 
 test('signing in fills the two fields, submits, waits for the signed-in mark and returns the state', async () => {
     const f = fakeBrowser();
     const state = await signIn(args(f));
     assert.deepEqual(state.cookies.map((c) => c.name), ['sid']);
-    assert.deepEqual(f.calls.filter(([k]) => k !== 'context'), [['bind'], ['goto', 'http://app.kody.internal:3000/login', 5_000], ['fill', '#email', EMAIL], ['fill', '#password', PASSWORD], ['click', 'button[type=submit]'], ['waitFor', '#user-menu', 'visible'], ['finish'], ['close']]);
+    assert.deepEqual(f.calls.filter(([k]) => k !== 'context' && k !== 'state'), [['bind'], ['goto', 'http://app.localhost:3000/login', 5_000], ['fill', '#email', EMAIL], ['fill', '#password', PASSWORD], ['click', 'button[type=submit]'], ['waitFor', '#user-menu', 'visible'], ['retire'], ['close']]);
     const options = f.calls.find(([k]) => k === 'context')[1];
     assert.equal(options.recordVideo, undefined); assert.equal(options.recordHar, undefined);
+});
+
+// Firebase Auth keeps its signed-in user in IndexedDB: without it the recorded page opens on the welcome screen.
+test('the state carries IndexedDB', async () => {
+    const f = fakeBrowser(); await signIn(args(f));
+    assert.deepEqual(f.calls.find(([k]) => k === 'state'), ['state', { indexedDB: true }]);
+});
+
+test("the sign-in follows the app's own redirect after the form, as most apps answer it", async () => {
+    const f = fakeBrowser(); let given;
+    await signIn({ ...args(f), install: async (_context, options) => { given = options; return guardFake(f.calls)(); } });
+    assert.equal(given.followRedirects, true); assert.equal(given.origin, 'http://app.localhost:3000');
+});
+
+// A round starts from an app just reset: the sign-in is its first use, and every backend it calls answers cold.
+test('the signed-in element has its own, longer wait, read when the wait starts', async () => {
+    const f = fakeBrowser(); let left = 60_000;
+    f.browser.newContext = ((open) => async (o) => { left = 22_000; return open(o); })(f.browser.newContext);
+    await signIn({ ...args(f), signedInTimeout: () => Math.min(SIGNED_IN_TIMEOUT_MS, left) });
+    assert.deepEqual(f.waits, [22_000]); assert.ok(SIGNED_IN_TIMEOUT_MS > GOTO_TIMEOUT_MS);
 });
 
 for (const [failOn, code] of [['goto', 'login_page'], ['#email', 'email_field'], ['#password', 'password_field'], ['button[type=submit]', 'submit'], ['#user-menu', 'not_signed_in']]) {

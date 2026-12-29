@@ -34,7 +34,7 @@ func TestStorageStateTokensSkipTheProfileAFrontendPersists(t *testing.T) {
 	state, _ := json.Marshal(map[string]any{
 		"cookies": []map[string]any{{"name": "sid", "value": "synthetic-cookie-0001"}},
 		"origins": []map[string]any{{
-			"origin": "http://app.kody.internal",
+			"origin": "http://app.localhost",
 			"localStorage": []map[string]string{
 				{"name": "token", "value": "synthetic-plain-token-0001"},
 				{"name": "user", "value": `{"name":"Maria Silva","org":"Acme Corporation","plan":"enterprise-annual"}`},

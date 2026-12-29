@@ -1941,12 +1941,14 @@ const requestTemplatesIn = (planned: AgentPlan['probes'], routes: string[]) => {
 };
 
 /**
- * The intent author, after the plan and before the replay, in the step
+ * The intent author, from the plan on and beside the replay, in the step
  * `intent:author`: probes written from the PR's description and linked tasks.
+ * It reads nothing the replay finds, and the replay needs nothing of it before
+ * its own probes (replayIntentProbes), so the Run waits for it only there.
  * The org's switch off, no HTTP target, or a PR that states nothing: no step
  * and no turn. A failed turn leaves the Run with its base comparison only.
  */
-async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[]): Promise<void> {
+async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[], halted: AbortSignal): Promise<void> {
     const { deps, req, tally } = run;
     const none = (state: NonNullable<TestedRun['intentChecks']>['state']) => (t.intentChecks = { state, probes: 0, dropped: 0 });
     const author = deps.intentAuthor;
@@ -1957,11 +1959,13 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     if (!hasStatedIntent(input)) return void none('no_stated_intent');
     const out = await run.span('runtime.run.intent_author')(() =>
         deps.step('intent:author', async () => {
+            // Read inside the step: the workflow's cancellation is the running step's.
+            const cancel = deps.cancellationSignal?.();
             const authored = await author.author(
                 input,
                 { runId: req.runId, organizationId: req.organizationId, runToken: req.runToken },
                 // The repair turn starts only while the Run is neither stopped nor out of time.
-                { signal: deps.cancellationSignal?.(), ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}) },
+                { signal: cancel ? AbortSignal.any([halted, cancel]) : halted, ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}) },
             );
             // Counts only, from inside the step so a resumed workflow never logs it twice.
             if (authored.status === 'authored' && authored.repair) deps.log?.info({ msg: 'run.intent.repair', runId: req.runId, ...authored.repair });
@@ -2111,12 +2115,15 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         browserIntents: [],
     };
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
+    const halt = new AbortController();
+    let intent: Promise<void> | undefined;
     try {
         const loginDigest = loginDigestOf(req);
         attachLogins(run, ready.base);
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
-        if (!providedPlan) await authorIntent(run, t, behavior);
+        // Its step starts here, before the replay's, so a resumed workflow numbers them alike; it is awaited before its own probes.
+        if (!providedPlan) void observed((intent = authorIntent(run, t, behavior, halt.signal)));
         // The kept checks play after the plan's probes (none on an external finding's closed plan): the replay phase counts them.
         if (run.roles && deps.loginScripts) {
             // A role that cannot sign in on either side is withheld on both: its probes are not sent (probe_not_sent, with the closed code).
@@ -2139,9 +2146,14 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         // A side that never answers stops the replay (the kept checks and intent probes would only wait for it), but what the probes
         // before the cutoff decided is still classified: a finding does not keep its default 'unintended'.
         if (!t.unreachable && !providedPlan) await replayKeptChecks(run, ready, t, securityOf);
+        await intent;
         if (!t.unreachable) await replayIntentProbes(run, ready, t, securityOf);
         await classifyFindings(run, ready, t, providedPlan, securityOf, { tests: !t.unreachable });
     } catch (e) {
+        // A stopped replay spends no more on the author's turn; what it did is still told in the report.
+        halt.abort();
+        // Awaited whatever stopped the replay: a rethrown error must not leave its step writing after the Run ended.
+        if (intent) await observed(intent);
         if (e instanceof SecurityViolationError) {
             ctx.securityViolation = { side: e.side, signature: e.signature };
         } else if (e instanceof RunDeadlineError) {

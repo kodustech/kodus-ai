@@ -160,7 +160,7 @@ Rules:
 
 **perRun agent37 hosts from the environment template**, one host per shard, of the pool's class (agent37 sizes are 4x16, 4x32 and 8x64 vCPU x GB; disk 20 to 100 GB; the earlier design assumed 8 vCPU, 16 GB, 111 GB, on the previous provider, boat, removed 2026-12-04). A host boots in 10 to 20 s with main's build ready (`host-providers.md` 8.2).
 
-- **Browser.** The cell's `BrowserRunner` is a separate gVisor container for Kody's probes: 1 GB, 1 CPU, no mounts, job
+- **Browser.** The cell's `BrowserRunner` is a separate gVisor container for Kody's probes: 1 GB, up to 4 CPUs, no mounts, job
   in on stdin, artifacts out as a tar (`dockergvisor/browser.go:20-39`). It cannot run Cypress: the suite needs the repo,
   its node_modules, a browser with a display, and the app network. The suite runs **inside the claim's compose network**
   in the recipe's `service` (the customer's own e2e image or a service that has Cypress and Chrome; Xvfb is

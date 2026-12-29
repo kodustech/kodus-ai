@@ -75,7 +75,8 @@
         "bakeFailureDetail",
         "submodules",
         "loginSessions",
-        "heldValues"
+        "heldValues",
+        "browserStepPage"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

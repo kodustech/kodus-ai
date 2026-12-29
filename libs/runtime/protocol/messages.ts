@@ -580,6 +580,11 @@ export const CELL_FEATURES = [
     // the machine. The hub drops a capture for a cell that does not name it and refuses a fill. At the end, like the
     // features before it.
     'heldValues',
+    // step.result probe.browser.steps[].page (the route shape of the page a step left the browser on) and the step error
+    // `covered` (a click another element was over). Cell to hub, sent only to a hub whose hello ack accepts it: an older
+    // hub's strict decoder refuses both, so for it the page is dropped and `covered` is `not_found`, as before. At the end,
+    // like the features before it.
+    'browserStepPage',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -659,7 +664,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail', 'loginSessions', 'heldValues'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail', 'loginSessions', 'heldValues', 'browserStepPage'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */

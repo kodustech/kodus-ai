@@ -13,10 +13,29 @@ export const STEP_KINDS = ['goto', 'click', 'fill', 'select', 'press', 'waitFor'
 
 export const MAX_STEPS = 100;
 export const MAX_SCREENSHOTS = 10;
-/** One step waits at most this long for its element or its text. */
-export const STEP_TIMEOUT_MS = 5_000;
+/**
+ * One step waits at most this long for its element or its text. The page after a reset is served by cold backends: a real
+ * dashboard took 6 to 15 s to show its first element, so a wait near that read "not found" on one side only.
+ */
+export const STEP_TIMEOUT_MS = 30_000;
+/**
+ * What a step leaves of the round for what comes after it: the last read of its text, the screenshot of the failure and the
+ * wait for requests in flight (DRAIN_TIMEOUT_MS, network-guard.mjs). A step that ran into the round's deadline was reported
+ * as the runner's timeout, without the value read or the screenshot, so a changed text no longer read as a mismatch.
+ */
+export const ROUND_END_MS = 5_000;
 /** A navigation waits at most this long for the load event. */
 export const GOTO_TIMEOUT_MS = 15_000;
+/**
+ * How long a sign-in waits for its signed-in element after the last step. A round starts from an app just reset, so the
+ * sign-in is its first use: every backend it calls answers cold. The sign-in is not compared, so waiting is only time.
+ */
+export const SIGNED_IN_TIMEOUT_MS = 45_000;
+/**
+ * What a round that signs in first gets past its own time (the cell's SignInGrace, internal/browser/browser.go): the
+ * sign-in is not one of the probe's steps, so up to 30 s of it are not taken from them.
+ */
+export const LOGIN_GRACE_MS = 30_000;
 const VALUE_MAX = 512;
 
 // A path on the app, as the observer accepts it: one leading slash, never
@@ -99,6 +118,20 @@ export function checkJob(job) {
     return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}), ...(storageState ? { storageState } : {}), ...(privacyMask.length ? { privacyMask } : {}) };
 }
 
+// What Playwright's call log says, at the end of a line of its own, when another element is over the one to click. Its error has no
+// field for it; the error's name already said it is a timeout, and this only picks the words of the report.
+const COVERED = /^\s*- .* intercepts pointer events$/m;
+
+/** The path of the page the browser is on, when it is the app's: a single-page app changes it without a request. */
+function pathOf(page, origin) {
+    try {
+        const url = new URL(page.url());
+        return url.origin === origin ? url.pathname.slice(0, 2_048) : undefined;
+    } catch {
+        return undefined; // no page yet, or one that closed
+    }
+}
+
 const clip = (s) => (s.length > VALUE_MAX ? s.slice(0, VALUE_MAX) : s);
 
 function errorCode(e) {
@@ -121,6 +154,8 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
     // `out` is the caller's, so a run cut short still has the steps played so far.
     let failed = false;
     const left = () => Math.max(0, deadline - now());
+    // Near the end of the round a step still gets half of what is left.
+    const forStep = () => { const ms = left(); return Math.ceil(Math.max(ms - ROUND_END_MS, ms / 2)); };
     for (let index = 0; index < steps.length; index++) {
         checkActive();
         const step = steps[index];
@@ -131,7 +166,9 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
             out.push({ index, kind, ok: false, startMs, endMs: startMs, error: 'skipped' });
             continue;
         }
-        const timeout = Math.max(1, Math.min(kind === 'goto' ? GOTO_TIMEOUT_MS : STEP_TIMEOUT_MS, left()));
+        const timeout = Math.max(1, Math.min(kind === 'goto' ? GOTO_TIMEOUT_MS : STEP_TIMEOUT_MS, forStep()));
+        // One bound for the whole step: what finding the element took is not given again to reading it.
+        const until = startMs + timeout;
         const res = { index, kind, ok: true, startMs, endMs: startMs };
         try {
             const sel = Array.isArray(v) ? v[0] : v;
@@ -165,7 +202,6 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
                     }
                     // The text may still be arriving: read it until it holds or the step's time is up.
                     // A read cut short by that time keeps the last text read: it is a mismatch, not a timeout.
-                    const until = now() + timeout;
                     let text;
                     for (;;) {
                         try {
@@ -191,7 +227,7 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
                         res.error = errorCode(e) === 'timeout' ? 'not_found' : errorCode(e);
                         throw e;
                     }
-                    const value = await loc().getAttribute(v[1], { timeout });
+                    const value = await loc().getAttribute(v[1], { timeout: Math.max(100, until - now()) });
                     if (value !== null) res.value = clip(value);
                     break;
                 }
@@ -205,11 +241,13 @@ export async function playSteps({ steps, origin, page, shoot, now, deadline, che
             res.ok = false;
             res.error ??= errorCode(e);
             if (kind === 'click' || kind === 'fill' || kind === 'select' || kind === 'waitFor') {
-                if (res.error === 'timeout') res.error = 'not_found';
+                if (res.error === 'timeout') res.error = kind === 'click' && COVERED.test(String(e?.message)) ? 'covered' : 'not_found';
             }
         }
         // Observer policy/cancellation stays outside the app-error catch.
         checkActive();
+        const path = pathOf(page, origin);
+        if (path) res.page = path;
         if (!res.ok) {
             failed = true;
             // One look at the screen where it went wrong.
