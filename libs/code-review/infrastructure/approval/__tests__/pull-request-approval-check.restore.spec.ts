@@ -162,8 +162,10 @@ const restore = (
     provider: PullRequestApprovalCheckService,
     config: Record<string, any> = { pullRequestApprovalActive: true },
     pr: Record<string, any> = {},
+    afterEvent = false,
 ) =>
     (provider as any).restoreApprovalRemovedOnPush({
+        afterEvent,
         organizationAndTeamData: ORG,
         teamAutomationId: 'automation-1',
         pr: {
@@ -477,6 +479,44 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         } finally {
             now.mockRestore();
         }
+    });
+
+    it('does not make an event wait for the cooldown, nor read again what no event changes', async () => {
+        const { provider, codeManagement, pullRequestManager } = build();
+        codeManagement.getPullRequestReviewThreads
+            .mockResolvedValueOnce([{ fullDatabaseId: 101, isResolved: false }])
+            .mockResolvedValue([{ fullDatabaseId: 101, isResolved: true }]);
+        const pr = {
+            suggestions: [
+                {
+                    comment: { id: 101 },
+                    implementationStatus: 'not_implemented',
+                },
+            ],
+        };
+
+        await expect(restore(provider, undefined, pr)).resolves.toBe(false);
+        await expect(restore(provider, undefined, pr)).resolves.toBe(false);
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+
+        await expect(restore(provider, undefined, pr, true)).resolves.toBe(
+            true,
+        );
+        expect(codeManagement.approvePullRequest.mock.calls).toEqual([
+            [approvalRequest(LIVE.head), PlatformType.GITHUB],
+        ]);
+        expect(codeManagement.getOwnApprovalState).toHaveBeenCalledTimes(1);
+        expect(pullRequestManager.getRebaseInterdiff).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an event waiting on commits whose answer no thread or label changes', async () => {
+        const { provider, codeManagement } = build({ state: 'approved' });
+
+        await restore(provider);
+        await restore(provider, undefined, {}, true);
+
+        expect(codeManagement.getPullRequest).toHaveBeenCalledTimes(2);
+        expect(codeManagement.getOwnApprovalState).toHaveBeenCalledTimes(1);
     });
 
     it('reads the settings, not the host, while approvals stay off, and the host again after a push', async () => {

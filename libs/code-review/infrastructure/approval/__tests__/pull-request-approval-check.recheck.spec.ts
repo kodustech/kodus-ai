@@ -154,6 +154,7 @@ const makeService = () => {
         { evaluate: jest.fn() } as any,
         deps.ownChangeRequest as any,
         { assess: jest.fn() } as any,
+        { getRebaseInterdiff: jest.fn() } as any,
     );
     return { service, deps, claim };
 };
@@ -326,6 +327,143 @@ describe('PullRequestApprovalCheckService.recheck', () => {
                 pr: expect.objectContaining({ number: 77, suggestions: [] }),
             }),
         );
+    });
+
+    describe('an approval the host removed on a push', () => {
+        const makeCandidate = (
+            restored: boolean,
+            ref: Record<string, boolean> = {},
+        ) => {
+            const made = makeService();
+            made.deps.automationExecutionService.findEligiblePullRequestRefForApproval.mockResolvedValue(
+                {
+                    repositoryId: 'repo-b',
+                    pullRequestNumber: 77,
+                    mayAllowNoComments: false,
+                    kodyApproved: true,
+                    ...ref,
+                },
+            );
+            const restore = jest
+                .spyOn(made.service as any, 'restoreApprovalRemovedOnPush')
+                .mockResolvedValue(restored);
+            const check = jest
+                .spyOn(made.service as any, 'checkPullRequest')
+                .mockResolvedValue(false);
+            return { ...made, restore, check };
+        };
+        const withoutFindings = (
+            deps: ReturnType<typeof makeService>['deps'],
+        ) => {
+            deps.pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [],
+            );
+            deps.pullRequestService.findPullRequestsWithoutDeliveredSuggestionsForApproval.mockResolvedValue(
+                [{ ...deliveredPr(), suggestions: [] }],
+            );
+        };
+
+        it('gives it back, and needs nothing from the regular check', async () => {
+            const { service, deps, claim, restore, check } =
+                makeCandidate(true);
+
+            await expect(service.recheck(request())).resolves.toEqual({
+                outcome: 'approved',
+            });
+
+            expect(restore.mock.calls).toEqual([
+                [
+                    {
+                        organizationAndTeamData: workspace,
+                        pr: deliveredPr(),
+                        teamAutomationId: 'team-automation-1',
+                        afterEvent: true,
+                        configFor: expect.any(Function),
+                    },
+                ],
+            ]);
+            expect(check).not.toHaveBeenCalled();
+            expect(
+                deps.pullRequestService
+                    .findOpenPullRequestsWithKodyChangeRequest,
+            ).toHaveBeenCalledTimes(1);
+            expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(1);
+            expect(claim.release).toHaveBeenCalledTimes(1);
+        });
+
+        it('checks the PR as usual when there is none to give back', async () => {
+            const { service, restore, check } = makeCandidate(false);
+            check.mockResolvedValue(true);
+
+            await expect(service.recheck(request())).resolves.toEqual({
+                outcome: 'approved',
+            });
+
+            expect(restore).toHaveBeenCalledTimes(1);
+            expect(check).toHaveBeenCalledTimes(1);
+        });
+
+        it('looks for none on a PR Kody never approved', async () => {
+            const { service, restore, check } = makeCandidate(true, {
+                kodyApproved: false,
+            });
+
+            await expect(service.recheck(request())).resolves.toEqual({
+                outcome: 'not-approved',
+            });
+
+            expect(restore).not.toHaveBeenCalled();
+            expect(check).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+            [true, 'approved'],
+            [false, 'not-approved'],
+        ])(
+            'reads a PR approved with no findings for that alone (restored: %s)',
+            async (restored, outcome) => {
+                const { service, deps, restore, check } =
+                    makeCandidate(restored);
+                withoutFindings(deps);
+
+                await expect(
+                    service.recheck(
+                        request({ trigger: { kind: 'labels_changed' } }),
+                    ),
+                ).resolves.toEqual({ outcome });
+
+                expect(restore).toHaveBeenCalledTimes(1);
+                expect(check).not.toHaveBeenCalled();
+            },
+        );
+
+        it('resolves the settings for the changed files only where a directory has its own', async () => {
+            const { service, deps, restore } = makeCandidate(true);
+            await service.recheck(request());
+            deps.parametersService.findOne.mockResolvedValue({
+                team: { uuid: 'team-1' },
+                configValue: {
+                    repositories: [
+                        {
+                            id: 'repo-b',
+                            name: 'Repo B',
+                            directories: [{ path: 'src' }],
+                        },
+                    ],
+                },
+            });
+            await service.recheck(request());
+
+            for (const [input] of restore.mock.calls as any[]) {
+                await input.configFor(['src/a.ts']);
+            }
+
+            const repository = { id: 'repo-b', name: 'Repo B' };
+            expect(deps.codeBaseConfigService.getConfig.mock.calls).toEqual([
+                [workspace, repository, []],
+                [workspace, repository, [{ filename: 'src/a.ts' }]],
+            ]);
+        });
     });
 
     it('leaves a closed PR alone', async () => {

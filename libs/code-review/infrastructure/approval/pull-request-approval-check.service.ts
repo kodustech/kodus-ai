@@ -947,7 +947,7 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                         const noSuggestionRefs = eligiblePullRequestRefs.filter(
                             (ref) =>
                                 ref.mayAllowNoComments ||
-                                (ref.kodyApproved && this.pullRequestManager),
+                                this.mayRestoreApproval(ref),
                         );
                         const noSuggestionPrsRead = noSuggestionRefs.length
                             ? ((await this.pullRequestService.findPullRequestsWithoutDeliveredSuggestionsForApproval(
@@ -1076,24 +1076,10 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                                                 pr,
                                                 teamAutomationId:
                                                     teamAutomation.uuid,
-                                                configFor: (paths) =>
-                                                    this.codeBaseConfigService.getConfig(
-                                                        organizationAndTeamData,
-                                                        {
-                                                            id: repositoryConfig.id,
-                                                            name: repositoryConfig.name,
-                                                        },
-                                                        repositoryConfig
-                                                            .directories?.length
-                                                            ? paths.map(
-                                                                  (
-                                                                      filename,
-                                                                  ) => ({
-                                                                      filename,
-                                                                  }),
-                                                              )
-                                                            : [],
-                                                    ),
+                                                configFor: this.configForPaths(
+                                                    organizationAndTeamData,
+                                                    repositoryConfig,
+                                                ),
                                             }),
                                     );
                                     if (done) restored.add(prKey(pr));
@@ -1295,14 +1281,15 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
             if (!ref) {
                 return skipped('no-eligible-review');
             }
-            const pr = await this.openPullRequestForApproval(
+            const open = await this.openPullRequestForApproval(
                 organizationId,
                 ref,
                 request.platformType,
             );
-            if (!pr) {
+            if (!open) {
                 return skipped('pull-request-not-open');
             }
+            const { pr, forRestoreOnly } = open;
             // Only Kody's findings hold approval: another thread changes
             // nothing.
             if (
@@ -1317,14 +1304,35 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                 return skipped('not-a-kody-thread');
             }
 
-            const approved = await this.checkPullRequest({
+            // As the cron does: an approval the host removed on a push comes
+            // back first, and a PR read only for that needs nothing more.
+            const connection = await this.scopeToRepositoryConnection(
                 workspace,
-                pr,
-                codeReviewConfigFromRepo,
-                teamAutomationId,
-                connectionByRepository: new Map(),
-                configByRepository: new Map(),
-            });
+                pr.repository,
+            );
+            const approved =
+                (this.mayRestoreApproval(ref) &&
+                    (await this.restoreApprovalRemovedOnPush({
+                        organizationAndTeamData: connection,
+                        pr,
+                        teamAutomationId,
+                        afterEvent: true,
+                        configFor: this.configForPaths(
+                            connection,
+                            codeReviewConfigFromRepo,
+                        ),
+                    }))) ||
+                (!forRestoreOnly &&
+                    (await this.checkPullRequest({
+                        workspace,
+                        pr,
+                        codeReviewConfigFromRepo,
+                        teamAutomationId,
+                        connectionByRepository: new Map([
+                            [pr.repository.id, Promise.resolve(connection)],
+                        ]),
+                        configByRepository: new Map(),
+                    })));
             await this.withdrawChangeRequestOf(
                 workspace,
                 pr,
@@ -1337,12 +1345,6 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         }
     }
 
-    /**
-     * Takes the PR for one check, waiting up to `waitMs` for a check another
-     * process is running on it. Null when it stays taken.
-     *
-     * @throws when the lock table cannot be read
-     */
     /**
      * One step of the cron's pass on a PR, holding the PR meanwhile: a PR a
      * re-check is deciding is left to it, and one whose claim can't be read
@@ -1382,6 +1384,12 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         }
     }
 
+    /**
+     * Takes the PR for one check, waiting up to `waitMs` for a check another
+     * process is running on it. Null when it stays taken.
+     *
+     * @throws when the lock table cannot be read
+     */
     private async claimPullRequest(
         target: {
             organizationId: string;
@@ -1413,7 +1421,11 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         organizationId: string,
         ref: EligibleApprovalRef,
         platformType: PlatformType,
-    ): Promise<IPullRequestWithDeliveredSuggestions | null> {
+    ): Promise<{
+        pr: IPullRequestWithDeliveredSuggestions;
+        /** Read for an approval to give back, not for the regular check. */
+        forRestoreOnly: boolean;
+    } | null> {
         const same = (pr: IPullRequestWithDeliveredSuggestions) =>
             pr?.repository?.id === ref.repositoryId &&
             pr?.number === ref.pullRequestNumber &&
@@ -1431,10 +1443,12 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                 ],
             );
         const found = (withFindings ?? []).find(same);
-        if (found) return found;
-        // A clean review is checked only when it saved a decision (the
-        // cron's no-comment candidates).
-        if (!ref.mayAllowNoComments) return null;
+        if (found) return { pr: found, forRestoreOnly: false };
+        // A clean review is read only when it saved a decision, or for an
+        // approval to give back (the cron's no-comment candidates).
+        if (!ref.mayAllowNoComments && !this.mayRestoreApproval(ref)) {
+            return null;
+        }
         const withoutFindings =
             await this.pullRequestService.findPullRequestsWithoutDeliveredSuggestionsForApproval(
                 organizationId,
@@ -1446,7 +1460,30 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                 ],
                 PullRequestState.OPENED,
             );
-        return (withoutFindings ?? []).find(same) ?? null;
+        const clean = (withoutFindings ?? []).find(same);
+        return clean
+            ? { pr: clean, forRestoreOnly: !ref.mayAllowNoComments }
+            : null;
+    }
+
+    /** Kody approved it, so the host may have removed that on a push. */
+    private mayRestoreApproval(ref: EligibleApprovalRef): boolean {
+        return ref.kodyApproved && !!this.pullRequestManager;
+    }
+
+    /** The settings for changed paths, where a directory has its own. */
+    private configForPaths(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: RepositoryApprovalSettings,
+    ): (paths: string[]) => Promise<CodeReviewConfig> {
+        return (paths) =>
+            this.codeBaseConfigService.getConfig(
+                organizationAndTeamData,
+                { id: repository.id, name: repository.name },
+                repository.directories?.length
+                    ? paths.map((filename) => ({ filename }))
+                    : [],
+            );
     }
 
     private async codeReviewTeamAutomationId(
@@ -2367,6 +2404,11 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         organizationAndTeamData: OrganizationAndTeamData;
         pr: IPullRequestWithDeliveredSuggestions;
         teamAutomationId: string;
+        /**
+         * A thread or a label changed, so the answer may have too: the PR is
+         * read on the host now, whenever it last was.
+         */
+        afterEvent?: boolean;
         /** The settings that apply to these changed paths. */
         configFor: (paths: string[]) => Promise<CodeReviewConfig>;
     }): Promise<boolean> {
@@ -2428,7 +2470,8 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                     },
                 );
             const runKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewed.uuid}:${newestRun?.uuid ?? ''}`;
-            if (this.restoreCoolingDown(runKey)) return false;
+            if (!input.afterEvent && this.restoreCoolingDown(runKey))
+                return false;
             pauseRun = () =>
                 this.pauseRestore(runKey, RESTORE_RECHECK_APPROVED_MS);
             // A setting refused on an earlier pass: until it changes, the

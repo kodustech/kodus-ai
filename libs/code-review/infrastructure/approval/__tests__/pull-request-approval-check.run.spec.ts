@@ -1945,7 +1945,8 @@ describe('PullRequestApprovalCheckService', () => {
                 busy = false;
                 await jest.advanceTimersByTimeAsync(1_000);
 
-                await expect(pending).resolves.toMatchObject({
+                await expect(pending).resolves.toEqual({
+                    risk: fresh(false),
                     reassessed: true,
                 });
                 expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
