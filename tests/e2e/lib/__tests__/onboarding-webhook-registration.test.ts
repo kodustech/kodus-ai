@@ -250,7 +250,7 @@ test('webhookRefusal: returns the provider answer', async () => {
         },
         'https://abc.trycloudflare.com/bitbucket/webhook',
     );
-    assert.match(refusal ?? '', /URL resolution failed/);
+    assert.equal(refusal, 'HTTP 400 URL resolution failed');
 });
 
 test('isEphemeralHookUrl: matches test VMs only', () => {
