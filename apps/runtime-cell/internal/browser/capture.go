@@ -458,7 +458,7 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	}
 	if rr.Network != nil {
 		if !partial && (rr.NetworkComplete == nil || !*rr.NetworkComplete || rr.NetworkTruncated == nil || *rr.NetworkTruncated || len(rr.Network) > maxEntries) {
-			return nil, errors.New("browser: incomplete network measurement")
+			return nil, incompleteNetwork(rr)
 		}
 		for _, n := range rr.Network {
 			if partial && (n.Complete == nil || !*n.Complete || n.Status == nil || n.Ms == nil) {
@@ -599,6 +599,32 @@ func harEntryProblem(urlErr error, rawURL, method string, status *int64, ms *flo
 }
 
 var networkMethod = regexp.MustCompile(`^[A-Z]{1,16}$`)
+
+// incompleteNetwork says why a round's requests were not all measured: how many are open, and the first ones by method,
+// moment and whether the server had answered. Never a URL: it goes to the host's log.
+func incompleteNetwork(rr runnerResult) error {
+	const named = 3
+	var open []string
+	count := 0
+	for _, n := range rr.Network {
+		if n.Complete != nil && *n.Complete {
+			continue
+		}
+		if count++; count > named {
+			continue
+		}
+		method, at := "?", int64(0)
+		if validNetworkMethod(n.Method) {
+			method = n.Method
+		}
+		if n.At != nil {
+			at = *n.At
+		}
+		open = append(open, fmt.Sprintf("%s sent at %d ms, answered=%t", method, at, n.Status != nil))
+	}
+	truncated := rr.NetworkTruncated != nil && *rr.NetworkTruncated
+	return fmt.Errorf("browser: incomplete network measurement: %d of %d open (%s), truncated=%t", count, len(rr.Network), strings.Join(open, "; "), truncated)
+}
 
 func validNetworkMethod(method string) bool { return networkMethod.MatchString(method) }
 
