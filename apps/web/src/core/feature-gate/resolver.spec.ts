@@ -74,6 +74,7 @@ describe("isFeatureEnabled (web resolver)", () => {
         process.env[ENV_KEY] = "phc-test";
         process.env.WEB_NODE_ENV = "production";
         delete process.env.BETA_FEATURES;
+        delete process.env.ALPHA_FEATURES;
     });
 
     afterAll(() => {
@@ -87,6 +88,7 @@ describe("isFeatureEnabled (web resolver)", () => {
         if (originalBetaFeatures === undefined)
             delete process.env.BETA_FEATURES;
         else process.env.BETA_FEATURES = originalBetaFeatures;
+        delete process.env.ALPHA_FEATURES;
     });
 
     it("denies (without calling PostHog) when the catalog audience excludes cloud", async () => {
@@ -129,6 +131,26 @@ describe("isFeatureEnabled (web resolver)", () => {
         expect(authMock).not.toHaveBeenCalled();
         expect(isFeatureEnabledMock).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ["alpha", true],
+        ["beta", false],
+    ] as const)(
+        "decides Ultra review by the release track alone, without PostHog: track %s → %s",
+        async (releaseTrack, enabled) => {
+            featureMock.current = { ...baseFeature, stage: "alpha" };
+            isFeatureEnabledMock.mockResolvedValue(false);
+
+            expect(
+                await isFeatureEnabled({
+                    feature: "ultra-review",
+                    releaseTrack,
+                }),
+            ).toBe(enabled);
+            expect(authMock).not.toHaveBeenCalled();
+            expect(isFeatureEnabledMock).not.toHaveBeenCalled();
+        },
+    );
 
     it("keeps PostHog rollout for other cloud beta features", async () => {
         featureMock.current = { ...baseFeature, stage: "beta" };
@@ -192,6 +214,17 @@ describe("isFeatureEnabled (web resolver)", () => {
                 }),
             ).toBe(expected);
         }
+    });
+
+    it("hides alpha controls on self-hosted until ALPHA_FEATURES is enabled", async () => {
+        process.env.WEB_NODE_ENV = "self-hosted";
+        featureMock.current = { ...baseFeature, stage: "alpha" };
+
+        process.env.BETA_FEATURES = "true";
+        expect(await isFeatureEnabled({ feature: "ultra-review" })).toBe(false);
+        process.env.ALPHA_FEATURES = "true";
+        expect(await isFeatureEnabled({ feature: "ultra-review" })).toBe(true);
+        expect(isFeatureEnabledMock).not.toHaveBeenCalled();
     });
 
     it("falls through permissively when WEB_POSTHOG_KEY is unset in cloud", async () => {

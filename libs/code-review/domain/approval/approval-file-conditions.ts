@@ -19,6 +19,27 @@ export interface ApprovalChangedFile {
     lineCountVerified?: boolean;
 }
 
+/** Most file paths a condition result names; the rest are only counted. */
+export const MAX_DETAIL_FILES = 5;
+
+/**
+ * What a failed file condition found, for the app: the PR's own paths and line
+ * counts, so the team sees what to change. Never copied into the PR comment.
+ */
+export interface ApprovalConditionDetail {
+    files?: string[];
+    moreFiles?: number;
+    changedLines?: number;
+    maxChangedLines?: number;
+}
+
+const namedFiles = (paths: string[]): ApprovalConditionDetail => ({
+    files: paths.slice(0, MAX_DETAIL_FILES),
+    ...(paths.length > MAX_DETAIL_FILES && {
+        moreFiles: paths.length - MAX_DETAIL_FILES,
+    }),
+});
+
 /** Condition results do not authorize approval; review/risk and policy eligibility still apply. */
 export type ApprovalFileConditionResult =
     | { matches: true; countedLines?: number }
@@ -30,6 +51,7 @@ export type ApprovalFileConditionResult =
               | 'excluded-file'
               | 'line-count-unavailable'
               | 'line-limit-exceeded';
+          detail?: ApprovalConditionDetail;
       };
 
 export function evaluateApprovalFileConditions(
@@ -62,20 +84,27 @@ export function evaluateApprovalFileConditions(
         return { matches: false, code: 'files-unavailable' };
     }
     const paths = approvalPathsOf([...files]);
-    if (
-        conditions.includedFiles?.length &&
-        paths.some(
-            (path) => !isFileMatchingGlob(path, conditions.includedFiles),
-        )
-    ) {
-        return { matches: false, code: 'outside-included-files' };
+    const outside = conditions.includedFiles?.length
+        ? paths.filter(
+              (path) => !isFileMatchingGlob(path, conditions.includedFiles),
+          )
+        : [];
+    if (outside.length) {
+        return {
+            matches: false,
+            code: 'outside-included-files',
+            detail: namedFiles(outside),
+        };
     }
-    if (
-        paths.some((path) =>
-            isFileMatchingGlob(path, conditions.excludedFiles ?? []),
-        )
-    ) {
-        return { matches: false, code: 'excluded-file' };
+    const excluded = paths.filter((path) =>
+        isFileMatchingGlob(path, conditions.excludedFiles ?? []),
+    );
+    if (excluded.length) {
+        return {
+            matches: false,
+            code: 'excluded-file',
+            detail: namedFiles(excluded),
+        };
     }
     if (conditions.maxChangedLines === undefined) return { matches: true };
     let countedLines = 0;
@@ -116,6 +145,13 @@ export function evaluateApprovalFileConditions(
             return { matches: false, code: 'line-count-unavailable' };
     }
     return countedLines > conditions.maxChangedLines
-        ? { matches: false, code: 'line-limit-exceeded' }
+        ? {
+              matches: false,
+              code: 'line-limit-exceeded',
+              detail: {
+                  changedLines: countedLines,
+                  maxChangedLines: conditions.maxChangedLines,
+              },
+          }
         : { matches: true, countedLines };
 }

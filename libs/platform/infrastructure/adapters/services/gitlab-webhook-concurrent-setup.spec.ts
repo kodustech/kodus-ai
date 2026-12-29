@@ -45,7 +45,10 @@ function fakeGitlab() {
                 projectId: number,
                 hookId: number,
                 _url: string,
-                options?: { noteEvents?: boolean; mergeRequestsEvents?: boolean },
+                options?: {
+                    noteEvents?: boolean;
+                    mergeRequestsEvents?: boolean;
+                },
             ) => {
                 await tick();
                 const hook = hooks.get(projectId)?.find((h) => h.id === hookId);
@@ -73,11 +76,21 @@ function fakeGitlab() {
 
 describe('GitlabService.createMergeRequestWebhook — one Kodus hook per project', () => {
     const orgTeam = { organizationId: 'org-1', teamId: 'team-1' };
+    const previousRoot = process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN;
     let service: GitlabService;
     let gitlab: ReturnType<typeof fakeGitlab>;
 
+    afterAll(() => {
+        process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = previousRoot;
+        delete process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE;
+    });
+
     beforeEach(() => {
         process.env.API_GITLAB_CODE_MANAGEMENT_WEBHOOK = WEBHOOK_URL;
+        process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = 'root-webhook-token';
+        // Which hook is kept, not the secret upgrade (covered in
+        // webhook-secret-install.spec.ts), is what these cases check.
+        process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
         service = new GitlabService(
             {} as any,
             {} as any,
@@ -107,14 +120,21 @@ describe('GitlabService.createMergeRequestWebhook — one Kodus hook per project
     it('leaves only the oldest Kodus hook per project when 4 saves set webhooks up at once', async () => {
         await Promise.all([run(), run(), run(), run()]);
 
-        for (const projectId of [77086088, 83192371]) {
-            const ids = gitlab.added
+        const addedTo = (projectId: number) =>
+            gitlab.added
                 .filter((hook) => hook.projectId === projectId)
                 .map((hook) => hook.id);
-            // The race is real: every pass added its own hook first.
-            expect(ids.length).toBeGreaterThan(1);
+        // The race is real: the passes reach the first project together and
+        // each adds its own hook. They may reach the next one staggered.
+        expect(addedTo(77086088).length).toBeGreaterThan(1);
+
+        for (const projectId of [77086088, 83192371]) {
+            const ids = addedTo(projectId);
             expect(gitlab.hooks.get(projectId)).toEqual([
-                { id: Math.min(...ids), url: WEBHOOK_URL },
+                expect.objectContaining({
+                    id: Math.min(...ids),
+                    url: WEBHOOK_URL,
+                }),
             ]);
         }
     });
@@ -131,7 +151,7 @@ describe('GitlabService.createMergeRequestWebhook — one Kodus hook per project
         await run();
 
         expect(gitlab.hooks.get(77086088)).toEqual([
-            { id: 10, url: WEBHOOK_URL },
+            expect.objectContaining({ id: 10, url: WEBHOOK_URL }),
             { id: 5, url: 'https://sentry.io/extensions/gitlab/webhook/' },
         ]);
         expect(gitlab.api.ProjectHooks.add).not.toHaveBeenCalled();
@@ -169,12 +189,18 @@ describe('GitlabService.createMergeRequestWebhook — one Kodus hook per project
     it('keeps a hook with note and merge request events over an older one created without them', async () => {
         gitlab.hooks.set(77086088, [
             { id: 10, url: WEBHOOK_URL, note_events: false },
-            { id: 11, url: WEBHOOK_URL, note_events: true, merge_requests_events: true },
+            {
+                id: 11,
+                url: WEBHOOK_URL,
+                note_events: true,
+                merge_requests_events: true,
+            },
         ]);
 
         await run();
 
         expect(gitlab.hooks.get(77086088).map((h) => h.id)).toEqual([11]);
+        // An existing hook only takes the token from the secret upgrade.
         expect(gitlab.api.ProjectHooks.edit).not.toHaveBeenCalled();
     });
 
@@ -213,7 +239,7 @@ describe('GitlabService.createMergeRequestWebhook — one Kodus hook per project
         );
     });
 
-    it('keeps going when turning the survivor\'s events on fails', async () => {
+    it("keeps going when turning the survivor's events on fails", async () => {
         gitlab.hooks.set(77086088, [
             { id: 10, url: WEBHOOK_URL, note_events: false },
             { id: 11, url: WEBHOOK_URL, note_events: false },

@@ -2,8 +2,10 @@
 
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
 import { Badge } from "@components/ui/badge";
-import { DataTableColumnHeader } from "@components/ui/data-table";
-import type { ColumnDef } from "@tanstack/react-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 
 import type { SuggestionsExplorerItem } from "../../_services/analytics/review/explorer-fetch";
 
@@ -23,7 +25,7 @@ const statusClass = (item: SuggestionsExplorerItem) =>
         ? "text-success"
         : "text-text-tertiary";
 
-export const columns: ColumnDef<SuggestionsExplorerItem>[] = [
+export const columns: DataTableColumnDef<SuggestionsExplorerItem>[] = [
     {
         accessorKey: "severity",
         header: ({ column }) => (
@@ -54,12 +56,22 @@ export const columns: ColumnDef<SuggestionsExplorerItem>[] = [
         header: ({ column }) => (
             <DataTableColumnHeader column={column} title="Category" />
         ),
-        cell: ({ row }) =>
-            row.original.category ? (
-                <Badge className="bg-card-lv3 text-text-secondary pointer-events-none rounded-lg px-2 text-[11px]">
-                    {row.original.category}
-                </Badge>
-            ) : null,
+        cell: ({ row }) => (
+            <span className="flex flex-col items-start gap-1">
+                {row.original.category && (
+                    <Badge className="bg-card-lv3 text-text-secondary pointer-events-none rounded-lg px-2 text-[11px]">
+                        {row.original.category}
+                    </Badge>
+                )}
+                {row.original.customAgentName && (
+                    <span
+                        title="Custom agent"
+                        className="text-text-tertiary max-w-[150px] truncate text-[11px]">
+                        {row.original.customAgentName}
+                    </span>
+                )}
+            </span>
+        ),
         size: 150,
     },
     {

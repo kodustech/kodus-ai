@@ -6,6 +6,14 @@ export const PIPELINE_CHECKS_SERVICE_TOKEN = Symbol(
     'PIPELINE_CHECKS_SERVICE_TOKEN',
 );
 
+/** What `finalizeCheck` tried to post, and whether the platform took it. */
+export interface CheckFinalization {
+    checkRunId: string | number;
+    conclusion: CheckConclusion;
+    output?: { title: string; summary: string };
+    written: boolean;
+}
+
 export interface IPipelineChecksService {
     startCheck(
         observerContext: PipelineObserverContext,
@@ -26,5 +34,5 @@ export interface IPipelineChecksService {
         conclusion: CheckConclusion,
         stageName?: string,
         reason?: string,
-    ): Promise<void>;
+    ): Promise<CheckFinalization | null>;
 }

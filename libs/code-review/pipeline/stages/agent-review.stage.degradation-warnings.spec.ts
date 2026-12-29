@@ -46,7 +46,7 @@ const makeStage = (graph: { generateContextLegacy?: jest.Mock } = {}) => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -115,6 +115,22 @@ describe('AgentReviewStage — losses the run records (#2066)', () => {
             (w: any) => w.kind === 'SANDBOX_UNAVAILABLE',
         );
         expect(warning.reason).toBe('sandbox_unavailable');
+    });
+
+    it("says why there was no checkout when the Git host refused Kodus's shared network", async () => {
+        const { stage } = makeStage();
+        const cause =
+            'Kodus could not clone the repository from its shared network: your Git host only accepts allowlisted IPs. The fixed outbound IP is available on the Teams and Enterprise plans.';
+
+        const result = await run(
+            stage,
+            makeContext({ sandboxUnavailableDetail: cause }),
+        );
+
+        const warning = result.reviewWarnings.find(
+            (w: any) => w.kind === 'SANDBOX_UNAVAILABLE',
+        );
+        expect(warning.detail).toContain(cause);
     });
 
     it('records a null sandbox (no provider) as a review without a checkout', async () => {

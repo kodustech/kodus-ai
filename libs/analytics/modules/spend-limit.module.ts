@@ -21,7 +21,9 @@ import { AnalyticsModule } from './analytics.module';
     imports: [
         AnalyticsModule,
         forwardRef(() => OrganizationParametersModule),
-        ParametersModule,
+        // Lazy: ParametersModule reaches this module back through OrganizationParametersModule and the platform modules, so
+        // an import that starts at it (the Runtime API's review settings) found it uninitialized here.
+        forwardRef(() => ParametersModule),
         NotificationEmitterModule,
     ],
     providers: [

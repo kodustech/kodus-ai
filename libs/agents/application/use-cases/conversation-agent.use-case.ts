@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
+import { ConversationOrganizationAccess } from '@libs/agents/infrastructure/services/agents/conversation/conversation-access';
 import { ConversationAgentProvider } from '@libs/agents/infrastructure/services/agents/conversation/conversationAgent';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -26,7 +27,8 @@ export class ConversationAgentUseCase implements IUseCase {
         organizationAndTeamData?: OrganizationAndTeamData;
         thread?: ConversationThread;
         prepareContext?: any;
-        sandbox?: SandboxInstance;
+        openSandbox?: () => Promise<SandboxInstance>;
+        organizationAccess?: ConversationOrganizationAccess;
     }): Promise<any> {
         try {
             const {
@@ -34,14 +36,16 @@ export class ConversationAgentUseCase implements IUseCase {
                 organizationAndTeamData,
                 prepareContext,
                 thread,
-                sandbox,
+                openSandbox,
+                organizationAccess,
             } = context;
 
             return await this.conversationAgentProvider.execute(prompt, {
                 organizationAndTeamData,
                 prepareContext,
                 thread,
-                sandbox,
+                openSandbox,
+                organizationAccess,
             });
         } catch (error) {
             const errorMessage =

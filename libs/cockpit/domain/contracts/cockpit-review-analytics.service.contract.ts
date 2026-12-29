@@ -1,7 +1,9 @@
 import {
     CockpitRangeQuery,
     IgnoredCriticalsHighlight,
+    ImplementationCheckMethodDates,
     ImplementationRateByCategoryRow,
+    ImplementationRateByCustomAgentRow,
     ImplementationRateBySeverityRow,
     ImplementationRateWeeklyRow,
     KodyRuleUsageRow,
@@ -32,15 +34,23 @@ export interface ICockpitReviewAnalyticsService {
     getImplementationRateByCategory(
         q: CockpitRangeQuery,
     ): Promise<ImplementationRateByCategoryRow[]>;
+    getImplementationRateByCustomAgent(
+        q: CockpitRangeQuery,
+    ): Promise<ImplementationRateByCustomAgentRow[]>;
+    /**
+     * When each implementation check method first measured a suggestion of
+     * the organization: the timeline's method markers.
+     */
+    getImplementationCheckMethodDates(
+        organizationId: string,
+    ): Promise<ImplementationCheckMethodDates>;
     getImplementationRateBySeverity(
         q: CockpitRangeQuery,
     ): Promise<ImplementationRateBySeverityRow[]>;
     getIgnoredCriticals(
         q: CockpitRangeQuery,
     ): Promise<IgnoredCriticalsHighlight>;
-    getRepositoriesHealth(
-        q: CockpitRangeQuery,
-    ): Promise<RepositoryHealthRow[]>;
+    getRepositoriesHealth(q: CockpitRangeQuery): Promise<RepositoryHealthRow[]>;
     getNegativeFeedbackByCategory(
         q: CockpitRangeQuery,
     ): Promise<NegativeFeedbackByCategoryRow[]>;
@@ -78,4 +88,11 @@ export interface ICockpitReviewAnalyticsService {
     searchSuggestions(
         q: SuggestionsExplorerQuery,
     ): Promise<SuggestionsExplorerResult>;
+    /** The custom agents with suggestions in the explorer's window and repository. */
+    listExplorerCustomAgents(
+        q: Pick<
+            SuggestionsExplorerQuery,
+            'organizationId' | 'startDate' | 'endDate' | 'repository'
+        >,
+    ): Promise<Array<{ agentId: string; agentName: string | null }>>;
 }

@@ -10,6 +10,7 @@ import { ANALYTICS_SCHEMA } from '../schema.constant';
 @Entity({ schema: ANALYTICS_SCHEMA, name: 'suggestions_mv' })
 @Index('idx_sugg_mv_org_created', ['organizationId', 'suggestionCreatedAt'])
 @Index('idx_sugg_mv_pr', ['pullRequestId'])
+@Index('idx_sugg_mv_org_custom_agent', ['organizationId', 'customAgentId'])
 export class SuggestionMvEntity {
     @PrimaryColumn({ name: 'suggestion_id', type: 'text' })
     suggestionId: string;
@@ -57,6 +58,25 @@ export class SuggestionMvEntity {
         nullable: true,
     })
     suggestionImplementationCheckOutcome: string | null;
+
+    /**
+     * `IMPLEMENTATION_CHECK_VERSION` of the check that last wrote the status;
+     * null when the record carries none (version 1, or never checked).
+     */
+    @Column({
+        name: 'suggestionImplementationCheckVersion',
+        type: 'integer',
+        nullable: true,
+    })
+    suggestionImplementationCheckVersion: number | null;
+
+    /** The custom agent that made the finding; null for the main review. */
+    @Column({ name: 'customAgentId', type: 'text', nullable: true })
+    customAgentId: string | null;
+
+    /** The agent's name when the finding was stored. */
+    @Column({ name: 'customAgentName', type: 'text', nullable: true })
+    customAgentName: string | null;
 
     @Column({
         name: 'suggestionCreatedAt',

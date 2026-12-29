@@ -133,18 +133,92 @@ describe('CreatePrLevelCommentsStage — input contract', () => {
         );
     });
 
-    it('is fail-safe: a failed comment call does not throw and persists nothing', async () => {
+    it('records that nothing was left to store when there are no PR-level suggestions', async () => {
+        const result = await run(buildContext());
+        expect(result.prLevelSuggestionsSaved).toBe(true);
+    });
+
+    it.each([
+        [null, false],
+        [{ uuid: 'pr-1' }, true],
+    ])(
+        'records whether the save stored the findings (save returned %j)',
+        async (saved, expected) => {
+            commentManagerService.createPrLevelReviewComments.mockResolvedValue(
+                { commentResults: [{ deliveryStatus: 'sent', id: 'c1' }] },
+            );
+            suggestionService.transformCommentResultsToPrLevelSuggestions.mockReturnValue(
+                [{ id: 'x' }],
+            );
+            pullRequestsService.addPrLevelSuggestions.mockResolvedValue(saved);
+
+            const result = await run(
+                buildContext({ validSuggestionsByPR: [{ id: 'a' }] } as any),
+            );
+
+            expect(result.prLevelSuggestionsSaved).toBe(expected);
+        },
+    );
+
+    it('stamps each saved suggestion with the execution that produced it (#2412)', async () => {
+        commentManagerService.createPrLevelReviewComments.mockResolvedValue({
+            commentResults: [{ deliveryStatus: 'sent', id: 'c1' }],
+        });
+        suggestionService.transformCommentResultsToPrLevelSuggestions.mockReturnValue(
+            [{ id: 'x' }],
+        );
+
+        await run(
+            buildContext({
+                validSuggestionsByPR: [{ id: 'a' }],
+                pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+            } as any),
+        );
+
+        expect(
+            pullRequestsService.addPrLevelSuggestions.mock.calls[0][3],
+        ).toEqual([{ id: 'x', executionId: 'exec-1' }]);
+    });
+
+    it('is fail-safe: a failed comment call does not throw, saves every suggestion as not delivered, and reports no comment', async () => {
         commentManagerService.createPrLevelReviewComments.mockRejectedValue(
             new Error('GitHub 503'),
         );
+        suggestionService.transformCommentResultsToPrLevelSuggestions.mockImplementation(
+            (results: any[]) =>
+                results.map((r) => ({
+                    id: r.comment.suggestion.id,
+                    deliveryStatus: r.deliveryStatus,
+                })),
+        );
 
-        await expect(
-            run(buildContext({ validSuggestionsByPR: [{ id: 'a' }] } as any)),
-        ).resolves.toBeDefined();
+        const out = await run(
+            buildContext({
+                validSuggestionsByPR: [{ id: 'a', label: 'kody_rules' }],
+                pipelineMetadata: { lastExecution: { uuid: 'exec-1' } },
+            } as any),
+        );
 
+        // A retry must not reuse Kody Rules whose comments never went out
+        // (#2412).
         expect(
-            pullRequestsService.addPrLevelSuggestions,
-        ).not.toHaveBeenCalled();
+            suggestionService.transformCommentResultsToPrLevelSuggestions,
+        ).toHaveBeenCalledWith([
+            {
+                comment: {
+                    type: 'pr_level',
+                    suggestion: { id: 'a', label: 'kody_rules' },
+                },
+                deliveryStatus: 'failed',
+            },
+        ]);
+        expect(
+            pullRequestsService.addPrLevelSuggestions.mock.calls[0][3],
+        ).toEqual([
+            { id: 'a', deliveryStatus: 'failed', executionId: 'exec-1' },
+        ]);
+        // Approval reads these: nothing was posted.
+        expect(out.prLevelCommentResults ?? []).toEqual([]);
     });
     it('records missing prompt delivery as partial without mutating frozen context', async () => {
         const error = new Error('reply failed');

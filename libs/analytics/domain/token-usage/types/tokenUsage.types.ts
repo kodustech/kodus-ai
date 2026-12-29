@@ -18,6 +18,10 @@ export type TokenUsageQueryContract = {
     /** Internal: PR numbers resolved from `repositoryId`. */
     prNumbers?: number[];
     byok: boolean;
+    /** Internal pricing dimension, removed before returning the report. */
+    splitCredentials?: boolean;
+    /** Internal: verified gateway credentials for pre-receipt usage. */
+    gatewayIds?: string[];
 };
 
 /** Token counts for a single tier bucket of calls. */
@@ -31,6 +35,23 @@ export interface TierUsage {
 }
 
 export interface BaseUsageContract {
+    credentialId?: string;
+    /** Actual serving quotes for gateway calls, including fallback. */
+    kodusCost?: CostBreakdown;
+    /** At least one gateway call had no known unit price. Its debit may still be known. */
+    kodusPricingMissing?: boolean;
+    /** Recorded debit included in the total without a token breakdown. */
+    kodusUnallocatedUsd?: number;
+    /** Per-tier debits for gateway rows, aligned with byTier. */
+    costByTier?: CostBreakdown[];
+    kodusRates?: Array<{
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    }>;
+    kodusCacheSavings?: number;
+    catalogCacheSavings?: number;
     model: string;
     /** Flat totals across every tier bucket — sum of `byTier`. */
     input: number;
@@ -49,6 +70,32 @@ export interface BaseUsageContract {
      * it (all usage on `default`). The UI collapses this to ≤/>threshold.
      */
     byTier?: TierUsage[];
+}
+
+/**
+ * The Kody Runtime's usage spans (`attributes.tu.route = 'runtime'`) of one
+ * org in a window, optionally only some Runs. Read in the byok=false view
+ * (every non-system span), so BYOK and managed calls are both counted, each
+ * with its `isByok`.
+ */
+export type RuntimeTokenUsageQueryContract = {
+    gatewayIds?: string[];
+    organizationId: string;
+    start: Date;
+    end: Date;
+    /** Only these Runs (`attributes.runId`); absent: every Runtime span of the window. */
+    runIds?: string[];
+};
+
+/** One Runtime bucket: a Run (or setup scope), the agent that spent it, where, the model, BYOK or not. */
+export interface RuntimeUsageRowContract extends BaseUsageContract {
+    runId?: string;
+    agentName?: string;
+    task?: string;
+    runName?: string;
+    repositoryId?: string;
+    environmentId?: string;
+    isByok: boolean;
 }
 
 export type UsageSummaryContract = BaseUsageContract;
@@ -121,8 +168,7 @@ export interface UsageByTaskModelSpanContract {
     lastAt: string;
 }
 
-export interface DailyUsageByDeveloperResultContract
-    extends UsageByDeveloperResultContract {
+export interface DailyUsageByDeveloperResultContract extends UsageByDeveloperResultContract {
     date: string; // YYYY-MM-DD
 }
 
@@ -153,9 +199,8 @@ export type ApiPricingSource = 'manual' | 'catalog' | 'missing';
  * consumes for each model row.
  */
 export interface EnrichedModelUsage extends BaseUsageContract {
+    ownKeyCostUsd?: number;
     cost: CostBreakdown;
-    /** Cost per bracket, aligned index-for-index with `byTier`. */
-    costByTier?: CostBreakdown[];
     pricingSource: ApiPricingSource;
 }
 

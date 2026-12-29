@@ -1,6 +1,7 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import type { StoredComment } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import type { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 
 /** A pull request comment's webhook, as each platform sends it. */
@@ -58,6 +59,11 @@ export function eventSenderOf(params: CommentWebhook): {
             return {
                 login: params.payload?.resource?.comment?.author?.displayName,
                 id: params.payload?.resource?.comment?.author?.id,
+            };
+        case PlatformType.FORGEJO:
+            return {
+                login: params.payload?.sender?.login,
+                id: params.payload?.sender?.id,
             };
         default:
             return { login: '', id: '' };
@@ -220,6 +226,160 @@ function permissionQuery(
     }
 }
 
+/** Line endings and outer whitespace aside, the text a provider stores. */
+function sameText(stored: string, delivered: string): boolean {
+    const normalize = (text: string) => text.replace(/\r\n/g, '\n').trim();
+    return normalize(stored) === normalize(delivered);
+}
+
+/**
+ * The comment a delivery names, and how to tell its author in what the
+ * provider stores. Undefined on a platform it is not read back on.
+ */
+function deliveredComment(params: CommentWebhook):
+    | {
+          commentId: unknown;
+          body: string;
+          pullRequestNumber: number;
+          onDiff?: boolean;
+          threadId?: number;
+          sameAuthor: (stored: StoredComment) => boolean;
+      }
+    | undefined {
+    const payload = params.payload;
+    const sender = commenterOf(params);
+    const sameLogin = (stored: StoredComment) =>
+        !!sender.login &&
+        stored.login.toLowerCase() === sender.login.toLowerCase();
+    const sameId = (delivered: unknown) => (stored: StoredComment) =>
+        !!bareId(delivered) &&
+        bareId(stored.authorId)?.toLowerCase() ===
+            bareId(delivered)?.toLowerCase();
+    switch (params.platformType) {
+        case PlatformType.GITHUB:
+            return {
+                commentId: payload?.comment?.id,
+                body: payload?.comment?.body ?? '',
+                pullRequestNumber: Number(
+                    payload?.issue?.number ??
+                        payload?.pull_request?.number ??
+                        String(payload?.issue?.pull_request?.url ?? '').match(
+                            /\/pulls\/(\d+)$/,
+                        )?.[1],
+                ),
+                onDiff:
+                    payload?.comment?.pull_request_review_id !== undefined ||
+                    payload?.comment?.diff_hunk !== undefined,
+                sameAuthor: sameLogin,
+            };
+        case PlatformType.GITLAB:
+            return {
+                commentId: payload?.object_attributes?.id,
+                body: payload?.object_attributes?.note ?? '',
+                pullRequestNumber: Number(payload?.merge_request?.iid),
+                // `user.name` is the display name: the numeric id is the user.
+                sameAuthor: sameId(payload?.user?.id),
+            };
+        case PlatformType.BITBUCKET:
+            return payload?.isDataCenterEvent === true
+                ? {
+                      commentId: payload?.comment?.id,
+                      body: payload?.comment?.text ?? '',
+                      pullRequestNumber: Number(payload?.pullrequest?.id),
+                      sameAuthor: (stored) =>
+                          !!payload?.actor?.name &&
+                          stored.login.toLowerCase() ===
+                              String(payload.actor.name).toLowerCase(),
+                  }
+                : {
+                      commentId: payload?.comment?.id,
+                      body: payload?.comment?.content?.raw ?? '',
+                      pullRequestNumber: Number(payload?.pullrequest?.id),
+                      sameAuthor: sameId(payload?.actor?.uuid),
+                  };
+        case PlatformType.AZURE_REPOS:
+            return {
+                commentId: payload?.resource?.comment?.id,
+                body: payload?.resource?.comment?.content ?? '',
+                pullRequestNumber: Number(
+                    payload?.resource?.pullRequest?.pullRequestId,
+                ),
+                threadId: Number(
+                    String(
+                        payload?.resource?.comment?._links?.threads?.href ?? '',
+                    ).match(/\/threads\/(\d+)/)?.[1],
+                ),
+                sameAuthor: sameId(payload?.resource?.comment?.author?.id),
+            };
+        case PlatformType.FORGEJO:
+            return {
+                commentId: payload?.comment?.id,
+                body: payload?.comment?.body ?? '',
+                pullRequestNumber: Number(
+                    payload?.issue?.number ?? payload?.pull_request?.number,
+                ),
+                sameAuthor: sameLogin,
+            };
+        default:
+            return undefined;
+    }
+}
+
+/**
+ * Who wrote a comment is the delivery's word, and a delivery may not be
+ * signed: the comment is read back from the provider by its id, and it
+ * counts only as stored there, with the same author, text and pull request.
+ * Throws when the provider could not say.
+ */
+async function commentIsStored(
+    codeManagementService: Pick<CodeManagementService, 'readComment'>,
+    params: CommentWebhook,
+    organizationAndTeamData: OrganizationAndTeamData,
+    repository: CommentRepository,
+): Promise<boolean> {
+    const delivered = deliveredComment(params);
+    if (!delivered) {
+        throw new Error(
+            `${params.platformType} comments are not read back to confirm their author`,
+        );
+    }
+    const { commentId, pullRequestNumber } = delivered;
+    if (
+        commentId === undefined ||
+        commentId === null ||
+        commentId === '' ||
+        !Number.isSafeInteger(pullRequestNumber)
+    ) {
+        return false;
+    }
+    const stored = await codeManagementService.readComment(
+        {
+            organizationAndTeamData,
+            repository: {
+                id: String(repository.id),
+                name: repository.name,
+                owner: repository.owner,
+            },
+            commentId: commentId as string | number,
+            onDiff: delivered.onDiff,
+            pullRequestNumber,
+            threadId: delivered.threadId,
+        },
+        params.platformType,
+    );
+    if (stored === undefined) {
+        throw new Error(
+            `${params.platformType} could not say whether the comment exists`,
+        );
+    }
+    return (
+        !!stored &&
+        delivered.sameAuthor(stored) &&
+        sameText(stored.body, delivered.body) &&
+        stored.pullRequestNumber === pullRequestNumber
+    );
+}
+
 /**
  * Whether the comment's author has write access. GitHub, GitLab, Forgejo and
  * Bitbucket Data Center are asked for the commenter's permission on the
@@ -230,7 +390,7 @@ function permissionQuery(
 export async function commenterCanWrite(
     codeManagementService: Pick<
         CodeManagementService,
-        'userCanWrite' | 'getListMembers'
+        'userCanWrite' | 'getListMembers' | 'readComment'
     >,
     params: CommentWebhook,
     organizationAndTeamData: OrganizationAndTeamData,
@@ -250,6 +410,36 @@ export async function commenterCanWrite(
             return false;
         }
     }
+    // Read back only for someone the platform says can write: a refusal or
+    // an unknown stays what it was, at no extra call.
+    return (
+        (await accessByPermission(
+            codeManagementService,
+            params,
+            organizationAndTeamData,
+            repository,
+            sender,
+        )) &&
+        (await commentIsStored(
+            codeManagementService,
+            params,
+            organizationAndTeamData,
+            repository,
+        ))
+    );
+}
+
+/** The platform's word on whether the commenter can write: throws when it cannot say. */
+async function accessByPermission(
+    codeManagementService: Pick<
+        CodeManagementService,
+        'userCanWrite' | 'getListMembers'
+    >,
+    params: CommentWebhook,
+    organizationAndTeamData: OrganizationAndTeamData,
+    repository: CommentRepository,
+    sender: { login: string; id?: unknown },
+): Promise<boolean> {
     const query = permissionQuery(params, repository, sender);
     if (query) {
         if (!query.login && query.userId === undefined) {
@@ -314,7 +504,7 @@ const accessLogger = createLogger('ReviewCommandAccess');
 export async function reviewCommandAccess(
     codeManagementService: Pick<
         CodeManagementService,
-        'userCanWrite' | 'getListMembers'
+        'userCanWrite' | 'getListMembers' | 'readComment'
     >,
     params: CommentWebhook,
     organizationAndTeamData: OrganizationAndTeamData | undefined,

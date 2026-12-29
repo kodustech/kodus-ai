@@ -63,8 +63,12 @@ import {
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
 import { OrganizationParametersAutoAssignConfig } from '@libs/organization/domain/organizationParameters/types/organizationParameters.types';
+import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
 import { PullRequestAuthorPolicy } from '@libs/code-review/dtos/dashboard/pull-request-author-policy.constants';
 import {
+    CompiledAuthorPolicyConfig,
+    compileAuthorPolicyByConnection,
+    repositoryConnectionMap,
     compileAuthorPolicyConfig,
     shouldIncludeAuthorByPolicy,
 } from './utils/author-policy-filter.util';
@@ -349,6 +353,13 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                         repositoryId: e.repositoryId!,
                     }));
 
+                // Beside the PR fetch: one query for the whole batch.
+                const standingApprovals = this.loadStandingApprovals(
+                    { organizationId, teamId },
+                    prCriteria,
+                    teamAutomationIds,
+                );
+
                 // PERF: Fetch PR basics first so author-policy filtering can reduce
                 // downstream heavy queries (suggestion aggregation + code review logs).
                 const pullRequestsList =
@@ -369,39 +380,41 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             return [];
                         })) ?? [];
 
-                const allFetchedPrKeys = new Set<string>();
-                pullRequestsList.forEach((pr) => {
-                    if (pr.repository?.id && pr.number) {
-                        allFetchedPrKeys.add(
-                            `${pr.repository.id}_${pr.number}`,
-                        );
-                    }
-                });
+                const standingByPr = await standingApprovals;
 
-                let filteredPullRequestsList = pullRequestsList;
-                let allowedPrKeys: Set<string> | null = null;
-
-                if (authorPolicyConfig) {
-                    filteredPullRequestsList = pullRequestsList.filter((pr) =>
-                        shouldIncludeAuthorByPolicy({
+                // Only hydrate rows that can be displayed. Keep the execution
+                // scan intact so rejected rows still advance the cursor.
+                const prMap = new Map<string, IPullRequests>();
+                for (const pr of pullRequestsList) {
+                    if (!pr.repository?.id || !pr.number) continue;
+                    if (
+                        authorPolicyConfig &&
+                        !shouldIncludeAuthorByPolicy({
                             policy: authorPolicy,
-                            authorId: pr?.user?.id,
-                            config: authorPolicyConfig,
-                        }),
-                    );
-
-                    allowedPrKeys = new Set(
-                        filteredPullRequestsList
-                            .filter((pr) => pr.repository?.id && pr.number)
-                            .map((pr) => `${pr.repository.id}_${pr.number}`),
-                    );
+                            authorId: pr.user?.id,
+                            config: authorPolicyConfig(pr.repository.id),
+                        })
+                    )
+                        continue;
+                    if (!matchesPullRequestState(pr, prState)) continue;
+                    if (needsAttention && !isOpenPullRequest(pr)) continue;
+                    if (author) {
+                        try {
+                            if (!this.matchesAuthorFilter(author, pr)) continue;
+                        } catch (error) {
+                            // A malformed identity must not discard the rest of the page.
+                            this.logger.error({
+                                message: 'Error filtering pull request author',
+                                context: GetEnrichedPullRequestsUseCase.name,
+                                error,
+                            });
+                            continue;
+                        }
+                    }
+                    prMap.set(`${pr.repository.id}_${pr.number}`, pr);
                 }
 
-                if (
-                    allowedPrKeys &&
-                    allFetchedPrKeys.size > 0 &&
-                    allowedPrKeys.size === 0
-                ) {
+                if (!prMap.size) {
                     accumulatedExecutions += executionsBatch.length;
                     // Every row here was read and rejected, so the resume point
                     // is the end of the batch.
@@ -414,28 +427,16 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                     continue;
                 }
 
-                const filteredPrCriteria = allowedPrKeys
-                    ? prCriteria.filter((criteria) =>
-                          allowedPrKeys.has(
-                              `${criteria.repositoryId}_${criteria.number}`,
-                          ),
-                      )
-                    : prCriteria;
+                const filteredPrCriteria = prCriteria.filter(
+                    ({ repositoryId, number }) =>
+                        prMap.has(`${repositoryId}_${number}`),
+                );
+                const filteredExecutionUuids = executionsBatch
+                    .filter((e) =>
+                        prMap.has(`${e.repositoryId}_${e.pullRequestNumber}`),
+                    )
+                    .map((e) => e.uuid);
 
-                const filteredExecutionUuids = allowedPrKeys
-                    ? executionsBatch
-                          .filter(
-                              (execution) =>
-                                  execution.pullRequestNumber != null &&
-                                  execution.repositoryId != null &&
-                                  allowedPrKeys.has(
-                                      `${execution.repositoryId}_${execution.pullRequestNumber}`,
-                                  ),
-                          )
-                          .map((execution) => execution.uuid)
-                    : executionsBatch.map((execution) => execution.uuid);
-
-                // PERF: Fetch counts and timeline only for PRs that passed author policy.
                 const [suggestionCountsMap, codeReviewsList] =
                     await Promise.all([
                         this.pullRequestsService
@@ -478,14 +479,6 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             }),
                     ]);
 
-                // Map results for O(1) access
-                const prMap = new Map<string, IPullRequests>();
-                filteredPullRequestsList.forEach((pr) => {
-                    if (pr.repository?.id && pr.number) {
-                        prMap.set(`${pr.repository.id}_${pr.number}`, pr);
-                    }
-                });
-
                 const codeReviewMap = new Map<string, any[]>();
                 codeReviewsList.forEach((cr) => {
                     const execId = (cr.automationExecution as any)?.uuid;
@@ -509,43 +502,12 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                     };
 
                     const prKey = `${execution.repositoryId}_${execution.pullRequestNumber}`;
-                    const wasFetchedFromMongo = allFetchedPrKeys.has(prKey);
-                    if (
-                        authorPolicyConfig &&
-                        wasFetchedFromMongo &&
-                        allowedPrKeys &&
-                        !allowedPrKeys.has(prKey)
-                    ) {
-                        continue;
-                    }
-
                     const pullRequest = prMap.get(prKey);
                     const codeReviewExecutions =
                         codeReviewMap.get(execution.uuid) || [];
 
                     try {
-                        if (!pullRequest) {
-                            // EXPECTED on the dashboard read: a Postgres
-                            // execution row whose Mongo PR doc was pruned (or
-                            // never persisted — e.g. an env whose Mongo was
-                            // reset) simply has no enrichment. This fired once
-                            // PER execution inside the loop → thousands of
-                            // identical warns. It is not an anomaly, so it stays
-                            // at `debug` (available when debugging, off the logs
-                            // table) instead of `warn`.
-                            this.logger.debug({
-                                message: 'Pull request not found in MongoDB',
-                                context: GetEnrichedPullRequestsUseCase.name,
-                                metadata: {
-                                    prNumber: execution.pullRequestNumber,
-                                    repositoryId: execution.repositoryId,
-                                    organizationId,
-                                },
-                            });
-                            continue;
-                        }
-
-                        // Repository name and code review filters moved to Postgres query
+                        if (!pullRequest) continue;
 
                         const codeReviewTimeline = codeReviewExecutions.map(
                             (cre) => ({
@@ -625,34 +587,13 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                         // with the badge — the old "delivered crit/high" filter
                         // counted a different (and merged/resolved-inclusive) set.
                         if (needsAttention) {
-                            if (
-                                !isOpenPullRequest(pullRequest) ||
-                                !((suggestionsCount?.unresolved ?? 0) > 0)
-                            ) {
+                            if (!((suggestionsCount?.unresolved ?? 0) > 0)) {
                                 continue;
                             }
                         }
 
-                        // Author filter: "me" (current user) or a free-text name
-                        // search matched against the PR author's git identity.
-                        if (
-                            author &&
-                            !this.matchesAuthorFilter(author, pullRequest)
-                        ) {
-                            continue;
-                        }
-
-                        // The PR's own state, independent of how Kody's run
-                        // went. Same predicate `needsAttention` already uses,
-                        // so "open" means one thing across the whole screen.
-                        if (!matchesPullRequestState(pullRequest, prState)) {
-                            continue;
-                        }
-
                         const executionData = execution.dataExecution;
-                        const approval = executionData?.approvalReviewSummary
-                            ? executionData.approvalDecision
-                            : undefined;
+                        const approval = currentApprovalDecision(executionData);
                         const enrichedPR: EnrichedPullRequestResponse = {
                             prId: pullRequest.uuid!,
                             prNumber: pullRequest.number,
@@ -667,7 +608,11 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                                     kind: approval.kind,
                                     reason: approval.reason,
                                     matchedPolicy: approval.matchedPolicy,
+                                    heldBy: approval.heldBy,
                                 },
+                            }),
+                            ...(standingByPr.get(prKey) && {
+                                prApprovalDecision: standingByPr.get(prKey),
                             }),
                             url: pullRequest.url,
                             baseBranchRef: pullRequest.baseBranchRef,
@@ -679,10 +624,12 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             createdAt: pullRequest.createdAt,
                             updatedAt: pullRequest.updatedAt,
                             provider: pullRequest.provider,
+                            // No author when the host lookup that names it
+                            // failed, as when it refused the credential.
                             author: {
-                                id: pullRequest.user.id,
-                                username: pullRequest.user.username,
-                                name: pullRequest.user.name,
+                                id: pullRequest.user?.id,
+                                username: pullRequest.user?.username,
+                                name: pullRequest.user?.name,
                             },
                             isDraft: pullRequest.isDraft,
                             reviewedCommitSha: commitInfo.reviewedCommitSha,
@@ -906,6 +853,7 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
             this.logger.warn({
                 message:
                     'Could not fetch the current PR head for review history',
+                context: GetEnrichedPullRequestsUseCase.name,
                 error:
                     error instanceof Error
                         ? new Error(error.message)
@@ -999,6 +947,64 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
             });
             throw error;
         }
+    }
+
+    /**
+     * The approval decision each PR stands on: its newest finished run that
+     * recorded one, the same selection the PR page's card reads. A row's own
+     * run says nothing when it was skipped or failed before deciding, and a
+     * page of the list holds only some of a PR's runs. A failed lookup leaves
+     * the rows with their own decision.
+     */
+    private async loadStandingApprovals(
+        organizationAndTeamData: { organizationId: string; teamId: string },
+        pullRequests: Array<{ number: number; repositoryId: string }>,
+        teamAutomationIds: string[] | undefined,
+    ): Promise<
+        Map<
+            string,
+            NonNullable<EnrichedPullRequestResponse['prApprovalDecision']>
+        >
+    > {
+        const byPr = new Map<
+            string,
+            NonNullable<EnrichedPullRequestResponse['prApprovalDecision']>
+        >();
+        if (!pullRequests.length) return byPr;
+        try {
+            const found =
+                await this.automationExecutionService.findStandingApprovalDecisions(
+                    {
+                        organizationAndTeamData,
+                        pullRequests: pullRequests.map((pr) => ({
+                            repositoryId: pr.repositoryId,
+                            pullRequestNumber: pr.number,
+                        })),
+                        teamAutomationIds,
+                    },
+                );
+            for (const row of found) {
+                const decision = currentApprovalDecision(row);
+                if (!decision?.kind) continue;
+                byPr.set(`${row.repositoryId}_${row.pullRequestNumber}`, {
+                    kind: decision.kind,
+                    reason: decision.reason ?? '',
+                    matchedPolicy: decision.matchedPolicy,
+                    heldBy: decision.heldBy,
+                });
+            }
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    "Could not read the standing approval decisions; the list shows each run's own",
+                context: GetEnrichedPullRequestsUseCase.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData.organizationId,
+                },
+            });
+        }
+        return byPr;
     }
 
     /**
@@ -1177,7 +1183,7 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
     private async getCompiledAuthorPolicyConfig(
         policy: PullRequestAuthorPolicy,
         organizationAndTeamData: OrganizationAndTeamData,
-    ) {
+    ): Promise<((repositoryId?: string) => CompiledAuthorPolicyConfig) | null> {
         if (policy === 'all') {
             return null;
         }
@@ -1192,7 +1198,12 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                 (config?.configValue as OrganizationParametersAutoAssignConfig) ||
                 null;
 
-            return compileAuthorPolicyConfig(configValue);
+            return compileAuthorPolicyByConnection(
+                configValue,
+                Object.keys(configValue?.connections ?? {}).length
+                    ? await this.repositoryConnections(organizationAndTeamData)
+                    : new Map(),
+            );
         } catch (error) {
             this.logger.warn({
                 message:
@@ -1206,8 +1217,21 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                 },
             });
 
-            return compileAuthorPolicyConfig(null);
+            const none = compileAuthorPolicyConfig(null);
+            return () => none;
         }
+    }
+
+    /** Repository id -> the Git connection that lists it, for per-connection author lists. */
+    private async repositoryConnections(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<Map<string, string>> {
+        const configs =
+            (await this.integrationConfigService.findAllOfTeamByConfigKey(
+                IntegrationConfigKey.REPOSITORIES,
+                organizationAndTeamData,
+            )) ?? [];
+        return repositoryConnectionMap(configs);
     }
 
     private async resolveRepositoryIdsByName(params: {

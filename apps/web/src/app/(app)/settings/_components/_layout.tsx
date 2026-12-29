@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { redirect, usePathname } from "next/navigation";
+import { redirect } from "next/navigation";
 import { magicModal } from "@components/ui/magic-modal";
 import { getLLMConfigStatus } from "@services/organizationParameters/fetch";
 import {
@@ -186,7 +186,6 @@ function SettingsLayoutShell({
     defaultConfig: InitialDefaultConfig;
     platformConfig: InitialPlatformConfig;
 }>) {
-    const pathname = usePathname();
     const { repositoryId, pageName, directoryId } = useCodeReviewRouteParams();
 
     const isShellLoading = !configValue;
@@ -223,17 +222,15 @@ function SettingsLayoutShell({
         }
     }
 
-    const content = configValue ? (
+    return configValue ? (
         <DefaultCodeReviewConfigProvider config={defaultConfig}>
             <AutomationCodeReviewConfigProvider config={configValue}>
                 <ScopedCodeReviewConfigProvider config={scopedConfig}>
                     <PlatformConfigProvider config={platformConfig.configValue}>
-                        {pathname.startsWith("/settings/code-review") && (
-                            <CodeReviewScopeTools
-                                configValue={configValue}
-                                platformConfigValue={platformConfig.configValue}
-                            />
-                        )}
+                        <CodeReviewScopeTools
+                            configValue={configValue}
+                            platformConfigValue={platformConfig.configValue}
+                        />
                         {children}
                     </PlatformConfigProvider>
                 </ScopedCodeReviewConfigProvider>
@@ -241,10 +238,6 @@ function SettingsLayoutShell({
         </DefaultCodeReviewConfigProvider>
     ) : (
         <RouteSkeleton />
-    );
-
-    return (
-        <div className="flex flex-1 flex-col overflow-hidden">{content}</div>
     );
 }
 

@@ -9,6 +9,11 @@ jest.mock('@libs/common/utils/webhooks/webhookTokenCrypto', () => ({
 }));
 
 import { validateWebhookToken } from '@libs/common/utils/webhooks/webhookTokenCrypto';
+import {
+    azureWebhookToken,
+    deriveWebhookSecret,
+} from '@libs/common/utils/webhooks/webhookSignature';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 describe('AzureReposController', () => {
     let controller: AzureReposController;
@@ -54,6 +59,7 @@ describe('AzureReposController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'AZURE_REPOS',
+                signature: null,
                 event: 'git.pullrequest.created',
                 payload: {
                     eventType: 'git.pullrequest.created',
@@ -80,6 +86,7 @@ describe('AzureReposController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'AZURE_REPOS',
+                signature: null,
                 event: 'git.pullrequest.updated',
                 payload: {
                     eventType: 'git.pullrequest.updated',
@@ -125,6 +132,7 @@ describe('AzureReposController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'AZURE_REPOS',
+                signature: null,
                 event: 'ms.vss-code.git-pullrequest-comment-event',
                 payload: {
                     eventType: 'ms.vss-code.git-pullrequest-comment-event',
@@ -200,5 +208,85 @@ describe('AzureReposController', () => {
             );
             expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
         });
+    });
+
+    describe('the token in the subscription URL', () => {
+        const previousRoot = process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN;
+        const scope = { organizationName: 'acme', repositoryId: 'repo-1' };
+
+        beforeAll(() => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = 'root-webhook-token';
+        });
+        afterAll(() => {
+            process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = previousRoot;
+        });
+
+        const send = async (token: string) => {
+            controller.handleWebhook(
+                {
+                    query: { token },
+                    body: { eventType: 'git.pullrequest.created' },
+                } as any,
+                mockResponse as Response,
+            );
+            await new Promise((resolve) => setImmediate(resolve));
+        };
+
+        it('hands a repository token issued here to the worker, which checks whose it is', async () => {
+            (validateWebhookToken as jest.Mock).mockReturnValue(false);
+
+            await send(azureWebhookToken(scope));
+
+            expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    signature: {
+                        kind: 'token',
+                        token: deriveWebhookSecret({
+                            platformType: PlatformType.AZURE_REPOS,
+                            host: 'acme',
+                            repositoryId: 'repo-1',
+                        }),
+                    },
+                }),
+            );
+        });
+
+        it('sends the token used before without a signature', async () => {
+            await send('legacy-token');
+
+            expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({ signature: null }),
+            );
+        });
+
+        it('refuses a token that is neither', async () => {
+            (validateWebhookToken as jest.Mock).mockReturnValue(false);
+
+            await send('unissued');
+
+            expect(mockResponse.status).toHaveBeenCalledWith(403);
+            expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['a made-up value', 'v2.abc123'],
+            ['the prefix alone', 'v2.'],
+            [
+                'a made-up secret and tag',
+                `v2.${'a'.repeat(64)}.${'b'.repeat(64)}`,
+            ],
+        ])(
+            'refuses %s with the repository-token prefix, even when the other check would pass',
+            async (_name, token) => {
+                // The other check cannot be what lets it through.
+                (validateWebhookToken as jest.Mock).mockReturnValue(true);
+
+                await send(token);
+
+                expect(mockResponse.status).toHaveBeenCalledWith(403);
+                expect(mockResponse.send).toHaveBeenCalledWith('Unauthorized');
+                expect(enqueueWebhookUseCase.execute).not.toHaveBeenCalled();
+            },
+        );
     });
 });

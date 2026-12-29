@@ -107,6 +107,8 @@ const ScanRow = ({ scan }: { scan: SecurityScan }) => (
                           formatScanSpend(scan),
                           formatScanCoverage(scan.coverage),
                           formatScanOutcome(scan.outcome),
+                          scan.contractReport &&
+                              `${scan.contractReport.findings.length} linked contract findings${scan.contractReport.partial ? " (partial coverage)" : ""}`,
                       ]
                           .filter(Boolean)
                           .join(" · ")}

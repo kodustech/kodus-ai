@@ -9,10 +9,9 @@
  * queues from its own (stale) copy of the arguments that lacked the AST
  * queues' `x-single-active-consumer`/`x-consumer-timeout`.
  *
- * Both declaration sites — the @RabbitSubscribe decorators in
- * workflow-job-consumer.service.ts and the eager assert in
- * rabbitmq-dlq.initializer.ts — MUST reference this module so they can never
- * drift apart again. Do not inline queue arguments at either site.
+ * The @RabbitSubscribe decorators in workflow-job-consumer.service.ts MUST
+ * reference this module; do not inline queue arguments there or redeclare
+ * these queues elsewhere with a copy.
  */
 
 import { SECURITY_SCAN_JOB_QUEUE } from './security-scan-runtime';
@@ -54,6 +53,30 @@ export const WORKFLOW_JOB_QUEUE_ARGUMENTS: Record<
         'x-queue-type': 'quorum',
         'x-single-active-consumer': true,
         'x-consumer-timeout': 15 * 60 * 1000,
+        'x-dead-letter-exchange': 'workflow.exchange.dlx',
+        'x-dead-letter-routing-key': 'workflow.job.failed',
+    },
+    // Kody Runtime. A Run lives 10 to 45 min in DBOS, but the message is
+    // acked as soon as the workflow is started (workflowID = runId), so the
+    // consumer timeout stays the broker default.
+    'workflow.jobs.runtime_run.queue': {
+        'x-queue-type': 'quorum',
+        'x-dead-letter-exchange': 'workflow.exchange.dlx',
+        'x-dead-letter-routing-key': 'workflow.job.failed',
+    },
+    // Stop, revoke and approvals: short handlers, a queue of their own.
+    'workflow.jobs.runtime_control.queue': {
+        'x-queue-type': 'quorum',
+        'x-dead-letter-exchange': 'workflow.exchange.dlx',
+        'x-dead-letter-routing-key': 'workflow.job.failed',
+    },
+    'workflow.jobs.runtime_publish.queue': {
+        'x-queue-type': 'quorum',
+        'x-dead-letter-exchange': 'workflow.exchange.dlx',
+        'x-dead-letter-routing-key': 'workflow.job.failed',
+    },
+    'workflow.jobs.runtime_trigger.queue': {
+        'x-queue-type': 'quorum',
         'x-dead-letter-exchange': 'workflow.exchange.dlx',
         'x-dead-letter-routing-key': 'workflow.job.failed',
     },

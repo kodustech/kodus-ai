@@ -3,20 +3,64 @@ import * as Sentry from '@sentry/nestjs';
 let sentryInitialized = false;
 
 /**
- * `skipOpenTelemetrySetup` is intentional: Sentry's OTel setup installs a
- * `BasicTracerProvider` whose `SentrySampler` returns `NOT_RECORD` whenever
- * `tracesSampleRate` is unset (default), and that decision is made *before*
- * any registered span processor sees the span — so injecting Langfuse via
- * `openTelemetrySpanProcessors` resulted in the processor being attached
- * but never invoked. With `skipOpenTelemetrySetup: true` Sentry still
- * captures errors via its own API (`captureException`, etc. — what
- * `reportExceptionToSentry` uses); only the OTel side is left to us, so
- * Langfuse can register its own provider unconditionally and receive every
- * span without going through Sentry's sampler.
+ * Request headers, cookies and query keys Sentry must never collect. The first
+ * five are the SDK's own v10 baseline (IP and proxy headers); `signature` adds
+ * the webhook HMAC headers (`x-hub-signature-256`, `x-forgejo-signature`, ...),
+ * which the SDK's built-in sensitive-key filter lets through. Entries match as
+ * substrings of the key.
+ */
+const DENIED_KEY_FRAGMENTS = [
+    'forwarded',
+    '-ip',
+    'remote-',
+    'via',
+    '-user',
+    'signature',
+];
+
+/**
+ * What error events may carry. Sentry 11 replaced `sendDefaultPii` with
+ * `dataCollection` and, left unset, now collects request and response bodies,
+ * cookies, the client IP, DB query data and queue payloads. Bodies here carry
+ * BYOK API keys, OAuth codes and webhook payloads, so this pins the v10
+ * default: headers and query strings minus the denied keys (the SDK still
+ * masks authorization, cookie and *key/*token values), no bodies, no user or
+ * IP, no cookies. Changing a field widens what leaves the process.
+ */
+export const SENTRY_DATA_COLLECTION = {
+    userInfo: false,
+    cookies: false,
+    httpHeaders: {
+        request: { deny: DENIED_KEY_FRAGMENTS },
+        response: { deny: DENIED_KEY_FRAGMENTS },
+    },
+    httpBodies: [],
+    urlQueryParams: { deny: DENIED_KEY_FRAGMENTS },
+    genAI: { inputs: false, outputs: false },
+    mcp: { inputs: false, outputs: false },
+    databaseQueryData: false,
+    queues: false,
+    graphQL: { document: false, variables: false },
+    stackFrameVariables: false,
+} satisfies NonNullable<Sentry.NodeOptions['dataCollection']>;
+
+/**
+ * Sentry here captures errors only: no `tracesSampleRate`, so it emits no
+ * spans. The OpenTelemetry side belongs to Langfuse (`registerLangfuseStandalone`
+ * registers the global TracerProvider right after this runs).
+ *
+ * - `enableOpenTelemetrySetup: false` (Sentry 11's replacement for v10's
+ *   `skipOpenTelemetrySetup: true`; also its default, spelled out because a
+ *   Sentry-owned provider would make Langfuse's `register()` a no-op and every
+ *   LLM span would be lost).
+ * - `enableRuntimeChannelInjection: false`: Sentry 11 otherwise installs
+ *   module hooks that rewrite Express, pg, mongoose and others at load time so
+ *   they publish diagnostics-channel events. Only Sentry's tracing
+ *   integrations consume those, and they are off; request data on errors comes
+ *   from Node's built-in http channels and does not need the hooks.
  *
  * Returns `true` when Sentry was actually initialized (DSN present and
- * `Sentry.init` succeeded). Callers don't need this today, but keeping the
- * signal makes future "is error tracking on?" branches trivial.
+ * `Sentry.init` succeeded).
  */
 export function setupSentry(
     componentType: 'api' | 'worker' | 'webhook',
@@ -46,7 +90,9 @@ export function setupSentry(
                     component: componentType,
                 },
             },
-            skipOpenTelemetrySetup: true,
+            enableOpenTelemetrySetup: false,
+            enableRuntimeChannelInjection: false,
+            dataCollection: SENTRY_DATA_COLLECTION,
         });
 
         sentryInitialized = true;

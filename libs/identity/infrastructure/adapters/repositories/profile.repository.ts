@@ -14,6 +14,11 @@ import { mapSimpleModelToEntity } from '@libs/core/infrastructure/repositories/m
 import { IProfileRepository } from '@libs/identity/domain/profile/contracts/profile.repository.contract';
 import { IProfile } from '@libs/identity/domain/profile/interfaces/profile.interface';
 import { ProfileEntity } from '@libs/identity/domain/profile/entities/profile.entity';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('ProfileDatabaseRepository');
 
 @Injectable()
 export class ProfileDatabaseRepository implements IProfileRepository {
@@ -56,7 +61,11 @@ export class ProfileDatabaseRepository implements IProfileRepository {
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'update failed',
+                context: 'ProfileDatabaseRepository',
+                error,
+            });
         }
     }
 
@@ -113,7 +122,11 @@ export class ProfileDatabaseRepository implements IProfileRepository {
                 user: { uuid: user_id },
             });
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'updateByUserId failed',
+                context: 'ProfileDatabaseRepository',
+                error,
+            });
         }
     }
 

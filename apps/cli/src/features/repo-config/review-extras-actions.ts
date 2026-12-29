@@ -37,6 +37,10 @@ export type SkillsListOptions = ReviewSettingsTargetOptions & {
     check?: boolean;
 };
 
+export type SkillsPickOptions = ReviewSettingsTargetOptions & {
+    kind?: string;
+};
+
 export type SkillsAddOptions = ReviewSettingsTargetOptions & {
     kind?: string;
     link?: string[];
@@ -456,12 +460,13 @@ export async function skillsAddAction(
 export async function skillsRemoveAction(
     repository: string,
     paths: string[],
-    options: ReviewSettingsTargetOptions = {},
+    options: SkillsPickOptions = {},
 ): Promise<void> {
     try {
         const result = await customAgentsService.removeKnowledge(
             paths,
             await knowledgeTarget(repository, options),
+            { kind: options.kind },
         );
         if (options.json) {
             cliInfo(JSON.stringify(result, null, 2));
@@ -478,7 +483,7 @@ export async function skillsLinkAction(
     path: string,
     targets: string[],
     linked: boolean,
-    options: ReviewSettingsTargetOptions = {},
+    options: SkillsPickOptions = {},
 ): Promise<void> {
     try {
         const result = await customAgentsService.linkKnowledge(
@@ -486,6 +491,7 @@ export async function skillsLinkAction(
             targets,
             linked,
             await knowledgeTarget(repository, options),
+            { kind: options.kind },
         );
         if (options.json) {
             cliInfo(JSON.stringify(result, null, 2));

@@ -1,4 +1,7 @@
-import type { UpdateSuggestionOptions } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
+import type {
+    SuggestionWrite,
+    UpdateSuggestionOptions,
+} from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
@@ -12,6 +15,25 @@ import {
     ISuggestion,
     ISuggestionByPR,
 } from '../interfaces/pullRequests.interface';
+
+export type SaveDataStructureOptions = {
+    /** The review's save: keep the stored status, merged and closedAt. */
+    keepStoredState?: boolean;
+    filesUnchanged?: boolean;
+    /**
+     * The files and commits could not be read (the code host refused the
+     * credential): the record is marked until an event writes them.
+     */
+    filesPending?: boolean;
+    /**
+     * The event is an explicit reopen (GitHub/Forgejo `reopened`, GitLab
+     * `reopen`): written as open when the provider cannot be read.
+     */
+    reopened?: boolean;
+    /** Told how many file writes the bulk write rejected; the save still
+     *  returns the PR. */
+    onWriteErrors?: (count: number) => void;
+};
 
 export const PULL_REQUESTS_SERVICE_TOKEN = Symbol.for('PullRequestsService');
 
@@ -34,6 +56,12 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         options?: UpdateSuggestionOptions,
     ): Promise<PullRequestsEntity | null>;
 
+    updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
+    ): Promise<PullRequestsEntity | null>;
+
     aggregateAndSaveDataStructure(
         pullRequest: any,
         repository: any,
@@ -44,9 +72,15 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         organizationAndTeamData: OrganizationAndTeamData,
         commits: ICommit[],
         prLevelSuggestions?: ISuggestionByPR[],
-        /** The review's save: keep the stored status, merged and closedAt. */
-        options?: { keepStoredState?: boolean; filesUnchanged?: boolean },
+        options?: SaveDataStructureOptions,
     ): Promise<IPullRequests | null>;
+
+    /** Whether the stored pull request was saved without its files. */
+    hasPendingFiles(
+        pullRequestNumber: number,
+        repository: { id?: string | number; name?: string },
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean>;
 
     extractUser(
         data: any,

@@ -54,7 +54,12 @@ export class CliAuthController {
         description: 'verification_uri + state + expires_in',
     })
     async initiate(
-        @Body() body: { port?: number },
+        @Body()
+        body: {
+            port?: number;
+            code_challenge?: string;
+            code_challenge_method?: string;
+        },
         @Headers('user-agent') userAgent?: string,
     ) {
         if (!body?.port) {
@@ -63,6 +68,8 @@ export class CliAuthController {
         return this.initiateCliLoginUseCase.execute({
             port: body.port,
             userAgent,
+            codeChallenge: body.code_challenge,
+            codeChallengeMethod: body.code_challenge_method,
         });
     }
 
@@ -104,9 +111,7 @@ export class CliAuthController {
         description:
             'Called by the web /cli/authorize page after the user clicks Authorize. Mints a JWT for the logged-in user and stores it on the session row so the CLI can fetch it via login-poll. Returns the loopback redirect URI when applicable.',
     })
-    async complete(
-        @Body() body: { state?: string; userCode?: string },
-    ) {
+    async complete(@Body() body: { state?: string; userCode?: string }) {
         const user = this.request.user;
         if (!user?.uuid) {
             throw new BadRequestException('Authenticated user required');
@@ -130,5 +135,30 @@ export class CliAuthController {
         @Query('device_code') deviceCode?: string,
     ) {
         return this.pollCliLoginUseCase.execute({ state, deviceCode });
+    }
+
+    @Post('login-poll')
+    @Public()
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({
+        summary: 'Redeem a CLI auth session with its proof',
+        description:
+            'Called by the CLI. Same answers as GET login-poll, with the proof in the body so it stays out of URLs and access logs. A browser (loopback) session needs `code` (from the loopback callback) and `code_verifier` (behind the code_challenge sent to login-init).',
+    })
+    async pollWithProof(
+        @Body()
+        body: {
+            state?: string;
+            device_code?: string;
+            code?: string;
+            code_verifier?: string;
+        },
+    ) {
+        return this.pollCliLoginUseCase.execute({
+            state: body?.state,
+            deviceCode: body?.device_code,
+            code: body?.code,
+            codeVerifier: body?.code_verifier,
+        });
     }
 }

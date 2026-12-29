@@ -4,6 +4,8 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
+import { ConnectionAccessModule } from '@libs/identity/modules/connection-access.module';
+
 // Domain models
 import { NotificationDeliveryModel } from '../infrastructure/repositories/schemas/notification-delivery.model';
 import { UserNotificationModel } from '../infrastructure/repositories/schemas/user-notification.model';
@@ -76,8 +78,9 @@ import { WorkflowCoreModule } from '@libs/core/workflow/modules/workflow-core.mo
         // doesn't expose the token across module boundaries. @Global so
         // double-registration is idempotent.
         WorkflowCoreModule,
-        // ScheduleModule.forRoot() is idempotent across the dependency
-        // graph — Nest only registers the scheduler once. Importing it
+        // ScheduleModule.forRoot() is registered once only because every
+        // entry point boots with NEST_APP_OPTIONS (Nest 11 otherwise makes
+        // each forRoot() its own instance and runs every @Cron twice). Importing it
         // here means the notifications module's @Cron-driven worker
         // runs even in deployments that don't pull in CronModule.
         ScheduleModule.forRoot(),
@@ -86,6 +89,7 @@ import { WorkflowCoreModule } from '@libs/core/workflow/modules/workflow-core.mo
             UserNotificationModel,
             RoutingRuleModel,
         ]),
+        ConnectionAccessModule,
     ],
     providers: [
         // Stops @GatedCron runs before the database closes. Provided here

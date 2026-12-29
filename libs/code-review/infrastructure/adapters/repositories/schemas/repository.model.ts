@@ -13,7 +13,12 @@ export enum AstGraphStatus {
 }
 
 @Entity('repositories')
-@Unique('UQ_repositories_platform_external', ['platform', 'externalId'])
+// One record per Git connection: servers number repositories alike.
+@Unique('UQ_repositories_connection_external', [
+    'integrationConfigId',
+    'platform',
+    'externalId',
+])
 export class RepositoryModel extends CoreModel {
     @Column({ type: 'uuid', name: 'integration_config_id' })
     integrationConfigId: string;
@@ -44,6 +49,18 @@ export class RepositoryModel extends CoreModel {
 
     @Column({ type: 'text', name: 'ast_graph_sha', nullable: true })
     astGraphSha: string | null;
+
+    /**
+     * Head of the latest merge that arrived while a full build ran. The build
+     * consumes it when it publishes; 'unknown:<uuid>' means the merge SHA
+     * was unknown or several merges arrived.
+     */
+    @Column({
+        type: 'text',
+        name: 'ast_graph_merged_during_build',
+        nullable: true,
+    })
+    astGraphMergedDuringBuild: string | null;
 
     @Column({ type: 'timestamp', name: 'ast_graph_built_at', nullable: true })
     astGraphBuiltAt: Date | null;

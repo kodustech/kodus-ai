@@ -1,0 +1,67 @@
+<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="1.734134">
+<testsuite name="assertions.spec.js" timestamp="2026-12-16T09:06:28.227Z" hostname="" tests="1" failures="1" skipped="0" time="0.489" errors="0">
+<testcase name="checkout" classname="assertions.spec.js" time="0.489">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|test-results/assertions-checkout/error-context.md]]
+
+[[ATTACHMENT|test-results/assertions-checkout-retry1/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(locator).toHaveText(expected) failed" type="expect.toHaveText">
+<![CDATA[  assertions.spec.js:2:1 › checkout ────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toHaveText(expected) failed
+
+    Locator:  locator('#tax')
+    Expected: "paid"
+    Received: "pending"
+    Timeout:  100ms
+
+    Call log:
+      - Expect "toHaveText" with timeout 100ms
+      - waiting for locator('#tax')
+        5 × locator resolved to <p id="tax">pending</p>
+          - unexpected value "pending"
+
+
+      3 |  await page.setContent('<p id="total">paid</p><p id="tax">pending</p>');
+      4 |  await expect(page.locator('#total')).toHaveText('paid',{timeout:100});
+    > 5 |  await expect(page.locator('#tax')).toHaveText('paid',{timeout:100});
+        |                                     ^
+      6 | });
+      7 |
+        at /workspace/assertions.spec.js:5:37
+
+    Error Context: test-results/assertions-checkout/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toHaveText(expected) failed
+
+    Locator:  locator('#tax')
+    Expected: "paid"
+    Received: "pending"
+    Timeout:  100ms
+
+    Call log:
+      - Expect "toHaveText" with timeout 100ms
+      - waiting for locator('#tax')
+        5 × locator resolved to <p id="tax">pending</p>
+          - unexpected value "pending"
+
+
+      3 |  await page.setContent('<p id="total">paid</p><p id="tax">pending</p>');
+      4 |  await expect(page.locator('#total')).toHaveText('paid',{timeout:100});
+    > 5 |  await expect(page.locator('#tax')).toHaveText('paid',{timeout:100});
+        |                                     ^
+      6 | });
+      7 |
+        at /workspace/assertions.spec.js:5:37
+
+    Error Context: test-results/assertions-checkout-retry1/error-context.md
+]]>
+</failure>
+</testcase>
+</testsuite>
+</testsuites>

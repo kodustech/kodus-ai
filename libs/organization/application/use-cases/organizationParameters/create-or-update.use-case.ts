@@ -1,3 +1,4 @@
+import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
 import { byokAuthKind } from '@libs/llm/slot-auth';
 import { encrypt } from '@libs/common/utils/crypto';
 import {
@@ -16,6 +17,9 @@ import {
     KodusProviderGate,
 } from '@libs/core/infrastructure/services/providers/kodus-provider-gate.service';
 import { assertSafeOpenAICompatibleUrl } from './test-byok-connection.use-case';
+import { bedrockRegion } from '@libs/llm/providers/bedrock/region';
+import { assertVertexServiceAccountKey } from '@libs/llm/providers/vertex/credential-type';
+import { vertexLocation } from '@libs/llm/providers/vertex/location';
 import { describeProtocolMismatch } from '@libs/llm/base-url-hygiene';
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -38,8 +42,11 @@ import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { ultraModeScopes } from '@libs/code-review/domain/review-mode';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { normalizeModelId } from '@libs/ee/ultra-review/ultra-merge-ranking';
+import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
+import { ULTRA_MODELS_NOT_ENABLED_MESSAGE } from '@libs/ee/ultra-review/ultra-review-messages';
 import {
     BadRequestException,
+    ForbiddenException,
     HttpException,
     Inject,
     Injectable,
@@ -50,6 +57,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
 import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import { environment } from '@libs/ee/configs/environment';
+import { isPublicEmailDomain } from '@libs/ee/sso/utils/sso-domain-rules.util';
+import { extractEmailDomain } from '@libs/identity/domain/email-address';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 const AUDITABLE_KEYS = new Set([
@@ -83,6 +94,9 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
         @Optional()
         @Inject(TEAM_SERVICE_TOKEN)
         private readonly teamService?: ITeamService,
+        // Without it no Ultra models are saved: Ultra is in alpha.
+        @Optional()
+        private readonly ultraReviewGate?: UltraReviewGate,
     ) {}
 
     async execute(
@@ -91,7 +105,7 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<OrganizationParametersEntity | boolean> {
         try {
-            const processedConfigValue = configValue;
+            let processedConfigValue = configValue;
             if (
                 organizationParametersKey ===
                 OrganizationParametersKey.BYOK_CONFIG
@@ -111,6 +125,19 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                         organizationAndTeamData,
                     );
                 previousValue = existing?.configValue ?? null;
+            }
+
+            if (
+                organizationParametersKey ===
+                OrganizationParametersKey.AUTO_JOIN_CONFIG
+            ) {
+                assertAutoJoinShape(processedConfigValue);
+                this.assertAutoJoinDomainsAreTheRequesters(
+                    processedConfigValue,
+                    previousValue,
+                );
+                processedConfigValue =
+                    normalizeAutoJoinDomains(processedConfigValue);
             }
 
             const result =
@@ -161,6 +188,103 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                 { cause: error },
             );
         }
+    }
+
+    /**
+     * Auto-join offers this organization to everyone who signs up with one of
+     * its domains. Same rule as the web: a domain added now must be the
+     * requester's own email domain, and the requester must have a verified
+     * email when adding domains or enabling auto-join under cloud mode or
+     * configured email delivery. Domains already saved stay (another admin
+     * may have added theirs).
+     */
+    private assertAutoJoinDomainsAreTheRequesters(
+        configValue: any,
+        previousValue: any,
+    ): void {
+        if (
+            configValue?.domains !== undefined &&
+            (!Array.isArray(configValue.domains) ||
+                configValue.domains.some((d: unknown) => typeof d !== 'string'))
+        ) {
+            throw new BadRequestException(
+                'Auto-join domains must be a list of strings',
+            );
+        }
+
+        // System callers (no HTTP user) are trusted.
+        if (!this.request?.user) {
+            return;
+        }
+
+        const saved = new Set(normalizeDomains(previousValue?.domains));
+        const nextDomains = normalizeDomains(configValue?.domains);
+        const added = nextDomains.filter((d) => !saved.has(d));
+
+        if (added.length > 0) {
+            const requesterDomain = extractEmailDomain(this.request.user.email);
+
+            if (added.some((d) => !requesterDomain || d !== requesterDomain)) {
+                throw new ForbiddenException(
+                    'Auto-join can only be opened to your own email domain',
+                );
+            }
+        }
+
+        const enablingWithDomains =
+            configValue?.enabled === true &&
+            previousValue?.enabled !== true &&
+            nextDomains.length > 0;
+
+        // A shared mailbox provider is no company's domain: opened to it,
+        // auto-join would take in everyone who signs up there. Same rule as
+        // the web, with the list SSO uses.
+        const publicDomain = (enablingWithDomains ? nextDomains : added).find(
+            isPublicEmailDomain,
+        );
+        if (publicDomain) {
+            throw new BadRequestException(
+                `Auto-join cannot be opened to ${publicDomain}, a public email provider`,
+            );
+        }
+
+        if (
+            (added.length > 0 || enablingWithDomains) &&
+            (environment.API_CLOUD_MODE || isEmailDeliveryConfigured()) &&
+            !hasEmailProof(this.request.user, true, {
+                ssoDomainsProven: environment.API_CLOUD_MODE,
+            })
+        ) {
+            throw new ForbiddenException(
+                'Verify your email address before enabling or adding an auto-join domain',
+            );
+        }
+    }
+
+    /**
+     * Ultra review is in alpha: an organization outside it cannot pick Ultra
+     * models. Only a save that changes them to a non-empty set is checked, so
+     * clearing them, or any unrelated edit, still saves.
+     */
+    private async assertUltraModelsAllowed(
+        next: BYOKConfig,
+        previous: BYOKConfig | undefined,
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<void> {
+        const ids = (config: BYOKConfig | undefined) =>
+            [...new Set((config?.routing?.ultraModelIds ?? []).filter(Boolean))]
+                .sort()
+                .join();
+        const picked = ids(next);
+        if (!picked || picked === ids(previous)) return;
+        if (
+            (await this.ultraReviewGate?.isEnabledFor(
+                organizationAndTeamData.organizationId,
+            )) === true
+        ) {
+            return;
+        }
+        throw new BadRequestException(ULTRA_MODELS_NOT_ENABLED_MESSAGE);
     }
 
     /**
@@ -284,6 +408,11 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                 configValue as BYOKConfig,
                 isByokConfig(existingConfig) ? existingConfig : undefined,
             );
+            await this.assertUltraModelsAllowed(
+                configValue as BYOKConfig,
+                isByokConfig(existingConfig) ? existingConfig : undefined,
+                organizationAndTeamData,
+            );
             await this.assertUltraTrioKeptWhileInUse(
                 configValue as BYOKConfig,
                 isByokConfig(existingConfig) ? existingConfig : undefined,
@@ -380,6 +509,47 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
         }
 
         for (const cred of config.credentials ?? []) {
+            // Bedrock builds its host from the region (providers/bedrock/region.ts).
+            const awsRegion = (cred?.settings as { awsRegion?: unknown })
+                ?.awsRegion;
+            if (
+                cred?.provider === 'amazon_bedrock' &&
+                typeof awsRegion === 'string' &&
+                awsRegion.trim()
+            ) {
+                try {
+                    bedrockRegion(awsRegion);
+                } catch (err) {
+                    throw new BadRequestException((err as Error).message);
+                }
+            }
+            // Vertex builds its host from the location (providers/vertex/location.ts).
+            const location = (cred?.settings as { vertexLocation?: unknown })
+                ?.vertexLocation;
+            if (
+                cred?.provider === 'google_vertex' &&
+                typeof location === 'string' &&
+                location.trim()
+            ) {
+                try {
+                    vertexLocation(location);
+                } catch (err) {
+                    throw new BadRequestException((err as Error).message);
+                }
+            }
+            // A new Vertex key reaches google-auth-library, which follows the
+            // key's own URLs for anything but a service account.
+            if (
+                cred?.provider === 'google_vertex' &&
+                typeof cred.apiKey === 'string' &&
+                cred.apiKey.trim()
+            ) {
+                try {
+                    assertVertexServiceAccountKey(cred.apiKey);
+                } catch (err) {
+                    throw new BadRequestException((err as Error).message);
+                }
+            }
             const baseURL = cred?.settings?.baseURL;
             if (typeof baseURL !== 'string' || !baseURL.trim()) continue;
             const key = String(cred?.id ?? cred?.provider ?? '');
@@ -782,3 +952,50 @@ const stripTrailingSlashes = (value: string): string => {
 
 const hostOf = (value?: string): string | undefined =>
     value && URL.canParse(value) ? new URL(value).host : undefined;
+
+function normalizeDomains(domains: unknown): string[] {
+    return Array.isArray(domains)
+        ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+        : [];
+}
+
+/**
+ * The auto-join setting is a switch and a list of domains. Every reader takes
+ * `domains` as a list, so a value of another shape is refused here instead of
+ * being stored.
+ */
+function assertAutoJoinShape(configValue: any): void {
+    const isSetting =
+        configValue !== null &&
+        typeof configValue === 'object' &&
+        !Array.isArray(configValue);
+    const enabled = isSetting ? configValue.enabled : undefined;
+    const domains = isSetting ? configValue.domains : undefined;
+
+    const enabledIsSwitch =
+        enabled === undefined || typeof enabled === 'boolean';
+    const domainsAreList =
+        domains === undefined ||
+        (Array.isArray(domains) &&
+            domains.every((domain) => typeof domain === 'string'));
+
+    if (!isSetting || !enabledIsSwitch || !domainsAreList) {
+        throw new BadRequestException(
+            'Auto-join takes `enabled` (true or false) and `domains` (a list of domain names)',
+        );
+    }
+}
+
+/**
+ * Auto-join domains are stored the way they are matched: trimmed, lower
+ * case, without blanks or repeats.
+ */
+function normalizeAutoJoinDomains(configValue: any): any {
+    if (!Array.isArray(configValue?.domains)) {
+        return configValue;
+    }
+    return {
+        ...configValue,
+        domains: [...new Set(normalizeDomains(configValue.domains))],
+    };
+}

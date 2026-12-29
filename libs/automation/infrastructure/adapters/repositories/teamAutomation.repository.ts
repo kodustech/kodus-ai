@@ -67,7 +67,11 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                 );
             }
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'create failed',
+                context: 'TeamAutomationRepository',
+                error,
+            });
         }
     }
 
@@ -105,7 +109,11 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                 }
             }
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'update failed',
+                context: 'TeamAutomationRepository',
+                error,
+            });
         }
     }
 
@@ -113,7 +121,11 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
         try {
             await this.teamAutomationRepository.delete(uuid);
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'delete failed',
+                context: 'TeamAutomationRepository',
+                error,
+            });
         }
     }
 
@@ -125,7 +137,10 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                 where: {
                     uuid,
                 },
-                relations: ['team', 'automation'],
+                relations: {
+                    team: true,
+                    automation: true,
+                },
             };
 
             const automationExecutionSelected =
@@ -138,7 +153,11 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                 TeamAutomationEntity,
             );
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'findById failed',
+                context: 'TeamAutomationRepository',
+                error,
+            });
         }
     }
 
@@ -165,7 +184,12 @@ export class TeamAutomationRepository implements ITeamAutomationRepository {
                         status: STATUS.ACTIVE,
                     },
                 },
-                relations: ['team', 'team.organization', 'automation'],
+                relations: {
+                    team: {
+                        organization: true,
+                    },
+                    automation: true,
+                },
             };
 
             const automationModel =

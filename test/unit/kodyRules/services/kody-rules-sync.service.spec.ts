@@ -98,6 +98,7 @@ describe('KodyRulesSyncService.syncRepositoryMain', () => {
             permissionValidationService as any,
             observabilityService as any,
             contextReferenceDetectionService as any,
+            undefined, // codeBaseConfigService: not reached here
         );
 
         jest.spyOn(service as any, 'templateFileToRule').mockResolvedValue({
@@ -227,6 +228,7 @@ describe('KodyRulesSyncService — bulk actions on frozen coding-agent rules', (
             {} as any, // permissionValidationService
             {} as any, // observabilityService
             {} as any, // contextReferenceDetectionService
+            undefined, // codeBaseConfigService: not reached here
         );
 
         return {
@@ -561,6 +563,7 @@ describe.skip('KodyRulesSyncService.scopePathToSourceDirectory (REMOVED — see 
             {} as any,
             {} as any,
             {} as any,
+            undefined, // codeBaseConfigService: not reached here
         );
     }
 

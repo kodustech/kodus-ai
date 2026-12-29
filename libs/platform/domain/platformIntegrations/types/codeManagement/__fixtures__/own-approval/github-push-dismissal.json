@@ -1,0 +1,22 @@
+{
+  "source": "a github.com test repository, PR #1 (2026-12-17): a push that changed the diff, ruleset dismiss_stale_reviews_on_push",
+  "reviews": [
+    {
+      "id": 6391876478,
+      "state": "DISMISSED",
+      "submitted_at": "2026-12-17T13:12:05Z",
+      "commit_id": "cdf66c751214eea78e52ff34928c04a475c32e67"
+    }
+  ],
+  "timeline": [
+    {
+      "event": "review_dismissed",
+      "dismissed_review": {
+        "state": "approved",
+        "review_id": 6391876478,
+        "dismissal_message": null,
+        "dismissal_commit_id": "b0ddc94a26c4557e0f46d7bf7b9b9d7468a1b29c"
+      }
+    }
+  ]
+}

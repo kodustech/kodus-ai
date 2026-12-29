@@ -39,7 +39,9 @@ export class SSOConfigRepository implements ISSOConfigRepository {
 
         const ssoConfig = await this.ssoConfigRepository.findOne({
             where: { uuid },
-            relations: ['organization'],
+            relations: {
+                organization: true,
+            },
         });
 
         return mapSimpleModelToEntity(ssoConfig, SSOConfigEntity);
@@ -54,7 +56,9 @@ export class SSOConfigRepository implements ISSOConfigRepository {
     ): Promise<SSOConfigEntity<P>[]> {
         const ssoConfigModel = await this.ssoConfigRepository.find({
             where: this.getFilterConditions(sso),
-            relations: ['organization'],
+            relations: {
+                organization: true,
+            },
         });
 
         return mapSimpleModelsToEntities(ssoConfigModel, SSOConfigEntity);
@@ -65,7 +69,9 @@ export class SSOConfigRepository implements ISSOConfigRepository {
     ): Promise<SSOConfigEntity<P> | null> {
         const ssoConfigModel = await this.ssoConfigRepository.findOne({
             where: this.getFilterConditions(sso),
-            relations: ['organization'],
+            relations: {
+                organization: true,
+            },
         });
 
         return mapSimpleModelToEntity(ssoConfigModel, SSOConfigEntity);

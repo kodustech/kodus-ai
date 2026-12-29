@@ -7,6 +7,7 @@ import {
     buildDetectorCandidates,
     normalizeDetectorExtensions,
     detectorAppliesToFile,
+    makeLLMRunCompiler,
 } from './kody-rules-detector.compiler';
 
 const rule = (over: any = {}): any => ({
@@ -402,6 +403,37 @@ describe('#1831 — a detector cannot publish, and cannot leave its language', (
         );
         expect(res.declineReason).toBe('cosmetic');
     });
+
+    it.each([
+        [{ pattern: ';\\s*$' }, null, 'cosmetic'],
+        [{ pattern: ';\\s*$', cosmetic: false }, ';\\s*$', undefined],
+    ])(
+        'AC: a rule mentioning formatting arms only on an explicit non-cosmetic verdict (%j)',
+        async (answer, pattern, declineReason) => {
+            // The template answer for a mechanical rule carries no `cosmetic` key.
+            const call = jest.fn().mockResolvedValue({
+                mechanical: true,
+                ...answer,
+            });
+            const res = await compileRuleDetector(
+                {
+                    uuid: 'x',
+                    title: 'Team style rule',
+                    rule: 'Statements in our Ruby services must not end with semicolons.',
+                    examples: [
+                        { snippet: 'x = 1;', isCorrect: false },
+                        { snippet: 'x = 1', isCorrect: true },
+                    ],
+                } as any,
+                makeLLMRunCompiler(call),
+            );
+            expect(call.mock.calls[0][0].user.split('\n').at(-1)).toBe(
+                'This rule mentions formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
+            );
+            expect(res.detector?.pattern ?? null).toBe(pattern);
+            expect(res.declineReason).toBe(declineReason);
+        },
+    );
 
     it('AC: a rule whose text names a language produces no candidate on another language', () => {
         // Layer 2. The exact regression the issue asks for: the Ruby semicolon

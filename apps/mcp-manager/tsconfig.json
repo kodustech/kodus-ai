@@ -3,7 +3,6 @@
     "compilerOptions": {
         "outDir": "../../dist/apps/mcp-manager",
         "tsBuildInfoFile": "../../dist/apps/mcp-manager/.tsbuildinfo",
-        "baseUrl": ".",
         "paths": {
             "@libs/*": ["../../libs/*"]
         }

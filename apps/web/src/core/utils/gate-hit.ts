@@ -11,7 +11,8 @@ export type GateFeature =
     | "linked_repositories"
     | "custom_agents"
     | "sso"
-    | "activity_logs";
+    | "activity_logs"
+    | "kody_runtime";
 
 /**
  * Where the gate was met. Kept as a closed union rather than a free string

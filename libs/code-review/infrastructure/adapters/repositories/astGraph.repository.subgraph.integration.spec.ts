@@ -22,6 +22,7 @@ require('dotenv').config();
 
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { AstGraphRepository } from './astGraph.repository';
 
@@ -45,7 +46,7 @@ const connection = {
         process.env.TEST_PG_DB ?? process.env.API_PG_DB_DATABASE ?? 'kodus_db',
 };
 
-const dataSource = new DataSource({
+const dataSource = new KodusDataSource({
     type: 'postgres',
     ...connection,
     logging: false,

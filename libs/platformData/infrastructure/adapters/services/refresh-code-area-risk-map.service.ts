@@ -269,7 +269,10 @@ export class RefreshCodeAreaRiskMapService {
                     .findOneAndUpdate(
                         key,
                         { $inc: { listingFailures: 1 } },
-                        { new: true, projection: { listingFailures: 1 } },
+                        {
+                            returnDocument: 'after',
+                            projection: { listingFailures: 1 },
+                        },
                     )
                     .lean()
                     .exec();

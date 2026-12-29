@@ -22,9 +22,11 @@ import { OrganizationProvider } from "src/features/organization/_providers/organ
 import { SetupGithubStars } from "./_components/setup-github-stars";
 import { SetupUserNav } from "./_components/setup-user-nav";
 import { SetupProgressSaver } from "./setup/_components/setup-step-tracker";
-
-/** OAuth providers redirect here after authorization; must run even when onboarding is finished. */
-const MCP_OAUTH_CALLBACK_PATH = "/setup/mcp/oauth";
+import {
+    MCP_OAUTH_CALLBACK_PATH,
+    mustWaitForOwner,
+    WAITING_FOR_OWNER_PATH,
+} from "./setup/_config/setup-access";
 
 export default async function Layout(props: React.PropsWithChildren) {
     const [teams, organizationId, organizationName, session] =
@@ -74,6 +76,18 @@ export default async function Layout(props: React.PropsWithChildren) {
         }
     }
 
+    // Only the owner sets up the workspace; the API refuses everyone else's
+    // setup writes. Anyone else waits until the owner is done.
+    if (
+        session?.user?.role &&
+        mustWaitForOwner(
+            session.user.role,
+            await getCurrentPathnameOnServerComponents(),
+        )
+    ) {
+        redirect(WAITING_FOR_OWNER_PATH);
+    }
+
     return (
         <AuthProvider session={session}>
             <OrganizationProvider
@@ -86,13 +100,17 @@ export default async function Layout(props: React.PropsWithChildren) {
                         initialTeamId={selectedTeamIdFromCookie}>
                         <SetupProgressSaver />
                         <div className="bg-background relative min-h-screen">
-                            <div className="border-primary-dark bg-card-lv1 fixed inset-x-0 top-0 z-50 flex h-16 items-center gap-4 border-b-2 px-6">
-                                <Link href="/">
+                            <div className="border-primary-dark bg-card-lv1 fixed inset-x-0 top-0 z-50 flex h-16 items-center gap-2 border-b-2 px-4 sm:gap-4 sm:px-6">
+                                <Link href="/" className="shrink-0">
                                     <SvgKodus className="text-text-primary h-8 max-w-max" />
                                 </Link>
 
-                                <div className="ml-auto flex items-center gap-4">
-                                    <SetupGithubStars />
+                                <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-4">
+                                    {/* Stars are promotional; below sm they push
+                                        the user menu off a phone screen. */}
+                                    <div className="hidden sm:block">
+                                        <SetupGithubStars />
+                                    </div>
                                     <SupportDropdown />
                                     <SetupUserNav />
                                 </div>

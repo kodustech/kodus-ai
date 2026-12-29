@@ -27,12 +27,13 @@ export const TASK_LABELS: Record<LlmTask, string> = {
     riskAssessment: "Risk Assessment",
     codeReviewHeavy: "Code Review (Heavy)",
     kodyRulesReview: "Kody Rules (review)",
-    ruleGeneration: "Kody Rules (generation)",
+    ruleGeneration: "Rule Generation",
     businessValidation: "Business Rules",
     prSummary: "PR Summary",
     conversation: "Chat",
     customAgent: "Custom Agents",
     securityScan: "Deep scan",
+    runtime: "Proof",
 };
 
 /**
@@ -50,7 +51,8 @@ export const TASK_DESCRIPTIONS: Record<LlmTask, string> = {
         "Runs a heavy review: the main reviewer plus nine specialists. Used when the review mode is Heavy or a review asks for --heavy.",
     kodyRulesReview:
         "Checks your custom rules against the changes during a review.",
-    ruleGeneration: "Drafts new custom rules from your codebase, on demand.",
+    ruleGeneration:
+        "Learns Kody Rules from your PR history and feedback, and prepares each rule when it is created, synced or remembered. Runs in the background.",
     businessValidation:
         "Validates a diff against your task's acceptance criteria.",
     prSummary: "Writes the summary at the top of each pull request.",
@@ -59,6 +61,8 @@ export const TASK_DESCRIPTIONS: Record<LlmTask, string> = {
         "Runs the review agents your team created. Each one reads the PRs its file patterns match, writes findings and verifies them.",
     securityScan:
         "Audits a whole repository for vulnerabilities when someone runs a deep scan. Long runs with tools, on demand.",
+    runtime:
+        "Plans and checks Proof runs that verify a pull request in a live environment.",
 };
 
 /** Resolve a model id to its human label within a pool, falling back to the raw

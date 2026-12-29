@@ -1,8 +1,12 @@
+import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
 import { GetReactionsUseCase } from '../get-reactions.use-case';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { AzureReposService } from '@libs/platform/infrastructure/adapters/services/azureRepos/azureRepos.service';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
     isRateLimitError,
@@ -15,7 +19,8 @@ import {
     createSampleReactionResult,
 } from './fixtures';
 
-// Azure's reaction counter is real; only its unrelated Enterprise/MCP edge is isolated.
+// The reaction counters are real. No OAuth signing or MCP calls are needed.
+jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn() }));
 jest.mock('@libs/mcp-server/services/mcp-manager.service', () => ({
     MCPManagerService: class {},
 }));
@@ -32,6 +37,7 @@ jest.mock('@libs/core/log/logger', () => ({
 describe('GetReactionsUseCase', () => {
     let useCase: GetReactionsUseCase;
     let codeManagementService: {
+        getAllCommentsInPullRequest: jest.Mock;
         getPullRequestReviewComment: jest.Mock;
         countReactions: jest.Mock;
     };
@@ -43,6 +49,7 @@ describe('GetReactionsUseCase', () => {
 
     beforeEach(() => {
         codeManagementService = {
+            getAllCommentsInPullRequest: jest.fn(),
             getPullRequestReviewComment: jest.fn().mockResolvedValue([]),
             countReactions: jest.fn().mockResolvedValue([]),
         };
@@ -80,6 +87,8 @@ describe('GetReactionsUseCase', () => {
             [1, 2],
             [PullRequestState.MERGED, PullRequestState.CLOSED],
             undefined,
+            true,
+            expect.any(AbortSignal),
         );
         expect(result).toEqual([]);
     });
@@ -100,6 +109,163 @@ describe('GetReactionsUseCase', () => {
         expect(result).toEqual([]);
     });
 
+    it.each([0, 1])(
+        'syncs %i GitHub OAuth votes on a summary with no inline comments',
+        async (votes) => {
+            const pr = createSamplePullRequestWithSuggestions();
+            pr.suggestions = [
+                { ...pr.suggestions[0], id: 'summary', prLevel: true },
+            ];
+            pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [pr],
+            );
+            codeManagementService.getAllCommentsInPullRequest.mockResolvedValue(
+                [
+                    {
+                        id: 100,
+                        reactions: {
+                            'total_count': votes,
+                            '+1': votes,
+                            '-1': 0,
+                        },
+                    },
+                ],
+            );
+            const github = Object.create(GithubService.prototype);
+            github.getGithubAuthDetails = async () => ({ authMode: 'oauth' });
+            codeManagementService.countReactions.mockImplementation(
+                github.countReactions.bind(github),
+            );
+            expect(await useCase.execute(orgAndTeam, [42])).toStrictEqual([
+                {
+                    organizationId: orgAndTeam.organizationId,
+                    comment: { id: 100, pullRequestReviewId: undefined },
+                    pullRequest: {
+                        id: undefined,
+                        number: 42,
+                        repository: { id: 'repo-id-001', fullName: 'my-repo' },
+                    },
+                    suggestionId: 'summary',
+                    reactions: { thumbsUp: votes, thumbsDown: 0 },
+                },
+            ]);
+            expect(
+                codeManagementService.getPullRequestReviewComment,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it('reports an incomplete run if a provider hangs during counting', async () => {
+        const controller = new AbortController();
+        const timeout = jest
+            .spyOn(AbortSignal, 'timeout')
+            .mockReturnValue(controller.signal);
+        try {
+            pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [createSamplePullRequestWithSuggestions()],
+            );
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [createSampleComment({ id: 100 })],
+            );
+            codeManagementService.countReactions.mockImplementation(
+                () =>
+                    new Promise(() => queueMicrotask(() => controller.abort())),
+            );
+            await expect(
+                useCase.execute(orgAndTeam, [42]),
+            ).rejects.toBeInstanceOf(ReactionSyncDeadlineError);
+            expect(
+                codeManagementService.countReactions.mock.calls[0][0].signal,
+            ).toBe(controller.signal);
+        } finally {
+            timeout.mockRestore();
+        }
+    });
+
+    it('does not start the summary list after the inline read consumes the deadline', async () => {
+        const pr = createSamplePullRequestWithSuggestions();
+        pr.suggestions.push({
+            ...pr.suggestions[0],
+            id: 'summary',
+            prLevel: true,
+        });
+        pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [pr],
+        );
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+        try {
+            codeManagementService.getPullRequestReviewComment.mockImplementation(
+                async () => {
+                    clock.mockReturnValue(300000);
+                    return [];
+                },
+            );
+            await expect(
+                useCase.execute(orgAndTeam, [42]),
+            ).rejects.toBeInstanceOf(ReactionSyncDeadlineError);
+            expect(
+                codeManagementService.getAllCommentsInPullRequest,
+            ).not.toHaveBeenCalled();
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it.each([PlatformType.GITHUB, PlatformType.FORGEJO])(
+        '%s keeps votes separate when a summary and an inline comment share an id',
+        async (provider) => {
+            const pr = createSamplePullRequestWithSuggestions({ provider });
+            pr.suggestions.push({
+                ...pr.suggestions[0],
+                id: 'summary',
+                prLevel: true,
+            });
+            pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+                [pr],
+            );
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [{ id: 100 }],
+            );
+            codeManagementService.getAllCommentsInPullRequest.mockResolvedValue(
+                [{ id: 100 }, { id: 999 }],
+            );
+            codeManagementService.countReactions.mockImplementation(
+                ({ comments, prLevel }) =>
+                    comments.map(({ id }) =>
+                        createSampleReactionResult({
+                            comment: { id },
+                            reactions: {
+                                thumbsUp: prLevel ? 1 : 0,
+                                thumbsDown: prLevel ? 0 : 1,
+                            },
+                        }),
+                    ),
+            );
+            const result = await useCase.execute(orgAndTeam, [42]);
+            const common = {
+                organizationId: orgAndTeam.organizationId,
+                comment: { id: 100, pullRequestReviewId: undefined },
+                pullRequest: {
+                    id: 'pr-id-001',
+                    number: 42,
+                    repository: { id: 'repo-id-001', fullName: 'org/my-repo' },
+                },
+            };
+            expect(result).toStrictEqual([
+                {
+                    ...common,
+                    suggestionId: 'suggestion-001',
+                    reactions: { thumbsUp: 0, thumbsDown: 1 },
+                },
+                {
+                    ...common,
+                    suggestionId: 'summary',
+                    reactions: { thumbsUp: 1, thumbsDown: 0 },
+                },
+            ]);
+        },
+    );
+
     it('links a comment whose first identifier is not the stored one (Forgejo)', async () => {
         // Forgejo's adapter fills threadId with the review id, so the first
         // candidate misses; the comment's own id is what the suggestion was
@@ -107,10 +273,17 @@ describe('GetReactionsUseCase', () => {
         const pr = createSamplePullRequestWithSuggestions({
             provider: PlatformType.FORGEJO,
         });
-        pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue([pr]);
+        pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [pr],
+        );
 
-        const comment = createSampleComment({ id: 100, threadId: 'review-999' });
-        codeManagementService.getPullRequestReviewComment.mockResolvedValue([comment]);
+        const comment = createSampleComment({
+            id: 100,
+            threadId: 'review-999',
+        });
+        codeManagementService.getPullRequestReviewComment.mockResolvedValue([
+            comment,
+        ]);
 
         const reaction = createSampleReactionResult({
             comment: { id: 100, pull_request_review_id: 'pr-review-999' },
@@ -142,9 +315,9 @@ describe('GetReactionsUseCase', () => {
             pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
                 [pr],
             );
-            codeManagementService.getPullRequestReviewComment.mockResolvedValue([
-                comment,
-            ]);
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [comment],
+            );
             codeManagementService.countReactions.mockResolvedValue([
                 createSampleReactionResult({ comment: { id: 9999 } }),
             ]);
@@ -529,6 +702,67 @@ describe('GetReactionsUseCase', () => {
                 }),
             );
 
+        it.each([
+            { perRepo: 1, every: 3, reads: 9 },
+            { perRepo: 2, every: 4, reads: 12 },
+        ])(
+            'counts intermittent 429s across batches of $perRepo PRs per repository',
+            async ({ perRepo, every, reads }) => {
+                const prs = manyPrs(60);
+                const refs = prs.map((pr, i) => ({
+                    repositoryId: String(Math.floor(i / perRepo)),
+                    number: pr.number,
+                }));
+                const lookup =
+                    pullRequestService.findPullRequestsWithDeliveredSuggestions;
+                lookup.mockImplementation(async (_org, numbers: number[]) =>
+                    numbers.map((n) => ({
+                        ...prs[n - 1],
+                        repository: {
+                            ...prs[n - 1].repository,
+                            id: refs[n - 1].repositoryId,
+                        },
+                    })),
+                );
+                const latestReset = new Date('2026-08-20T00:05:00.000Z');
+                let calls = 0;
+                codeManagementService.getPullRequestReviewComment.mockImplementation(
+                    async () => {
+                        calls++;
+                        if (calls === every) {
+                            throw new RateLimitError({
+                                resetAt: latestReset,
+                                message: 'First rate window',
+                            });
+                        }
+                        if (calls % every === 0) throw rateLimitError();
+                        return [createSampleComment({ id: 100 })];
+                    },
+                );
+                codeManagementService.countReactions.mockResolvedValue([
+                    createSampleReactionResult(),
+                ]);
+                const error = await useCase
+                    .execute(
+                        orgAndTeam,
+                        prs.map((pr) => pr.number),
+                        refs,
+                    )
+                    .catch((e) => e);
+                expect(error).toBeInstanceOf(ReactionSyncAbortedError);
+                expect(error.resetAt).toEqual(latestReset);
+                expect(error.partialReactions).toHaveLength(reads - 3);
+                expect(error.batchSize).toBe(60);
+                expect(error.unreadRefs).toStrictEqual(
+                    refs.filter(
+                        (ref) => ref.number > reads || ref.number % every === 0,
+                    ),
+                );
+                expect(calls).toBe(reads);
+                expect(lookup).toHaveBeenCalledTimes(reads / perRepo);
+            },
+        );
+
         it('should tolerate rate limits below the abort threshold', async () => {
             const prs = manyPrs(3);
             pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
@@ -856,7 +1090,113 @@ describe('GetReactionsUseCase', () => {
     });
 
     describe('run time budget', () => {
-        it('stops starting new PRs once the budget is spent and keeps what it collected', async () => {
+        it('preserves provider results when the next repository lookup fails', async () => {
+            const refs = ['repo-id-001', 'b', 'c', 'd'].map((repositoryId) => ({
+                repositoryId,
+                number: 42,
+            }));
+            const lookup =
+                pullRequestService.findPullRequestsWithDeliveredSuggestions;
+            const cause = new Error('Mongo query timed out');
+            lookup
+                .mockResolvedValueOnce([
+                    createSamplePullRequestWithSuggestions(),
+                ])
+                .mockRejectedValueOnce(cause)
+                .mockResolvedValueOnce([
+                    createSamplePullRequestWithSuggestions({
+                        _id: 'other',
+                        repository: { id: 'c', name: 'third' },
+                        suggestions: [
+                            {
+                                ...createSamplePullRequestWithSuggestions()
+                                    .suggestions[0],
+                                id: 'third-suggestion',
+                            },
+                        ],
+                    }),
+                ])
+                .mockResolvedValueOnce([]);
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                [createSampleComment({ id: 100 })],
+            );
+            codeManagementService.countReactions.mockResolvedValue([
+                createSampleReactionResult(),
+            ]);
+            const failure = await useCase
+                .execute(orgAndTeam, [42], refs)
+                .catch((error) => error);
+            expect(lookup.mock.calls.map((call) => call[3])).toStrictEqual([
+                ...refs.map((ref) => [ref]),
+            ]);
+            expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
+            expect(failure.cause).toBe(cause);
+            expect(failure.batchSize).toBe(4);
+            expect(failure.unreadRefs).toStrictEqual([refs[1]]);
+            expect(
+                failure.partialReactions.map(
+                    (r: { suggestionId: string }) => r.suggestionId,
+                ),
+            ).toStrictEqual(['suggestion-001', 'third-suggestion']);
+        });
+
+        it('aborts a stalled aggregate and keeps its entire batch for retry', async () => {
+            const refs = [{ repositoryId: 'repo', number: 1 }];
+            const lookup =
+                pullRequestService.findPullRequestsWithDeliveredSuggestions;
+            lookup.mockReturnValueOnce(new Promise(() => {}));
+            const controller = new AbortController();
+            const timeout = jest
+                .spyOn(AbortSignal, 'timeout')
+                .mockReturnValueOnce(controller.signal);
+            try {
+                const run = useCase.execute(orgAndTeam, [1], refs);
+                controller.abort();
+                const failure = await run.catch((error) => error);
+                expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(failure.batchSize).toBe(1);
+                expect(failure.unreadRefs).toStrictEqual(refs);
+                expect(failure.partialReactions).toStrictEqual([]);
+                expect(lookup.mock.calls[0][5]).toBe(controller.signal);
+            } finally {
+                timeout.mockRestore();
+            }
+        });
+
+        it('keeps the unread tail when aggregation reaches the deadline', async () => {
+            const refs = Array.from({ length: 55 }, (_, i) => ({
+                repositoryId: 'repo',
+                number: i + 1,
+            }));
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+            try {
+                pullRequestService.findPullRequestsWithDeliveredSuggestions.mockImplementationOnce(
+                    async () => {
+                        clock.mockReturnValue(240001);
+                        return [];
+                    },
+                );
+                const failure = await useCase
+                    .execute(
+                        orgAndTeam,
+                        refs.map((ref) => ref.number),
+                        refs,
+                        240000,
+                    )
+                    .catch((error) => error);
+                expect(failure).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(failure.batchSize).toBe(55);
+                expect(failure.unreadRefs).toStrictEqual(refs.slice(50));
+                expect(failure.partialReactions).toStrictEqual([]);
+                expect(
+                    pullRequestService.findPullRequestsWithDeliveredSuggestions,
+                ).toHaveBeenCalledTimes(1);
+            } finally {
+                clock.mockRestore();
+            }
+        });
+
+        it('resumes unread PRs at the original deadline after 70 seconds of preparation', async () => {
             const prs = Array.from({ length: 30 }, (_, i) =>
                 createSamplePullRequestWithSuggestions({
                     _id: `pr-${i}`,
@@ -867,39 +1207,51 @@ describe('GetReactionsUseCase', () => {
                 prs,
             );
 
-            // First concurrency window resolves normally, then time jumps past
-            // the budget so everything still queued is dropped unstarted.
-            const realNow = Date.now;
-            let callCount = 0;
-            codeManagementService.getPullRequestReviewComment.mockImplementation(
-                async () => {
-                    callCount += 1;
-                    if (callCount === 10) {
-                        const jumped = realNow() + 10 * 60 * 1000;
-                        jest.spyOn(Date, 'now').mockImplementation(
-                            () => jumped,
-                        );
-                    }
-                    return [createSampleComment({ id: 100 })];
-                },
-            );
-            codeManagementService.countReactions.mockResolvedValue([
-                createSampleReactionResult(),
-            ]);
-
-            const result = await useCase.execute(
-                orgAndTeam,
-                prs.map((pr) => pr.number),
-            );
-
-            expect(
-                codeManagementService.getPullRequestReviewComment.mock.calls
-                    .length,
-            ).toBeLessThan(30);
-            // Partial work survives — it is handed back, not thrown away
-            expect(result.length).toBeGreaterThan(0);
-
-            jest.spyOn(Date, 'now').mockRestore();
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(70000);
+            try {
+                codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                    [createSampleComment({ id: 100 })],
+                );
+                codeManagementService.countReactions.mockImplementation(
+                    async () => {
+                        // Let exactly one count finish before the remaining budget expires.
+                        clock.mockReturnValue(240001);
+                        return [createSampleReactionResult()];
+                    },
+                );
+                const error = await useCase
+                    .execute(
+                        orgAndTeam,
+                        prs.map((pr) => pr.number),
+                        undefined,
+                        240000,
+                    )
+                    .catch((e) => e);
+                expect(error).toBeInstanceOf(ReactionSyncDeadlineError);
+                expect(error.batchSize).toBe(prs.length);
+                expect(
+                    (error as ReactionSyncDeadlineError).unreadRefs
+                        .map((ref) => ref.number)
+                        .sort((a, b) => a - b),
+                ).toEqual(prs.slice(1).map((pr) => pr.number));
+                const result = (error as ReactionSyncDeadlineError)
+                    .partialReactions;
+                expect(
+                    codeManagementService.getPullRequestReviewComment,
+                ).toHaveBeenCalledTimes(10);
+                expect(
+                    codeManagementService.countReactions,
+                ).toHaveBeenCalledTimes(1);
+                expect(
+                    codeManagementService.countReactions.mock.calls[0][0].signal
+                        .aborted,
+                ).toBe(false);
+                expect(result.map((r) => r.suggestionId)).toEqual([
+                    'suggestion-001',
+                ]);
+            } finally {
+                clock.mockRestore();
+            }
         });
     });
 });

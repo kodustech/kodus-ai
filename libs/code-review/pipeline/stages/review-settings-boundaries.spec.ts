@@ -107,6 +107,7 @@ function setup(
     const permissions = {
         shouldLimitResources: async () => false,
         gateKodusCreditsForSlot: async () => null,
+        validateExecutionPermissions: async () => ({ allowed: true }),
     };
     const config = new CodeBaseConfigService(
         {} as any,
@@ -143,6 +144,7 @@ function setup(
         { findOne: async () => null } as any,
         parameters as any,
         {} as any,
+        { report: async () => undefined } as any,
     );
     const riskService = new PrRiskAssessmentService(
         host as any,
@@ -170,6 +172,11 @@ function setup(
         {} as any,
         messages as any,
         { record: jest.fn().mockResolvedValue(undefined) } as any,
+        {
+            findPullRequestsWithDeliveredSuggestions: jest
+                .fn()
+                .mockResolvedValue([]),
+        } as any,
     );
     const context = {
         organizationAndTeamData: org,
@@ -201,7 +208,7 @@ function setup(
 
 beforeEach(() => {
     jest.mocked(LLM.run).mockResolvedValue({
-        level: 'low',
+        matchedRules: [],
         reason: 'No risk found.',
     } as any);
 });
@@ -377,7 +384,7 @@ it('hydrates a real GitLab webhook through the normalized provider before risk a
     expect(result.riskAssessment.status).toBe('assessed');
     expect(result.approvalDecision).toEqual(
         expect.objectContaining({
-            reason: 'Approved by policy “Scoped”.',
+            reason: 'Approved by policy `Scoped`.',
             kind: 'approve',
             reviewedBaseSha: 'base',
         }),
@@ -442,7 +449,7 @@ it.each(['removed', 'ignored', 'incremental'])(
             (await s.decide.execute(reviewed)).approvalDecision,
         ).toMatchObject({
             kind: 'approve',
-            reason: 'Approved by policy “Scoped”.',
+            reason: 'Approved by policy `Scoped`.',
         });
     },
 );
@@ -657,7 +664,7 @@ it.each([502, 429])(
 it('does not approve a clean legacy PR when independent risk confirms risk', async () => {
     const s = setup({ riskAssessmentActive: true });
     jest.mocked(LLM.run).mockResolvedValue({
-        level: 'high',
+        matchedRules: ['kodus-security'],
         reason: 'Risk found.',
     } as any);
     const result = await s.decide.execute(

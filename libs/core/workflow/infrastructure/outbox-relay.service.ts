@@ -26,6 +26,10 @@ import {
     IWorkflowJobRepository,
     WORKFLOW_JOB_REPOSITORY_TOKEN,
 } from '@libs/core/workflow/domain/contracts/workflow-job.repository.contract';
+import {
+    IOutboxRelayHealth,
+    OutboxRelayLiveness,
+} from '@libs/core/workflow/domain/contracts/outbox-relay-health.contract';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 import { OutboxMessageModel } from './repositories/schemas/outbox-message.model';
@@ -67,6 +71,12 @@ const OUTBOX_BACKOFF: BackoffOptions = {
 
 const DEFAULT_OUTBOX_MAX_ATTEMPTS = 10;
 const DEFAULT_OUTBOX_PUBLISH_TIMEOUT_MS = 15000;
+
+/**
+ * Inbox/outbox messages that never finished are deleted after this, the
+ * same window WorkflowJobRetentionService keeps finished jobs.
+ */
+export const UNFINISHED_MESSAGE_RETENTION_DAYS = 30;
 
 // A job orphaned in PROCESSING beyond this is unrecoverable: the worker
 // that owned it died without a terminal update. Must sit above every
@@ -138,9 +148,11 @@ interface MessagePayloadContent {
 
 @Injectable()
 export class OutboxRelayService
-    implements OnApplicationBootstrap, OnModuleDestroy
+    implements OnApplicationBootstrap, OnModuleDestroy, IOutboxRelayHealth
 {
     private isDestroyed = false;
+    private isPolling = false;
+    private lastCycleAt?: number;
     private isCleaning = false;
     private readonly instanceId = os.hostname();
     private readonly maxAttemptsOutbox = parsePositiveIntEnv(
@@ -190,6 +202,14 @@ export class OutboxRelayService
     ) {}
 
     onApplicationBootstrap() {
+        // One loop per instance: a second bootstrap call must not start a
+        // second loop racing the first for the same batches.
+        if (this.isPolling || this.isDestroyed) {
+            return;
+        }
+        this.isPolling = true;
+        this.lastCycleAt = Date.now();
+
         this.logger.log({
             message: 'Starting OutboxRelayService with adaptive polling',
             context: OutboxRelayService.name,
@@ -212,6 +232,17 @@ export class OutboxRelayService
 
     onModuleDestroy() {
         this.isDestroyed = true;
+    }
+
+    getLiveness(): OutboxRelayLiveness {
+        return {
+            state: this.isDestroyed
+                ? 'stopped'
+                : this.isPolling
+                  ? 'running'
+                  : 'not_started',
+            lastCycleAt: this.lastCycleAt,
+        };
     }
 
     private async poll(): Promise<void> {
@@ -239,6 +270,7 @@ export class OutboxRelayService
             });
             this.currentInterval = this.MAX_INTERVAL;
         } finally {
+            this.lastCycleAt = Date.now();
             if (!this.isDestroyed) {
                 setTimeout(() => this.poll(), this.currentInterval);
             }
@@ -612,7 +644,8 @@ export class OutboxRelayService
     }
 
     /**
-     * Data Hygiene: Cleans up processed messages older than 7 days.
+     * Data Hygiene: deletes processed messages older than 7 days and, past
+     * UNFINISHED_MESSAGE_RETENTION_DAYS, the ones that never got there.
      * Runs daily at midnight.
      */
     @GatedCron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
@@ -623,11 +656,18 @@ export class OutboxRelayService
         try {
             const sevenDaysAgo = new Date();
             sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+            // A message left READY, PROCESSING or FAILED this long is never
+            // claimed or sent again, and it holds its workflow job: the FK
+            // keeps WorkflowJobRetentionService from deleting the job.
+            const unfinishedBefore = new Date();
+            unfinishedBefore.setDate(
+                unfinishedBefore.getDate() - UNFINISHED_MESSAGE_RETENTION_DAYS,
+            );
 
             this.logger.log({
                 message: 'Starting cleanup of old outbox/inbox messages',
                 context: OutboxRelayService.name,
-                metadata: { threshold: sevenDaysAgo },
+                metadata: { threshold: sevenDaysAgo, unfinishedBefore },
             });
 
             const deletedOutboxCount =
@@ -640,10 +680,25 @@ export class OutboxRelayService
                     sevenDaysAgo,
                 );
 
+            const deletedUnsentOutboxCount =
+                await this.outboxRepository.deleteUnsentOlderThan(
+                    unfinishedBefore,
+                );
+
+            const deletedUnprocessedInboxCount =
+                await this.inboxRepository.deleteUnprocessedOlderThan(
+                    unfinishedBefore,
+                );
+
             this.logger.log({
                 message: 'Completed cleanup of old messages',
                 context: OutboxRelayService.name,
-                metadata: { deletedOutboxCount, deletedInboxCount },
+                metadata: {
+                    deletedOutboxCount,
+                    deletedInboxCount,
+                    deletedUnsentOutboxCount,
+                    deletedUnprocessedInboxCount,
+                },
             });
         } catch (error) {
             this.logger.error({

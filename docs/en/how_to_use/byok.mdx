@@ -88,7 +88,7 @@ Open **Code review → Routing** at **Global** scope (or **Configure routing** o
 - **Default model**: the one model every task uses unless overridden.
 - **Fallback model**: a *different* model Kody re-runs a call on, once, when the task's model fails: a bad or expired key, no credit, access denied, or the provider being down (after its own retries). Without one, the review fails.
 - **Risk assessment model**, **Balanced model** and **Heavy model**: the models for [risk assessment](/en/how_to_use/code_review/configs/risk) and for each review mode. **Heavy model** is available on Teams and Enterprise. Each uses the default until you pick one.
-- **Other task models** (expand it): **Kody Rules**, **PR Summary**, **Conversation**, **Business Rules**, and **Custom Agents** can each run a different model, for example a cheaper one for summaries. A model that can't do a given task is disabled in that row with a tooltip.
+- **Other task models** (expand it): **Kody Rules**, **Rule Generation**, **PR Summary**, **Conversation**, **Business Rules**, and **Custom Agents** can each run a different model, for example a cheaper one for summaries. A model that can't do a given task is disabled in that row with a tooltip.
 
 Click **Save settings** to persist, or **Reset** to discard your edits. A **Repository overrides** panel lists the models set for single repositories, directories and custom agents. You set a repository or directory model with the scope picker on **Routing**; see [Routing](/en/how_to_use/code_review/configs/routing).
 

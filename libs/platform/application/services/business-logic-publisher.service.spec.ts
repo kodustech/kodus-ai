@@ -313,6 +313,99 @@ describe('BusinessLogicPublisher', () => {
         expect(code.createIssueComment).not.toHaveBeenCalled();
     });
 
+    it('still comments when a met PR has a task Kody never checked, even with the met comment off (#2747)', async () => {
+        const { publisher, code } = build();
+
+        await publisher.publish({
+            request,
+            result: {
+                outcome: {
+                    ...validated('met'),
+                    notJudged: [
+                        {
+                            task: { tracker: 'Linear', id: 'KOD-2' },
+                            timeout: { model: 'gpt-5.5', seconds: 300 },
+                        },
+                    ],
+                },
+                references: [],
+                attempts: [],
+                trackers: [],
+            },
+            settings: {
+                ...DEFAULT_BUSINESS_LOGIC_SETTINGS,
+                commentWhenMet: false,
+            },
+        });
+
+        expect(code.createIssueComment).toHaveBeenCalled();
+    });
+
+    it('still comments when a met PR has a task too thin to check, even with the met comment off (#2724)', async () => {
+        const { publisher, code } = build();
+
+        await publisher.publish({
+            request,
+            result: {
+                outcome: {
+                    ...validated('met'),
+                    thinTasks: [
+                        {
+                            tracker: 'GitHub',
+                            id: '#81',
+                            unreadDocuments: [
+                                'qa.md (over the 3-document limit)',
+                            ],
+                        },
+                    ],
+                },
+                references: [],
+                attempts: [],
+                trackers: [],
+            },
+            settings: {
+                ...DEFAULT_BUSINESS_LOGIC_SETTINGS,
+                commentWhenMet: false,
+            },
+        });
+
+        expect(code.createIssueComment).toHaveBeenCalled();
+    });
+
+    it("still comments when a met PR's task has a document Kody didn't read, even with the met comment off (#2724)", async () => {
+        const { publisher, code } = build();
+        const met = validated('met');
+
+        await publisher.publish({
+            request,
+            result: {
+                outcome: {
+                    ...met,
+                    checks: [
+                        {
+                            ...met.checks[0],
+                            task: {
+                                ...met.checks[0].task,
+                                unreadDocuments: [
+                                    'qa.md (over the 3-document limit)',
+                                ],
+                            },
+                        },
+                    ],
+                },
+                references: [],
+                attempts: [],
+                trackers: [],
+            },
+            settings: {
+                ...DEFAULT_BUSINESS_LOGIC_SETTINGS,
+                commentWhenMet: false,
+            },
+        });
+
+        expect(code.createIssueComment).toHaveBeenCalled();
+    });
+
     it("edits the PR's comment on a re-check instead of posting another (UC-34)", async () => {
         const { publisher, code } = build({
             comment: { comment: { id: 501 } },
@@ -478,6 +571,57 @@ describe('BusinessLogicPublisher', () => {
             result.outcome.kind === 'validated' && result.outcome.passed,
         ).toBe(true);
     });
+
+    // #2788 review: a reworded out-of-scope change keeps its acceptance on
+    // the commit it was given on, never on a new push.
+    it.each([
+        ['the same commit', 'b930556', 'nina'],
+        ['a new push', 'c0ffee1', undefined],
+    ])(
+        'carries an out-of-scope acceptance by its files only on %s',
+        async (_label, headSha, acceptedBy) => {
+            const file = [{ file: 'src/refunds/cache.ts' }];
+            const { publisher } = build({
+                verdict: {
+                    headSha: 'b930556',
+                    tasks: [
+                        {
+                            id: 'SAA-96',
+                            requirements: [],
+                            outOfScope: [
+                                {
+                                    change: 'Adds a Redis cache in front of refunds',
+                                    evidence: file,
+                                    accepted: { by: 'nina', at: 'x' },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            });
+            const outcome = validated('met');
+            outcome.checks[0].verdict.outOfScope = [
+                { change: 'Caches refund lookups in Redis', evidence: file },
+            ];
+
+            const result = await publisher.publish({
+                request,
+                headSha,
+                result: {
+                    outcome,
+                    references: [],
+                    attempts: [],
+                    trackers: [],
+                },
+            });
+
+            expect(
+                result.outcome.kind === 'validated' &&
+                    result.outcome.checks[0].verdict.outOfScope?.[0].accepted
+                        ?.by,
+            ).toBe(acceptedBy);
+        },
+    );
 });
 
 describe('lastVerdictFailed', () => {

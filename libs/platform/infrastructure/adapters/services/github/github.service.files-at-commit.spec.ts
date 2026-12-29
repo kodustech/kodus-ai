@@ -84,6 +84,58 @@ describe('GithubService.getPullRequestFilesAtCommit', () => {
         ]);
     });
 
+    // #2872: a stacked PR whose lower branch was rewritten keeps the base it
+    // was reviewed against; the branch tip no longer leads to that diff.
+    it('compares from the base the review saw when it is given', async () => {
+        const compare = jest.fn().mockResolvedValue({ data: { files: [] } });
+        const { service } = makeService(compare);
+
+        await service.getPullRequestFilesAtCommit({
+            organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
+            repository: { id: '1', name: 'repo' },
+            prNumber: 7,
+            baseBranch: 'lower',
+            baseSha: 'reviewed-base',
+            headSha: 'old-head',
+        });
+
+        expect(compare).toHaveBeenCalledWith(
+            expect.objectContaining({ basehead: 'reviewed-base...old-head' }),
+        );
+    });
+
+    // #2671 QA round 3: a mode-only change comes as `modified` with no patch
+    // and no changed line; a diff withheld for size still counts its lines.
+    it('sends an empty patch only for a file with no changed line', async () => {
+        const { service } = makeService(
+            jest.fn().mockResolvedValue({
+                data: {
+                    files: [
+                        {
+                            filename: 'deploy.sh',
+                            status: 'modified',
+                            additions: 0,
+                            deletions: 0,
+                            changes: 0,
+                        },
+                        {
+                            filename: 'big.ts',
+                            status: 'modified',
+                            additions: 4000,
+                            deletions: 0,
+                            changes: 4000,
+                        },
+                    ],
+                },
+            }),
+        );
+
+        expect((await read(service)).map((f) => f.patch)).toEqual([
+            '',
+            undefined,
+        ]);
+    });
+
     it('returns null when the compare hit the 300-file cap, since files may be missing', async () => {
         const files = Array.from({ length: 300 }, (_, i) => ({
             filename: `f${i}.ts`,

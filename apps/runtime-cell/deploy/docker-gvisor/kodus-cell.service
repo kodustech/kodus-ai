@@ -1,0 +1,55 @@
+# Kody Runtime cell agent (cmd/cell, driver docker-gvisor). Runs on the host
+# as root: it drives Docker and runsc, extracts tarballs in a network
+# namespace of their own and keeps BuildKit state. It dials the hub over mTLS
+# with the identity `cell register` wrote. Bound to the egress: claim networks
+# are joined to that container, and a new one holds none of them.
+#
+# Hardening: only what keeps the agent in the host's mount namespace. It
+# mounts the build-state overlay views and the coverage tmpfs that dockerd
+# then bind-mounts into containers (buildstate/mount_linux.go,
+# agent/coverage/tmpfs_linux.go, which refuses to run in a namespace of its
+# own), so no directive that gives the unit a mount namespace of its own
+# applies: ProtectSystem=, ProtectHome=, PrivateTmp=, PrivateDevices=,
+# ProtectKernelTunables=, ProtectKernelModules=, ProtectKernelLogs=,
+# ProtectControlGroups=, ReadWritePaths= would hide its mounts from dockerd.
+# RestrictSUIDSGID= is out too: it reflink-copies BuildKit trees whose image
+# layers carry setuid files (cp --reflink). RestrictNamespaces= is out: it
+# makes user and network namespaces. What applies is below, under [Service].
+#
+# No placeholders: kodus-installer vendors this file as is
+# (sync-from-kodus-ai.sh); its paths are in /etc/kodus/cell/cell.yaml.
+[Unit]
+Description=Kody Runtime cell agent
+Documentation=https://github.com/kodustech/kodus-installer/blob/main/docs/runtime.md
+After=docker.service network-online.target kodus-cell-injector.service kodus-cell-egress.service
+Wants=network-online.target
+Requires=docker.service kodus-cell-injector.service
+BindsTo=kodus-cell-egress.service
+PartOf=kodus-cell.target
+
+[Service]
+Slice=kodus-cell.slice
+EnvironmentFile=/etc/kodus/cell/cell.env
+ExecStart=/opt/kodus-cell/current/bin/cell -config /etc/kodus/cell/cell.yaml $CELL_ARGS
+# The rootless builder (uid 1000) reads the checkouts the agent extracts.
+UMask=0022
+Restart=on-failure
+RestartSec=10
+# The agent releases its claims and removes their machines on SIGTERM; the
+# reaper timer removes whatever outlives it.
+KillMode=mixed
+TimeoutStopSec=120
+LimitNOFILE=1048576
+# Root already holds what it needs, so nothing it runs gains more on exec (no
+# setuid helper is used: docker, tar, cp, iptables, nsenter, fstrim run as
+# root).
+NoNewPrivileges=yes
+# No realtime scheduling: a runaway child never starves the host.
+RestrictRealtime=yes
+# No personality change (no 32-bit emulation tricks) for it or its children.
+LockPersonality=yes
+# Only the host's own syscall ABI: every binary it runs is native.
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=kodus-cell.target

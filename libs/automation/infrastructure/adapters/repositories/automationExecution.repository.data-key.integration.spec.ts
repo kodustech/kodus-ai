@@ -11,14 +11,14 @@
 require('dotenv').config();
 
 import { randomUUID } from 'node:crypto';
-import { DataSource } from 'typeorm';
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 
 import { AutomationExecutionRepository } from './automationExecution.repository';
 import { AutomationExecutionModel } from './schemas/automationExecution.model';
 
 import { ENTITIES } from '@libs/core/infrastructure/database/typeorm/entities';
 
-const dataSource = new DataSource({
+const dataSource = new KodusDataSource({
     type: 'postgres',
     host: process.env.TEST_PG_HOST ?? 'localhost',
     port: parseInt(

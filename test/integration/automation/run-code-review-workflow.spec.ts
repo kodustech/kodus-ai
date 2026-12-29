@@ -1,3 +1,4 @@
+import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { RunCodeReviewAutomationUseCase } from '@libs/ee/automation/runCodeReview.use-case';
@@ -23,6 +24,8 @@ import { WebhookContextService } from '@libs/platform/application/services/webho
 // Definindo localmente para evitar problemas de importação circular ou paths não resolvidos
 const AuthMode = { TOKEN: 'token' };
 const PlatformType = { GITHUB: 'GITHUB' };
+// A review job always carries the workspace its webhook was routed to.
+const WORKSPACE = { organizationId: 'org-123', teamId: 'team-456' };
 
 // Mock Crypto
 jest.mock('@/common/utils/crypto', () => ({
@@ -83,6 +86,11 @@ describe('Code Review Workflow Logic Integrity (No AST)', () => {
     const mockIntegrationService = {
         findOne: jest.fn(),
         getPlatformAuthDetails: jest.fn(),
+        resolveCodeManagementConnection: jest.fn().mockResolvedValue({
+            integration: { uuid: 'int-uuid', platform: PlatformType.GITHUB },
+            platform: PlatformType.GITHUB,
+            ambiguous: false,
+        }),
     };
     const mockAuthIntegrationService = { update: jest.fn() };
     const mockMCPManagerService = { createKodusMCPIntegration: jest.fn() };
@@ -154,9 +162,11 @@ describe('Code Review Workflow Logic Integrity (No AST)', () => {
         _llmAnalysisService = module.get(LLM_ANALYSIS_SERVICE_TOKEN);
 
         const factory = module.get(PlatformIntegrationFactory);
+        // GithubService leaves four ICodeManagementService methods out; the
+        // platform module registers it through the same assertion.
         factory.registerCodeManagementService(
             PlatformType.GITHUB,
-            githubService,
+            githubService as unknown as ICodeManagementService,
         );
     });
 
@@ -236,6 +246,7 @@ describe('Code Review Workflow Logic Integrity (No AST)', () => {
             codeManagementPayload: payload,
             event: 'pull_request.opened',
             platformType: PlatformType.GITHUB,
+            organizationAndTeamData: WORKSPACE,
             throwOnError: true,
         } as any);
 
@@ -284,7 +295,7 @@ describe('Code Review Workflow Logic Integrity (No AST)', () => {
             },
             event: 'pull_request.opened',
             platformType: PlatformType.GITHUB,
-            organizationAndTeamData: {} as any,
+            organizationAndTeamData: WORKSPACE,
             teamAutomationId: 'test-automation-id',
         } as any);
 

@@ -1,5 +1,8 @@
-import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
-import { PullRequestMessageStatus } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
+import { ConfigLevel as SettingsLogConfigLevel } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import {
+    ConfigLevel,
+    PullRequestMessageStatus,
+} from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongodb';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
@@ -11,7 +14,9 @@ export class PullRequestMessagesModel extends CoreDocument {
     @Prop({ type: String, required: true })
     organizationId: string;
 
-    @Prop({ type: String, required: true, enum: ConfigLevel })
+    // The stored values are validated against the settings-log levels (which
+    // add `main`), as they always were; the field carries the messages' level.
+    @Prop({ type: String, required: true, enum: SettingsLogConfigLevel })
     configLevel: ConfigLevel;
 
     @Prop({ type: String, required: false })

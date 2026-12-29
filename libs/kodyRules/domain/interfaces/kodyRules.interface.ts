@@ -62,9 +62,14 @@ export interface IKodyRuleIndexEntry {
     directoryId?: string;
     type?: KodyRulesType;
     status: KodyRulesStatus;
+    /** Read to decide who sees the rule; not returned to callers. */
+    centralizedConfig?: Pick<
+        IKodyRuleCentralizedConfig,
+        'connectionScoped' | 'sourceConnectionId'
+    > | null;
 }
 
-export type KodyRuleAutoPauseState = 'ignored' | 'noisy';
+export type KodyRuleAutoPauseState = 'ignored' | 'noisy' | 'unused';
 
 export interface IKodyRuleAutoPause {
     state: KodyRuleAutoPauseState;
@@ -78,8 +83,32 @@ export interface IKodyRuleAutoPause {
     rate: number;
     thumbsUp: number;
     thumbsDown: number;
+    /** `unused` only: the rule's activity stamps when it was paused. */
+    lastEvaluatedAt?: Date | null;
+    lastFiredAt?: Date | null;
     /** When the weekly digest listed this pause; `null` until then. */
     digestedAt: Date | null;
+}
+
+/**
+ * One automatic pause, in the `kodyRuleAutoPauses` history. Kept after the
+ * rule is resumed or deleted; `resumedAt`/`resumedBy` stay `null` while the
+ * pause lasts.
+ */
+export interface IKodyRuleAutoPauseRecord extends Omit<
+    IKodyRuleAutoPause,
+    'digestedAt'
+> {
+    organizationId: string;
+    ruleId: string;
+    /** The rule as it was when paused. */
+    ruleTitle: string;
+    /** `global` for a global rule. */
+    repositoryId: string;
+    directoryId: string | null;
+    origin: KodyRulesOrigin | null;
+    resumedAt: Date | null;
+    resumedBy: { userId: string; userEmail: string } | null;
 }
 
 export interface IKodyRule {
@@ -243,10 +272,12 @@ export interface IKodyRule {
      */
     sourceFileIssue?: KodyRuleSourceFileIssue | null;
     /**
-     * Set when the rule-health cron paused this rule because Cockpit labelled
-     * it ignored or noisy (`kodyRulesAutoPauseEnabled`). Carries the numbers
-     * shown to admins as the reason. Cleared (`null`) on resume, when it moves
-     * to `lastAutoPause` so the weekly digest can still list it.
+     * Set when the rule-health cron paused this rule
+     * (`kodyRulesAutoPauseEnabled`): Cockpit labelled it ignored or noisy, or
+     * it flagged nothing for 30 days though reviews still sent it (`unused`).
+     * Carries the numbers shown to admins as the reason. Cleared (`null`) on
+     * resume, when it moves to `lastAutoPause` so the weekly digest can still
+     * list it.
      */
     autoPause?: IKodyRuleAutoPause | null;
     lastAutoPause?: IKodyRuleAutoPause | null;
@@ -256,13 +287,46 @@ export interface IKodyRule {
      * same history that paused it.
      */
     resumedAt?: Date | null;
+    /**
+     * Stamped by the Kody Rules agent, at most once a day. `lastEvaluatedAt`:
+     * the rule was sent to the model in a review that answered.
+     * `lastFiredAt`: the model reported a violation of it.
+     * `activityTrackedSince`: the first stamp; the unused auto-pause never
+     * counts silence from before it.
+     */
+    lastEvaluatedAt?: Date | null;
+    lastFiredAt?: Date | null;
+    activityTrackedSince?: Date | null;
 }
+
+/** Rule uuids one review sent to the model, and those it found violated. */
+export interface KodyRuleActivity {
+    evaluated: string[];
+    fired: string[];
+}
+
+/**
+ * A rule's activity stamps are rewritten at most this often, so each can trail
+ * the latest review that would have moved it by up to this much.
+ */
+export const RULE_ACTIVITY_STAMP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export type KodyRuleSourceFileIssue = 'not_a_rule_template';
 
 export interface IKodyRuleCentralizedConfig {
     path: string;
     status: KodyRuleCentralizedStatus;
+    /** The centralized config repository the rule was synced from. */
+    sourceRepositoryId?: string;
+    /** `PLATFORM|host` of the server holding that repository. */
+    sourceServerKey?: string;
+    /** The Git connection whose own config the rule came from. */
+    sourceConnectionId?: string;
+    /**
+     * Synced from a Git connection's own centralized config: a global rule
+     * applies only to that connection's repositories.
+     */
+    connectionScoped?: boolean;
 }
 
 export interface IKodyRuleMemory extends Omit<
@@ -367,6 +431,10 @@ export interface IKodyRuleFileScope {
     model?: string;
 }
 
+export type KodyRuleCompileInput = Partial<
+    Pick<IKodyRule, 'title' | 'rule' | 'examples'>
+>;
+
 /**
  * A record that the compiler RAN, independent of what it concluded.
  *
@@ -388,6 +456,12 @@ export interface IKodyRuleCompileAttempt {
     outcome: 'compiled' | 'declined';
     /** Why, when declined — the same vocabulary `CompileResult` reports. */
     declineReason?: string;
+    /**
+     * Which decision settled the cosmetic question: the local gate, or the
+     * model when asked for an explicit verdict (on a decline or a compile).
+     * Older attempts lack this field.
+     */
+    cosmeticSource?: 'gate' | 'model';
     /** Model marker that ran it ('byok' | 'system'). */
     model?: string;
 }

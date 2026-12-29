@@ -39,9 +39,9 @@ export abstract class BaseAgentProvider {
      * The routing task this agent resolves its model from. Defaults to
      * `conversation` (the chat agent); a concrete agent overrides it to route to
      * its own model — e.g. the business-rules validation agent returns
-     * `businessValidation` (which inherits `conversation`'s model when unset via
-     * TASK_ROUTING_FALLBACK in the resolver). One hook, so every agent that
-     * extends this base picks its task without touching fetchBYOKConfig.
+     * `businessValidation` (the org default when unset). One hook, so every
+     * agent that extends this base picks its task without touching
+     * fetchBYOKConfig.
      */
     protected getLlmTask(): LlmTask {
         return LLM_TASK.conversation;

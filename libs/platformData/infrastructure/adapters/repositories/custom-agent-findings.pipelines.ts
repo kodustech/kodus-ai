@@ -70,12 +70,21 @@ export const suggestionRowsPipeline = (
             [`${path}.customAgent.id`]: 1,
             [`${path}.deliveryStatus`]: 1,
             [`${path}.priorityStatus`]: 1,
+            [`${path}.singleCommentId`]: 1,
         },
     },
     ...(path === 'files.suggestions'
         ? [{ $unwind: '$files' }, { $unwind: '$files.suggestions' }]
         : [{ $unwind: '$prLevelSuggestions' }]),
-    { $match: { [`${path}.customAgent.id`]: { $exists: true } } },
+    {
+        $match: {
+            [`${path}.customAgent.id`]: { $exists: true },
+            // A single-comment agent's findings are stored with the file
+            // suggestions for the implementation check, and their PR-level
+            // comment already counts them once (#2964).
+            [`${path}.singleCommentId`]: { $exists: false },
+        },
+    },
     {
         $project: {
             _id: 0,

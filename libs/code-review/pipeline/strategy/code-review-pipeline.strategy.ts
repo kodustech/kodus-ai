@@ -10,7 +10,10 @@ import { PipelineStage } from '@libs/core/infrastructure/pipeline/interfaces/pip
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { AggregateResultsStage } from '../stages/aggregate-result.stage';
 import { AgentReviewStage } from '../stages/agent-review.stage';
-import { BusinessLogicValidationStage } from '../stages/business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from '../stages/business-logic-validation.stage';
 import {
     ILoadExternalContextStage,
     LOAD_EXTERNAL_CONTEXT_STAGE_TOKEN,
@@ -55,6 +58,7 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
         private readonly loadCiEvidenceStage: LoadCiEvidenceStage,
         private readonly initialCommentStage: InitialCommentStage,
         private readonly businessLogicValidationStage: BusinessLogicValidationStage,
+        private readonly awaitBusinessLogicValidationStage: AwaitBusinessLogicValidationStage,
         private readonly createSandboxStage: CreateSandboxStage,
         private readonly runAnalyzersStage: RunAnalyzersStage,
         private readonly agentReviewStage: AgentReviewStage,
@@ -77,6 +81,8 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
         return [
             ...this.sharedEarlyStages(),
             // Agent is the only engine now: no branch, no engine-selection gate.
+            // Business logic starts here and runs beside the review (#2747);
+            // its outcome is collected before the PR-level comments.
             this.businessLogicValidationStage,
             this.createSandboxStage,
             this.runAnalyzersStage,
@@ -107,6 +113,7 @@ export class CodeReviewPipelineStrategy implements IPipelineStrategy<CodeReviewP
     /** Shared post-processing — runs for every PR. */
     private sharedPostStages(): PipelineStage<CodeReviewPipelineContext>[] {
         return [
+            this.awaitBusinessLogicValidationStage,
             this.createPrLevelCommentsStage,
             this.validateSuggestionsStage,
             this.createFileCommentsStage,

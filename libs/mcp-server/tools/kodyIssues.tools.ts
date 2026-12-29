@@ -15,13 +15,22 @@ import {
     IIssuesService,
     ISSUES_SERVICE_TOKEN,
 } from '@libs/issues/domain/contracts/issues.service.contract';
-import { IIssue } from '@libs/issues/domain/interfaces/issues.interface';
+import {
+    IIssue,
+    IssueSource,
+} from '@libs/issues/domain/interfaces/issues.interface';
 
 import {
     McpToolDefinition,
     PROACTIVE_HINT_META_KEY,
 } from '../types/mcp-tool.interface';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
+import { repositoryReach } from '../auth/mcp-repository-reach';
+import { McpRepositoryReach } from '../auth/mcp-repository-scope';
+
+// A repository id is stored as the code host sent it: text, or a number.
+const storedIds = (ids: readonly string[]): Array<string | number> =>
+    ids.flatMap((id) => (/^\d{1,15}$/.test(id) ? [id, Number(id)] : [id]));
 
 @Injectable()
 export class KodyIssuesTools {
@@ -239,6 +248,13 @@ export class KodyIssuesTools {
             repositoryName: z.string().optional(),
             severity: z.enum(SeverityLevel).optional(),
             label: z.enum(LabelType).optional(),
+            source: z
+                .enum(IssueSource)
+                .optional()
+                .describe(
+                    'security_scan: only what a deep scan found; code_review: only what PR reviews found.',
+                ),
+            status: z.enum(IssueStatus).optional(),
         });
 
         type InputType = z.infer<typeof inputSchema>;
@@ -248,27 +264,43 @@ export class KodyIssuesTools {
             annotations: {
                 readOnlyHint: true,
             },
-            description: 'List Kody Issues with optional filters',
+            description:
+                'List Kody Issues with optional filters. A deep scan finding (source security_scan) carries its CWE, attack path, the places it shows (occurrences) and what it depends on; get one by id for all of it.',
             inputSchema,
             outputSchema: z.object({
                 success: z.boolean(),
                 count: z.number(),
                 data: z.array(z.looseObject({})),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
                 // Build the filter from the fields this tool declares. The
                 // input says `repositoryName` where documents store
                 // `repository.name`; the authorizer pins `teamId` onto
                 // team-key calls and no issue document carries it, so a spread
                 // filter returned nothing (#2388).
-                const { organizationId, repositoryName, severity, label } =
-                    args;
+                const {
+                    organizationId,
+                    repositoryName,
+                    severity,
+                    label,
+                    source,
+                    status,
+                } = args;
+                // A credential bound to some repositories lists their
+                // issues, whether or not the call names one: a name alone
+                // does not tell two repositories of the same name apart.
+                const reach = await repositoryReach(args, extra);
                 const issues = await this.issuesService.findByFilters({
                     organizationId,
                     ...(severity && { severity }),
                     ...(label && { label }),
+                    ...(source && { source }),
+                    ...(status && { status }),
                     ...(repositoryName && {
                         'repository.name': repositoryName,
+                    }),
+                    ...(reach.ids && {
+                        'repository.id': { $in: storedIds(reach.ids) },
                     }),
                 } as Partial<IIssue>);
                 return {
@@ -298,9 +330,13 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
                 const issue = args.organizationId
-                    ? await this.findOwnIssue(args.issueId, args.organizationId)
+                    ? await this.findOwnIssue(
+                          args.issueId,
+                          args.organizationId,
+                          await repositoryReach(args, extra),
+                      )
                     : null;
                 return {
                     success: !!issue,
@@ -334,10 +370,14 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
                 if (
                     !args.organizationId ||
-                    !(await this.ownsIssue(args.issueId, args.organizationId))
+                    !(await this.ownsIssue(
+                        args.issueId,
+                        args.organizationId,
+                        await repositoryReach(args, extra),
+                    ))
                 ) {
                     return { success: false, data: null };
                 }
@@ -377,10 +417,14 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
                 if (
                     !args.organizationId ||
-                    !(await this.ownsIssue(args.issueId, args.organizationId))
+                    !(await this.ownsIssue(
+                        args.issueId,
+                        args.organizationId,
+                        await repositoryReach(args, extra),
+                    ))
                 ) {
                     return { success: false, data: null };
                 }
@@ -415,10 +459,14 @@ export class KodyIssuesTools {
                 success: z.boolean(),
                 data: z.looseObject({}).nullable(),
             }),
-            execute: wrapToolHandler(async (args: InputType) => {
+            execute: wrapToolHandler(async (args: InputType, extra) => {
                 if (
                     !args.organizationId ||
-                    !(await this.ownsIssue(args.issueId, args.organizationId))
+                    !(await this.ownsIssue(
+                        args.issueId,
+                        args.organizationId,
+                        await repositoryReach(args, extra),
+                    ))
                 ) {
                     return { success: false, data: null };
                 }
@@ -439,10 +487,12 @@ export class KodyIssuesTools {
     // missing one. Do not filter with findOne({ uuid }): the schema has no
     // uuid field, so that lookup never matches. An absent organizationId never
     // reaches here (McpToolAuthorizer sets it); callers narrow it first, and
-    // the check below keeps an empty value from widening the lookup.
+    // the check below keeps an empty value from widening the lookup. An issue
+    // of a repository the credential does not reach answers the same way.
     private async findOwnIssue(
         issueId: string,
         organizationId: string,
+        reach: McpRepositoryReach,
     ): Promise<IIssue | null> {
         if (!organizationId) return null;
         let issue: IIssue | null;
@@ -451,14 +501,18 @@ export class KodyIssuesTools {
         } catch {
             return null; // malformed id
         }
-        return issue?.organizationId === organizationId ? issue : null;
+        return issue?.organizationId === organizationId &&
+            reach.holds(issue.repository?.id)
+            ? issue
+            : null;
     }
 
     private async ownsIssue(
         issueId: string,
         organizationId: string,
+        reach: McpRepositoryReach,
     ): Promise<boolean> {
-        return !!(await this.findOwnIssue(issueId, organizationId));
+        return !!(await this.findOwnIssue(issueId, organizationId, reach));
     }
 
     getAllTools(): McpToolDefinition[] {

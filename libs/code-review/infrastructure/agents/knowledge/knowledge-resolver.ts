@@ -20,6 +20,7 @@ import type {
 } from './base-branch-reader';
 import { MAX_SKILL_FILES, normalizeRepoPath } from './knowledge-path';
 import { parseSkillMarkdown } from './skill-validator';
+import { specGlob } from './spec-pattern';
 
 /**
  * Resolves the skills and docs linked to one review target (the main review
@@ -82,6 +83,10 @@ export interface ResolvedKnowledge {
     ref: string;
     skills: ResolvedSkill[];
     docs: ResolvedDoc[];
+    /** Spec patterns linked to a custom agent (#2921), as matched
+     *  (`openspec/changes/**`). Nothing under them is read here: a spec is
+     *  quotable once the agent reads it in the review. */
+    specs?: string[];
     warnings: KnowledgeWarning[];
 }
 
@@ -186,6 +191,7 @@ export class KnowledgeResolver {
             if (
                 resolved.skills.length ||
                 resolved.docs.length ||
+                resolved.specs?.length ||
                 resolved.warnings.length
             ) {
                 result.set(
@@ -227,7 +233,31 @@ export class KnowledgeResolver {
             warnings,
         );
 
-        return { ref: this.reader.ref, skills, docs, warnings };
+        // A spec is a pattern of the reviewed repository, for custom agents
+        // only: the main review has no quote gate to check a spec it cites.
+        const specs =
+            typeof params.target === 'string'
+                ? []
+                : [
+                      ...new Set(
+                          (params.items ?? [])
+                              .filter(
+                                  (item) =>
+                                      item.kind === 'spec' &&
+                                      !item.repository &&
+                                      isLinkedTo(item, params.target),
+                              )
+                              .map((item) => specGlob(item.path)),
+                      ),
+                  ].slice(0, CUSTOM_AGENT_LIMITS.maxSpecs);
+
+        return {
+            ref: this.reader.ref,
+            skills,
+            docs,
+            ...(specs.length && { specs }),
+            warnings,
+        };
     }
 
     private async resolveSkills(

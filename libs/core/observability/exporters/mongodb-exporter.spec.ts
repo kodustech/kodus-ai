@@ -114,6 +114,136 @@ describe('MongoDBExporter (log flush resilience)', () => {
         expect(buffered[0].message).toBe('newer-log');
     });
 
+    describe('when the log buffer is full', () => {
+        // The real logger hands every log, the exporter's own included, back
+        // to this exporter. Wire the mocked logger the same way so a warning
+        // about dropped items lands in the same full buffer.
+        function exporterWithFullBuffer() {
+            const exporter = new MongoDBExporter({
+                batchSize: 99_999,
+                flushIntervalMs: 60_000,
+            });
+            const maxBufferSize = (exporter as any).maxBufferSize as number;
+            (exporter as any).logBuffer = Array.from(
+                { length: maxBufferSize },
+                (_, i) => buildLog(`buffered-${i}`),
+            );
+            let warnCalls = 0;
+            (exporter as any).logger.warn = jest.fn((entry: any) => {
+                warnCalls++;
+                if (warnCalls > 50) {
+                    throw new Error('drop warning re-entered the exporter');
+                }
+                exporter.process('warn', entry.message, {
+                    component: 'mongodb-exporter',
+                    ...entry.metadata,
+                });
+            });
+            return { exporter, maxBufferSize };
+        }
+
+        it('warns once and does not feed its own warning back into the buffer', () => {
+            const { exporter, maxBufferSize } = exporterWithFullBuffer();
+
+            expect(() =>
+                exporter.process('info', 'one more', {
+                    component: 'test-component',
+                }),
+            ).not.toThrow();
+
+            const warn = (exporter as any).logger.warn as jest.Mock;
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0][0].metadata.droppedCount).toBe(1);
+            const buffered = (exporter as any).logBuffer;
+            expect(buffered).toHaveLength(maxBufferSize);
+            expect(buffered[buffered.length - 1].message).toBe('one more');
+        });
+
+        it('reports later drops as one total per interval', () => {
+            const { exporter } = exporterWithFullBuffer();
+            const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+            try {
+                for (let i = 0; i < 5; i++) {
+                    exporter.process('info', `burst-${i}`, {
+                        component: 'test-component',
+                    });
+                }
+                const warn = (exporter as any).logger.warn as jest.Mock;
+                expect(warn).toHaveBeenCalledTimes(1);
+
+                now.mockReturnValue(1_000_000 + 60_000);
+                exporter.process('info', 'after the interval', {
+                    component: 'test-component',
+                });
+
+                expect(warn).toHaveBeenCalledTimes(2);
+                expect(warn.mock.calls[1][0].metadata.droppedCount).toBe(5);
+            } finally {
+                now.mockRestore();
+            }
+        });
+    });
+
+    it('warns once about an oversized message without making the warning oversized too', () => {
+        const exporter = new MongoDBExporter({
+            batchSize: 99_999,
+            flushIntervalMs: 60_000,
+        });
+        (exporter as any).maxLogDocumentBytes = 1024;
+        // Same wiring as the real logger: the warning comes back through the
+        // exporter, with its metadata as the log context.
+        let warnCalls = 0;
+        const warn = jest.fn((entry: any) => {
+            warnCalls++;
+            if (warnCalls > 50) {
+                throw new Error('oversized warning re-entered the exporter');
+            }
+            exporter.process('warn', entry.message, {
+                component: 'mongodb-exporter',
+                ...entry.metadata,
+            });
+        });
+        (exporter as any).logger.warn = warn;
+
+        exporter.process('info', 'x'.repeat(4 * 1024), {
+            component: 'test-component',
+        });
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0].metadata).toEqual({
+            maxLogDocumentBytes: (exporter as any).maxLogDocumentBytes,
+            messageLength: 4 * 1024,
+            component: 'test-component',
+        });
+        expect((exporter as any).logBuffer).toHaveLength(0);
+    });
+
+    it('does not recurse when its own oversized warning also measures as oversized', () => {
+        // Serialization failures count as oversized. Near the stack limit
+        // JSON.stringify throws for any item, the warning included.
+        const exporter = new MongoDBExporter({
+            batchSize: 99_999,
+            flushIntervalMs: 60_000,
+        });
+        jest.spyOn(exporter as any, 'isLogItemOversized').mockReturnValue(true);
+        let warnCalls = 0;
+        const warn = jest.fn((entry: any) => {
+            warnCalls++;
+            if (warnCalls > 50) {
+                throw new Error('oversized warning re-entered the exporter');
+            }
+            exporter.process('warn', entry.message, {
+                component: 'mongodb-exporter',
+                ...entry.metadata,
+            });
+        });
+        (exporter as any).logger.warn = warn;
+
+        exporter.process('info', 'any message', { component: 'test' });
+
+        expect(warn).toHaveBeenCalledTimes(1);
+    });
+
     it('drops a single log entry that exceeds the per-document byte safety limit', async () => {
         const exporter = new MongoDBExporter({
             batchSize: 9999,
@@ -340,6 +470,99 @@ describe('MongoDBExporter organization attribution', () => {
 
         expect(entry.metadata.organizationId).toBe('org-2');
         expect(entry.metadata.teamId).toBe('team-2');
+    });
+
+    it('reads flat ids from params, as the Kody Learning cron logs them', () => {
+        // kodyLearning.cron.ts logs `metadata: { params }` with
+        // `params = { organizationId, teamId }`.
+        const entry = logged({
+            component: 'KodyLearningCronProvider',
+            params: { organizationId: 'org-3', teamId: 'team-3' },
+            timestamp: '2026-11-24T03:00:00.000Z',
+        });
+
+        expect(entry.metadata.organizationId).toBe('org-3');
+        expect(entry.metadata.teamId).toBe('team-3');
+        expect(entry.metadata.tenantId).toBe('org-3');
+    });
+
+    it('reads flat ids from payload, as the feedback sync logs them', () => {
+        // save-feedback.use-case.ts logs `metadata: { payload }` with the
+        // organization and team set flat on the payload.
+        const entry = logged({
+            component: 'SaveCodeReviewFeedbackUseCase',
+            payload: {
+                organizationId: 'org-4',
+                teamId: 'team-4',
+                automationExecutionsPRs: [1, 2],
+            },
+        });
+
+        expect(entry.metadata.organizationId).toBe('org-4');
+        expect(entry.metadata.teamId).toBe('team-4');
+        expect(entry.metadata.tenantId).toBe('org-4');
+    });
+
+    it('reads a pair nested in payload', () => {
+        const entry = logged({
+            component: 'SomeUseCase',
+            payload: {
+                organizationAndTeamData: {
+                    organizationId: 'org-5',
+                    teamId: 'team-5',
+                },
+            },
+        });
+
+        expect(entry.metadata.organizationId).toBe('org-5');
+        expect(entry.metadata.teamId).toBe('team-5');
+    });
+
+    it('prefers the top-level pair over params and payload', () => {
+        const entry = logged({
+            component: 'AzureReposService',
+            organizationAndTeamData: {
+                organizationId: 'org-top',
+                teamId: 'team-top',
+            },
+            params: { organizationId: 'org-params', teamId: 'team-params' },
+            payload: { organizationId: 'org-payload', teamId: 'team-payload' },
+        });
+
+        expect(entry.metadata.organizationId).toBe('org-top');
+        expect(entry.metadata.teamId).toBe('team-top');
+    });
+
+    it('does not let a partial top-level pair hide a full one in params', () => {
+        const entry = logged({
+            component: 'BitbucketCloudService',
+            organizationAndTeamData: { teamId: 'team-partial' },
+            params: {
+                organizationAndTeamData: {
+                    organizationId: 'org-6',
+                    teamId: 'team-6',
+                },
+            },
+        });
+
+        expect(entry.metadata.organizationId).toBe('org-6');
+        expect(entry.metadata.teamId).toBe('team-6');
+    });
+
+    it('still redacts credentials when the org comes from a flat payload', () => {
+        const entry = logged({
+            component: 'SaveCodeReviewFeedbackUseCase',
+            payload: {
+                organizationId: 'org-4',
+                teamId: 'team-4',
+                password: 'hunter2',
+                token: 'pat-secret',
+            },
+        });
+
+        expect(entry.metadata.organizationId).toBe('org-4');
+        expect(JSON.stringify(entry.attributes)).not.toContain('hunter2');
+        expect(JSON.stringify(entry.attributes)).not.toContain('pat-secret');
     });
 
     it('still says unknown when no shape carries the pair', () => {

@@ -72,18 +72,15 @@ export class GetCodeReviewScopesUseCase {
 
             const scopes: CodeReviewScope[] = [];
 
-            for (const repository of repositories) {
-                const allowed = await this.authorizationService.check({
+            const visible = await this.authorizationService.filterRepositories(
+                {
                     user,
                     action: Action.Read,
                     resource: ResourceType.CodeReviewSettings,
-                    repoIds: [repository.id],
-                });
-
-                if (!allowed) {
-                    continue;
-                }
-
+                },
+                repositories,
+            );
+            for (const repository of visible) {
                 scopes.push({
                     id: repository.id,
                     name: repository.name,

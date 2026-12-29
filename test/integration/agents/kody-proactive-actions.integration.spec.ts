@@ -72,7 +72,12 @@ import {
  * re-annotate a tool at the source and these expectations move with it.
  */
 const ORG_MCP_TOOLS = [
-    ...new KodyRulesTools({} as never, {} as never, {} as never).getAllTools(),
+    ...new KodyRulesTools(
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+    ).getAllTools(),
     ...new KodyIssuesTools({} as never, {} as never).getAllTools(),
 ];
 
@@ -221,6 +226,7 @@ async function runTurn(
     );
 
     await buildProvider(opts.conversationStore).execute(scenario.userMessage, {
+        organizationAccess: {},
         organizationAndTeamData: ORGANIZATION_AND_TEAM_DATA,
         thread: {
             id: `TR-cmc-${scenario.id}`,
@@ -243,6 +249,7 @@ async function runTurnAnswer(
     scriptedModel.current = recordingModel(replies);
 
     return buildProvider().execute(scenario.userMessage, {
+        organizationAccess: {},
         organizationAndTeamData: ORGANIZATION_AND_TEAM_DATA,
         thread: {
             id: `TR-cmc-${scenario.id}`,
@@ -467,10 +474,11 @@ describe('@kody proactive actions in PR threads (issue #1761)', () => {
             'Looked at the file.',
         ]);
         await buildProvider().execute('@kody what does this do?', {
+            organizationAccess: {},
             organizationAndTeamData: ORGANIZATION_AND_TEAM_DATA,
             thread: { id: 'TR-cmc-sandbox' },
             prepareContext: scenarioById('no-durable-signal').prepareContext,
-            sandbox,
+            openSandbox: async () => sandbox,
         } as never);
 
         expect(sandbox.remoteCommands.grep).toHaveBeenCalled();

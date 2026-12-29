@@ -46,7 +46,10 @@ describe('TenantScopeGuard', () => {
             },
         ],
         ['an unknown team', { query: { teamId: 'team-missing' } }],
-        ['a repeated query param', { query: { teamId: ['team-own', 'team-other'] } }],
+        [
+            'a repeated query param',
+            { query: { teamId: ['team-own', 'team-other'] } },
+        ],
     ])('rejects a foreign team in %s', async (_label, request) => {
         await expect(run(request)).rejects.toBeInstanceOf(NotFoundException);
     });
@@ -56,7 +59,11 @@ describe('TenantScopeGuard', () => {
         ['body.organizationId', { body: { organizationId: 'org-other' } }],
         [
             'body.organizationAndTeamData.organizationId',
-            { body: { organizationAndTeamData: { organizationId: 'org-other' } } },
+            {
+                body: {
+                    organizationAndTeamData: { organizationId: 'org-other' },
+                },
+            },
         ],
     ])('rejects a foreign organization in %s', async (_label, request) => {
         await expect(run(request)).rejects.toBeInstanceOf(ForbiddenException);
@@ -74,6 +81,86 @@ describe('TenantScopeGuard', () => {
                 },
             }),
         ).resolves.toBe(true);
+    });
+
+    it.each([
+        [
+            'an item of a body that is a list',
+            { body: [{ teamId: 'team-own' }, { teamId: 'team-other' }] },
+        ],
+        [
+            'organizationAndTeamData of an item of a list',
+            {
+                body: [{ organizationAndTeamData: { teamId: 'team-other' } }],
+            },
+        ],
+        [
+            'organizationAndTeamData sent as a JSON string',
+            {
+                query: {
+                    organizationAndTeamData: JSON.stringify({
+                        teamId: 'team-other',
+                    }),
+                },
+            },
+        ],
+        [
+            'organizationAndTeamData sent as a list',
+            {
+                body: {
+                    organizationAndTeamData: [
+                        { teamId: 'team-own' },
+                        { teamId: 'team-other' },
+                    ],
+                },
+            },
+        ],
+    ])('rejects a foreign team in %s', async (_label, request) => {
+        await expect(run(request)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it.each([
+        [
+            'an item of a body that is a list',
+            { body: [{ organizationId: 'org-other' }] },
+        ],
+        [
+            'organizationAndTeamData sent as a JSON string',
+            {
+                body: {
+                    organizationAndTeamData: JSON.stringify({
+                        organizationId: 'org-other',
+                    }),
+                },
+            },
+        ],
+    ])('rejects a foreign organization in %s', async (_label, request) => {
+        await expect(run(request)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('accepts the caller organization and its teams in a list and in a JSON string', async () => {
+        await expect(
+            run({
+                body: [
+                    { teamId: 'team-own', organizationId: 'org-own' },
+                    'a plain item',
+                    null,
+                ],
+                query: {
+                    organizationAndTeamData: JSON.stringify({
+                        organizationId: 'org-own',
+                        teamId: 'team-own',
+                    }),
+                },
+            }),
+        ).resolves.toBe(true);
+    });
+
+    it('reads nothing from an organizationAndTeamData that is plain text', async () => {
+        await expect(
+            run({ query: { organizationAndTeamData: 'not json' } }),
+        ).resolves.toBe(true);
+        expect(findOneOrganizationIdByTeamId).not.toHaveBeenCalled();
     });
 
     it('accepts requests that name no team or organization', async () => {

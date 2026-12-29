@@ -28,11 +28,7 @@ env:
         github.sha }}
     BUILDX_PLATFORMS: linux/arm64
     BUILDX_CACHE_SCOPE: kodus-ai-arm64
-    # The runner is linux/amd64 but our images are pushed arm64-only.
-    # Without this, Trivy tries to resolve a child manifest for its own
-    # platform inside the manifest list and fails with "no child with
-    # platform linux/amd64". Trivy CLI picks up `TRIVY_PLATFORM` env to
-    # mean `--platform`, so all three scan steps inherit it.
+    # Scan the published architecture in both the native and emulated jobs.
     TRIVY_PLATFORM: linux/arm64
 
     # ECR repositories (required)
@@ -45,10 +41,21 @@ env:
     INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
     INFRA_TFVARS_PATH: ${{ vars.INFRA_TFVARS_PATH }}
 
+    # Kody Runtime control plane (runtime-hub/-worker/-fleet), job
+    # runtime_deploy. Defaults match the kodus-infra stack
+    # stacks/aws/runtime-control-plane (ecr.tf).
+    RUNTIME_HUB_ECR_REPOSITORY: ${{ vars.RUNTIME_HUB_ECR_REPOSITORY || 'kodus-runtime/hub-prod' }}
+    RUNTIME_WORKER_ECR_REPOSITORY: ${{ vars.RUNTIME_WORKER_ECR_REPOSITORY || 'kodus-runtime/worker-prod' }}
+    RUNTIME_FLEET_ECR_REPOSITORY: ${{ vars.RUNTIME_FLEET_ECR_REPOSITORY || 'kodus-runtime/fleet-prod' }}
+    RUNTIME_INFRA_TFVARS_PATH: ${{ vars.RUNTIME_INFRA_TFVARS_PATH || 'envs/aws/prod/runtime-control-plane.tfvars' }}
+
 jobs:
     build_push_and_deploy:
         name: Build/push backend images and open deploy PR
-        runs-on: ubuntu-latest
+        # The images are arm64-only: build them on an arm64 runner, natively.
+        # Under QEMU on an amd64 runner, `pnpm install` can die with SIGILL
+        # and leave the build hanging.
+        runs-on: ubuntu-24.04-arm
         environment: production
         if: |
             github.event_name == 'workflow_dispatch' ||
@@ -140,18 +147,18 @@ jobs:
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
                   aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
 
             - name: Login to Amazon ECR
               id: login-ecr
               uses: aws-actions/amazon-ecr-login@v2.1.4
 
+            # Through env, not ${{ }} in run: an expression is expanded into the
+            # step's script, which the log prints before the mask applies.
             - name: Mask ECR registry
-              run: echo "::add-mask::${{ steps.login-ecr.outputs.registry }}"
-
-            - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: arm64
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0
@@ -185,10 +192,13 @@ jobs:
               run: |
                   set -euo pipefail
 
+                  # Worker includes runtime-common plus the analyzers. Export once.
                   docker buildx bake -f docker-bake.hcl \
                     --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
                     --set base.args.API_CLOUD_MODE=true \
-                    --set *.platform=${{ env.BUILDX_PLATFORMS }} \
+                    --set "*.platform=${{ env.BUILDX_PLATFORMS }}" \
+                    --set api.cache-to= \
+                    --set webhooks.cache-to= \
                     --push \
                     api webhooks worker
 
@@ -205,6 +215,7 @@ jobs:
                   output: "trivy-api.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-webhooks
@@ -216,6 +227,7 @@ jobs:
                   output: "trivy-webhooks.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             - name: Trivy scan — kodus-ai-worker
@@ -227,6 +239,7 @@ jobs:
                   output: "trivy-worker.sarif"
                   severity: "CRITICAL,HIGH"
                   ignore-unfixed: true
+                  limit-severities-for-sarif: true
                   exit-code: "0"
 
             # CodeQL Action v4 rejects multiple SARIF runs sharing a
@@ -359,6 +372,303 @@ jobs:
                           {"name": "Version", "value": "`${{ env.IMAGE_TAG }}`", "inline": true},
                           {"name": "Triggered by", "value": "@${{ github.actor }}", "inline": true},
                           {"name": "Action Required", "value": "Check workflow logs:\n[View Run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})", "inline": false}
+                        ],
+                        "timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%S.000Z)'"
+                      }]
+                    }'
+                  fi
+
+    # ---- Kody Runtime -------------------------------------------------
+    # The Runtime ships with every backend release: runtime-hub/-worker/-fleet
+    # of the same tag, pushed with the Runtime's own role (push and pull on the
+    # Runtime repositories only), then its own kodus-infra PR. It runs beside
+    # the product job, so one approval covers both and a Runtime failure never
+    # holds the product deploy PR.
+    runtime_deploy:
+        name: Kody Runtime (build/push and open deploy PR)
+        runs-on: ubuntu-latest
+        environment: production
+        if: |
+            github.event_name == 'workflow_dispatch' ||
+            (github.event_name == 'release' &&
+             !startsWith(github.event.release.tag_name, 'web-') &&
+             !startsWith(github.event.release.tag_name, 'mcp-manager-')) ||
+            (startsWith(github.ref, 'refs/tags/') &&
+             !startsWith(github.ref_name, 'web-') &&
+             !startsWith(github.ref_name, 'mcp-manager-'))
+        permissions:
+            contents: read
+            id-token: write
+            security-events: write
+            packages: write
+
+        steps:
+            - name: Validate tag format (x.y.z)
+              if: github.event_name != 'workflow_dispatch'
+              env:
+                  TAG: ${{ env.IMAGE_TAG }}
+              run: |
+                  set -euo pipefail
+                  if ! echo "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+                    echo "Invalid PROD tag format (expected x.y.z): $TAG"
+                    exit 1
+                  fi
+
+            - name: Validate required secrets
+              env:
+                  HAS_ROLE: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN != '' }}
+                  HAS_APP_KEY: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY != '' }}
+                  HAS_APP_ID: ${{ vars.INFRA_GITHUB_APP_ID != '' }}
+              run: |
+                  set -euo pipefail
+                  [ "$HAS_ROLE" = true ] || { echo "Missing secret: RUNTIME_IMAGE_PUBLISHER_ROLE_ARN (kodus-infra runtime-control-plane output image_publisher_role_arn)"; exit 1; }
+                  [ "$HAS_APP_KEY" = true ] || { echo "Missing secret: INFRA_GITHUB_APP_PRIVATE_KEY"; exit 1; }
+                  [ "$HAS_APP_ID" = true ] || { echo "Missing variable: INFRA_GITHUB_APP_ID"; exit 1; }
+                  for v in INFRA_REPO INFRA_BASE_BRANCH; do
+                    [ -n "${!v:-}" ] || { echo "Missing required variable: $v"; exit 1; }
+                  done
+
+            - name: Parse infra repo
+              run: |
+                  set -euo pipefail
+                  repo="${{ env.INFRA_REPO }}"
+                  if [[ "$repo" == */* ]]; then
+                    owner="${repo%%/*}"
+                    name="${repo#*/}"
+                  else
+                    owner="${{ github.repository_owner }}"
+                    name="$repo"
+                  fi
+                  echo "INFRA_REPO_OWNER=$owner" >> "$GITHUB_ENV"
+                  echo "INFRA_REPO_NAME=$name" >> "$GITHUB_ENV"
+
+            - name: Get infra repo token (GitHub App)
+              id: infra_token
+              uses: actions/create-github-app-token@v1.11.0
+              with:
+                  app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
+                  private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
+                  owner: ${{ env.INFRA_REPO_OWNER }}
+                  repositories: ${{ env.INFRA_REPO_NAME }}
+
+            - name: Checkout code
+              uses: actions/checkout@v6.0.2
+              with:
+                  persist-credentials: false
+
+            - name: Configure AWS Credentials (OIDC, Runtime publisher role)
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
+
+            - name: Login to Amazon ECR
+              id: login-ecr
+              uses: aws-actions/amazon-ecr-login@v2.1.4
+
+            # Through env, not ${{ }} in run: an expression is expanded into the
+            # step's script, which the log prints before the mask applies.
+            - name: Mask ECR registry
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
+
+            - name: Set up QEMU
+              uses: docker/setup-qemu-action@v4.0.0
+              with:
+                  platforms: arm64
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v4.0.0
+
+            - name: Login to GitHub Container Registry (build cache)
+              uses: docker/login-action@v4.1.0
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Build, tag, and push (runtime-hub/runtime-worker/runtime-fleet)
+              id: runtime_build
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  CACHE_TYPE: registry
+                  CACHE_REF: ghcr.io/${{ github.repository_owner }}/kodus-ai-buildcache:prod-runtime-arm64
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+                  RUNTIME_HUB_TAGS: ${{ steps.login-ecr.outputs.registry }}/${{
+                      env.RUNTIME_HUB_ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+                  RUNTIME_WORKER_TAGS: ${{ steps.login-ecr.outputs.registry }}/${{
+                      env.RUNTIME_WORKER_ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+                  RUNTIME_FLEET_TAGS: ${{ steps.login-ecr.outputs.registry }}/${{
+                      env.RUNTIME_FLEET_ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+              run: |
+                  set -euo pipefail
+
+                  docker buildx bake -f docker-bake.hcl \
+                    --set base.args.RELEASE_VERSION=${{ env.IMAGE_TAG }} \
+                    --set base.args.API_CLOUD_MODE=true \
+                    --set "*.platform=${{ env.BUILDX_PLATFORMS }}" \
+                    --set runtime-hub.cache-to= \
+                    --set runtime-worker.cache-to= \
+                    --push \
+                    runtime-hub runtime-worker runtime-fleet
+
+                  # The stack only accepts images pinned by digest
+                  # (<repo>@sha256:<digest>): resolve what was just pushed.
+                  for c in hub worker fleet; do
+                    case "$c" in
+                      hub) tags="$RUNTIME_HUB_TAGS"; repo="${{ env.RUNTIME_HUB_ECR_REPOSITORY }}" ;;
+                      worker) tags="$RUNTIME_WORKER_TAGS"; repo="${{ env.RUNTIME_WORKER_ECR_REPOSITORY }}" ;;
+                      fleet) tags="$RUNTIME_FLEET_TAGS"; repo="${{ env.RUNTIME_FLEET_ECR_REPOSITORY }}" ;;
+                    esac
+                    digest="$(docker buildx imagetools inspect "$tags" --format '{{json .Manifest}}' | jq -r '.digest')"
+                    if ! echo "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+                      echo "Could not resolve the digest of $c ($digest)"
+                      exit 1
+                    fi
+                    echo "${c}_image=$ECR_REGISTRY/$repo@$digest" >> "$GITHUB_OUTPUT"
+                  done
+
+            - name: Trivy scan — kodus-runtime-hub
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.hub_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-hub.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Trivy scan — kodus-runtime-worker
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.worker_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-worker.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Trivy scan — kodus-runtime-fleet
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: ${{ steps.runtime_build.outputs.fleet_image }}
+                  format: "sarif"
+                  output: "trivy-runtime-fleet.sarif"
+                  severity: "CRITICAL,HIGH"
+                  ignore-unfixed: true
+                  limit-severities-for-sarif: true
+                  exit-code: "0"
+
+            - name: Upload Trivy SARIF — runtime-hub
+              uses: github/codeql-action/upload-sarif@v4
+              with:
+                  sarif_file: trivy-runtime-hub.sarif
+                  category: trivy-prod-runtime-hub
+
+            - name: Upload Trivy SARIF — runtime-worker
+              uses: github/codeql-action/upload-sarif@v4
+              with:
+                  sarif_file: trivy-runtime-worker.sarif
+                  category: trivy-prod-runtime-worker
+
+            - name: Upload Trivy SARIF — runtime-fleet
+              uses: github/codeql-action/upload-sarif@v4
+              with:
+                  sarif_file: trivy-runtime-fleet.sarif
+                  category: trivy-prod-runtime-fleet
+
+            # Its own infra PR (Atlantis project aws-prod-runtime-control-plane,
+            # autoplan off), applied by hand after the product deploy PR.
+            - name: Checkout infra repo (runtime)
+              uses: actions/checkout@v6.0.2
+              with:
+                  repository: ${{ env.INFRA_REPO }}
+                  ref: ${{ env.INFRA_BASE_BRANCH }}
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra-runtime
+
+            - name: Update runtime tfvars (Deploy new images)
+              run: |
+                  set -euo pipefail
+
+                  FILE="infra-runtime/${{ env.RUNTIME_INFRA_TFVARS_PATH }}"
+
+                  ./scripts/gitops/update-runtime-tfvars-deploy.sh \
+                    "$FILE" \
+                    "${{ steps.runtime_build.outputs.hub_image }}" \
+                    "${{ steps.runtime_build.outputs.worker_image }}" \
+                    "${{ steps.runtime_build.outputs.fleet_image }}" \
+                    "${{ env.IMAGE_TAG }}"
+
+                  echo "Updated $FILE"
+
+            - name: Verify runtime infra changes scope
+              run: |
+                  set -euo pipefail
+                  cd infra-runtime
+                  changed="$(git diff --name-only)"
+                  if [ "$(echo "$changed" | wc -l | tr -d ' ')" -ne 1 ]; then
+                    echo "Expected exactly 1 changed file in infra repo."
+                    exit 1
+                  fi
+                  if [ "$changed" != "${{ env.RUNTIME_INFRA_TFVARS_PATH }}" ]; then
+                    echo "Unexpected changed file: $changed"
+                    exit 1
+                  fi
+
+            - name: Create PR (Runtime deploy)
+              id: create_runtime_pr
+              uses: peter-evans/create-pull-request@v8.1.1
+              with:
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra-runtime
+                  branch: deploy/prod-runtime-${{ env.IMAGE_TAG }}
+                  base: ${{ env.INFRA_BASE_BRANCH }}
+                  title: "PROD Runtime Deploy: New version ${{ env.IMAGE_TAG }}"
+                  commit-message: "prod: deploy runtime v${{ env.IMAGE_TAG }}"
+                  body: |
+                      ## Kody Runtime control plane deploy
+                      Pins `hub_image`, `worker_image`, `fleet_image` by digest and sets
+                      `release_version` to `${{ env.IMAGE_TAG }}`.
+
+                      Apply only when all of these hold:
+                      - [ ] the product deploy PR `PROD Deploy: New version ${{ env.IMAGE_TAG }}` is applied
+                        and healthy (the product worker must already accept this Runtime's Run report);
+                      - [ ] the product runs with `API_RUNTIME_ENABLED=true` (it declares the Runtime's
+                        retry exchange; without it the Runtime worker stops at boot);
+                      - [ ] no Run is live and no template is building (an apply restarts the services).
+
+                      ## Atlantis Commands
+                      ```bash
+                      atlantis plan -p aws-prod-runtime-control-plane
+                      ```
+                      ```bash
+                      atlantis apply -p aws-prod-runtime-control-plane
+                      ```
+
+                      ## Rollback
+                      Revert this PR and apply via Atlantis.
+
+                      ---
+                      *Triggered by: @${{ github.actor }}*
+
+            - name: Notify Discord (Runtime deploy failed)
+              if: failure()
+              env:
+                  DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_INTERNAL || secrets.DISCORD_WEBHOOK }}
+              run: |
+                  if [ -n "$DISCORD_WEBHOOK" ]; then
+                    curl -H "Content-Type: application/json" -X POST "$DISCORD_WEBHOOK" -d '{
+                      "embeds": [{
+                        "title": "❌ PROD: Runtime build/deploy PR failed",
+                        "description": "Kody Runtime v${{ env.IMAGE_TAG }} was not published (the product deploy is not affected)",
+                        "color": 15158332,
+                        "fields": [
+                          {"name": "Run", "value": "[View Run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})", "inline": false}
                         ],
                         "timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%S.000Z)'"
                       }]

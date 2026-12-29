@@ -5,6 +5,7 @@ import { Button } from "@components/ui/button";
 import { SvgGithub } from "@components/ui/icons/SvgGithub";
 import { SvgGitlab } from "@components/ui/icons/SvgGitlab";
 import { signIn } from "next-auth/react";
+import { pathAfterSignIn } from "src/core/utils/path-after-sign-in";
 import { AuthProviders } from "src/lib/auth/types";
 
 export const OAuthButtons = ({ isSignUp = false }: { isSignUp?: boolean }) => {
@@ -15,17 +16,12 @@ export const OAuthButtons = ({ isSignUp = false }: { isSignUp?: boolean }) => {
     const handleProviderLogin = async (provider: AuthProviders) => {
         await signIn(provider, {
             redirect: true,
-            redirectTo: callbackUrl ?? (isSignUp ? "/setup" : "/"),
+            redirectTo: pathAfterSignIn(callbackUrl),
         });
     };
 
     return (
         <div className="flex flex-col gap-3">
-            {/* <Button variant="outline" className="w-1/3" onClick={() => handleProviderLogin(AuthProviders.GOOGLE)}>
-                <SvgGoogle className="h-full" />
-                    Google
-                </Button> */}
-
             <Button
                 size="lg"
                 variant="helper"

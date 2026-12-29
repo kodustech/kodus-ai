@@ -72,6 +72,34 @@ const SEED_SPANS = [
         'type': 'system',
         'gen_ai.run.name': 'code-review-security',
     }),
+    // rule learning on the managed model: no stamped route (#2890)
+    span({
+        'gen_ai.usage.total_tokens': 900,
+        'gen_ai.usage.input_tokens': 800,
+        'gen_ai.usage.output_tokens': 100,
+        'gen_ai.response.model': 'deepseek-v4-flash',
+        'type': 'system',
+        'gen_ai.run.name': 'generateKodyRules.generate',
+    }),
+    // rule upkeep whose run name lands in no area
+    span({
+        'gen_ai.usage.total_tokens': 300,
+        'gen_ai.usage.input_tokens': 250,
+        'gen_ai.usage.output_tokens': 50,
+        'gen_ai.response.model': 'deepseek-v4-flash',
+        'type': 'system',
+        'gen_ai.run.name': 'commentIrrelevanceFilter',
+    }),
+    // rule upkeep on a BYOK slot, route stamped by the router
+    span({
+        'gen_ai.usage.total_tokens': 700,
+        'gen_ai.usage.input_tokens': 600,
+        'gen_ai.usage.output_tokens': 100,
+        'gen_ai.response.model': 'claude-sonnet-5',
+        'type': 'byok',
+        'gen_ai.run.name': 'kody-rules.atom-decomposition',
+        'route': 'ruleGeneration',
+    }),
     // wrapper span with NO usage — must be left unstamped
     span({ 'gen_ai.response.model': 'claude-sonnet-5', 'type': 'system' }),
 ];
@@ -113,25 +141,39 @@ describe('token-usage migration (integration)', () => {
             { name: 'attributes.organizationId_1_createdAt_-1' },
         );
 
+        await c.createIndex(
+            { 'attributes.organizationId': 1, 'timestamp': 1 },
+            { name: 'tu_cover_byok_v5' },
+        );
+        await c.createIndex(
+            { 'attributes.tu.sys': 1 },
+            { name: 'tu_cover_sys_v4' },
+        );
         await ensureTokenUsageIndexes(db);
         await ensureTokenUsageIndexes(db); // idempotent — no throw
 
         const names = (await c.indexes()).map((i) => i.name);
-        expect(names).toContain('tu_cover_byok');
-        expect(names).toContain('tu_cover_sys');
+        expect(names).not.toContain('tu_cover_byok_v5');
+        expect(names).toContain('tu_cover_byok_v6');
+        expect(names).toContain('tu_legacy_fireworks_v1');
+        expect(names).toContain('kodus_publication_v1');
+        expect(names).toContain('tu_cover_sys_v5');
+        expect(names).not.toContain('tu_cover_sys_v4');
         expect(names).not.toContain('attributes.organizationId_1_createdAt_-1');
 
         const byok = (await c.indexes()).find(
-            (i) => i.name === 'tu_cover_byok',
+            (i) => i.name === 'tu_cover_byok_v6',
         );
+        expect(byok?.key._id).toBe(1);
         expect(byok?.partialFilterExpression).toEqual({
             'attributes.tu.isByok': true,
         });
 
         await dropTokenUsageIndexes(db);
         const after = (await c.indexes()).map((i) => i.name);
-        expect(after).not.toContain('tu_cover_byok');
-        expect(after).not.toContain('tu_cover_sys');
+        expect(after).not.toContain('tu_cover_byok_v6');
+        expect(after).not.toContain('tu_legacy_fireworks_v1');
+        expect(after).not.toContain('tu_cover_sys_v5');
     });
 
     it('backfills tu identical to deriveTu, skips usage-less spans, idempotent', async () => {
@@ -145,7 +187,7 @@ describe('token-usage migration (integration)', () => {
             sleepMs: 0,
             batch: 100,
         });
-        expect(first.stamped).toBe(3); // the 3 with usage; wrapper skipped
+        expect(first.stamped).toBe(6); // the 6 with usage; wrapper skipped
 
         // The load-bearing check: pipeline output === write-path deriveTu output.
         const docs = await c.find({ _id: { $in: ids } }).toArray();
@@ -168,6 +210,18 @@ describe('token-usage migration (integration)', () => {
             input: 250000,
             total: 300000,
         });
+
+        // Learning and upkeep count as Rule Generation on the managed path too.
+        for (const runName of [
+            'generateKodyRules.generate',
+            'commentIrrelevanceFilter',
+            'kody-rules.atom-decomposition',
+        ]) {
+            const doc = docs.find(
+                (d) => d.attributes['gen_ai.run.name'] === runName,
+            );
+            expect(doc?.attributes.tu?.route).toBe('ruleGeneration');
+        }
 
         const second = await backfillTokenUsageTu(db, {
             sleepMs: 0,

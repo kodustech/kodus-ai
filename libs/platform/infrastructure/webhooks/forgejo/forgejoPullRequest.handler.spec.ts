@@ -305,4 +305,20 @@ describe('ForgejoPullRequestHandler push events', () => {
         ).not.toHaveBeenCalled();
         expect(outboxRepository.create).not.toHaveBeenCalled();
     });
+
+    it('hands the signature the delivery carried to the context lookup', async () => {
+        const signature = { kind: 'hmac', digest: 'ab', rawBody: 'e30=' };
+
+        await handler.execute({
+            event: 'push',
+            platformType: PlatformType.FORGEJO,
+            payload: makeForgejoPushPayload(),
+            signature,
+        } as any);
+
+        expect(webhookContextService.getContext).toHaveBeenCalled();
+        for (const call of webhookContextService.getContext.mock.calls) {
+            expect(call[2]).toEqual(expect.objectContaining({ signature }));
+        }
+    });
 });

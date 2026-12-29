@@ -6,10 +6,62 @@ import {
     Role,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { AppAbility } from '@libs/identity/domain/permissions/types/permissions.types';
-import { PolicyHandler } from '@libs/identity/domain/permissions/types/policy.types';
+import {
+    PolicyHandler,
+    PolicyHandlerCallback,
+} from '@libs/identity/domain/permissions/types/policy.types';
+import { CONNECTION_SCOPED_READS } from '@libs/identity/domain/permissions/policies/role-policies';
+
+/**
+ * Marks a policy that grants an organization-wide read of data that belongs
+ * to Git connections: `PolicyGuard` holds it to members granted every
+ * connection unless the handler narrows the read itself.
+ */
+export const CONNECTION_SCOPED_READ = Symbol('connectionScopedRead');
+
+const isConnectionScopedRead = (action: Action, resource: ResourceType) =>
+    action === Action.Read && CONNECTION_SCOPED_READS.has(resource);
+
+const tagged = <H extends PolicyHandler>(handler: H, scopedRead: boolean): H =>
+    scopedRead
+        ? Object.assign(handler, { [CONNECTION_SCOPED_READ]: true })
+        : handler;
+
+export const isConnectionScopedReadPolicy = (handler: unknown): boolean =>
+    !!handler &&
+    (handler as Record<symbol, unknown>)[CONNECTION_SCOPED_READ] === true;
 
 const getNestedValue = (obj: any, path: string): any => {
+    if (!path) return undefined;
     return path.split('.').reduce((acc, key) => acc?.[key], obj);
+};
+
+/**
+ * The repository id a policy checks, read only from the request sources the
+ * policy names. A source without a key is never read, so a value sent where
+ * the handler does not look cannot satisfy the check; and only a single
+ * string or number counts, so a list cannot match one allowed id while the
+ * handler acts on another.
+ */
+const readRepoId = (
+    request: any,
+    key: { params?: string; query?: string; body?: string } | undefined,
+): string | number | undefined => {
+    const sources: Array<[unknown, string | undefined]> = [
+        [request?.params, key?.params],
+        [request?.query, key?.query],
+        [request?.body, key?.body],
+    ];
+    for (const [source, path] of sources) {
+        if (!path) continue;
+        const value = getNestedValue(source, path);
+        if (value === undefined || value === null || value === '') continue;
+        if (typeof value === 'string' || typeof value === 'number') {
+            return value;
+        }
+        return undefined;
+    }
+    return undefined;
 };
 
 export const extractReposFromAbility = (
@@ -54,20 +106,23 @@ export const checkPermissions = (params: {
     action: Action;
     resource: ResourceType;
     status?: STATUS[];
-}): PolicyHandler => {
+}): PolicyHandlerCallback => {
     const { action, resource, status = [STATUS.ACTIVE] } = params;
 
-    return (ability, request) => {
-        if (!request.user?.organization?.uuid) {
-            return false;
-        }
+    return tagged(
+        (ability, request) => {
+            if (!request.user?.organization?.uuid) {
+                return false;
+            }
 
-        if (!status.includes(request.user.status)) {
-            return false;
-        }
+            if (!status.includes(request.user.status)) {
+                return false;
+            }
 
-        return ability.can(action, resource);
-    };
+            return ability.can(action, resource);
+        },
+        isConnectionScopedRead(action, resource),
+    );
 };
 
 /**
@@ -84,20 +139,27 @@ export const checkPermissions = (params: {
 export const checkAnyPermission = (
     options: Array<{ action: Action; resource: ResourceType }>,
     status: STATUS[] = [STATUS.ACTIVE],
-): PolicyHandler => {
-    return (ability, request) => {
-        if (!request.user?.organization?.uuid) {
-            return false;
-        }
+): PolicyHandlerCallback => {
+    return tagged(
+        (ability, request) => {
+            if (!request.user?.organization?.uuid) {
+                return false;
+            }
 
-        if (!status.includes(request.user.status)) {
-            return false;
-        }
+            if (!status.includes(request.user.status)) {
+                return false;
+            }
 
-        return options.some(({ action, resource }) =>
-            ability.can(action, resource),
-        );
-    };
+            return options.some(({ action, resource }) =>
+                ability.can(action, resource),
+            );
+        },
+        // Any scoped option makes the whole choice one: the handler may
+        // serve the scoped data to whoever passes.
+        options.some(({ action, resource }) =>
+            isConnectionScopedRead(action, resource),
+        ),
+    );
 };
 
 /**
@@ -126,7 +188,7 @@ export const checkRepoPermissions = (params: {
         custom?: string | number | (() => string | number) | null;
     };
     status?: STATUS[];
-}): PolicyHandler => {
+}): PolicyHandlerCallback => {
     const { action, resource, repo, status = [STATUS.ACTIVE] } = params;
 
     return (ability, request) => {
@@ -139,9 +201,7 @@ export const checkRepoPermissions = (params: {
         }
 
         const repoId =
-            getNestedValue(request?.params, repo.key?.params || '') ||
-            getNestedValue(request?.query, repo.key?.query || '') ||
-            getNestedValue(request?.body, repo.key?.body || '') ||
+            readRepoId(request, repo.key) ||
             (typeof repo.custom === 'function' ? repo.custom() : repo.custom) ||
             null;
 
@@ -158,10 +218,26 @@ export const checkRepoPermissions = (params: {
     };
 };
 
+/** The record of a setting that belongs to the workspace, not to one repository. */
+export const WORKSPACE_SETTINGS = 'global';
+
+/**
+ * Like checkRepoPermissions, for a setting that belongs to the workspace: the
+ * grant asked is the one on the workspace's own record, whatever repository
+ * the request names. A grant limited to assigned repositories does not hold
+ * it, unless the role's policy marks it `global`.
+ */
+export const checkWorkspacePermissions = (params: {
+    action: Action;
+    resource: ResourceType;
+    status?: STATUS[];
+}): PolicyHandlerCallback =>
+    checkRepoPermissions({ ...params, repo: { custom: WORKSPACE_SETTINGS } });
+
 export const checkRole = (params: {
     role: Role;
     status?: STATUS[];
-}): PolicyHandler => {
+}): PolicyHandlerCallback => {
     const { role, status = [STATUS.ACTIVE] } = params;
 
     return (ability, request) => {

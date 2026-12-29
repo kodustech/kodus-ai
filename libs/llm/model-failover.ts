@@ -23,6 +23,7 @@ import type { NormalizedModel } from '@libs/llm/byok-config';
 import {
     classifyLLMError,
     isAbortOrHardTimeout,
+    isConnectTimeout,
     isTerminalCategory,
     LlmErrorCategory,
     retriesWereExhausted,
@@ -69,11 +70,13 @@ export async function recordModelFailovers<T>(
  *    `retriesWereExhausted`).
  *  - CONTEXT_OVERFLOW — the prompt is too big; a same-class fallback won't fit it.
  *  - Abort / hard-timeout — the failure is latency or a cancel, not the model;
- *    re-running burns the whole timeout budget again.
+ *    re-running burns the whole timeout budget again. A CONNECT timeout is not
+ *    one: the endpoint never accepted the connection, nothing was waiting on
+ *    the model, and the fallback is another endpoint (#1844).
  *  - UNKNOWN — unclassified; stay conservative rather than spend a 2nd billed call.
  */
 export function shouldFailoverToNextModel(err: unknown): boolean {
-    if (isAbortOrHardTimeout(err)) {
+    if (isAbortOrHardTimeout(err) && !isConnectTimeout(err)) {
         return false;
     }
     const { category } = classifyLLMError(err);
@@ -103,13 +106,14 @@ export function shouldFailoverToNextModel(err: unknown): boolean {
         // UNKNOWN stays conservative even when retries were exhausted: exhaustion
         // says the failure is PERSISTENT, not what it is, so a 2nd billed call
         // would be a guess. Widening it is a separate decision from this one.
-        case LlmErrorCategory.CONTEXT_OVERFLOW:
-        case LlmErrorCategory.UNKNOWN:
         // REQUEST_REJECTED: the 400 may be the request we built, which the
         // fallback would refuse too.
+        case LlmErrorCategory.CONTEXT_OVERFLOW:
+        case LlmErrorCategory.UNKNOWN:
         case LlmErrorCategory.REQUEST_REJECTED:
         case LlmErrorCategory.CONFIG_INVALID:
             return false;
+        case LlmErrorCategory.GATEWAY_UNAVAILABLE:
         case LlmErrorCategory.TRANSIENT:
             return true;
         default:
@@ -221,7 +225,7 @@ export async function runWithModelFailover<T>(
         slot: NormalizedModel | undefined,
         control: FailoverAttemptControl,
     ) => Promise<T>,
-    opts: { runName: string; organizationId?: string },
+    opts: { runName: string; organizationId?: string; signal?: AbortSignal },
 ): Promise<T> {
     const attempts = distinctAttempts(slots);
 
@@ -259,8 +263,18 @@ export async function runWithModelFailover<T>(
             });
             return result;
         } catch (err) {
+            // Parallel calls can share the failing sibling's error by reference.
+            // Leave its attribution intact. A distinct failure still belongs
+            // to this attempt, but a cancelled run cannot start another one.
+            const { signal } = opts;
+            if (signal?.aborted && err === signal.reason) throw err;
             const isLast = i >= attempts.length - 1;
-            if (isLast || unsafeToRetry || !shouldFailoverToNextModel(err)) {
+            if (
+                isLast ||
+                signal?.aborted ||
+                unsafeToRetry ||
+                !shouldFailoverToNextModel(err)
+            ) {
                 // Terminal failure: no more attempts (or this error must not
                 // cascade). Emit ONE greppable [LLM-ERROR] line here — the single
                 // chokepoint every LLM.run call funnels through — so a failed LLM

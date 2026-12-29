@@ -3,7 +3,7 @@
 import "@testing-library/jest-dom";
 
 import { TooltipProvider } from "@components/ui/tooltip";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { PrListItem, ReviewNotices } from "./pr-list-item";
 
@@ -11,6 +11,12 @@ import { PrListItem, ReviewNotices } from "./pr-list-item";
 // prefetch; neither has anything to do with the link under test.
 jest.mock("@services/organizationParameters/hooks", () => ({
     useGetTimezone: () => "UTC",
+}));
+
+// The timeline's Run implementation has its own specs.
+jest.mock("./pr-runtime", () => ({
+    RequestRunButton: () => null,
+    RuntimeExecutionStep: () => <li>Kody Runtime</li>,
 }));
 
 jest.mock("@services/pull-requests", () => {
@@ -49,6 +55,50 @@ const renderRow = (latest) =>
             <PrListItem group={group(latest)} />
         </TooltipProvider>,
     );
+
+it("expands the production review card with Runtime in the same step list", () => {
+    const latest = execution({
+        reviewedCommitSha: "a".repeat(40),
+        codeReviewTimeline: [
+            {
+                uuid: "step-1",
+                stageLabel: "Checking Commits",
+                status: "success",
+                message: "Checking Commits",
+            },
+        ],
+    });
+    render(
+        <TooltipProvider>
+            <PrListItem
+                group={group(latest)}
+                runtime={{
+                    canRead: true,
+                    data: {
+                        repositoryId: "repo-1",
+                        prNumber: 42,
+                        environment: null,
+                        latest: null,
+                        commits: [
+                            {
+                                runId: "run-1",
+                                headSha: latest.reviewedCommitSha,
+                            },
+                        ],
+                    },
+                }}
+            />
+        </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /feat: something/ }));
+    expect(screen.getByRole("button", { name: /Review 1/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+    );
+    const steps = screen.getByRole("list", { name: "Execution steps" });
+    expect(within(steps).getByText("Checking Commits")).toBeInTheDocument();
+    expect(within(steps).getByText("Kody Runtime")).toBeInTheDocument();
+});
 
 /**
  * The suggestion count is the entry point the Cloud evaluator used and could
@@ -123,6 +173,76 @@ describe("PrListItem — conditional approval notice", () => {
         expect(
             screen.queryByText("Approval note unverified"),
         ).not.toBeInTheDocument();
+    });
+});
+
+describe("PrListItem — approval decision chip", () => {
+    it("says a risk hold is a risk hold, and why on hover", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "hold",
+                    reason: "Risk rule: Payments.",
+                    heldBy: "risk",
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Held by risk"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Risk rule: Payments.",
+        );
+    });
+
+    it("names the policy that approved", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "approve",
+                    reason: "Approved by policy Docs.",
+                    matchedPolicy: { id: "p1", name: "Docs" },
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Auto-approved"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Approved by policy Docs.",
+        );
+    });
+
+    it("shows the hold reason, not the policy, when approval was held after a match", async () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "hold",
+                    reason: "Automatic approval could not be confirmed.",
+                    matchedPolicy: { id: "p1", name: "Docs" },
+                },
+            }),
+        );
+
+        fireEvent.focus(screen.getByText("Approval held"));
+        expect(await screen.findByRole("tooltip")).toHaveTextContent(
+            "Automatic approval could not be confirmed.",
+        );
+        expect(
+            screen.queryByText(/Approved by policy/),
+        ).not.toBeInTheDocument();
+    });
+
+    it("stays quiet when no policy matched or approval is off", () => {
+        renderRow(
+            execution({
+                approvalDecision: {
+                    kind: "out-of-scope",
+                    reason: "No approval policy matched.",
+                },
+            }),
+        );
+
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
+        expect(screen.queryByText("Approval held")).not.toBeInTheDocument();
     });
 });
 
@@ -255,5 +375,51 @@ describe("PrListItem — review mode", () => {
 
         expect(screen.queryByText("Balanced")).not.toBeInTheDocument();
         expect(screen.queryByText("Heavy")).not.toBeInTheDocument();
+    });
+});
+
+describe("PrListItem — approval badge", () => {
+    const row = (status, overrides = {}) =>
+        execution({ automationExecution: { status }, ...overrides });
+    const renderRow = (latest, executions = [latest]) =>
+        render(
+            <TooltipProvider>
+                <PrListItem
+                    group={{
+                        prId: "pr-1",
+                        latest,
+                        executions,
+                        reviewCount: executions.length,
+                    }}
+                />
+            </TooltipProvider>,
+        );
+    const approve = { kind: "approve", reason: "All met." };
+    const hold = { kind: "hold", reason: "No policy matched." };
+
+    it("shows the decision the PR stands on when the newest run was skipped", () => {
+        renderRow(row("skipped", { prApprovalDecision: approve }));
+        expect(screen.getByText("Auto-approved")).toBeInTheDocument();
+    });
+
+    it("shows the PR's decision, not the held one of the row's own run", () => {
+        renderRow(
+            row("success", {
+                approvalDecision: hold,
+                prApprovalDecision: approve,
+            }),
+        );
+        expect(screen.getByText("Auto-approved")).toBeInTheDocument();
+        expect(screen.queryByText("Approval held")).not.toBeInTheDocument();
+    });
+
+    it("falls back to the run's own decision when the server sent none", () => {
+        renderRow(row("success", { approvalDecision: hold }));
+        expect(screen.getByText("Approval held")).toBeInTheDocument();
+    });
+
+    it("shows no badge while the newest review is still running", () => {
+        renderRow(row("in_progress", { prApprovalDecision: approve }));
+        expect(screen.queryByText("Auto-approved")).not.toBeInTheDocument();
     });
 });

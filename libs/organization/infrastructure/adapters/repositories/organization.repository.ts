@@ -42,7 +42,9 @@ export class OrganizationDatabaseRepository implements IOrganizationRepository {
                 where: {
                     ...otherFilterAttributes,
                 },
-                relations: ['users'],
+                relations: {
+                    users: true,
+                },
             };
 
             if (users) {
@@ -87,7 +89,9 @@ export class OrganizationDatabaseRepository implements IOrganizationRepository {
             where: {
                 ...otherFilterAttributes,
             },
-            relations: ['users'],
+            relations: {
+                users: true,
+            },
         };
 
         if (users?.every((user) => user?.uuid)) {

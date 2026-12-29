@@ -65,6 +65,7 @@ import {
 } from "../../../../_components/context";
 import { useCodeReviewRouteParams } from "../../../../_hooks";
 import { ActiveFiltersChips } from "./active-filters-chips";
+import { KodyRulesAutoPauseHistorySheet } from "./auto-pause-history-sheet";
 import { BulkActionToolbar } from "./bulk-action-toolbar";
 import { BulkDeleteConfirmationModal } from "./bulk-delete-confirmation-modal";
 import { KodyRulesConfigurationSheet } from "./configuration-sheet";
@@ -301,6 +302,33 @@ const KodyRulesPageContent = () => {
     useEffect(() => {
         if (deepLinkedRule) setDetailRuleId(deepLinkedRule);
     }, [deepLinkedRule]);
+
+    // The auto-pause notifications link here (?autoPauseHistory=1). Opened
+    // when the param appears, on mount or on a client-side navigation.
+    const [autoPauseHistoryOpen, setAutoPauseHistoryOpen] = useState(false);
+    const deepLinkedAutoPauseHistory =
+        searchParams?.get("autoPauseHistory") ?? null;
+    const [seenAutoPauseHistoryParam, setSeenAutoPauseHistoryParam] = useState<
+        string | null
+    >(null);
+    if (deepLinkedAutoPauseHistory !== seenAutoPauseHistoryParam) {
+        setSeenAutoPauseHistoryParam(deepLinkedAutoPauseHistory);
+        if (deepLinkedAutoPauseHistory) setAutoPauseHistoryOpen(true);
+    }
+    // Closing drops the param so a refresh doesn't reopen it.
+    const handleAutoPauseHistoryOpenChange = (open: boolean) => {
+        setAutoPauseHistoryOpen(open);
+        if (open) return;
+        const params = new URLSearchParams(window.location.search);
+        if (!params.has("autoPauseHistory")) return;
+        params.delete("autoPauseHistory");
+        const next = params.toString();
+        window.history.replaceState(
+            null,
+            "",
+            next ? `${pathname}?${next}` : pathname,
+        );
+    };
 
     // Push filter state into the URL whenever it changes so refresh / share
     // restores it. Skips the very first run (before initial URL was parsed)
@@ -1308,6 +1336,14 @@ const KodyRulesPageContent = () => {
                 onOpenChange={setConfigOpen}
                 isRepoView={isRepoView}
                 isGlobalView={isGlobalView}
+                onOpenAutoPauseHistory={() => setAutoPauseHistoryOpen(true)}
+            />
+
+            <KodyRulesAutoPauseHistorySheet
+                open={autoPauseHistoryOpen}
+                onOpenChange={handleAutoPauseHistoryOpenChange}
+                repositoryId={repositoryId}
+                directoryId={directoryId}
             />
 
             {/* Not gated on the table view: the sheet is also how a deep link

@@ -13,6 +13,7 @@ import {
     ResourceType,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import {
+    AppliesConnectionScope,
     CheckPolicies,
     PolicyGuard,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
@@ -69,6 +70,7 @@ export class SpendLimitController {
     }
 
     @Get()
+    @AppliesConnectionScope()
     @CheckPolicies(
         checkPermissions({
             action: Action.Read,
@@ -83,9 +85,7 @@ export class SpendLimitController {
             'the UI can show found prices and warn about unpriceable models.',
     })
     async get(@Query('teamId') teamId?: string) {
-        return this.getSpendLimitConfigUseCase.execute(
-            this.resolveOrg(teamId),
-        );
+        return this.getSpendLimitConfigUseCase.execute(this.resolveOrg(teamId));
     }
 
     @Post()
@@ -103,17 +103,27 @@ export class SpendLimitController {
     })
     async update(@Body() dto: UpdateSpendLimitDto) {
         const organizationAndTeamData = this.resolveOrg(dto.teamId);
-        const models = await this.getOrgByokModelsUseCase.execute(
+        const {
+            editable: models,
+            kodus,
+            gatewayOnly,
+        } = await this.getOrgByokModelsUseCase.pricingScope(
             organizationAndTeamData,
         );
 
         try {
+            const missing = kodus.filter((m) => !m.priced);
+            if (dto.enabled && missing.length)
+                throw new SpendLimitPriceabilityError(
+                    missing.map((m) => m.model),
+                );
             return await this.configureSpendLimitUseCase.execute({
                 organizationAndTeamData,
                 enabled: dto.enabled,
                 monthlyLimitUsd: dto.monthlyLimitUsd,
                 scope: dto.scope,
                 modelPricing: dto.modelPricing,
+                gatewayOnly,
                 models,
             });
         } catch (error) {

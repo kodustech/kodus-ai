@@ -6,6 +6,7 @@ const ledgerSlot = {
     env: 'LEDGER_TOKEN',
 };
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import * as yaml from 'js-yaml';
 
 import { CLI_SECRET_MASK } from '@libs/code-review/domain/custom-agents/cli-secrets';
 import { customAgentsRevisionsAtLevel } from '@libs/code-review/domain/custom-agents/revision';
@@ -47,12 +48,22 @@ const buildUseCase = (
         directoryConfigs?: Record<string, unknown>;
         license?: Record<string, unknown>;
         byok?: unknown;
+        /** On the Ultra review alpha; on unless a test says otherwise. */
+        ultraEnabled?: boolean;
+        centralizedConfigPrService?: Record<string, unknown>;
     } = {},
 ) => {
     const createOrUpdateParametersUseCase = {
         execute: jest.fn().mockResolvedValue(true),
     };
     const eventEmitter = { emit: jest.fn() };
+    const validateOrganizationLicense = jest.fn().mockResolvedValue(
+        stored.license ?? {
+            valid: true,
+            subscriptionStatus: 'active',
+            planType: 'teams_byok',
+        },
+    );
     const useCase = new UpdateOrCreateCodeReviewParameterUseCase(
         {
             findByKey: jest.fn().mockResolvedValue({
@@ -107,7 +118,7 @@ const buildUseCase = (
         { ensure: jest.fn() } as any,
         { detectAndSaveReferences: jest.fn() } as any,
         { buildConfigKey: jest.fn().mockReturnValue('config-key') } as any,
-        {
+        (stored.centralizedConfigPrService ?? {
             getCentralizedRepositoryIfEnabled: jest
                 .fn()
                 .mockResolvedValue(null),
@@ -115,23 +126,21 @@ const buildUseCase = (
             createMutationPullRequestIfEnabled: jest
                 .fn()
                 .mockResolvedValue({ mode: 'direct' }),
-        } as any,
+        }) as any,
         { find: jest.fn().mockResolvedValue([]) } as any,
         {
             getBYOKConfig: jest.fn().mockResolvedValue(stored.byok ?? null),
             getSubscriptionStatus: jest.fn(),
         } as any,
         { execute: jest.fn().mockResolvedValue(undefined) } as any,
-        {
-            validateOrganizationLicense: jest.fn().mockResolvedValue(
-                stored.license ?? {
-                    valid: true,
-                    subscriptionStatus: 'active',
-                    planType: 'teams_byok',
-                },
-            ),
-        } as any,
+        { validateOrganizationLicense } as any,
         { codeReviewSettingsUpdated: jest.fn() } as any,
+        undefined,
+        {
+            isEnabledFor: jest
+                .fn()
+                .mockResolvedValue(stored.ultraEnabled ?? true),
+        } as any,
     );
 
     const save = async (
@@ -166,7 +175,13 @@ const buildUseCase = (
             : repository.configs;
     };
 
-    return { save, eventEmitter, useCase, createOrUpdateParametersUseCase };
+    return {
+        save,
+        eventEmitter,
+        useCase,
+        createOrUpdateParametersUseCase,
+        validateOrganizationLicense,
+    };
 };
 
 describe('UpdateOrCreateCodeReviewParameterUseCase — custom agents', () => {
@@ -595,6 +610,102 @@ describe('UpdateOrCreateCodeReviewParameterUseCase — custom agents', () => {
     });
 });
 
+describe('UpdateOrCreateCodeReviewParameterUseCase — custom agents and kodus-config.yml', () => {
+    const storedAgents = {
+        customAgents: [ledgerAgent([])],
+        knowledge: [
+            {
+                path: 'docs/ledger.md',
+                kind: 'doc',
+                linkedTo: [{ agentId: 'ledger-agent' }],
+            },
+        ],
+    };
+
+    it('a sync of a repository keeps its stored agents and knowledge and drops what the file no longer has', async () => {
+        const configs = await buildUseCase({
+            ...storedAgents,
+            ignorePaths: ['legacy/**'],
+        }).save({ summary: { generatePRSummary: false } }, { source: 'sync' });
+
+        expect(configs.customAgents).toEqual(storedAgents.customAgents);
+        expect(configs.knowledge).toEqual(storedAgents.knowledge);
+        expect(configs.summary).toEqual({ generatePRSummary: false });
+        expect(configs.ignorePaths).toBeUndefined();
+    });
+
+    it('a sync of the global config keeps its stored agents and knowledge', async () => {
+        const { useCase, createOrUpdateParametersUseCase } = buildUseCase(
+            {},
+            { globalConfigs: storedAgents },
+        );
+
+        await useCase.execute({
+            actor: {
+                source: 'sync',
+                organizationId: 'org-1',
+                userId: 'kody',
+                userEmail: 'kody@kodus.io',
+            },
+            configValue: { summary: { generatePRSummary: false } },
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            skipAuthorization: true,
+        } as any);
+
+        const saved = createOrUpdateParametersUseCase.execute.mock.calls[0][1];
+        expect(saved.configs.customAgents).toEqual(storedAgents.customAgents);
+        expect(saved.configs.knowledge).toEqual(storedAgents.knowledge);
+        expect(saved.configs.summary).toEqual({ generatePRSummary: false });
+    });
+
+    it('a save in centralized mode stores the agents and leaves them out of the proposed kodus-config.yml', async () => {
+        const centralizedConfigPrService = {
+            getCentralizedRepositoryIfEnabled: jest.fn().mockResolvedValue({
+                id: 'central-repo-1',
+                name: 'centralized-config',
+            }),
+            getScopedKodusConfigFileContent: jest.fn().mockResolvedValue(null),
+            createMutationPullRequestIfEnabled: jest.fn().mockResolvedValue({
+                mode: 'centralized-pr',
+                prUrl: 'https://example.test/pr/1',
+                pending: true,
+            }),
+            buildCentralizedPath: jest
+                .fn()
+                .mockImplementation(({ repositoryFolder, relativePath }) =>
+                    repositoryFolder === 'global'
+                        ? relativePath
+                        : `${repositoryFolder}/${relativePath}`,
+                ),
+        };
+
+        const configs = await buildUseCase(
+            {},
+            { centralizedConfigPrService },
+        ).save(
+            {
+                ...storedAgents,
+                ignorePaths: ['src/generated/**'],
+            },
+            { source: 'web' },
+        );
+
+        expect(configs.customAgents).toEqual(storedAgents.customAgents);
+
+        const mutationRequest =
+            centralizedConfigPrService.createMutationPullRequestIfEnabled.mock
+                .calls[0][0];
+        const files = mutationRequest.files({ repositoryFolder: 'ledger' });
+        const parsedFile = yaml.load(files[0]?.content) as Record<string, any>;
+        expect(parsedFile.ignorePaths).toEqual(['src/generated/**']);
+        expect(parsedFile.customAgents).toBeUndefined();
+        expect(parsedFile.knowledge).toBeUndefined();
+    });
+});
+
 describe('UpdateOrCreateCodeReviewParameterUseCase — heavy review mode', () => {
     const FREE = {
         valid: true,
@@ -704,6 +815,25 @@ describe('UpdateOrCreateCodeReviewParameterUseCase — locked review modes', () 
             { source: 'web' },
         );
         expect(configs.riskReviewRouting?.riskFound).toBe('ultra');
+    });
+
+    it('refuses Ultra outside its alpha, from the mode or a risk route, before reading the plan', async () => {
+        for (const configValue of [
+            { reviewMode: 'ultra' },
+            { riskReviewRouting: { riskFound: 'ultra' } },
+        ]) {
+            const { save, validateOrganizationLicense } = buildUseCase(
+                {},
+                {
+                    ultraEnabled: false,
+                    byok: trioConfig(['m1', 'm2', 'm3']),
+                },
+            );
+            await expect(save(configValue, { source: 'web' })).rejects.toThrow(
+                'Ultra review is not available for this organization yet',
+            );
+            expect(validateOrganizationLicense).not.toHaveBeenCalled();
+        }
     });
 
     it('refuses Ultra on free, from the mode or a risk route', async () => {

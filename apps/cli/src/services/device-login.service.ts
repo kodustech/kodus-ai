@@ -40,8 +40,10 @@ export async function loginViaDeviceCode({
         expiresIn: init.expiresIn,
     });
 
+    // Open the page without the code: the user types the code this terminal
+    // shows, which is what ties the approval to this device.
     try {
-        await open(init.verificationUriComplete);
+        await open(init.verificationUri);
     } catch {
         // Headless: user opens the URL on another device.
     }

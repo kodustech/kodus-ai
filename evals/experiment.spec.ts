@@ -107,8 +107,23 @@ describe('evals/experiment.js affectedSteps', () => {
     };
     const filesOf = (name: string) => files[name] || [];
 
+    it.each([
+        'libs/code-review/workflow/implementation-files.ts',
+        'libs/code-review/infrastructure/adapters/services/pullRequestManager.service.ts',
+    ])('tracks snapshot-only dependency %s even when the smoke omits it', (file) => {
+        const { changedEngineFiles } = require('./shared/engine-files');
+        expect(affectedSteps([file], () => [])).toEqual(['implementation-check']);
+        expect(changedEngineFiles([file], [], 'evals/implementation-check/run.js')).toEqual([file]);
+    });
+
     it('runs the experiment of a step whose production files the change touched', () => {
         expect(affectedSteps(['libs/code-review/pipeline/stages/agent-review.stage.ts', 'README.md'], filesOf, steps)).toEqual(['dedup']);
+    });
+
+    it('runs a step listed by its own files only when one of them changed', () => {
+        const byFile = { 'repeat-check': { smoke: [], files: ['libs/code-review/infrastructure/agents/engine/repeat-check.ts'] } };
+        expect(affectedSteps(['libs/code-review/infrastructure/agents/engine/repeat-check.ts'], filesOf, byFile)).toEqual(['repeat-check']);
+        expect(affectedSteps(['libs/code-review/pipeline/stages/agent-review.stage.ts'], filesOf, byFile)).toEqual([]);
     });
 
     it('ignores a change to the eval or to files no step loads', () => {

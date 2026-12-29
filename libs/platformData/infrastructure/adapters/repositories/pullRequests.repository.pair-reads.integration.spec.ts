@@ -82,6 +82,11 @@ let available = false;
                 // Repository B shares both numbers with A.
                 pr('B', 1, [suggestion('b1-1', { severity: 'low' })]),
                 pr('B', 2, []),
+                // Repository C, PR 9: one finding Kody saw implemented.
+                pr('C', 9, [
+                    suggestion('c9-1'),
+                    suggestion('c9-2', { implementationStatus: 'implemented' }),
+                ]),
             ] as any[]);
             repository = new PullRequestsRepository(model as any);
         }, 30_000);
@@ -91,6 +96,53 @@ let available = false;
                 if (available) await connection.dropDatabase();
                 await connection.close();
             }
+        });
+
+        it('reads a delivered agent summary once for reactions only, even without inline findings', async () => {
+            const { insertedId } = await model.collection.insertOne({
+                ...pr('summary', 99, []),
+                files: [],
+                prLevelSuggestions: [
+                    suggestion('summary-id', {
+                        customAgent: { id: 'agent' },
+                        comment: { id: 123 },
+                    }),
+                    suggestion('ordinary', { comment: { id: 456 } }),
+                    suggestion('failed', {
+                        customAgent: { id: 'agent' },
+                        deliveryStatus: 'not_sent',
+                    }),
+                ],
+            } as any);
+            const read = (include: boolean) =>
+                repository.findPullRequestsWithDeliveredSuggestions(
+                    ORG,
+                    [99],
+                    'open',
+                    [{ repositoryId: 'summary', number: 99 }],
+                    include,
+                );
+            expect(await read(false)).toEqual([]);
+            expect(await read(true)).toStrictEqual([
+                {
+                    _id: insertedId,
+                    url: null,
+                    number: 99,
+                    organizationId: ORG,
+                    status: 'open',
+                    provider: 'github',
+                    repository: { id: 'summary', name: 'repo-summary' },
+                    approvalReasonDeliveryFailure: null,
+                    suggestions: [
+                        {
+                            id: 'summary-id',
+                            deliveryStatus: 'sent',
+                            prLevel: true,
+                            comment: { id: 123 },
+                        },
+                    ],
+                },
+            ]);
         });
 
         it('counts suggestions for the pairs asked, not for a same-numbered PR elsewhere', async () => {
@@ -156,6 +208,26 @@ let available = false;
             expect(found[0].suggestions.map((s) => s.id).sort()).toEqual([
                 'a1-1',
                 'a1-2',
+            ]);
+        });
+
+        // The approval hold counts an implemented finding as closed.
+        it('returns each delivered suggestion with its implementation status', async () => {
+            const [found] =
+                await repository.findPullRequestsWithDeliveredSuggestions(
+                    ORG,
+                    [9],
+                    'open',
+                    [{ repositoryId: 'C', number: 9 }],
+                );
+
+            expect(
+                found.suggestions
+                    .map((s) => [s.id, s.implementationStatus])
+                    .sort(),
+            ).toEqual([
+                ['c9-1', 'not_implemented'],
+                ['c9-2', 'implemented'],
             ]);
         });
 

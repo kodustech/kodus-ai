@@ -1,11 +1,23 @@
 import Axios, { AxiosRequestConfig, AxiosResponse } from "axios";
 
+import {
+    isBlockedBeforeApi,
+    reportBlockedBeforeApi,
+} from "./blocked-before-api";
+
 const axiosClient = Axios.create({
     headers: {
         "Accept": "application/json",
         "Access-Control-Allow-Origin": "*",
         "Content-Type": "application/json",
     },
+});
+
+axiosClient.interceptors.response.use(undefined, (error) => {
+    if (isBlockedBeforeApi(error)) {
+        reportBlockedBeforeApi(error.config?.url, error.config?.method);
+    }
+    return Promise.reject(error);
 });
 
 export const axiosApi = {

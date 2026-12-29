@@ -108,6 +108,8 @@ Para usar tu propio PostgreSQL o MongoDB, define `USE_LOCAL_DB=false` y apunta l
 
 La API acepta `DATABASE_URL` y `MONGODB_URI`. Con el instalador, mantén `API_PG_DB_PASSWORD` y `API_MG_DB_PASSWORD` definidos. El instalador exige ambos y Compose sigue arrancando los contenedores incluidos.
 
+¿PostgreSQL detrás de PgBouncer u otro connection pooler, o en un clúster de alta disponibilidad? Consulta [PostgreSQL detrás de un connection pooler](/es/how_to_deploy/deploy_kodus/postgres_pooler).
+
 ### Configuración de RabbitMQ
 
 RabbitMQ es obligatorio. Mantén la URI sincronizada con el usuario, la contraseña y el virtual host.
@@ -124,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-El virtual host debe ser `kodus-ai`. Con tu propio broker, define `USE_LOCAL_RABBITMQ=false`, habilita el plugin `rabbitmq_delayed_message_exchange`, crea los virtual hosts `kodus-ai` y `kodus-ast`, y define `consumer_timeout = 7200000` en `rabbitmq.conf`. Los 30 minutos por defecto cierran el canal de las revisiones que duran más.
+El virtual host debe ser `kodus-ai`. Con tu propio broker, define `USE_LOCAL_RABBITMQ=false`, crea los virtual hosts `kodus-ai` y `kodus-ast`, y define `consumer_timeout = 7200000` en `rabbitmq.conf`. Los 30 minutos por defecto cierran el canal de las revisiones que duran más. No hace falta ningún plugin en el broker; Kodus 2.2.19 y anteriores también necesitan el plugin `rabbitmq_delayed_message_exchange`.
 
 ### Configuración del worker
 

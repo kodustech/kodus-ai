@@ -1,3 +1,9 @@
+import {
+    legacyRoutes,
+    legacyKodusModels,
+    withReceiptEvidence,
+    unquotedGatewayPrice,
+} from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -8,14 +14,13 @@ import { TokenUsageBreakdown } from '@libs/analytics/domain/token-usage/types/to
 import { ManualPricingOverrides } from '@libs/analytics/domain/token-usage/types/pricing.types';
 import { buildSpendLimitStatus } from '@libs/analytics/domain/spend-limit/spend-limit-status';
 import {
-    CredentialSpend,
     ModelSpend,
     MonthlySpendResult,
     RunRateProjection,
     SpendLimitEvaluation,
     UNATTRIBUTED_CREDENTIAL,
 } from '@libs/analytics/domain/spend-limit/spend-limit.types';
-import { BYOKConfig, isByokConfig } from '@libs/llm/byok-config';
+import { BYOKConfig } from '@libs/llm/byok-config';
 
 import { CostUsageRow, ModelCostCalculator } from './model-cost-calculator';
 
@@ -44,43 +49,67 @@ export class MonthlySpendUseCase {
         now: Date = new Date(),
         overrides?: ManualPricingOverrides,
         // The org's v2 BYOK config is passed IN by the caller (the config
-        // service already reads it) rather than fetched here — keeping this
-        // use-case free of config/org-parameter concerns. Absent / non-v2 ⇒
-        // every model rolls up to the `unattributed` credential bucket.
+        // service already reads it) for legacy model classification only.
+        // A credential total always requires the ID stamped on the call.
         byokConfig?: BYOKConfig | null,
     ): Promise<MonthlySpendResult> {
         const { start, end, periodKey, monthMs } = this.getMonthRange(now);
 
+        const configured = legacyRoutes(byokConfig);
         const rows = await this.tokenUsageService.getDailyUsage({
             organizationId,
             start,
             end,
             byok: true,
+            splitCredentials: true,
+            gatewayIds: configured.gatewayIds,
         });
 
-        const byModel = await this.modelCostCalculator.spendByModel(
-            rows as CostUsageRow[],
-            overrides,
-        );
+        const routes = withReceiptEvidence(configured, rows);
+        // Never infer the owner of old calls from a later receipt. Preserve even
+        // retired credential IDs until both totals have been computed.
+        const groups = new Map<string, typeof rows>();
+        for (const row of rows) {
+            const id = row.credentialId || '';
+            const group = groups.get(id) ?? [];
+            const price = unquotedGatewayPrice(row, routes);
+            group.push(price ? { ...row, kodusCost: price.kodusCost } : row);
+            groups.set(id, group);
+        }
+        if (!groups.size) groups.set('', []);
+        const totals = new Map<string, ModelSpend>();
+        const credentials = new Map<string, number>();
+        for (const [id, group] of groups) {
+            const legacy = legacyKodusModels(
+                routes,
+                group
+                    .filter((r) => !r.kodusCost && id)
+                    .map((r) => ({ model: r.model, credentialId: id })),
+            );
+            const priced = await this.modelCostCalculator.spendByModel(
+                group,
+                overrides,
+                legacy,
+            );
+            for (const price of priced) {
+                const { model, spentUsd, kodusSpentUsd } = price;
+                const owner = id || UNATTRIBUTED_CREDENTIAL;
+                credentials.set(
+                    owner,
+                    (credentials.get(owner) ?? 0) + spentUsd,
+                );
+                const total = totals.get(model) ?? { model, spentUsd: 0 };
+                total.spentUsd += spentUsd;
+                if (kodusSpentUsd !== undefined)
+                    total.kodusSpentUsd =
+                        (total.kodusSpentUsd ?? 0) + kodusSpentUsd;
+                totals.set(model, total);
+            }
+        }
+        const byModel = [...totals.values()];
         const spentUsd = this.roundToCents(
             byModel.reduce((sum, m) => sum + m.spentUsd, 0),
         );
-
-        // Usage-derived model→credential map: keys on the SAME `tu.model` the
-        // spend rows use, so attribution no longer drifts against the config
-        // model-NAME on versioned response models (the `unattributed` leak).
-        const pairs = await this.tokenUsageService.getModelCredentialPairs({
-            organizationId,
-            start,
-            end,
-            byok: true,
-        });
-        const usageCredByModel = new Map<string, string>();
-        for (const { model, credentialId } of pairs) {
-            if (model && credentialId && !usageCredByModel.has(model)) {
-                usageCredByModel.set(model, credentialId);
-            }
-        }
 
         return {
             organizationId,
@@ -88,66 +117,12 @@ export class MonthlySpendUseCase {
             spentUsd,
             tokenUsage: this.aggregateTokenUsage(rows),
             byModel,
-            byCredential: this.rollupByCredential(
-                byModel,
-                byokConfig,
-                usageCredByModel,
-            ),
+            byCredential: [...credentials].map(([credentialId, sum]) => ({
+                credentialId,
+                spentUsd: this.roundToCents(sum),
+            })),
             runRate: this.computeRunRate(spentUsd, now, start, monthMs),
         };
-    }
-
-    /**
-     * Per-credential scope, derived IN-APP: map each priced model-name back to
-     * its `credentialId` via the config, then sum spend per credential. The
-     * usage store has no credentialId dimension (it bakes only `tu.model`), so
-     * this is the smaller change — no new pipeline, no backfill.
-     *
-     * A2 APPROXIMATION: model-name is NOT guaranteed unique across credentials.
-     * `validateByokConfigRefs` only gates that each model's `credentialId`
-     * resolves and routing refs resolve — it does not forbid two models sharing
-     * a model-name string under different credentials. On such a collision the
-     * name's whole spend is attributed to the FIRST matching credential
-     * (first-wins), which is approximate but never throws. Exact per-credential
-     * attribution would need a `credentialId` baked onto the usage span plus a
-     * backfill — a deliberately-deferred follow-up, not this plan.
-     *
-     * Spend whose model-name matches no configured model lands in the
-     * `unattributed` bucket rather than being silently dropped.
-     */
-    private rollupByCredential(
-        byModel: ModelSpend[],
-        byokConfig?: BYOKConfig | null,
-        // Usage-derived `tu.model → credentialId` map (preferred): the usage
-        // stamped the credential on the span, so it keys on the SAME model-name
-        // the spend rows use. Falls back to the config name-map for spend from
-        // legacy usage that predates the stamped credentialId.
-        usageCredByModel: Map<string, string> = new Map(),
-    ): CredentialSpend[] {
-        const modelToCredential = new Map<string, string>();
-        if (isByokConfig(byokConfig)) {
-            for (const model of byokConfig.models ?? []) {
-                const name = model?.model?.trim();
-                // first-wins ⇒ approximate on a model-name collision (A2).
-                if (name && !modelToCredential.has(name)) {
-                    modelToCredential.set(name, model.credentialId);
-                }
-            }
-        }
-
-        const totals = new Map<string, number>();
-        for (const { model, spentUsd } of byModel) {
-            const credentialId =
-                usageCredByModel.get(model) ??
-                modelToCredential.get(model) ??
-                UNATTRIBUTED_CREDENTIAL;
-            totals.set(credentialId, (totals.get(credentialId) ?? 0) + spentUsd);
-        }
-
-        return [...totals.entries()].map(([credentialId, sum]) => ({
-            credentialId,
-            spentUsd: this.roundToCents(sum),
-        }));
     }
 
     /**
@@ -213,7 +188,9 @@ export class MonthlySpendUseCase {
         const month = now.getUTCMonth();
         const start = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0));
         // First instant of the NEXT month — Date.UTC rolls month 12 → next year.
-        const nextMonthStart = new Date(Date.UTC(year, month + 1, 1, 0, 0, 0, 0));
+        const nextMonthStart = new Date(
+            Date.UTC(year, month + 1, 1, 0, 0, 0, 0),
+        );
         const periodKey = `${year}-${String(month + 1).padStart(2, '0')}`;
         return {
             start,

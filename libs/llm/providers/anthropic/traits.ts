@@ -191,6 +191,49 @@ export function resolveAnthropicModelTraits(
     };
 }
 
+/** A Claude id of the current naming (`claude-<line>-<major>[-<minor>]`). The
+ *  minor is 1-2 digits so a date suffix the normalizer missed is not read as
+ *  one. Older ids (`claude-3-5-sonnet`) do not match. */
+const CLAUDE_LINE_VERSION =
+    /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?!\d)/;
+
+/**
+ * Whether the model runs preserved thinking's history-editing check: each
+ * thinking block is bound to the `system` prompt, the set of `tools` and every
+ * message before it, and a later request that changes any of them fails with
+ * a 400 ("Invalid `signature` in `thinking` block. The block is bound to a
+ * different conversation"). An agent on such a model must send the same tools
+ * on every step and only ever append to the history.
+ *
+ * Matches the lines from the version that introduced the check onward, so a
+ * later release is covered without a change here: Fable / Mythos 5.1 and up
+ * (5.2 enforces it on every account), Opus / Sonnet / Haiku 5.5 and up
+ * (enforced on some accounts). Opus 5, Sonnet 5, Fable 5, Haiku 4.5 and every
+ * 4.x do not run it.
+ *
+ * Accepts the id as any host sends it: our `provider:model` pair, Bedrock's
+ * `anthropic.` and region prefixes and `-v1:0` suffix, Vertex's `@` snapshot,
+ * OpenRouter's `anthropic/claude-opus-5.5` (dotted version, `:variant`).
+ */
+export function requiresAppendOnlyHistory(modelName?: string): boolean {
+    if (!modelName) return false;
+    let name = modelName.trim().toLowerCase();
+    // OpenRouter / gateway paths: keep the last path segment.
+    const slash = name.lastIndexOf('/');
+    if (slash > -1) name = name.slice(slash + 1);
+    // OpenRouter variants (`claude-opus-5.5:thinking`) — the colon rule in
+    // the normalizer would otherwise keep only the variant.
+    name = name.replace(/^(claude-[^:]+):[a-z][a-z-]*$/, '$1');
+    name = normalizeAnthropicModelName(name);
+
+    const m = CLAUDE_LINE_VERSION.exec(name);
+    if (!m) return false;
+    const [, line, majorRaw, minorRaw] = m;
+    const version = Number(majorRaw) * 100 + Number(minorRaw ?? 0);
+    const firstChecked = line === 'fable' || line === 'mythos' ? 501 : 505;
+    return version >= firstChecked;
+}
+
 function resolveGeneration(name: string): AnthropicGeneration {
     if (!name) return 'unknown';
 

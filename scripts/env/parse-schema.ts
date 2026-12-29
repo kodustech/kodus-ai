@@ -7,11 +7,17 @@
  *   # kodus: audience=cloud,self-hosted,both
  *   # kodus: installer-default="value"
  *   # kodus: category=name      (used in section headers)
+ *   # kodus: vault=none         (sensitive with no 1Password item: the
+ *                               template leaves it empty)
+ *
+ * audience=runtime marks a variable read only by the Kody Runtime's own
+ * apps (hub, worker, fleet, edge, cell): it is documented, never written to
+ * a product template, because the Runtime has its own deployment.
  */
 
 import { readFileSync } from 'node:fs';
 
-export type Audience = 'cloud' | 'self-hosted' | 'both' | 'self-hosted-enterprise';
+export type Audience = 'cloud' | 'self-hosted' | 'both' | 'self-hosted-enterprise' | 'runtime';
 
 export type SchemaItem = {
     name: string;
@@ -30,6 +36,10 @@ export type SchemaItem = {
     // generate-secrets.sh. Only set on keys the installer can produce
     // unattended (NOT DB passwords / API keys, which the operator owns).
     autogen?: string;
+    // `kodus: vault=none`: a sensitive key with no 1Password item, so
+    // .env.template renders it empty instead of an op:// ref that
+    // `op inject` (env:pull) could not resolve.
+    vault?: string;
     section: string;
 };
 
@@ -125,6 +135,7 @@ export function parseSchema(path: string): SchemaSection[] {
                     (pendingKodus['installer-comment'] ?? '').toLowerCase() ===
                     'true',
                 autogen: pendingKodus.autogen,
+                vault: pendingKodus.vault,
                 section: currentSection.title,
             };
             currentSection.items.push(item);

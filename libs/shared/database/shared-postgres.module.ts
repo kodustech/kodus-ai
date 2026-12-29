@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { postgresConfigLoader } from '@libs/core/infrastructure/config/loaders/postgres.config.loader';
+import { kodusDataSourceFactory } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
 import { TypeORMFactory } from '@libs/core/infrastructure/database/typeorm/typeORM.factory';
 
 export interface SharedPostgresModuleOptions {
@@ -28,6 +29,7 @@ export class SharedPostgresModule {
 
                         return config;
                     },
+                    dataSourceFactory: kodusDataSourceFactory,
                 }),
             ],
             exports: [TypeOrmModule],

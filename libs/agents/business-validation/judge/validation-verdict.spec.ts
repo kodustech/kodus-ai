@@ -174,8 +174,9 @@ describe('analyzer run — time limit', () => {
 
         const result = await judge.judge(judgeInput);
 
-        expect(result.reason).toBe('analyzer_failure');
-        expect(result.missingInfo).toContain('Timeout after 20ms');
+        // The model ran out of time: a timeout, not a broken analysis (#2747).
+        expect(result.reason).toBe('analyzer_timeout');
+        expect(result.missingInfo).toContain('timed out after 20ms');
         expect(callSignal?.aborted).toBe(true);
     });
 });

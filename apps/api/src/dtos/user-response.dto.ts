@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ApiResponseBaseDto } from './api-response.dto';
 
 export class UserOrganizationDto {
@@ -118,6 +118,12 @@ export class UserInfoDto {
 
     @ApiProperty()
     email: string;
+
+    @ApiPropertyOptional({ nullable: true, type: String, format: 'date-time' })
+    emailVerifiedAt?: Date | null;
+
+    @ApiPropertyOptional()
+    emailVerificationRequired?: boolean;
 
     @ApiProperty()
     role: string;

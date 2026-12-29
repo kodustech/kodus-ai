@@ -6,14 +6,23 @@ import { FormControl } from "@components/ui/form-control";
 import { SvgCheckList } from "@components/ui/icons/SvgCheckList";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
+import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
 import { Eye, EyeClosed, LogInIcon } from "lucide-react";
 import { signIn } from "next-auth/react";
 import { Controller, useForm } from "react-hook-form";
 import { Button } from "src/core/components/ui/button";
 import { Input } from "src/core/components/ui/input";
 import { cn } from "src/core/utils/components";
+import { pathAfterSignIn } from "src/core/utils/path-after-sign-in";
 import { completeUserInvitation } from "src/lib/auth/fetchers";
 import { z } from "zod";
+
+import { invitationRefusalMessage } from "./invitation-refusal";
 
 const formSchema = z
     .object({
@@ -34,7 +43,7 @@ const formSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(/^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -90,15 +99,15 @@ export const AcceptInviteForm = (props: {
             },
             hasUppercaseLetter: {
                 text: "1 uppercase letter",
-                valid: /[A-Z]/.test(password),
+                valid: PASSWORD_UPPERCASE.test(password),
             },
             hasNumber: {
                 text: "1 number",
-                valid: /\d/.test(password),
+                valid: PASSWORD_NUMBER.test(password),
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],
@@ -107,16 +116,19 @@ export const AcceptInviteForm = (props: {
     const onSubmit = form.handleSubmit(async (data) => {
         const { password, name } = data;
 
+        let refusedStatus: number | undefined;
         const register = await completeUserInvitation({
             name,
             password,
             token: props.inviteToken,
-        }).catch(() => undefined);
+        }).catch((error) => {
+            refusedStatus = error?.response?.status;
+            return undefined;
+        });
 
         if (register?.data?.statusCode !== 201) {
             toast({
-                description:
-                    "We couldn't accept this invitation. Please try again or ask your organization administrator for a new invite.",
+                description: invitationRefusalMessage(refusedStatus),
                 variant: "danger",
             });
             return;
@@ -131,7 +143,7 @@ export const AcceptInviteForm = (props: {
             email: props.email,
             password,
             redirect: true,
-            redirectTo: callbackUrl ?? "/",
+            redirectTo: pathAfterSignIn(callbackUrl),
         });
     });
 

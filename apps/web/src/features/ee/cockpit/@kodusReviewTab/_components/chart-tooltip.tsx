@@ -14,10 +14,13 @@ export const ChartTooltip = ({
     unit = "",
     labelFormatter,
     valueFormatter,
+    footer,
 }: TooltipContentProps<number, string> & {
     unit?: string;
     labelFormatter?: (label: string) => string;
     valueFormatter?: (value: number, name: string) => string;
+    /** Extra lines under the series, from the hovered row. */
+    footer?: (label: string) => React.ReactNode;
 }) => {
     if (!active || !payload?.length) return null;
 
@@ -45,6 +48,7 @@ export const ChartTooltip = ({
                     </span>
                 </div>
             ))}
+            {footer?.(String(label))}
         </div>
     );
 };

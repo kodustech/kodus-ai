@@ -1,9 +1,77 @@
+import {
+    GraphBaselineChangedError,
+    GraphJobAttempt,
+    StaleGraphJobError,
+} from '@libs/code-review/domain/graph-job-attempt';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import {
+    DataSource,
+    EntityManager,
+    In,
+    JsonContains,
+    Repository,
+} from 'typeorm';
+import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
+import { WorkflowJobModel } from '@libs/core/workflow/infrastructure/repositories/schemas/workflow-job.model';
 
 import { AstNodeModel } from './schemas/astNode.model';
 import { AstEdgeModel } from './schemas/astEdge.model';
+import { AstGraphStatus, RepositoryModel } from './schemas/repository.model';
+
+export interface GraphWriteResult {
+    nodeCount: number;
+    edgeCount: number;
+    /** Full builds only: merge deferred while the build ran, if any. */
+    mergedDuringBuild?: string | null;
+}
+
+/** Rows one write removed and added, as the driver reported them. */
+export interface GraphRowDelta {
+    /** The write removed every row of the repository first. */
+    replacedAll: boolean;
+    deletedNodes: number;
+    deletedEdges: number;
+    insertedNodes: number;
+    insertedEdges: number;
+}
+
+/**
+ * The repository's row counts after a write. Writers hold the repository row
+ * lock, so the stored counts are those of the rows the write started from.
+ */
+export function graphCounts(
+    stored: { astGraphNodeCount?: number; astGraphEdgeCount?: number },
+    delta: GraphRowDelta,
+): { nodeCount: number; edgeCount: number } {
+    if (delta.replacedAll) {
+        return {
+            nodeCount: delta.insertedNodes,
+            edgeCount: delta.insertedEdges,
+        };
+    }
+    return {
+        nodeCount: Math.max(
+            0,
+            (stored.astGraphNodeCount ?? 0) -
+                delta.deletedNodes +
+                delta.insertedNodes,
+        ),
+        edgeCount: Math.max(
+            0,
+            (stored.astGraphEdgeCount ?? 0) -
+                delta.deletedEdges +
+                delta.insertedEdges,
+        ),
+    };
+}
+
+interface GraphRevision {
+    job?: GraphJobAttempt;
+    sha?: string;
+    expectedSha?: string | null;
+    signal?: AbortSignal;
+}
 
 // ---------------------------------------------------------------------------
 // JSON interfaces matching kodus-graph's GraphInputSchema (snake_case)
@@ -32,6 +100,8 @@ export interface GraphEdgeJson {
     file_path: string;
     line: number;
     confidence?: number;
+    /** Set by kodus-graph on guessed edges (event emitter → listener). */
+    provenance?: 'heuristic';
 }
 
 // ---------------------------------------------------------------------------
@@ -54,9 +124,9 @@ export class AstGraphRepository {
     constructor(
         // Kept for TypeORM module registration (forFeature).
         @InjectRepository(AstNodeModel)
-        private readonly _nodeRepo: Repository<AstNodeModel>,
+        _nodeRepo: Repository<AstNodeModel>,
         @InjectRepository(AstEdgeModel)
-        private readonly _edgeRepo: Repository<AstEdgeModel>,
+        _edgeRepo: Repository<AstEdgeModel>,
         private readonly dataSource: DataSource,
     ) {}
 
@@ -145,111 +215,261 @@ export class AstGraphRepository {
         repoId: string,
         nodes: GraphNodeJson[],
         edges: GraphEdgeJson[],
+        revision?: GraphRevision,
+    ): Promise<GraphWriteResult> {
+        return this.writeGraph(repoId, nodes, edges, revision, undefined, true);
+    }
+
+    /** `filePaths` undefined replaces every row without owning the build state. */
+    async incrementalUpdate(
+        repoId: string,
+        filePaths: string[] | undefined,
+        nodes: GraphNodeJson[],
+        edges: GraphEdgeJson[],
+        revision?: GraphRevision,
     ): Promise<{ nodeCount: number; edgeCount: number }> {
+        return this.writeGraph(repoId, nodes, edges, revision, filePaths);
+    }
+
+    private async writeGraph(
+        repoId: string,
+        nodes: GraphNodeJson[],
+        edges: GraphEdgeJson[],
+        revision?: GraphRevision,
+        filePaths?: string[],
+        fullBuild = false,
+    ): Promise<GraphWriteResult> {
+        const signal = revision?.signal;
         return this.dataSource.transaction(async (manager) => {
-            await manager.query(`DELETE FROM ast_edges WHERE repo_id = $1`, [
-                repoId,
-            ]);
-            await manager.query(`DELETE FROM ast_nodes WHERE repo_id = $1`, [
-                repoId,
-            ]);
+            signal?.throwIfAborted();
+            // Serialize writers before they replace rows or count a revision.
+            const locked = await this.lockRepository(manager, repoId, revision);
+            const delta: GraphRowDelta = {
+                replacedAll: !filePaths,
+                deletedNodes: 0,
+                deletedEdges: 0,
+                insertedNodes: 0,
+                insertedEdges: 0,
+            };
+            if (!filePaths || filePaths.length) {
+                const where = filePaths
+                    ? 'repo_id = $1 AND file_path = ANY($2::text[])'
+                    : 'repo_id = $1';
+                const params = filePaths ? [repoId, filePaths] : [repoId];
+                signal?.throwIfAborted();
+                delta.deletedEdges = await this.affectedRows(
+                    manager,
+                    `DELETE FROM ast_edges WHERE ${where}`,
+                    params,
+                );
+                signal?.throwIfAborted();
+                delta.deletedNodes = await this.affectedRows(
+                    manager,
+                    `DELETE FROM ast_nodes WHERE ${where}`,
+                    params,
+                );
+            }
 
             for (let i = 0; i < nodes.length; i += NODE_CHUNK_SIZE) {
-                const chunk = nodes.slice(i, i + NODE_CHUNK_SIZE);
+                signal?.throwIfAborted();
                 const { sql, params } = this.buildNodeInsertSQL(
                     repoId,
-                    chunk,
+                    nodes.slice(i, i + NODE_CHUNK_SIZE),
                     true,
                 );
-                await manager.query(sql, params);
+                delta.insertedNodes += await this.affectedRows(
+                    manager,
+                    sql,
+                    params,
+                );
             }
-
-            for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
-                const chunk = edges.slice(i, i + EDGE_CHUNK_SIZE);
+            // ast_edges has no provenance column: a stored heuristic edge
+            // would come back as a plain call, so it is not stored.
+            const storedEdges = edges.filter(
+                (e) => e.provenance !== 'heuristic',
+            );
+            for (let i = 0; i < storedEdges.length; i += EDGE_CHUNK_SIZE) {
+                signal?.throwIfAborted();
                 const { sql, params } = this.buildEdgeInsertSQL(
                     repoId,
-                    chunk,
+                    storedEdges.slice(i, i + EDGE_CHUNK_SIZE),
                     true,
                 );
-                await manager.query(sql, params);
+                delta.insertedEdges += await this.affectedRows(
+                    manager,
+                    sql,
+                    params,
+                );
             }
 
-            // Query actual counts — ON CONFLICT DO NOTHING may skip duplicates
-            const [nodeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_nodes WHERE repo_id = $1`,
-                [repoId],
+            signal?.throwIfAborted();
+            return this.finishGraphWrite(
+                manager,
+                repoId,
+                revision,
+                fullBuild,
+                graphCounts(locked, delta),
             );
-            const [edgeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_edges WHERE repo_id = $1`,
-                [repoId],
-            );
-
-            return {
-                nodeCount: nodeRows.cnt,
-                edgeCount: edgeRows.cnt,
-            };
         });
     }
 
+    /** Rows a write changed, from the driver, so no statement has to count the repository. */
+    private async affectedRows(
+        manager: EntityManager,
+        sql: string,
+        params: unknown[],
+    ): Promise<number> {
+        const result = await manager.queryRunner!.query(sql, params, true);
+        // The published counts are built from these; a guessed zero would
+        // publish wrong totals, so the write fails instead.
+        if (typeof result.affected !== 'number') {
+            throw new Error(
+                `The database did not report how many graph rows changed: ${sql.split(' WHERE')[0]}`,
+            );
+        }
+        return result.affected;
+    }
+
     /**
-     * Incremental update: delete stale data for changed files, then insert
-     * fresh data — all in a single transaction.
-     * Uses ON CONFLICT DO NOTHING because edges from non-updated files may
-     * share qualified names with the new data.
+     * The stored hash of every file that has nodes. A file whose nodes disagree
+     * on the hash, or carry none, is listed with each value so it reads as changed.
      */
-    async incrementalUpdate(
+    async storedFileHashes(
         repoId: string,
-        filePaths: string[],
-        nodes: GraphNodeJson[],
-        edges: GraphEdgeJson[],
-    ): Promise<{ nodeCount: number; edgeCount: number }> {
-        return this.dataSource.transaction(async (manager) => {
-            if (filePaths.length > 0) {
-                await manager.query(
-                    `DELETE FROM ast_edges WHERE repo_id = $1 AND file_path = ANY($2::text[])`,
-                    [repoId, filePaths],
-                );
-                await manager.query(
-                    `DELETE FROM ast_nodes WHERE repo_id = $1 AND file_path = ANY($2::text[])`,
-                    [repoId, filePaths],
-                );
-            }
-
-            for (let i = 0; i < nodes.length; i += NODE_CHUNK_SIZE) {
-                const chunk = nodes.slice(i, i + NODE_CHUNK_SIZE);
-                const { sql, params } = this.buildNodeInsertSQL(
-                    repoId,
-                    chunk,
-                    true,
-                );
-                await manager.query(sql, params);
-            }
-
-            for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
-                const chunk = edges.slice(i, i + EDGE_CHUNK_SIZE);
-                const { sql, params } = this.buildEdgeInsertSQL(
-                    repoId,
-                    chunk,
-                    true,
-                );
-                await manager.query(sql, params);
-            }
-
-            // Query actual total counts for the repo after the incremental update
-            const [nodeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_nodes WHERE repo_id = $1`,
+    ): Promise<{ filePath: string; fileHash: string | null }[]> {
+        const rows: { file_path: string; file_hash: string | null }[] =
+            await this.dataSource.query(
+                `SELECT DISTINCT file_path, file_hash FROM ast_nodes WHERE repo_id = $1`,
                 [repoId],
             );
-            const [edgeRows] = await manager.query(
-                `SELECT count(*)::int AS cnt FROM ast_edges WHERE repo_id = $1`,
-                [repoId],
-            );
+        return rows.map((row) => ({
+            filePath: row.file_path,
+            fileHash: row.file_hash,
+        }));
+    }
 
-            return {
-                nodeCount: nodeRows.cnt,
-                edgeCount: edgeRows.cnt,
-            };
+    private async lockRepository(
+        manager: EntityManager,
+        repoId: string,
+        revision?: GraphRevision,
+    ): Promise<RepositoryModel> {
+        const locked = await manager.findOneOrFail(RepositoryModel, {
+            select: {
+                uuid: true,
+                astGraphSha: true,
+                astGraphStatus: true,
+                astGraphMergedDuringBuild: true,
+                astGraphNodeCount: true,
+                astGraphEdgeCount: true,
+            },
+            where: { uuid: repoId },
+            lock: { mode: 'for_no_key_update' },
         });
+        if (
+            revision?.expectedSha !== undefined &&
+            locked.astGraphSha !== revision.expectedSha &&
+            locked.astGraphSha !== revision.sha
+        ) {
+            throw new GraphBaselineChangedError();
+        }
+        return locked;
+    }
+
+    async updateBuildStatus(
+        repoId: string,
+        status: AstGraphStatus.BUILDING | AstGraphStatus.FAILED,
+        revision?: GraphRevision,
+    ): Promise<void> {
+        const { signal, job } = revision ?? {};
+        await this.dataSource.transaction(async (manager) => {
+            signal?.throwIfAborted();
+            await this.lockRepository(manager, repoId, revision);
+            await this.lockJob(manager, job);
+            signal?.throwIfAborted();
+            await manager.update(
+                RepositoryModel,
+                { uuid: repoId },
+                {
+                    astGraphStatus: status,
+                },
+            );
+            signal?.throwIfAborted();
+        });
+    }
+
+    async failBuildForAttempt(
+        repoId: string,
+        job: GraphJobAttempt,
+    ): Promise<void> {
+        await this.dataSource.transaction(async (manager) => {
+            await this.lockRepository(manager, repoId);
+            await this.lockJob(manager, job, JobStatus.FAILED);
+            await manager.update(
+                RepositoryModel,
+                {
+                    uuid: repoId,
+                    astGraphStatus: In([
+                        AstGraphStatus.PENDING,
+                        AstGraphStatus.BUILDING,
+                    ]),
+                },
+                { astGraphStatus: AstGraphStatus.FAILED },
+            );
+        });
+    }
+
+    private async lockJob(
+        manager: EntityManager,
+        job?: GraphJobAttempt,
+        status = JobStatus.PROCESSING,
+    ): Promise<void> {
+        if (!job) return;
+        // A retry can reuse the job ID. Only the current attempt may publish it.
+        // Hold through COMMIT so a concurrent failure cannot become visible first.
+        const active = await manager.findOne(WorkflowJobModel, {
+            select: { uuid: true },
+            where: {
+                uuid: job.jobId,
+                status,
+                metadata: JsonContains({ attemptId: job.attemptId }),
+            },
+            lock: { mode: 'pessimistic_read' },
+        });
+        if (!active) throw new StaleGraphJobError(job.jobId);
+    }
+
+    private async finishGraphWrite(
+        manager: EntityManager,
+        repoId: string,
+        revision: GraphRevision | undefined,
+        fullBuild: boolean,
+        counts: { nodeCount: number; edgeCount: number },
+    ): Promise<GraphWriteResult> {
+        if (!revision) return counts;
+        revision.signal?.throwIfAborted();
+        await this.lockJob(manager, revision.job);
+        revision.signal?.throwIfAborted();
+        const locked = await this.lockRepository(manager, repoId);
+        const update: Partial<RepositoryModel> = {
+            astGraphBuiltAt: new Date(),
+            astGraphSha: revision.sha,
+            astGraphNodeCount: counts.nodeCount,
+            astGraphEdgeCount: counts.edgeCount,
+        };
+        // A full build in flight owns the final state. An incremental may
+        // still restore READY from FAILED: its rows leave the graph current.
+        if (fullBuild || locked.astGraphStatus !== AstGraphStatus.BUILDING)
+            update.astGraphStatus = AstGraphStatus.READY;
+        // Publish the SHA, counts and rows in one transaction. An abort during
+        // any of these writes must leave the previous revision intact.
+        await manager.update(RepositoryModel, { uuid: repoId }, update);
+        revision.signal?.throwIfAborted();
+        return {
+            ...counts,
+            ...(fullBuild && {
+                mergedDuringBuild: locked.astGraphMergedDuringBuild,
+            }),
+        };
     }
 
     // -----------------------------------------------------------------------
@@ -484,6 +704,96 @@ export class AstGraphRepository {
         );
 
         return result[0]?.graph_json || '{"sha":"","nodes":[],"edges":[]}';
+    }
+
+    /**
+     * The nodes (no edges) whose name is in `names`, from any file but
+     * `excludeFiles`, test nodes left out, as a JSON array in the same shape
+     * as the subgraph export. At most `limit` of them, taken round-robin per
+     * name (every name's first definition, then every name's second, ...),
+     * so a name defined in many files cannot use up the others' share.
+     *
+     * The definitions whose parent is in `receiverTypes` (the types of the
+     * objects the added lines call into) are the ones a call resolves to: the
+     * first two of each class come before the round-robin, so no share cuts
+     * them, however many classes the added lines call. The rest are only
+     * likely, and rank within their name in this order: parent in
+     * `signatureTypes` (types the changed functions take or return), file in
+     * `preferFiles` (imported or already called), parent in `preferTypes`
+     * (every name in the changed files), file under `preferDirs` (the
+     * directories of the imported barrels, each ending in `/`), path.
+     * Served by idx_ast_nodes_repo_name.
+     */
+    async exportNamedNodesJsonString(
+        repoId: string,
+        names: string[],
+        excludeFiles: string[],
+        limit: number,
+        preferFiles: string[] = [],
+        preferTypes: string[] = [],
+        preferDirs: string[] = [],
+        receiverTypes: string[] = [],
+        signatureTypes: string[] = [],
+    ): Promise<string> {
+        if (names.length === 0 || limit <= 0) return '[]';
+
+        const result = await this.dataSource.query(
+            `SELECT COALESCE(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'kind', n.kind,
+                'name', n.name,
+                'qualified_name', n.qualified_name,
+                'file_path', n.file_path,
+                'line_start', COALESCE(n.line_start, 0),
+                'line_end', COALESCE(n.line_end, 0),
+                'language', COALESCE(n.language, ''),
+                'is_test', n.is_test,
+                'parent_name', n.parent_name,
+                'params', n.params,
+                'return_type', n.return_type,
+                'modifiers', n.modifiers
+            ))), '[]'::json)::text AS nodes_json
+            FROM (
+                SELECT *, of_receiver AND row_number() OVER (
+                    PARTITION BY name, parent_name ORDER BY rn
+                ) <= 2 AS resolves
+                FROM (
+                    SELECT *,
+                    -- IS TRUE: a NULL parent_name must not sort first.
+                    (parent_name = ANY($8::text[])) IS TRUE AS of_receiver,
+                    row_number() OVER (
+                        PARTITION BY name
+                        ORDER BY (parent_name = ANY($8::text[])) IS TRUE DESC,
+                                 (parent_name = ANY($9::text[])) IS TRUE DESC,
+                                 file_path = ANY($5::text[]) DESC,
+                                 (parent_name = ANY($6::text[])) IS TRUE DESC,
+                                 EXISTS (SELECT 1 FROM unnest($7::text[]) dir
+                                         WHERE starts_with(file_path, dir)) DESC,
+                                 file_path, line_start
+                    ) AS rn
+                    FROM ast_nodes
+                    WHERE repo_id = $1
+                      AND name = ANY($2::text[])
+                      AND NOT is_test
+                      AND kind <> 'Test'
+                      AND NOT (file_path = ANY($3::text[]))
+                ) ranked
+                ORDER BY resolves DESC, rn, name, file_path, line_start
+                LIMIT $4
+            ) n`,
+            [
+                repoId,
+                names,
+                excludeFiles,
+                limit,
+                preferFiles,
+                preferTypes,
+                preferDirs,
+                receiverTypes,
+                signatureTypes,
+            ],
+        );
+
+        return result[0]?.nodes_json || '[]';
     }
 
     // -----------------------------------------------------------------------

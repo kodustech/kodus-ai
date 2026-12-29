@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThan, EntityManager } from 'typeorm';
+import { Repository, LessThan, EntityManager, In } from 'typeorm';
 
 import { createLogger } from '@libs/core/log/logger';
 
@@ -523,6 +523,30 @@ export class InboxMessageRepository implements IInboxMessageRepository {
         } catch (error) {
             this.logger.error({
                 message: 'Failed to delete old inbox messages',
+                context: InboxMessageRepository.name,
+                error,
+            });
+            throw error;
+        }
+    }
+
+    async deleteUnprocessedOlderThan(date: Date): Promise<number> {
+        try {
+            // READY after a failed attempt, PROCESSING whose holder died,
+            // FAILED: RabbitMQ stopped redelivering them long before `date`.
+            const result = await this.repository.delete({
+                status: In([
+                    InboxStatus.READY,
+                    InboxStatus.PROCESSING,
+                    InboxStatus.FAILED,
+                ]),
+                updatedAt: LessThan(date),
+                nextAttemptAt: LessThan(date),
+            });
+            return result.affected || 0;
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to delete unprocessed inbox messages',
                 context: InboxMessageRepository.name,
                 error,
             });

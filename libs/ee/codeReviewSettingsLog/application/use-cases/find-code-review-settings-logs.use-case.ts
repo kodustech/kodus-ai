@@ -19,6 +19,10 @@ export interface FindCodeReviewSettingsLogsResponse {
     totalPages: number;
 }
 
+/** The user's text is searched as typed, never as a pattern. */
+const escapeRegExp = (text: string) =>
+    text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 @Injectable()
 export class FindCodeReviewSettingsLogsUseCase {
     constructor(
@@ -84,7 +88,9 @@ export class FindCodeReviewSettingsLogsUseCase {
             }
         }
 
-        const logs = await this.codeReviewSettingsLogService.find(filter);
+        // Each group narrows the one before: the scope never replaces the
+        // `repositoryId` filter above.
+        const conditions: Record<string, unknown>[] = [];
 
         const assignedRepositoryIds =
             await this.authorizationService.getRepositoryScope({
@@ -93,27 +99,42 @@ export class FindCodeReviewSettingsLogsUseCase {
                 resource: ResourceType.Logs,
             });
 
-        let filteredLogs = logs;
         if (assignedRepositoryIds !== null) {
-            filteredLogs = logs.filter(
-                (log) =>
-                    log.repository?.id &&
-                    assignedRepositoryIds.includes(log.repository.id),
-            );
+            conditions.push({
+                'repository.id': { $in: assignedRepositoryIds },
+            });
         }
 
-        const total = filteredLogs.length;
-        const totalPages = Math.ceil(total / limit);
-        const startIndex = skip || (page - 1) * limit;
-        const endIndex = startIndex + limit;
-        const paginatedLogs = filteredLogs.slice(startIndex, endIndex);
+        if (filterParams.search) {
+            const contains = {
+                $regex: escapeRegExp(filterParams.search),
+                $options: 'i',
+            };
+            conditions.push({
+                $or: [
+                    { 'userInfo.userEmail': contains },
+                    { 'changedData.description': contains },
+                    { 'changedData.actionDescription': contains },
+                ],
+            });
+        }
+
+        if (conditions.length) {
+            filter.$and = conditions;
+        }
+
+        const { logs, total } =
+            await this.codeReviewSettingsLogService.findPage(filter, {
+                skip: skip || (page - 1) * limit,
+                limit,
+            });
 
         return {
-            logs: paginatedLogs,
+            logs,
             total,
             page,
             limit,
-            totalPages,
+            totalPages: Math.ceil(total / limit),
         };
     }
 }

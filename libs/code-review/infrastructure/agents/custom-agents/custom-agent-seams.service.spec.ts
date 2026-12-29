@@ -218,6 +218,7 @@ describe('CustomAgentTryRunnerService', () => {
             createSandboxStage,
             orchestrator,
             codeBaseConfig,
+            cm,
         };
     };
 
@@ -335,6 +336,17 @@ describe('CustomAgentTryRunnerService', () => {
                 command.includes('refs/remotes/origin/main'),
             ),
         ).toBe(true);
+    });
+
+    it("reads the platform of the repository's own Git connection", async () => {
+        const { runner, cm } = setup();
+
+        await run(runner);
+
+        expect(cm.getTypeIntegration).toHaveBeenCalledWith(
+            org,
+            expect.objectContaining({ id: 'repo-1' }),
+        );
     });
 
     it('reports what the agent did, with the warnings a review would carry, and releases the sandbox', async () => {
@@ -828,6 +840,52 @@ describe('CustomAgentKnowledgeReaderService', () => {
             expect.objectContaining({ found: true, kind: 'doc' }),
         );
         expect(doc.tokens).toBeGreaterThan(0);
+    });
+
+    it('counts the documents under a spec pattern, reading none of them (#2921)', async () => {
+        const cm = codeManagement({
+            'openspec/changes/add-refunds/proposal.md': 'Why',
+            'openspec/changes/add-refunds/specs/refunds/spec.md': 'SHALL',
+            'openspec/changes/add-refunds/fixture.yaml': 'not a document',
+            'openspec/specs/refunds/spec.md': 'outside the pattern',
+        });
+        const reader = new CustomAgentKnowledgeReaderService(
+            cm as any,
+            { detect: jest.fn() } as any,
+        );
+
+        const [spec, empty] = await reader.resolve({
+            organizationAndTeamData: org,
+            repository,
+            items: [
+                { path: 'openspec/changes/**', kind: 'spec' },
+                { path: 'specs', kind: 'spec' },
+            ],
+        });
+
+        expect(spec).toEqual({
+            path: 'openspec/changes/**',
+            kind: 'spec',
+            found: true,
+            issues: [],
+            documents: 2,
+        });
+        expect(cm.getRepositoryContentFile).not.toHaveBeenCalled();
+        // A pattern with no document yet still saves: each pull request
+        // brings its own spec.
+        expect(empty).toEqual({
+            path: 'specs',
+            kind: 'spec',
+            found: true,
+            issues: [
+                {
+                    severity: 'warning',
+                    message:
+                        'No document matches specs on main yet; a spec counts once a pull request adds or names it',
+                },
+            ],
+            documents: 0,
+        });
     });
 
     it('offers detected skills and the docs the repository keeps', async () => {

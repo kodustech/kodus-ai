@@ -12,9 +12,7 @@ export type FeaturedPublicReviewListItem = Pick<
 };
 
 @Injectable()
-export class FeaturedPublicReviewRepository
-    implements IFeaturedPublicReviewRepository
-{
+export class FeaturedPublicReviewRepository implements IFeaturedPublicReviewRepository {
     constructor(
         @InjectModel(FeaturedPublicReviewModel.name)
         private readonly model: Model<FeaturedPublicReviewModel>,
@@ -28,7 +26,11 @@ export class FeaturedPublicReviewRepository
             .findOneAndUpdate(
                 { slug },
                 { $set: { ...data, slug } },
-                { upsert: true, new: true, setDefaultsOnInsert: true },
+                {
+                    upsert: true,
+                    returnDocument: 'after',
+                    setDefaultsOnInsert: true,
+                },
             )
             .lean<FeaturedPublicReviewModel>()
             .exec();
@@ -38,17 +40,17 @@ export class FeaturedPublicReviewRepository
         return updated;
     }
 
-    async findBySlug(
-        slug: string,
-    ): Promise<FeaturedPublicReviewModel | null> {
-        return this.model
-            .findOne({ slug, published: true })
-            // Only the fields the public endpoint actually returns —
-            // skip Mongo timestamps, sourceJobId and the internal flags
-            // so we don't pay for unused bytes on every request.
-            .select('slug tags highlight prUrl pr diff result')
-            .lean<FeaturedPublicReviewModel>()
-            .exec();
+    async findBySlug(slug: string): Promise<FeaturedPublicReviewModel | null> {
+        return (
+            this.model
+                .findOne({ slug, published: true })
+                // Only the fields the public endpoint actually returns —
+                // skip Mongo timestamps, sourceJobId and the internal flags
+                // so we don't pay for unused bytes on every request.
+                .select('slug tags highlight prUrl pr diff result')
+                .lean<FeaturedPublicReviewModel>()
+                .exec()
+        );
     }
 
     /**
@@ -87,9 +89,8 @@ export class FeaturedPublicReviewRepository
             .exec();
 
         return docs.map((doc) => {
-            const issues =
-                ((doc.result as { issues?: unknown[] })?.issues ?? []) as
-                    unknown[];
+            const issues = ((doc.result as { issues?: unknown[] })?.issues ??
+                []) as unknown[];
             return {
                 slug: doc.slug,
                 tags: doc.tags,

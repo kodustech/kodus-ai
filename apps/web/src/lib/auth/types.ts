@@ -1,6 +1,5 @@
 export enum AuthProviders {
     CREDENTIALS = "credentials",
-    GOOGLE = "google",
     GITHUB = "github",
     GITLAB = "gitlab",
     SSO = "sso",
@@ -68,11 +67,33 @@ export interface GetSSOConnectionTestResultResponse {
     testedAt?: string;
 }
 
+/** The TXT record that proves a domain on cloud. */
+export interface SSODomainDnsRecord {
+    type: "TXT";
+    name: string;
+    value: string;
+}
+
+/**
+ * Self-hosted: verified at once (`sent: false`). Cloud: the record to publish
+ * (`method: "dns"`), checked by `checkSSODomainVerification`.
+ */
 export interface RequestSSODomainVerificationResponse {
     domain: string;
-    contactEmail: string;
-    sent: boolean;
+    contactEmail?: string;
+    sent?: boolean;
+    method?: "dns";
+    record?: SSODomainDnsRecord;
 }
+
+export type CheckSSODomainVerificationResponse =
+    | { verified: true; domain: string; verifiedAt: string }
+    | {
+          verified: false;
+          domain: string;
+          reason: "not_found" | "other_value" | "lookup_failed";
+          record: SSODomainDnsRecord;
+      };
 
 export interface ConfirmSSODomainVerificationResponse {
     domain: string;
@@ -109,3 +130,6 @@ export interface OIDCConfig {
     userInfoUrl: string;
     scope?: string;
 }
+
+/** The API refused a new account because sign-up is by invitation only. */
+export const SIGNUP_INVITE_ONLY_ERROR_KEY = "SIGNUP_INVITE_ONLY";

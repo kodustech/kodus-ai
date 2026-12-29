@@ -94,7 +94,9 @@ export class SSOTestSessionRepository implements ISSOTestSessionRepository {
                 sessionId,
                 expiresAt: MoreThan(new Date()),
             },
-            relations: ['organization'],
+            relations: {
+                organization: true,
+            },
         });
     }
 }

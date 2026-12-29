@@ -11,7 +11,7 @@ export interface IJobStatusService {
         executionHistory: IJobExecutionHistory[];
     } | null>;
 
-    getMetrics(): Promise<{
+    getMetrics(organizationId: string): Promise<{
         queueSize: number;
         processingCount: number;
         completedToday: number;

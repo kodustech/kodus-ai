@@ -10,6 +10,7 @@ import {
 import { IPipelineChecksService } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
 import { PipelineObserverContext } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-observer.interface';
 import { CheckStageNames } from '@libs/core/infrastructure/pipeline/services/pipeline-checks.service';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import {
     LlmErrorCategory,
     attachClassification,
@@ -290,6 +291,96 @@ describe('CodeReviewPipelineObserver', () => {
         );
     });
 
+    it.each([
+        [
+            'lineComments',
+            DeliveryStatus.SENT,
+            CheckConclusion.NEUTRAL,
+            CheckStageNames._pipelineEndPartial,
+        ],
+        [
+            'prLevelCommentResults',
+            DeliveryStatus.SENT,
+            CheckConclusion.NEUTRAL,
+            CheckStageNames._pipelineEndPartial,
+        ],
+        [
+            'lineComments',
+            DeliveryStatus.FAILED,
+            CheckConclusion.SKIPPED,
+            CheckStageNames._pipelineEndSkipped,
+        ],
+        [
+            'prLevelCommentResults',
+            DeliveryStatus.NOT_SENT,
+            CheckConclusion.SKIPPED,
+            CheckStageNames._pipelineEndSkipped,
+        ],
+    ] as const)(
+        'concludes an exhausted primary review when %s records a %s finding',
+        async (channel, deliveryStatus, conclusion, stage) => {
+            context.statusInfo = { status: AutomationStatus.ERROR };
+            context.errors = [
+                {
+                    stage: 'AgentReviewStage',
+                    error: new Error('Org key has no credits'),
+                    severity: 'critical',
+                    metadata: {
+                        errorCategory: LlmErrorCategory.QUOTA_EXCEEDED,
+                        orgOwnedKey: true,
+                    },
+                },
+            ];
+            context[channel] = [
+                {
+                    comment: { path: 'src/user.ts', body: 'Missing check' },
+                    deliveryStatus,
+                },
+            ];
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(mockPipelineCheckService.finalizeCheck).toHaveBeenCalledWith(
+                observersContext,
+                context,
+                conclusion,
+                stage,
+                '- Org key has no credits',
+            );
+        },
+    );
+
+    it('keeps an explicit partial review status when its only error is exhausted org quota', async () => {
+        context.statusInfo = { status: AutomationStatus.PARTIAL_ERROR };
+        context.errors = [
+            {
+                stage: 'AgentReviewStage',
+                error: new Error('Org key has no credits'),
+                severity: 'critical',
+                metadata: {
+                    errorCategory: LlmErrorCategory.QUOTA_EXCEEDED,
+                    orgOwnedKey: true,
+                },
+            },
+        ];
+
+        await observer.onPipelineFinish(
+            context as CodeReviewPipelineContext,
+            observersContext,
+        );
+
+        expect(mockPipelineCheckService.finalizeCheck).toHaveBeenCalledWith(
+            observersContext,
+            context,
+            CheckConclusion.NEUTRAL,
+            CheckStageNames._pipelineEndPartial,
+            '- Org key has no credits',
+        );
+    });
+
     it('still finalizes as FAILURE when an exhausted quota co-occurs with another critical error (#2191)', async () => {
         context.statusInfo = { status: AutomationStatus.ERROR } as any;
         context.errors = [
@@ -362,6 +453,357 @@ describe('CodeReviewPipelineObserver', () => {
         );
     });
 
+    // An auxiliary agent that dies on the same exhausted org key is the
+    // outage. Only that shape changes (NEUTRAL → SKIPPED). The other six
+    // are the cases that must stay put.
+    // The conclusion has to survive a failed post (#1849): the stale-review
+    // watchdog posts it again from what the run recorded on its row.
+    describe('recording the check conclusion', () => {
+        const NOW = new Date('2026-12-08T12:00:00.000Z');
+        const reference = {
+            id: 77,
+            headSha: 'sha-1',
+            repository: { owner: 'owner', name: 'repo' },
+        };
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        beforeEach(() => {
+            // Only the clock: the observer awaits real promises.
+            jest.useFakeTimers({
+                now: NOW,
+                doNotFake: [
+                    'hrtime',
+                    'nextTick',
+                    'performance',
+                    'queueMicrotask',
+                    'setImmediate',
+                    'clearImmediate',
+                    'setInterval',
+                    'clearInterval',
+                    'setTimeout',
+                    'clearTimeout',
+                ],
+            });
+            context.pullRequest = {
+                number: 123,
+                head: { sha: 'sha-1' },
+            } as any;
+            context.repository = {
+                id: 'repo-1',
+                fullName: 'owner/repo',
+            } as any;
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [
+                {
+                    stage: 'AgentReviewStage',
+                    error: new Error('provider unreachable'),
+                    severity: 'critical',
+                } as any,
+            ];
+            mockAutomationExecutionService.mergeCheckRun = jest
+                .fn()
+                .mockResolvedValue(true);
+        });
+
+        const finalized = (written: boolean) => ({
+            checkRunId: 77,
+            conclusion: CheckConclusion.FAILURE,
+            output: { title: 'Code Review Failed', summary: 'unreachable' },
+            written,
+        });
+
+        it('stores the check reference when the check starts', async () => {
+            mockPipelineCheckService.startCheck.mockImplementation(
+                async (observerContext) => {
+                    observerContext.checkRunId = 77;
+                },
+            );
+
+            await observer.onPipelineStart(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('exec-1', reference);
+        });
+
+        it('records the posted conclusion as concluded', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(
+                finalized(true),
+            );
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('exec-1', {
+                ...reference,
+                conclusion: CheckConclusion.FAILURE,
+                output: { title: 'Code Review Failed', summary: 'unreachable' },
+                concludedAt: NOW.toISOString(),
+                concludedBy: 'pipeline',
+            });
+        });
+
+        it('records a conclusion the platform refused, without marking it concluded', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(
+                finalized(false),
+            );
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('exec-1', {
+                ...reference,
+                conclusion: CheckConclusion.FAILURE,
+                output: { title: 'Code Review Failed', summary: 'unreachable' },
+            });
+        });
+
+        it.each([
+            [
+                'skipped',
+                { status: AutomationStatus.SKIPPED, message: 'No changes' },
+                [],
+                CheckConclusion.SKIPPED,
+                '_pipelineEndSkipped',
+            ],
+            [
+                'partial',
+                { status: AutomationStatus.SUCCESS },
+                [
+                    {
+                        stage: 'PRLevelCommentsStage',
+                        error: new Error('comment failed'),
+                        severity: 'partial',
+                    },
+                ],
+                CheckConclusion.NEUTRAL,
+                '_pipelineEndPartial',
+            ],
+            [
+                'successful',
+                { status: AutomationStatus.SUCCESS },
+                [],
+                CheckConclusion.SUCCESS,
+                '_pipelineEndSuccess',
+            ],
+        ])(
+            'records the conclusion of a %s run',
+            async (_case, statusInfo, errors, conclusion, stageName) => {
+                context.statusInfo = statusInfo as any;
+                context.errors = errors as any;
+                mockPipelineCheckService.finalizeCheck.mockImplementation(
+                    async (_observerContext, _context, posted, stageName) => ({
+                        checkRunId: 77,
+                        conclusion: posted,
+                        output: { title: stageName, summary: 'summary' },
+                        written: true,
+                    }),
+                );
+
+                await observer.onPipelineFinish(
+                    context as CodeReviewPipelineContext,
+                    observersContext,
+                );
+
+                expect(
+                    mockAutomationExecutionService.mergeCheckRun,
+                ).toHaveBeenCalledWith('exec-1', {
+                    ...reference,
+                    conclusion,
+                    output: { title: stageName, summary: 'summary' },
+                    concludedAt: NOW.toISOString(),
+                    concludedBy: 'pipeline',
+                });
+            },
+        );
+
+        it('records nothing when the run had no check to conclude', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(null);
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('finishes the pipeline when the record cannot be written', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(
+                finalized(true),
+            );
+            mockAutomationExecutionService.mergeCheckRun = jest
+                .fn()
+                .mockRejectedValue(new Error('connection reset'));
+
+            await expect(
+                observer.onPipelineFinish(
+                    context as CodeReviewPipelineContext,
+                    observersContext,
+                ),
+            ).resolves.toBeUndefined();
+        });
+    });
+
+    describe('auxiliary exhausted-key failures', () => {
+        const quotaError = (
+            substage: string,
+            severity: 'critical' | 'partial',
+            metadata: Record<string, unknown> = {},
+        ) =>
+            ({
+                stage: 'AgentReviewStage',
+                substage,
+                error: new Error(
+                    'The configured API key (openai_compatible) is out of credits or has hit its billing limit.',
+                ),
+                severity,
+                metadata: {
+                    errorCategory: LlmErrorCategory.QUOTA_EXCEEDED,
+                    orgOwnedKey: true,
+                    ...metadata,
+                },
+            }) as any;
+
+        const finish = async (
+            conclusion: CheckConclusion,
+            stage: (typeof CheckStageNames)[keyof typeof CheckStageNames],
+        ) => {
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+            expect(mockPipelineCheckService.finalizeCheck).toHaveBeenCalledWith(
+                observersContext,
+                context,
+                conclusion,
+                stage,
+                expect.any(String),
+            );
+        };
+
+        it('skips a full outage when kody-rules also exhausts the org key', async () => {
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [
+                quotaError('agent:generalist', 'critical'),
+                quotaError('agent:kody-rules', 'partial'),
+            ];
+
+            await finish(
+                CheckConclusion.SKIPPED,
+                CheckStageNames._pipelineEndSkipped,
+            );
+        });
+
+        it('stays NEUTRAL when bug finished and security exhausted the org key', async () => {
+            context.statusInfo = {
+                status: AutomationStatus.IN_PROGRESS,
+            } as any;
+            context.errors = [quotaError('agent:security', 'partial')];
+
+            await finish(
+                CheckConclusion.NEUTRAL,
+                CheckStageNames._pipelineEndPartial,
+            );
+        });
+
+        it('stays SKIPPED when only generalist exhausts the org key', async () => {
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [quotaError('agent:generalist', 'critical')];
+
+            await finish(
+                CheckConclusion.SKIPPED,
+                CheckStageNames._pipelineEndSkipped,
+            );
+        });
+
+        it('stays NEUTRAL when kody-rules fails with UNKNOWN beside the exhausted key', async () => {
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [
+                quotaError('agent:generalist', 'critical'),
+                {
+                    stage: 'AgentReviewStage',
+                    substage: 'agent:kody-rules',
+                    error: new Error('rules judge failed'),
+                    severity: 'partial',
+                    metadata: {
+                        errorCategory: LlmErrorCategory.UNKNOWN,
+                        orgOwnedKey: true,
+                    },
+                } as any,
+            ];
+
+            await finish(
+                CheckConclusion.NEUTRAL,
+                CheckStageNames._pipelineEndPartial,
+            );
+        });
+
+        it('stays NEUTRAL when a rules finding was sent', async () => {
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [quotaError('agent:generalist', 'critical')];
+            context.lineComments = [
+                { deliveryStatus: DeliveryStatus.SENT },
+            ] as any;
+
+            await finish(
+                CheckConclusion.NEUTRAL,
+                CheckStageNames._pipelineEndPartial,
+            );
+        });
+
+        it('stays NEUTRAL when a custom agent was truncated', async () => {
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [
+                quotaError('agent:generalist', 'critical'),
+                {
+                    stage: 'AgentReviewStage',
+                    substage: 'agent:custom-agent:style',
+                    error: new Error(
+                        'Agent "custom-agent:style" ran out of steps',
+                    ),
+                    severity: 'partial',
+                    metadata: { agentName: 'custom-agent:style' },
+                } as any,
+            ];
+
+            await finish(
+                CheckConclusion.NEUTRAL,
+                CheckStageNames._pipelineEndPartial,
+            );
+        });
+
+        it('stays FAILURE when the exhausted key is Kodus-managed', async () => {
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [
+                quotaError('agent:generalist', 'critical', {
+                    orgOwnedKey: false,
+                }),
+            ];
+
+            await finish(
+                CheckConclusion.FAILURE,
+                CheckStageNames._pipelineEndFailure,
+            );
+        });
+    });
+
     it('finalizes as NEUTRAL when an exhausted org quota comes with a partial error from another agent', async () => {
         context.statusInfo = { status: AutomationStatus.ERROR } as any;
         context.errors = [
@@ -419,6 +861,57 @@ describe('CodeReviewPipelineObserver', () => {
             CheckStageNames._pipelineEndSkipped,
             'Skipped reason',
         );
+    });
+
+    describe('business logic beside the review (#2747)', () => {
+        const start = 'BusinessLogicValidationStage';
+        const settle = 'AwaitBusinessLogicValidationStage';
+
+        it('keeps the business logic row running while the review goes on, and ends it with the outcome', async () => {
+            const ctx = context as CodeReviewPipelineContext;
+            await observer.onStageStart(start, ctx, observersContext);
+            await observer.onStageFinish(
+                start,
+                {
+                    ...ctx,
+                    businessLogicOutcome: {
+                        kind: 'pending',
+                        message: 'Checking the pull request against its task.',
+                    },
+                } as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.updateStageLog,
+            ).not.toHaveBeenCalled();
+
+            await observer.onStageStart(settle, ctx, observersContext);
+            await observer.onStageFinish(
+                settle,
+                {
+                    ...ctx,
+                    businessLogicOutcome: {
+                        kind: 'gap_found',
+                        message: 'Business logic gap detected',
+                    },
+                } as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                mockAutomationExecutionService.updateStageLog,
+            ).toHaveBeenCalledWith(
+                'stage-log-uuid',
+                expect.objectContaining({
+                    status: AutomationStatus.SUCCESS,
+                    message: 'Business logic gap detected',
+                }),
+            );
+        });
     });
 
     it('should log stage start and store log ID in map', async () => {
@@ -481,6 +974,35 @@ describe('CodeReviewPipelineObserver', () => {
             }),
         );
     });
+
+    // A Kody Rules retry reuses only an execution whose comment stages
+    // stored their findings (#2412).
+    it.each([
+        ['CreatePrLevelCommentsStage', 'prLevelSuggestionsSaved', true, true],
+        ['CreateFileCommentsStage', 'fileSuggestionsSaved', false, false],
+        ['CreateFileCommentsStage', 'fileSuggestionsSaved', undefined, false],
+    ])(
+        'records on the %s log whether it stored the findings (%s: %s)',
+        async (stageName, field, value, expected) => {
+            const ctx = {
+                ...context,
+                [field]: value,
+            } as CodeReviewPipelineContext;
+            await observer.onStageStart(stageName, ctx, observersContext);
+            await observer.onStageFinish(stageName, ctx, observersContext);
+
+            expect(
+                mockAutomationExecutionService.updateStageLog,
+            ).toHaveBeenCalledWith(
+                'stage-log-uuid',
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        suggestionsSaved: expected,
+                    }),
+                }),
+            );
+        },
+    );
 
     // With the pipeline end, it measures how long the checkout stays held
     // after its last read (#2628).

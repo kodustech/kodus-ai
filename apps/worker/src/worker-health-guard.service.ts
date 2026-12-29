@@ -1,6 +1,7 @@
 import * as os from 'os';
 import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import { createLogger } from '@libs/core/log/logger';
+import { countAmqpConsumersByChannel } from '@libs/core/infrastructure/queue/amqp-consumers';
 import {
     INBOX_RELEASE_TIMEOUT_MS,
     parseDrainTimeoutMs,
@@ -179,11 +180,13 @@ export class WorkerHealthGuardService
                 this.handleChannelDeath(name);
             });
 
-            wrapper.on('error', (err: Error, info?: { name?: string }) => {
+            wrapper.on('error', (err: unknown, info?: { name?: string }) => {
+                const error =
+                    err instanceof Error ? err : new Error(String(err));
                 this.logger.error({
-                    message: `Channel "${name}" error: ${err?.message}`,
+                    message: `Channel "${name}" error: ${error.message}`,
                     context: WorkerHealthGuardService.name,
-                    error: err,
+                    error,
                     metadata: {
                         instanceId: this.instanceId,
                         channel: name,
@@ -397,28 +400,12 @@ export class WorkerHealthGuardService
         const dead: string[] = [];
         const consumers: Record<string, number> = {};
 
-        // @golevelup v9: consumers live on AmqpConnection._consumers (Record
-        // keyed by consumerTag), not on each ChannelWrapper. The named channel
-        // lives at msgOptions.queueOptions.channel (same path the lib itself
-        // uses to dispatch — see selectManagedChannel call site).
-        const consumersMap =
-            (
-                this.amqpConnection as unknown as {
-                    _consumers?: Record<string, unknown>;
-                }
-            )._consumers ?? {};
-        const consumerCountByChannel: Record<string, number> = {};
-        type ConsumerOpts = {
-            queueOptions?: { channel?: string };
-            channel?: string;
-        };
-        for (const c of Object.values(consumersMap)) {
-            const opts = (c as { msgOptions?: ConsumerOpts })?.msgOptions;
-            const channelName: string =
-                opts?.queueOptions?.channel ?? opts?.channel ?? '__default__';
-            consumerCountByChannel[channelName] =
-                (consumerCountByChannel[channelName] ?? 0) + 1;
-        }
+        // @golevelup keeps consumers on AmqpConnection._consumers, not on each
+        // ChannelWrapper, and the shape of that store changed in 9.2 (Record ->
+        // Map of Maps). countAmqpConsumersByChannel reads both.
+        const consumerCountByChannel = countAmqpConsumersByChannel(
+            this.amqpConnection,
+        );
 
         for (const name of expectedChannels) {
             const wrapper = managedChannels[name] as any;

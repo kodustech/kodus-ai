@@ -55,7 +55,7 @@ export class KodyIssuesAnalysisService {
     public readonly isCloud: boolean;
     public readonly isDevelopment: boolean;
 
-    constructor(private readonly observabilityService: ObservabilityService) {
+    constructor(_observabilityService: ObservabilityService) {
         this.isCloud = environment.API_CLOUD_MODE;
         this.isDevelopment = environment.API_DEVELOPMENT_MODE;
     }

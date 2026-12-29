@@ -28,6 +28,7 @@ import { checkIgnorePattern } from "src/core/utils/ignore-paths/validate-glob-pa
 
 import { approvalPolicyScope } from "./approval-policy-scope";
 import { FilePatternsField } from "./file-patterns-field";
+import { randomId } from "src/core/utils/random-id";
 
 const conditions = {
     labels: "PR labels",
@@ -54,7 +55,7 @@ export function ApprovalPolicyEditor({
     onClose: () => void;
 }) {
     const [draft, setDraft] = useState<ApprovalPolicy>(
-        () => policy ?? { id: crypto.randomUUID(), name: "", enabled: false },
+        () => policy ?? { id: randomId(), name: "", enabled: false },
     );
     const [visible, setVisible] = useState<Condition[]>(() => [
         ...(policy?.labels?.length ? ["labels" as const] : []),

@@ -38,6 +38,7 @@ import {
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
 import { OrganizationParametersAutoAssignConfig } from '@libs/organization/domain/organizationParameters/types/organizationParameters.types';
+import { authorFiltersFor } from '@libs/organization/domain/organizationParameters/utils/author-filters';
 import {
     IParametersService,
     PARAMETERS_SERVICE_TOKEN,
@@ -63,6 +64,7 @@ import {
 import {
     CODE_BASE_CONFIG_SERVICE_TOKEN,
     ICodeBaseConfigService,
+    KodusConfigFileReadError,
 } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
 import {
     IPullRequestManagerService,
@@ -73,7 +75,10 @@ import {
     IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
-import { KODUS_CREDITS_EXHAUSTED_COMMENT } from '@libs/core/infrastructure/pipeline/constants/pipeline-comments.const';
+import {
+    KODUS_CREDITS_EXHAUSTED_COMMENT,
+    kodyCommentBody,
+} from '@libs/core/infrastructure/pipeline/constants/pipeline-comments.const';
 
 const SKIPPED_NO_LICENSE_RATE_LIMIT_TTL_SECONDS = 24 * 60 * 60; // 24h
 
@@ -82,12 +87,18 @@ const LICENSE_NOTICE_DATA_KEY = 'licenseNoticePostedAt';
 export const USER_NO_LICENSE_NOTICE =
     '## Kodus license not found\n\n' +
     'Kody skipped this review because the PR author has no Kodus license assigned. ' +
-    'Ask your Kodus admin to assign you a license.\n\n' +
-    '<!-- kody-codereview -->';
+    'Ask your Kodus admin to assign you a license.';
+
+// Bitbucket renders an HTML comment as text, so there the notice opens with
+// the chip Kody's other Bitbucket comments carry.
+export const licenseNoticeBody = (platformType: PlatformType): string =>
+    kodyCommentBody(USER_NO_LICENSE_NOTICE, platformType);
 
 type ValidationFailureOutcome = {
     outcome: 'auto_assigned' | 'failed';
     licenseNoticePostedAt?: string;
+    /** Set when kodus-config.yml decided status feedback for this run. */
+    showStatusFeedback?: boolean;
 };
 
 type NoActiveSubscriptionType =
@@ -156,7 +167,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
         context: CodeReviewPipelineContext,
     ): Promise<CodeReviewPipelineContext> {
         const { organizationAndTeamData, userGitId, pullRequest } = context;
-        const showStatusFeedback =
+        let showStatusFeedback =
             await this.isShowStatusFeedbackEnabled(context);
         const applyShowStatusFeedbackMetadata = (
             draft: CodeReviewPipelineContext,
@@ -314,7 +325,8 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
         );
         if (
             !validationResult.allowed &&
-            validationResult.errorType === ValidationErrorType.INVALID_LICENSE &&
+            validationResult.errorType ===
+                ValidationErrorType.INVALID_LICENSE &&
             !licenseExists &&
             (await this.tryHealMissingTrial(context))
         ) {
@@ -399,6 +411,9 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                 validationResult,
                 showStatusFeedback,
             );
+
+            showStatusFeedback =
+                failureHandled.showStatusFeedback ?? showStatusFeedback;
 
             if (failureHandled.outcome === 'auto_assigned') {
                 // Auto-assign succeeded, continue with review
@@ -584,21 +599,42 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                 autoAssignResult.reason !== 'IGNORED_USER' &&
                 autoAssignResult.reason !== 'NOT_ALLOWED_USER';
 
-            if (shouldAddReaction && showStatusFeedback) {
-                await this.addNoLicenseReaction({
-                    organizationAndTeamData,
-                    repository,
-                    prNumber: pullRequest.number,
-                    platformType,
-                    triggerCommentId,
-                });
+            if (!shouldAddReaction) {
+                return { outcome: 'failed' };
+            }
 
+            const fileShowStatusFeedback =
+                await this.configFileShowStatusFeedback(context);
+
+            // The file may silence the notice, and the flag would keep a wrong
+            // one on the PR: stay quiet and let the next run read it again.
+            if (fileShowStatusFeedback === 'read_failed') {
+                return { outcome: 'failed', showStatusFeedback: false };
+            }
+
+            const feedbackOn = fileShowStatusFeedback ?? showStatusFeedback;
+
+            if (!feedbackOn) {
                 return {
                     outcome: 'failed',
-                    licenseNoticePostedAt:
-                        await this.postLicenseNoticeOnce(context),
+                    showStatusFeedback: fileShowStatusFeedback,
                 };
             }
+
+            await this.addNoLicenseReaction({
+                organizationAndTeamData,
+                repository,
+                prNumber: pullRequest.number,
+                platformType,
+                triggerCommentId,
+            });
+
+            return {
+                outcome: 'failed',
+                licenseNoticePostedAt:
+                    await this.postLicenseNoticeOnce(context),
+                showStatusFeedback: fileShowStatusFeedback,
+            };
         } else {
             let noActiveSubscriptionType: NoActiveSubscriptionType =
                 validationResult.errorType
@@ -627,6 +663,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                     repository,
                     prNumber: pullRequest.number,
                     noActiveSubscriptionType,
+                    platformType,
                 });
             }
 
@@ -701,7 +738,8 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
             return provisioned;
         } catch (error) {
             this.logger.warn({
-                message: 'Failed to auto-provision missing trial at review time',
+                message:
+                    'Failed to auto-provision missing trial at review time',
                 context: this.stageName,
                 error,
                 metadata: {
@@ -770,6 +808,82 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
         return true;
     }
 
+    /**
+     * `showStatusFeedback` from the repository's kodus-config.yml. This stage
+     * runs before ResolveConfigStage, so the file is not in `codeReviewConfig`
+     * yet; it is read only when the stage is about to post. As in the review,
+     * the file applies only when the repository opted into
+     * `kodusConfigFileOverridesWebPreferences`, and then wins over the web
+     * settings. Undefined leaves the web settings in charge; 'read_failed'
+     * means the provider did not answer whether the file exists.
+     */
+    private async configFileShowStatusFeedback(
+        context: CodeReviewPipelineContext,
+    ): Promise<boolean | undefined | 'read_failed'> {
+        if (typeof context.codeReviewConfig?.showStatusFeedback === 'boolean') {
+            return undefined;
+        }
+
+        const { organizationAndTeamData, repository, pullRequest } = context;
+        try {
+            const parameter = await this.parametersService.findByKey(
+                ParametersKey.CODE_REVIEW_CONFIG,
+                organizationAndTeamData,
+            );
+            const repositoryConfig = (
+                parameter?.configValue as any
+            )?.repositories?.find(
+                (config: any) => config?.id === repository?.id,
+            );
+
+            if (
+                repositoryConfig?.configs
+                    ?.kodusConfigFileOverridesWebPreferences !== true
+            ) {
+                return undefined;
+            }
+
+            const file = await this.codeBaseConfigService.getKodusConfigFile({
+                organizationAndTeamData,
+                repository: { id: repository.id, name: repository.name },
+                overrideConfig: true,
+                tolerateReviewSettingsErrors: true,
+                throwOnReadError: true,
+            });
+
+            return typeof file?.showStatusFeedback === 'boolean'
+                ? file.showStatusFeedback
+                : undefined;
+        } catch (error) {
+            if (error instanceof KodusConfigFileReadError) {
+                this.logger.warn({
+                    message:
+                        'Provider failed to read kodus-config.yml for status feedback, the license notice is held until the next run',
+                    context: this.stageName,
+                    error,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: repository?.id,
+                        prNumber: pullRequest?.number,
+                    },
+                });
+                return 'read_failed';
+            }
+            this.logger.warn({
+                message:
+                    'Could not read kodus-config.yml for status feedback, the web settings apply',
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository?.id,
+                    prNumber: pullRequest?.number,
+                },
+            });
+            return undefined;
+        }
+    }
+
     private async resolveIgnoreState(
         organizationAndTeamData: OrganizationAndTeamData,
         userGitId?: string,
@@ -783,17 +897,15 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
             organizationAndTeamData,
         );
 
-        const configValue =
-            config?.configValue as OrganizationParametersAutoAssignConfig;
+        const { allowedUsers, ignoredUsers } = authorFiltersFor(
+            config?.configValue as OrganizationParametersAutoAssignConfig,
+            organizationAndTeamData.integrationId,
+        );
 
         const excludedByAllowList =
-            Array.isArray(configValue?.allowedUsers) &&
-            configValue.allowedUsers.length > 0 &&
-            !configValue.allowedUsers.includes(userGitId);
+            allowedUsers.length > 0 && !allowedUsers.includes(userGitId);
 
-        const onIgnoreList =
-            configValue?.ignoredUsers?.length > 0 &&
-            configValue?.ignoredUsers.includes(userGitId);
+        const onIgnoreList = ignoredUsers.includes(userGitId);
 
         if (!excludedByAllowList && !onIgnoreList) {
             return { ignored: false };
@@ -1067,11 +1179,11 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
                                   ? parseInt(triggerCommentId, 10) ||
                                     triggerCommentId
                                   : triggerCommentId,
-                          body: USER_NO_LICENSE_NOTICE,
+                          body: licenseNoticeBody(platformType),
                       })
                     : await this.codeManagementService.createIssueComment({
                           ...target,
-                          body: USER_NO_LICENSE_NOTICE,
+                          body: licenseNoticeBody(platformType),
                       });
 
             return posted ? new Date().toISOString() : undefined;
@@ -1096,6 +1208,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
         repository: { id: string; name: string };
         prNumber: number;
         noActiveSubscriptionType: NoActiveSubscriptionType;
+        platformType: PlatformType;
     }) {
         if (params.noActiveSubscriptionType === 'no_error') {
             return;
@@ -1119,7 +1232,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
             organizationAndTeamData: params.organizationAndTeamData,
             repository: params.repository,
             prNumber: params?.prNumber,
-            body: message,
+            body: kodyCommentBody(message, params.platformType),
         });
 
         this.logger.log({
@@ -1137,8 +1250,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
         return (
             '## Your trial has ended! 😢\n\n' +
             'To keep getting reviews, activate your plan [here](https://app.kodus.io/settings/subscription).\n\n' +
-            'Got questions about plans or want to see if we can extend your trial? Talk to our founders [here](https://cal.com/gabrielmalinosqui/30min).😎\n\n' +
-            '<!-- kody-codereview -->'
+            'Got questions about plans or want to see if we can extend your trial? Talk to our founders [here](https://cal.com/gabrielmalinosqui/30min).😎'
         );
     }
 
@@ -1150,8 +1262,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
             '**[Connect your own AI key](https://app.kodus.io/byok)** ' +
             'to keep Kody reviewing — unlimited reviews, on any plan (Free included).\n\n' +
             'Want more trial reviews to finish evaluating before adding a key? ' +
-            '[Talk to our founders](https://cal.com/gabrielmalinosqui/30min). 😎\n\n' +
-            '<!-- kody-codereview -->'
+            '[Talk to our founders](https://cal.com/gabrielmalinosqui/30min). 😎'
         );
     }
 
@@ -1161,12 +1272,11 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
 
     private async licenseUnavailableMessage(): Promise<string> {
         return (
-            "## Subscription check unavailable ⏳\n\n" +
+            '## Subscription check unavailable ⏳\n\n' +
             "We couldn't confirm your subscription right now — the license " +
             'service is temporarily unreachable.\n\n' +
             'Please re-run the review in a few minutes (or push a new commit) ' +
-            "and Kody will pick it up.\n\n" +
-            '<!-- kody-codereview -->'
+            'and Kody will pick it up.'
         );
     }
 
@@ -1174,8 +1284,7 @@ export class ValidatePrerequisitesStage extends BasePipelineStage<CodeReviewPipe
         return (
             '## BYOK Configuration Required! 🔑\n\n' +
             'Your plan requires a Bring Your Own Key (BYOK) configuration to perform code reviews.\n\n' +
-            'Please configure your API keys in [AI Providers](https://app.kodus.io/byok).\n\n' +
-            '<!-- kody-codereview -->'
+            'Please configure your API keys in [AI Providers](https://app.kodus.io/byok).'
         );
     }
 

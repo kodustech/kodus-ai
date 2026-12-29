@@ -1,0 +1,18 @@
+id: auth-rbac
+description: |
+    SSO and RBAC scenarios only, on one self-hosted cell. Use it to check a
+    change to the sign-in flow or to the permission checks without running
+    the full tier. When only tests or scripts changed, dispatch the
+    self-hosted matrix workflow with an existing image_tag to skip the build.
+
+scenarios:
+    - sso-cookie-domain
+    - sso-multi-user
+    - rbac-authorization
+    - rbac-frontend-routes
+    - rbac-ui-render
+
+cells:
+    - target: self-hosted
+      provider: github
+      license: license-paid

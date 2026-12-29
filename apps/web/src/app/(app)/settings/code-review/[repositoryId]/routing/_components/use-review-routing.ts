@@ -4,6 +4,7 @@ import { useFormContext, useWatch } from "react-hook-form";
 import {
     useCodeReviewConfig,
     useCodeReviewModelData,
+    useFeatureFlags,
 } from "src/app/(app)/settings/_components/context";
 import {
     draftTaskModel,
@@ -73,6 +74,8 @@ export function useReviewRouting(modelDraft?: BYOKRouting) {
     const license = useSubscriptionContext().license;
     const heavyAllowed = isHeavyModePlan(license);
     const ultraAllowed = isUltraReviewPlan(license);
+    // In alpha: outside it, Ultra is not offered at all.
+    const ultraEnabled = useFeatureFlags().ultraReview === true;
     // The trio being edited on this page (cleared included), else the saved.
     const ultraModelIds = modelDraft
         ? modelDraft.ultraModelIds
@@ -109,6 +112,45 @@ export function useReviewRouting(modelDraft?: BYOKRouting) {
             : mode === "heavy" && heavyAllowed
               ? "heavy"
               : "balanced";
+    const resolveIdFor = (mode: Mode): string | undefined => {
+        if (mode === "ultra") return undefined;
+        if (modelDraft && status) {
+            return draftTaskModel(
+                mode === "heavy" ? "codeReviewHeavy" : "codeReview",
+                modelDraft,
+                status,
+                scopeModel,
+            );
+        }
+        const pin = status?.models.find(
+            (model) => model.modelId === scopeModel,
+        );
+        const resolvedPin =
+            pin && status?.reviewModelsByOverride?.[pin.modelId];
+        return resolvedPin
+            ? resolvedPin[mode]
+            : pin?.resolvable
+              ? pin.modelId
+              : status?.reviewModels?.[mode]?.modelId;
+    };
+    const providerOf = (id?: string) => modelForId(id)?.providerId;
+    const providerFor = (mode: Mode): string | undefined => {
+        const id = resolveIdFor(mode);
+        if (id) return providerOf(id);
+        const pin = status?.models.find(
+            (model) => model.modelId === scopeModel,
+        );
+        const legacy = !config?.byokModelId?.value && config?.byokModel?.value;
+        if (
+            legacy &&
+            !pin &&
+            !getFieldState("byokModelId.value").isDirty &&
+            status?.byok.configured
+        ) {
+            return status.byok.providerId;
+        }
+        return status?.byok.providerId;
+    };
     const modelFor = (mode: Mode) => {
         if (mode === "ultra") {
             return ultraSet
@@ -116,12 +158,7 @@ export function useReviewRouting(modelDraft?: BYOKRouting) {
                 : "Set up three Ultra models under Models.";
         }
         if (modelDraft && status) {
-            const id = draftTaskModel(
-                mode === "heavy" ? "codeReviewHeavy" : "codeReview",
-                modelDraft,
-                status,
-                scopeModel,
-            );
+            const id = resolveIdFor(mode);
             return id
                 ? labelOf(id)
                 : status.env.model
@@ -131,13 +168,7 @@ export function useReviewRouting(modelDraft?: BYOKRouting) {
         const pin = status?.models.find(
             (model) => model.modelId === scopeModel,
         );
-        const resolvedPin =
-            pin && status?.reviewModelsByOverride?.[pin.modelId];
-        const id = resolvedPin
-            ? resolvedPin[mode]
-            : pin?.resolvable
-              ? pin.modelId
-              : status?.reviewModels?.[mode]?.modelId;
+        const id = resolveIdFor(mode);
         // Legacy name overrides still ride the organization's configured provider.
         const legacy = !config?.byokModelId?.value && config?.byokModel?.value;
         if (
@@ -162,6 +193,7 @@ export function useReviewRouting(modelDraft?: BYOKRouting) {
         active,
         heavyAllowed,
         ultraAllowed,
+        ultraEnabled,
         ultraSet,
         configuredDefault,
         noRisk,
@@ -172,17 +204,23 @@ export function useReviewRouting(modelDraft?: BYOKRouting) {
             config?.riskReviewRouting?.riskFound?.value === "ultra",
         effectiveMode,
         modelFor,
+        providerFor,
         scopeModel,
         defaultMode: effectiveMode(configuredDefault),
         labelOf,
         defaultModel: labelOf(status?.modelRouting?.defaultModelId),
+        defaultProvider: providerOf(status?.modelRouting?.defaultModelId),
         fallbackModel: status?.modelRouting?.fallbackModelId
             ? labelOf(status.modelRouting.fallbackModelId)
             : "None",
+        fallbackProvider: status?.modelRouting?.fallbackModelId
+            ? providerOf(status.modelRouting.fallbackModelId)
+            : undefined,
         riskModel: status?.modelRouting?.riskAssessment.modelId
             ? labelOf(status.modelRouting.riskAssessment.modelId)
             : status?.env.model
               ? formatModelLabel(status.env.model)
               : "Kodus default",
+        riskProvider: providerOf(status?.modelRouting?.riskAssessment.modelId),
     };
 }

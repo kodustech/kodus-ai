@@ -8,6 +8,8 @@ export type PullRequest = {
     body: string;
     /** Exact count from the full provider PR snapshot, when exposed. */
     changedFilesCount?: number;
+    testMergeSha?: string;
+    mergePending?: boolean;
     /** Live provider labels; absent when the host does not support them. */
     labels?: string[];
     title: string;
@@ -99,6 +101,10 @@ export type PullRequestReviewComment = {
     };
     createdAt?: string;
     updatedAt?: string;
+    /** Forgejo: the file and line a review comment sits on. */
+    path?: string;
+    position?: number;
+    originalPosition?: number;
 };
 
 export type ReactionsInComments = {

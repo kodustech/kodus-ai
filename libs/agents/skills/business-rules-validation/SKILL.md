@@ -6,7 +6,7 @@ metadata:
     kodus:
         # The only frontmatter the runtime reads (business-validation.service.ts).
         execution-policy:
-            analyzer-timeout-ms: 120000
+            analyzer-timeout-ms: 300000
             analyzer-max-iterations: 1
 ---
 

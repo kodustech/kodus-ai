@@ -20,6 +20,10 @@ describe('GenerateKodusConfigFileUseCase', () => {
                             configs: {
                                 automatedReviewActive: false,
                                 enableCommittableSuggestions: false,
+                                suggestionControl: {
+                                    groupingMode: 'smart',
+                                    maxSuggestions: 3,
+                                },
                             },
                             directories: [
                                 {
@@ -33,6 +37,8 @@ describe('GenerateKodusConfigFileUseCase', () => {
                                         },
                                         suggestionControl: {
                                             limitationType: 'file',
+                                            severityLimits: { high: 2 },
+                                            severityLevelFilter: 'high',
                                         },
                                         automatedReviewActive: true,
                                         isRequestChangesActive: false,
@@ -90,7 +96,9 @@ describe('GenerateKodusConfigFileUseCase', () => {
         );
 
         expect(parsed.path).toBe('/src/config');
-        expect(parsed.suggestionControl.limitationType).toBe('file');
+        expect(parsed.suggestionControl).toEqual({
+            severityLevelFilter: 'high',
+        });
         expect(parsed.automatedReviewActive).toBe(true);
         expect(parsed.enableCommittableSuggestions).toBe(true);
         expect(parsed.crossFileDependenciesAnalysis).toBe(true);
@@ -108,6 +116,8 @@ describe('GenerateKodusConfigFileUseCase', () => {
         expect(parsed.automatedReviewActive).toBe(false);
         expect(parsed.enableCommittableSuggestions).toBe(false);
         expect(parsed.path).toBeUndefined();
+        // Only retired keys were stored: nothing of suggestionControl is left.
+        expect(parsed).not.toHaveProperty('suggestionControl');
     });
     it('never writes custom agent CLI secret ciphertext into the file', async () => {
         const { useCase, parametersService } = makeUseCase();

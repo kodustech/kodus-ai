@@ -23,12 +23,8 @@ import {
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 import { grepIsEmpty } from './repo-lookup';
-import type { RepoLookup } from './repo-lookup';
-import {
-    DEFINITION_PATTERN,
-    extractModifiedFunctionNames,
-    getModifiedRanges,
-} from './repo-slices';
+import type { RepoLookup, RepoLookupCause } from './repo-lookup';
+import { extractModifiedFunctionNames, getModifiedRanges } from './repo-slices';
 
 /** One retrieved slice, as the shard prompt will render it. */
 export interface RetrievedSlice {
@@ -38,12 +34,29 @@ export interface RetrievedSlice {
     content: string;
     /** True when the per-shard budget cut this slice short (KRC-29). */
     truncated: boolean;
+    /**
+     * Written by Kodus, not read from the repository: the judge gets it as a
+     * fact about the file, outside the repository-text fence.
+     */
+    fact?: boolean;
 }
 
 export interface ShardContext {
     slices: RetrievedSlice[];
     /** Rules whose declared need could not be satisfied — do not judge these. */
     unmet: Array<Partial<IKodyRule>>;
+    /** Why each unmet need failed. Present only when something is unmet. */
+    unmetCauses?: Partial<Record<KodyRuleContextNeed, RepoLookupCause>>;
+    /**
+     * True when a `symbol-references` need was served without a lookup because
+     * the hunk names nothing to search for. Not a failure: the rule is judged
+     * on the diff. Counted by the caller so the case stays visible.
+     */
+    noSymbolToSearch?: boolean;
+    /** The names a `symbol-references` need searched, in search order. */
+    symbolsSearched?: string[];
+    /** How many names the hunk carried before the per-file cap. */
+    symbolsNamed?: number;
 }
 
 /**
@@ -59,6 +72,10 @@ const ENCLOSING_TRAILING_LINES = 20;
 /** Bounded window used when no enclosing scope can be resolved (KRC-27). */
 const FALLBACK_WINDOW_RADIUS = 20;
 const MAX_HUNKS_PER_FILE = 3;
+/**
+ * Names searched per file. The extractor lists what the change touches first,
+ * so the cap drops untouched neighbours before a changed definition.
+ */
 const MAX_SYMBOLS_PER_FILE = 3;
 
 /**
@@ -158,7 +175,14 @@ const NEED_WIDTH: Record<KodyRuleContextNeed, number> = {
 };
 
 /** Thrown by a retriever that cannot answer its need. */
-class UnmetContextNeedError extends Error {}
+class UnmetContextNeedError extends Error {
+    constructor(
+        message: string,
+        readonly skipCause: RepoLookupCause = 'lookup_failed',
+    ) {
+        super(message);
+    }
+}
 
 /**
  * Needs that DEGRADE instead of skipping the rule when retrieval fails.
@@ -214,7 +238,10 @@ const extensionOf = (filePath: string): string => {
 const isTestLikePath = (filePath: string): boolean =>
     /(^|\/)__tests__\//.test(filePath) ||
     /\.(spec|test)\.[^./]+$/.test(filePath) ||
-    /_test\.[^./]+$/.test(filePath);
+    /_test\.[^./]+$/.test(filePath) ||
+    // pytest layouts: test_<module>.py, and the shared conftest.py
+    /(^|\/)test_[^/]*\.py$/.test(filePath) ||
+    /(^|\/)conftest\.py$/.test(filePath);
 
 /**
  * The RAW unified diff, not `patchWithLinesStr`. The line-numbered variant
@@ -225,78 +252,57 @@ const isTestLikePath = (filePath: string): boolean =>
 const diffOf = (file: FileChange): string =>
     file.patch ?? (file as { patchWithLinesStr?: string }).patchWithLinesStr ?? '';
 
-// Wider than the extractor on purpose: a false hit only skips one rule on one
-// hunk, the old behavior; a miss judges a rule without its lookup.
-const DEFINITION_KEYWORD =
-    /\b(?:function|def|func|fn|fun|class|interface|struct|enum|trait|impl|module)\b|=>/;
-// A method head with no keyword: `name(args) {`, `Type name(args) throws X {`,
-// or a signature split across lines that stops at `name(`.
-const METHOD_HEAD =
-    /^\s*(?:[\w<>[\],.?]+\s+)*([A-Za-z_$][\w$]*)\s*\((?:[^)]*\)\s*(?::[^{=;]*)?(?:throws\s+[\w.,\s]+)?\{\s*|\s*)$/;
-// A member declared with an access modifier: Java and C# methods, fields and
-// properties (`public int X { get; set; }`).
-const MEMBER_MODIFIER = /^\s*(?:public|private|protected|internal)\s/;
-const CONTROL_KEYWORDS = new Set([
-    'if',
-    'for',
-    'while',
-    'switch',
-    'catch',
-    'with',
-    'return',
-    'else',
-]);
-
-function addsDefinitionLikeLine(patch: string): boolean {
-    return patch.split('\n').some((line) => {
-        if (!line.startsWith('+') || line.startsWith('+++')) {
-            return false;
-        }
-        const content = line.slice(1);
-        if (DEFINITION_KEYWORD.test(content) || MEMBER_MODIFIER.test(content)) {
-            return true;
-        }
-        const head = METHOD_HEAD.exec(content);
-        return !!head && !CONTROL_KEYWORDS.has(head[1]);
-    });
-}
+/** A name searched as itself: the lookup's pattern is a regex. */
+const asLiteralPattern = (name: string): string =>
+    name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * Repository occurrences of the symbols this hunk defines (KRC-14).
  *
- * A hunk that defines no symbol has no repository question to ask, so nothing
- * is retrieved and the rule is judged on the diff. That is not the #1724 case
- * (a lookup that FAILED and left the model inventing an answer): nothing was
- * looked up, so nothing is missing.
+ * A hunk that names no symbol has no repository question to ask, so nothing is
+ * retrieved and the rule is judged on the diff. That is not the #1724 case (a
+ * lookup that FAILED and left the model inventing an answer): nothing was
+ * looked up, so nothing is missing. And whatever the rule then asserts about
+ * the rest of the repository is still checked there, finding by finding, by
+ * the evidence verifier and the claim check, which run whenever the lookup is
+ * available.
  *
- * The extractor misses some definitions (async and arrow functions, methods
- * without a modifier, Rust `pub fn`, a `throws` clause, C# properties). When
- * it names nothing but an added line still reads like a definition, the
- * question exists and went unasked, so the need stays unmet and the rule is
- * not judged.
+ * This used to skip the rule when an added line merely "read like" a
+ * definition the extractor could not name (#2947). The test matched any `=>`,
+ * `jest.fn(` or a lone `expect(`, so most of those skips were hunks with no
+ * definition at all; the definitions it was protecting are named by the
+ * extractor now, and a hunk that still names nothing has nothing to search for.
  */
 async function retrieveSymbolReferences(
     file: FileChange,
     lookup: RepoLookup,
-): Promise<RetrievedSlice[]> {
-    const symbols = extractModifiedFunctionNames([
+): Promise<{
+    slices: RetrievedSlice[];
+    noSymbolToSearch: boolean;
+    searched: string[];
+    named: number;
+}> {
+    const named = extractModifiedFunctionNames([
         { filename: file.filename, patch: diffOf(file) },
-    ])
-        .map((symbol) => symbol.name)
-        .slice(0, MAX_SYMBOLS_PER_FILE);
+    ]).map((symbol) => symbol.name);
+    const symbols = named.slice(0, MAX_SYMBOLS_PER_FILE);
 
     if (symbols.length === 0) {
-        if (addsDefinitionLikeLine(diffOf(file))) {
-            throw new UnmetContextNeedError(
-                'the hunk adds a definition the symbol extractor cannot name',
-            );
-        }
-        return [];
+        return { slices: [], noSymbolToSearch: true, searched: [], named: 0 };
     }
 
     const slices: RetrievedSlice[] = [];
     for (const symbol of symbols) {
-        const raw = await lookup.grep(symbol);
+        // The lookup searches a regex: `orders$` would otherwise end at a line.
+        const raw = await lookup.grep(asLiteralPattern(symbol));
+        // A provider reports a search that could not run (rg exit >= 2) as an
+        // `Error: ` payload rather than by throwing. Shown as a slice, the
+        // model would read the error text as the repository's answer.
+        if (raw?.trimStart().startsWith('Error:')) {
+            throw new UnmetContextNeedError(
+                `the repository search for \`${symbol}\` failed: ${raw.trim().slice(0, 200)}`,
+            );
+        }
         // `grepIsEmpty` covers BOTH provider shapes. Testing truthiness alone
         // let E2B's "No matches found." through as if it were a slice of the
         // repository, so the model was shown that sentence instead of the one
@@ -309,7 +315,12 @@ async function retrieveSymbolReferences(
             truncated: false,
         });
     }
-    return slices;
+    return {
+        slices,
+        noSymbolToSearch: false,
+        searched: symbols,
+        named: named.length,
+    };
 }
 
 /**
@@ -419,12 +430,45 @@ function siblingCandidates(filename: string): string[] {
     const dir = slash < 0 ? '' : filename.slice(0, slash + 1);
     const base = filename.slice(slash + 1, filename.length - ext.length);
 
-    return [
+    const candidates = [
         `${dir}${base}.spec${ext}`,
         `${dir}${base}.test${ext}`,
         `${dir}${base}_test${ext}`,
         `${dir}__tests__/${base}${ext}`,
     ];
+
+    // pytest keeps a module's test beside it as test_<name>.py, in a tests/
+    // directory next to the package, or in a root tests/ directory that is
+    // flat or mirrors the source tree. A Python repository can use any of
+    // these, and a companion-test rule must see the one that exists (#2313).
+    if (ext === '.py' && !/(^|\/)tests\//.test(filename)) {
+        const bareDir = dir.replace(/^\/+/, '');
+        // Azure paths keep a leading slash; the root candidates must keep it
+        // too or `changedFilenames` never matches them (#2313).
+        const root = dir.startsWith('/') ? '/' : '';
+        candidates.push(
+            `${dir}test_${base}.py`,
+            `${dir}tests/test_${base}.py`,
+            `${root}tests/${bareDir}test_${base}.py`,
+            `${root}tests/test_${base}.py`,
+        );
+    }
+
+    return [...new Set(candidates)];
+}
+
+/**
+ * A test file reaches a companion-test rule with no slice, and the judge then
+ * treats it as a module missing its own test (#2313). Say what it is instead.
+ */
+function testFileSlice(file: FileChange): RetrievedSlice {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${file.filename}`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+        fact: true,
+    };
 }
 
 /**
@@ -436,9 +480,11 @@ async function retrieveSiblingFile(
     lookup: RepoLookup,
     changedFilenames: string[],
 ): Promise<RetrievedSlice[]> {
+    if (isTestLikePath(file.filename)) return [testFileSlice(file)];
+
     const candidates = siblingCandidates(file.filename);
-    // The file is itself a test, or carries no extension to build a companion
-    // path from: there is no sibling to report on, and nothing is hidden.
+    // The file carries no extension to build a companion path from: there is
+    // no sibling to report on, and nothing is hidden.
     if (candidates.length === 0) return [];
 
     const changed = new Set(changedFilenames);
@@ -472,6 +518,9 @@ function applyBudget(
 ): RetrievedSlice[] {
     let used = 0;
     return slices.map((slice) => {
+        // A fact is a fixed sentence, not repository text: it must survive
+        // a budget the slices before it used up.
+        if (slice.fact) return slice;
         const remaining = Math.max(0, budgetChars - used);
         if (slice.content.length <= remaining) {
             used += slice.content.length;
@@ -537,11 +586,20 @@ export async function retrieveForShard(
     if (wanted.length === 0) return { slices: [], unmet: [] };
 
     // A file this PR ADDED is already whole inside the diff, so there is
-    // nothing outside it to retrieve and nothing to skip the rule over.
-    if (file.status === 'added') return { slices: [], unmet: [] };
+    // nothing outside it to retrieve and nothing to skip the rule over. A new
+    // test file still has to be named as one, or the judge asks for its test.
+    if (file.status === 'added') {
+        const slices =
+            declared.has('sibling-file') && isTestLikePath(file.filename)
+                ? [testFileSlice(file)]
+                : [];
+        return { slices, unmet: [] };
+    }
 
-    const failed = new Set<KodyRuleContextNeed>();
+    const failed = new Map<KodyRuleContextNeed, RepoLookupCause>();
     const collected: RetrievedSlice[] = [];
+    let noSymbolToSearch = false;
+    let symbols: { searched: string[]; named: number } | null = null;
 
     for (const need of wanted) {
         try {
@@ -553,9 +611,12 @@ export async function retrieveForShard(
                     ...(await retrieveFullFile(file, lookup, budgetChars)),
                 );
             } else if (need === 'symbol-references') {
-                collected.push(
-                    ...(await retrieveSymbolReferences(file, lookup)),
-                );
+                const found = await retrieveSymbolReferences(file, lookup);
+                collected.push(...found.slices);
+                noSymbolToSearch = found.noSymbolToSearch;
+                if (found.searched.length) {
+                    symbols = { searched: found.searched, named: found.named };
+                }
             } else {
                 collected.push(
                     ...(await retrieveSiblingFile(file, lookup, changedFilenames)),
@@ -563,7 +624,8 @@ export async function retrieveForShard(
             }
         } catch (err) {
             const degrades = DEGRADES_INSTEAD_OF_SKIPPING.has(need);
-            if (!degrades) failed.add(need);
+            const cause = causeOf(err, lookup);
+            if (!degrades) failed.set(need, cause);
             logger?.warn({
                 message: `[rule-context] could not retrieve ${need} for ${file.filename}; ${degrades ? 'the rules that need it are judged on the diff alone, as they were before this feature' : 'the rules that need it will not be judged'}: ${err instanceof Error ? err.message : String(err)}`,
                 context: 'rule-context-retriever',
@@ -571,6 +633,7 @@ export async function retrieveForShard(
                     filename: file.filename,
                     need,
                     degraded: DEGRADES_INSTEAD_OF_SKIPPING.has(need),
+                    cause,
                     lookupAvailable: lookup.available,
                     unavailableReason: lookup.unavailableReason,
                 },
@@ -581,5 +644,23 @@ export async function retrieveForShard(
     return {
         slices: applyBudget(collected, budgetChars),
         unmet: rules.filter((rule) => failed.has(needOf(rule))),
+        ...(failed.size ? { unmetCauses: Object.fromEntries(failed) } : {}),
+        ...(noSymbolToSearch ? { noSymbolToSearch } : {}),
+        ...(symbols
+            ? { symbolsSearched: symbols.searched, symbolsNamed: symbols.named }
+            : {}),
     };
+}
+
+/**
+ * Why a retrieval failed. A lookup that is no longer available answers with
+ * its own cause (the sandbox's, or `lookup_failed` once the probe disabled
+ * it); one that is still available failed while reading, which is ours.
+ */
+function causeOf(err: unknown, lookup: RepoLookup): RepoLookupCause {
+    if (err instanceof UnmetContextNeedError) return err.skipCause;
+    if (!lookup.available) {
+        return lookup.unavailableCause ?? 'sandbox_unavailable';
+    }
+    return 'lookup_failed';
 }

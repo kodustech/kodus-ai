@@ -1,4 +1,5 @@
 import {
+    CLI_PAYLOAD_TRIM_BATCH_SIZE as TRIM_FULL,
     WORKFLOW_JOB_RETENTION_BATCH_SIZE as FULL,
     WorkflowJobRetentionService,
 } from './workflow-job-retention.service';
@@ -172,5 +173,175 @@ describe('WorkflowJobRetentionService.run', () => {
             await expect(run(broken)).rejects.toThrow('boom');
             expect(broken).toHaveBeenCalledTimes(1);
         });
+    });
+});
+
+describe('WorkflowJobRetentionService.trimCliPayloads', () => {
+    // Each number is how many rows a batch read and trimmed.
+    const trimmingBatches = (batches: number[]) => {
+        let n = 0;
+        return jest.fn(async () => {
+            const count = batches.shift() ?? 0;
+            n += 1;
+            return {
+                trimmed: count,
+                candidates: count,
+                ...(count > 0
+                    ? {
+                          lastUpdatedAt: `2001-01-0${n} 00:00:00`,
+                          lastId: `id-${n}`,
+                      }
+                    : {}),
+            };
+        });
+    };
+    const serviceTrimming = (batches: number[]) =>
+        new WorkflowJobRetentionService(
+            {
+                trimCliReviewPayloadsOlderThan: trimmingBatches(batches),
+            } as any,
+            {} as any,
+        );
+
+    it('starts each batch after the last row the previous one read, so trimmed rows are not read again', async () => {
+        const trimCliReviewPayloadsOlderThan = trimmingBatches([
+            TRIM_FULL,
+            TRIM_FULL,
+            3,
+        ]);
+        const service = new WorkflowJobRetentionService(
+            { trimCliReviewPayloadsOlderThan } as any,
+            {} as any,
+        );
+
+        await service.trimCliPayloads({
+            olderThan: new Date(),
+            budgetMs: 60_000,
+            pauseMs: 0,
+            sleep: async () => undefined,
+        });
+
+        const cursors = trimCliReviewPayloadsOlderThan.mock.calls.map(
+            ([params]: any[]) => [params.after, params.afterId],
+        );
+        expect(cursors).toEqual([
+            [undefined, undefined],
+            ['2001-01-01 00:00:00', 'id-1'],
+            ['2001-01-02 00:00:00', 'id-2'],
+        ]);
+    });
+
+    it('counts what was trimmed, not what was read, and goes on while batches come back full', async () => {
+        const trimCliReviewPayloadsOlderThan = jest
+            .fn()
+            .mockResolvedValueOnce({
+                trimmed: 0,
+                candidates: TRIM_FULL,
+                lastUpdatedAt: '2001-01-01 00:00:00',
+                lastId: 'a',
+            })
+            .mockResolvedValueOnce({ trimmed: 0, candidates: 0 });
+        const service = new WorkflowJobRetentionService(
+            { trimCliReviewPayloadsOlderThan } as any,
+            {} as any,
+        );
+
+        await expect(
+            service.trimCliPayloads({
+                olderThan: new Date(),
+                budgetMs: 60_000,
+                pauseMs: 0,
+                sleep: async () => undefined,
+            }),
+        ).resolves.toEqual({ trimmed: 0, batches: 2, finished: true });
+    });
+
+    it('pauses only after a batch that rewrote rows', async () => {
+        const trimCliReviewPayloadsOlderThan = jest
+            .fn()
+            .mockResolvedValueOnce({
+                trimmed: 0,
+                candidates: TRIM_FULL,
+                lastUpdatedAt: '2001-01-01 00:00:00',
+                lastId: 'a',
+            })
+            .mockResolvedValueOnce({
+                trimmed: 5,
+                candidates: TRIM_FULL,
+                lastUpdatedAt: '2001-01-02 00:00:00',
+                lastId: 'b',
+            })
+            .mockResolvedValueOnce({ trimmed: 0, candidates: 0 });
+        const sleep = jest.fn(async () => undefined);
+        const service = new WorkflowJobRetentionService(
+            { trimCliReviewPayloadsOlderThan } as any,
+            {} as any,
+        );
+
+        await service.trimCliPayloads({
+            olderThan: new Date(),
+            budgetMs: 60_000,
+            pauseMs: 500,
+            sleep,
+        });
+
+        expect(sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps trimming until a batch comes back short, because no old CLI payload is left', async () => {
+        await expect(
+            serviceTrimming([TRIM_FULL, 3]).trimCliPayloads({
+                olderThan: new Date(),
+                budgetMs: 60_000,
+                pauseMs: 0,
+                sleep: async () => undefined,
+            }),
+        ).resolves.toEqual({
+            trimmed: TRIM_FULL + 3,
+            batches: 2,
+            finished: true,
+        });
+    });
+
+    it('stops at its own time budget and leaves the rest for the next run', async () => {
+        let clock = 0;
+        await expect(
+            serviceTrimming([TRIM_FULL, TRIM_FULL, TRIM_FULL]).trimCliPayloads({
+                olderThan: new Date(),
+                budgetMs: 1_000,
+                pauseMs: 600,
+                now: () => clock,
+                sleep: async (ms) => {
+                    clock += ms;
+                },
+            }),
+        ).resolves.toEqual({
+            trimmed: TRIM_FULL * 2,
+            batches: 2,
+            finished: false,
+        });
+    });
+});
+
+describe('WorkflowJobRetentionService.purgeFinishedJobs', () => {
+    it('still deletes old jobs when trimming CLI payloads fails', async () => {
+        const trimCliReviewPayloadsOlderThan = jest
+            .fn()
+            .mockRejectedValue(new Error('trim broke'));
+        const deleteFinishedOlderThan = jest.fn(async () => ({
+            deleted: 1,
+            candidates: 1,
+        }));
+        const release = jest.fn(async () => undefined);
+        const service = new WorkflowJobRetentionService(
+            { trimCliReviewPayloadsOlderThan, deleteFinishedOlderThan } as any,
+            { acquire: jest.fn(async () => ({ release })) } as any,
+        );
+
+        await service.purgeFinishedJobs();
+
+        expect(trimCliReviewPayloadsOlderThan).toHaveBeenCalledTimes(1);
+        expect(deleteFinishedOlderThan).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
     });
 });

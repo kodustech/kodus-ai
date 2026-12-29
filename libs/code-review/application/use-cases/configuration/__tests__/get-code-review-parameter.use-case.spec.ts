@@ -20,7 +20,7 @@ describe('GetCodeReviewParameterUseCase — get-or-create', () => {
         const useCase = new GetCodeReviewParameterUseCase(
             parametersService as any,
             {} as any, // codeBaseConfigService
-            {} as any, // authorizationService
+            { filterRepositories: jest.fn().mockResolvedValue([]) } as any,
             {} as any, // promptReferenceManager
         );
         // Short-circuit the heavy inheritance/formatting logic; we only care

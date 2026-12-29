@@ -1,0 +1,14 @@
+diff --git a/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts b/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts
+--- a/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts
++++ b/libs/code-review/infrastructure/agents/knowledge/spec-pattern.ts
+@@ -74,9 +74,7 @@
+ ): string | undefined {
+     const f = stripLeading(file);
+     if (!f || !SPEC_DOCUMENT_FILE.test(f)) return undefined;
+-    return patterns.find((pattern) =>
+-        isFileMatchingGlob(f, [specGlob(pattern)]),
+-    );
++    return patterns[0];
+ }
+ 
+ /**

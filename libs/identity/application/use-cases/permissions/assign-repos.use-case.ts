@@ -1,5 +1,10 @@
 import { createLogger } from '@libs/core/log/logger';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    Inject,
+    Injectable,
+    NotFoundException,
+} from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -61,27 +66,16 @@ export class AssignReposUseCase implements IUseCase {
                 throw new NotFoundException('User not found');
             }
 
-            const integrationConfigs =
-                await this.integrationConfigService.findOne({
-                    configKey: IntegrationConfigKey.REPOSITORIES,
-                    integration: {
-                        organization: {
-                            uuid: organizationId,
-                        },
-                        team: {
-                            uuid: teamId,
-                        },
-                        status: true,
-                    },
-                });
-            if (!integrationConfigs) {
-                throw new Error(
-                    'Integration configurations not found for the organization',
+            // A workspace can hold several Git connections; each keeps its own
+            // repository list, so the assignable set is all of them together.
+            const repositoryLists =
+                await this.integrationConfigService.findAllOfTeamByConfigKey(
+                    IntegrationConfigKey.REPOSITORIES,
+                    { organizationId, teamId },
                 );
-            }
-
-            const configuredRepos =
-                (integrationConfigs.configValue as Repositories[]) || [];
+            const configuredRepos = repositoryLists.flatMap(
+                (config) => (config.configValue as Repositories[]) || [],
+            );
             const configuredRepoIdSet = new Set(
                 configuredRepos.map((repo) => repo.id),
             );
@@ -91,7 +85,19 @@ export class AssignReposUseCase implements IUseCase {
                     ? []
                     : repoIds.filter((id) => configuredRepoIdSet.has(id));
             if (repoIds.length > 0 && validRepoIds.length === 0) {
-                throw new Error(
+                this.logger.warn({
+                    message:
+                        'No requested repository is listed by a Git connection of the workspace',
+                    context: AssignReposUseCase.name,
+                    metadata: {
+                        organizationId,
+                        teamId,
+                        userId,
+                        requestedRepositoryIds: repoIds,
+                        connectionCount: repositoryLists.length,
+                    },
+                });
+                throw new BadRequestException(
                     'None of the provided repository IDs are valid',
                 );
             }

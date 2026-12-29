@@ -23,3 +23,12 @@ export function requestedReviewerOf(
     if (payload?.installation && reviewer.type !== 'Bot') return null;
     return reviewer;
 }
+
+/** A review on an earlier revision cannot authorize a run of the current one. */
+export function isCurrentApproval(payload: any): boolean {
+    const head = payload?.pull_request?.head?.sha;
+    return payload?.action === 'submitted' &&
+        payload.review?.state === 'approved' &&
+        typeof head === 'string' && /^[0-9a-f]{40}$/.test(head) &&
+        payload.review.commit_id === head;
+}

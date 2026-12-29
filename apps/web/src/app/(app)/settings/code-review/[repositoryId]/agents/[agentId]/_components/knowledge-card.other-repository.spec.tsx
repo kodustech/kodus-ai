@@ -277,7 +277,7 @@ describe("AgentKnowledgeField with another repository", () => {
         const onChange = field(knowledge);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),
@@ -316,7 +316,7 @@ describe("AgentKnowledgeField with another repository", () => {
         ]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),
@@ -344,7 +344,7 @@ describe("AgentKnowledgeField with another repository", () => {
         });
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),
@@ -393,7 +393,7 @@ describe("AgentKnowledgeField with another repository", () => {
         field([]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "Other repository…" }),
@@ -453,7 +453,7 @@ describe("AgentKnowledgeField with another repository", () => {
             field(knowledge);
 
             fireEvent.click(
-                screen.getByRole("button", { name: "Add skill or doc" }),
+                screen.getByRole("button", { name: "Add skill, doc or spec" }),
             );
             fireEvent.click(
                 screen.getByRole("button", { name: "irrigation-rules" }),
@@ -473,7 +473,7 @@ describe("AgentKnowledgeField with another repository", () => {
 
         expect(screen.queryByRole("note")).toBeNull();
         expect(
-            screen.queryByRole("button", { name: "Add skill or doc" }),
+            screen.queryByRole("button", { name: "Add skill, doc or spec" }),
         ).toBeNull();
         expect(
             screen.queryByRole("button", { name: "Browse its rules" }),
@@ -489,7 +489,7 @@ describe("AgentKnowledgeField with another repository", () => {
         field([]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),
@@ -524,7 +524,7 @@ describe("AgentKnowledgeField with another repository", () => {
         );
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         stubCommandList();
         mockResolve.mockImplementation((params) =>
@@ -571,7 +571,7 @@ describe("AgentKnowledgeField with another repository", () => {
         });
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),
@@ -599,7 +599,7 @@ describe("AgentKnowledgeField with another repository", () => {
         field([]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "Other repository…" }),
@@ -630,7 +630,7 @@ describe("AgentKnowledgeField with another repository", () => {
         field([]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "Other repository…" }),
@@ -657,7 +657,7 @@ describe("AgentKnowledgeField with another repository", () => {
         field([]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),
@@ -688,7 +688,7 @@ describe("AgentKnowledgeField with another repository", () => {
         field([]);
 
         fireEvent.click(
-            screen.getByRole("button", { name: "Add skill or doc" }),
+            screen.getByRole("button", { name: "Add skill, doc or spec" }),
         );
         fireEvent.click(
             screen.getByRole("button", { name: "irrigation-rules" }),

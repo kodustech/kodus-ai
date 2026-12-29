@@ -1,6 +1,5 @@
 {
   "compilerOptions": {
-    "ignoreDeprecations": "6.0",
     "target": "ES2022",
     "lib": [
       "dom",
@@ -18,37 +17,39 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "jsx": "react-jsx",
-    "baseUrl": ".",
     "paths": {
+      "*": [
+        "./*"
+      ],
       "@app-types/*": [
-        "src/types/*"
+        "./src/types/*"
       ],
       "@services": [
-        "src/lib/services"
+        "./src/lib/services"
       ],
       "@services/*": [
-        "src/lib/services/*"
+        "./src/lib/services/*"
       ],
       "@utils": [
-        "src/core/util/*"
+        "./src/core/util/*"
       ],
       "@hooks/*": [
-        "src/core/hooks/*"
+        "./src/core/hooks/*"
       ],
       "@components/*": [
-        "src/core/components/*"
+        "./src/core/components/*"
       ],
       "@providers/*": [
-        "src/core/providers/*"
+        "./src/core/providers/*"
       ],
       "@config/*": [
-        "src/core/config/*"
+        "./src/core/config/*"
       ],
       "@enums": [
-        "src/core/enums"
+        "./src/core/enums"
       ],
       "@assets/*": [
-        "public/assets/*"
+        "./public/assets/*"
       ],
       "@libs/*": [
         "../../libs/*"

@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
+import githubRenameAndModeOnly from '@libs/platform/infrastructure/adapters/services/github/__fixtures__/pr-files-rename-and-mode-only.json';
+
 import { CodeManagementTools } from './codeManagement.tools';
 
 /**
@@ -48,6 +51,58 @@ describe('KODUS_GET_DIFF_FOR_FILE', () => {
             ),
         ).not.toThrow();
     });
+
+    // GitHub leaves the patch out and GitLab sends it empty; since #2671 the
+    // GitHub adapter sends an empty one too for a file with no changed line.
+    it.each([
+        ['no patch', undefined],
+        ['an empty patch', ''],
+    ])('says a file with %s has no textual diff', async (_, patch) => {
+        const tool = toolFor([{ filename: args.filePath, patch }]);
+
+        const response: any = await tool.execute(args as any);
+
+        expect(response.structuredContent).toEqual({
+            success: true,
+            data: `${args.filePath} changed without a textual diff (binary, renamed only, or too large to show)`,
+        });
+    });
+
+    // The files GitHub returned for the #2671 QA PR (a pure rename and a
+    // mode-only change), mapped by the real adapter.
+    it.each(githubRenameAndModeOnly.map((f) => f.filename))(
+        'says %s from a GitHub PR has no textual diff',
+        async (filePath) => {
+            const github = new GithubService(
+                {} as any,
+                {} as any,
+                {} as any,
+                { getFromCache: jest.fn(), addToCache: jest.fn() } as any,
+                { get: () => undefined } as any,
+            );
+            jest.spyOn(github as any, 'getGithubAuthDetails').mockResolvedValue(
+                { org: 'acme' },
+            );
+            jest.spyOn(github as any, 'instanceOctokit').mockResolvedValue({
+                rest: { pulls: { listFiles: jest.fn() } },
+                paginate: jest.fn().mockResolvedValue(githubRenameAndModeOnly),
+            });
+            const tool = new CodeManagementTools({
+                getFilesByPullRequestId: (params: any) =>
+                    github.getFilesByPullRequestId(params),
+            } as any).getDiffForFile();
+
+            const response: any = await tool.execute({
+                ...args,
+                filePath,
+            } as any);
+
+            expect(response.structuredContent).toEqual({
+                success: true,
+                data: `${filePath} changed without a textual diff (binary, renamed only, or too large to show)`,
+            });
+        },
+    );
 
     it('returns the patch of a changed file', async () => {
         const tool = toolFor([

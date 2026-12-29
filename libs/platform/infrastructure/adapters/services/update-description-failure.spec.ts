@@ -28,7 +28,7 @@ const forbidden = Object.assign(new Error('Request failed with status 403'), {
     response: { status: 403 },
 });
 
-function bare<T>(cls: { prototype: T }): T {
+function bare<T extends object>(cls: { prototype: T }): T {
     const service = Object.create(cls.prototype) as T;
     Object.defineProperty(service, 'logger', {
         value: { warn: jest.fn(), error: jest.fn(), log: jest.fn() },

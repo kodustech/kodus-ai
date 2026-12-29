@@ -74,6 +74,7 @@ export const TokenUsagePageClient = ({
     byTaskArea,
     byTaskModelSpan,
     reviewRows,
+    showUsageScope,
     summary,
     previousTotals,
     activeDayCount,
@@ -90,6 +91,7 @@ export const TokenUsagePageClient = ({
     byTaskModelSpan: UsageByTaskModelSpanContract[];
     /** Raw by-review rows (per run × model) — feeds the activity table. */
     reviewRows: UsageByReviewResultContract[];
+    showUsageScope?: boolean;
     summary: UsageSummaryContract | null;
     /** Same-length window immediately before the selected one. */
     previousTotals: { cost: number; tokens: number } | null;
@@ -209,18 +211,27 @@ export const TokenUsagePageClient = ({
     return (
         <div className="flex flex-col gap-5">
             {/* Filters Row */}
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
                 <Filters
                     models={models}
                     developers={developers}
                     teamId={teamId}
                     filters={filters}
+                    showUsageScope={showUsageScope}
                 />
                 <DateRangePicker
                     cookieValue={cookieValue}
                     commitMode="onClose"
                 />
             </div>
+
+            {breakdownRows.some((row) => row.kodusPricingMissing) && (
+                <p role="status" className="text-warning text-sm">
+                    Some Kodus calls have no recorded rate. Charts and totals
+                    include known charges only. A zero may mean the price is
+                    unavailable.
+                </p>
+            )}
 
             {/* KPI row — period totals; identical across chart dimensions,
                 so they stay put during a view switch (only the chart changes). */}

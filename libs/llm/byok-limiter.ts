@@ -1,3 +1,4 @@
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 /**
  * BYOK concurrency / rate / token-reservoir limiter (Wave 2 extraction).
  *
@@ -33,14 +34,19 @@ type QueuedTask<T> = {
 
 const DEFAULT_LIMITER_QUEUE_TIMEOUT_MS = 0;
 
+export class BYOKQueueTimeout extends Error {}
+export class BYOKQueueAborted extends Error {}
+
+// Logical selections have no upstream until the gateway picks a route.
+// Carry the caller's timeout through the SDK even without a runtime lease.
+export const kodusQueueTimeout = new AsyncLocalStorage<number | undefined>();
+
 /** Signals whose call was aborted while it still waited for a slot: no request
  *  left for that call, so a span must not report one in flight (#2389). */
 const abortedBeforeSlot = new WeakSet<AbortSignal>();
 
 /** True when `signal` aborted a call this limiter had not started yet. */
-export function wasAbortedBeforeSlot(
-    signal: AbortSignal | undefined,
-): boolean {
+export function wasAbortedBeforeSlot(signal: AbortSignal | undefined): boolean {
     return !!signal && abortedBeforeSlot.has(signal);
 }
 
@@ -215,7 +221,9 @@ export class BYOKConcurrencyLimiter {
      */
     private setTpm(tpm?: number): void {
         const capacity =
-            typeof tpm === 'number' && Number.isFinite(tpm) && tpm > 0 ? tpm : 0;
+            typeof tpm === 'number' && Number.isFinite(tpm) && tpm > 0
+                ? tpm
+                : 0;
         if (capacity === 0) {
             this.tpmCapacity = 0;
             return;
@@ -305,7 +313,7 @@ export class BYOKConcurrencyLimiter {
             const task: QueuedTask<T> = {
                 id: this.nextTaskId++,
                 label,
-                run: fn,
+                run: AsyncResource.bind(fn),
                 resolve,
                 reject,
                 started: false,
@@ -328,7 +336,7 @@ export class BYOKConcurrencyLimiter {
                 reject(
                     abortSignal?.reason instanceof Error
                         ? abortSignal.reason
-                        : new Error(
+                        : new BYOKQueueAborted(
                               `[BYOK-QUEUE-ABORTED] ${label} was cancelled before acquiring an LLM concurrency slot`,
                           ),
                 );
@@ -359,7 +367,7 @@ export class BYOKConcurrencyLimiter {
                     }
                     this.emitThrottleSignal('queue-timeout', queueTimeoutMs);
                     reject(
-                        new Error(
+                        new BYOKQueueTimeout(
                             `[BYOK-QUEUE-TIMEOUT] ${label} waited more than ${Math.round(
                                 queueTimeoutMs / 1000,
                             )}s for an LLM concurrency slot`,
@@ -609,8 +617,9 @@ function kodusPlatformCap(
     );
 }
 
-function runWithKodusPlatformLimiter<T>(
+export function runWithKodusPlatformLimiter<T>(
     params: {
+        upstream?: string;
         slot?: NormalizedModel;
         queueTimeoutMs?: number;
         abortSignal?: AbortSignal;
@@ -618,8 +627,10 @@ function runWithKodusPlatformLimiter<T>(
     fn: () => Promise<T>,
     label: string,
 ): Promise<T> {
-    const ref = splitKodusModelId(params.slot?.model);
-    if (!ref) return fn();
+    const ref = params.upstream
+        ? { upstream: params.upstream }
+        : splitKodusModelId(params.slot?.model);
+    if (!ref) return kodusQueueTimeout.run(params.queueTimeoutMs, fn);
 
     const concurrency = kodusPlatformCap('concurrency', ref.upstream);
     const rpm = kodusPlatformCap('rpm', ref.upstream);
@@ -675,7 +686,19 @@ export function runWithBYOKLimiter<T>(
     // the org limiter below composes over it.
     if (isPlatformFundedProvider(params.slot?.provider)) {
         const inner = fn;
-        fn = () => runWithKodusPlatformLimiter(params, inner, label);
+        const budget = params.queueTimeoutMs;
+        const deadline = budget && budget > 0 ? Date.now() + budget : undefined;
+        fn = () => {
+            const remaining =
+                deadline === undefined
+                    ? budget
+                    : Math.max(1, deadline - Date.now());
+            return runWithKodusPlatformLimiter(
+                { ...params, queueTimeoutMs: remaining },
+                inner,
+                label,
+            );
+        };
     }
 
     const maxConcurrent = params.slot?.maxConcurrentRequests;

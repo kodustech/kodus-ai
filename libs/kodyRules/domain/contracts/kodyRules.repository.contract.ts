@@ -1,6 +1,8 @@
 import { KodyRulesEntity } from '../entities/kodyRules.entity';
 import {
     IKodyRule,
+    KodyRuleActivity,
+    KodyRuleCompileInput,
     IKodyRuleIndexEntry,
     IKodyRules,
     KodyRulesStatus,
@@ -103,6 +105,7 @@ export interface IKodyRulesRepository {
         organizationId: string,
         ruleId: string,
         updateData: Partial<IKodyRule>,
+        expectedInput?: KodyRuleCompileInput,
     ): Promise<Partial<IKodyRule> | null>;
     /** Whether the organization has a Kody Rules document at all. */
     existsForOrganization(organizationId: string): Promise<boolean>;
@@ -123,6 +126,16 @@ export interface IKodyRulesRepository {
         pausedAts: Date[],
         digestedAt: Date,
     ): Promise<boolean>;
+    /**
+     * Stamps `lastEvaluatedAt` / `lastFiredAt` on the listed rules, skipping
+     * any stamped in the 24h before `at`, and `activityTrackedSince` on rules
+     * that have none yet.
+     */
+    recordRuleActivity(
+        organizationId: string,
+        activity: KodyRuleActivity,
+        at: Date,
+    ): Promise<void>;
     updateRulesStatusByFilter(
         organizationId: string,
         repositoryId: string,

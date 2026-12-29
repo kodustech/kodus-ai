@@ -31,6 +31,7 @@ import {
     clampMessagesToBudget,
     compressMessages,
     estimateMessagesTokens,
+    withoutThinkingAfterFirstEdit,
     type MessageTokenCounts,
     COMPRESSION_THRESHOLD_RATIO,
     worstCaseTokenCounts,
@@ -70,12 +71,79 @@ export interface ContextWindowCompressorOptions {
     countAtWorstCase?: boolean;
 }
 
+/** Most tool names the slow-count log names for the largest message. */
+const MAX_LOGGED_TOOL_NAMES = 5;
+
+/**
+ * A tool name the log may carry: short, and made of what a tool is named
+ * with. A model picks the name of a call it makes, so anything else (a
+ * pasted secret, a sentence) is left out rather than logged.
+ */
+const LOGGABLE_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+/** The tools a message carries a call or an answer of: names only. */
+function toolNamesOf(content: unknown): string[] {
+    if (!Array.isArray(content)) return [];
+    const names = new Set<string>();
+    for (const part of content) {
+        const p = part as { type?: unknown; toolName?: unknown };
+        if (
+            (p?.type === 'tool-result' || p?.type === 'tool-call') &&
+            typeof p.toolName === 'string' &&
+            LOGGABLE_TOOL_NAME.test(p.toolName)
+        ) {
+            names.add(p.toolName);
+        }
+    }
+    return [...names].slice(0, MAX_LOGGED_TOOL_NAMES);
+}
+
+/**
+ * Sizes of a window for the slow-count log: serialized characters, and which
+ * tools the largest message came from (a 157 MB one was only "a tool").
+ */
+export function messageSizes(
+    messages: readonly ModelMessage[],
+    worstCase: boolean,
+): Record<string, unknown> {
+    let chars = 0;
+    let largestChars = 0;
+    let largestRole = '';
+    let largestTools: string[] = [];
+    for (const m of messages) {
+        let size: number;
+        try {
+            size =
+                typeof m.content === 'string'
+                    ? m.content.length
+                    : (JSON.stringify(m.content)?.length ?? 0);
+        } catch {
+            size = 0;
+        }
+        chars += size;
+        if (size > largestChars) {
+            largestChars = size;
+            largestRole = m.role;
+            largestTools = toolNamesOf(m.content);
+        }
+    }
+    return {
+        messages: messages.length,
+        chars,
+        largestChars,
+        largestRole,
+        largestTools,
+        worstCase,
+    };
+}
+
 export class ContextWindowCompressor implements Compressor {
     private readonly overheadTokens: number;
     /** Token counts of this run's messages (see MessageTokenCounts). */
     private readonly tokenCounts: MessageTokenCounts;
     private readonly safetyMarginTokens: number;
     private readonly onlyWhenOverBudget: boolean;
+    private readonly countAtWorstCase: boolean;
 
     constructor(
         private readonly contextWindowTokens: number,
@@ -86,6 +154,7 @@ export class ContextWindowCompressor implements Compressor {
             ? worstCaseTokenCounts()
             : new Map();
         this.onlyWhenOverBudget = options.onlyWhenOverBudget === true;
+        this.countAtWorstCase = options.countAtWorstCase === true;
         this.safetyMarginTokens = Math.max(
             0,
             options.safetyMarginTokens ??
@@ -115,7 +184,9 @@ export class ContextWindowCompressor implements Compressor {
         const current = timeSync(
             'context compressor token count',
             () => estimateMessagesTokens(modelMsgs, this.tokenCounts),
-            () => ({ messages: modelMsgs.length }),
+            // Only built for a slow count: tells a huge head (one message)
+            // from a long history, which need different fixes.
+            () => messageSizes(modelMsgs, this.countAtWorstCase),
         );
         const usage = current + this.overheadTokens;
 
@@ -149,6 +220,10 @@ export class ContextWindowCompressor implements Compressor {
         if (after >= current && !overBudget) {
             return null;
         }
+
+        // Thinking blocks after the first edit no longer match their signed
+        // prefix; Anthropic rejects the whole request if they are replayed.
+        compressed = withoutThinkingAfterFirstEdit(modelMsgs, compressed);
 
         return {
             // Return content as-is: the truncation/eviction above already

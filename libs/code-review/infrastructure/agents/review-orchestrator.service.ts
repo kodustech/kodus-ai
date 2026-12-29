@@ -20,7 +20,8 @@ import {
     ignoredFilesInAgentScope,
     scopeCallGraph,
     customAgentCandidates,
-    customAgentRiskSkipReason,
+    customAgentSkipReason,
+    type CustomAgentPullRequest,
 } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import type { CustomAgentRun } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-summary';
 import type { ResolvedKnowledge } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-resolver';
@@ -33,6 +34,7 @@ import {
     ReviewAgentOutput,
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import {
+    buildHeavyLensesFailedWarning,
     dedupReviewWarnings,
     warningsFromError,
     type ReviewWarning,
@@ -46,6 +48,9 @@ export interface OrchestratorInput extends ReviewAgentInput {
     customAgents?: CustomAgentConfig[];
     /** `@kody -v <slug>`: run only that custom agent, nothing else. */
     onlyCustomAgent?: string;
+    /** The PR's title, description, branch and labels, which a custom
+     *  agent's `prConditions` are matched against (#2974). */
+    pullRequest?: CustomAgentPullRequest;
     /** Changed files the review's ignore paths set aside (deleted files
      *  excluded). Only a custom agent whose include globs name one
      *  explicitly reviews it; no other agent sees them. */
@@ -164,6 +169,7 @@ export class ReviewOrchestratorService {
             kodyRules,
             customAgents,
             onlyCustomAgent,
+            pullRequest,
             knowledgeByTarget,
             ignoredChangedFiles,
             agentScope = 'all',
@@ -306,14 +312,15 @@ export class ReviewOrchestratorService {
                     droppedByVerify: 0,
                 };
                 customAgentRuns.push(run);
-                const riskSkip = customAgentRiskSkipReason(
+                const skip = customAgentSkipReason(
                     agent,
                     agentInput.riskAssessment,
+                    pullRequest,
                     onlyCustomAgent,
                 );
-                if (riskSkip) {
-                    run.status = 'risk-condition-not-met';
-                    run.reason = riskSkip;
+                if (skip) {
+                    run.status = skip.status;
+                    run.reason = skip.reason;
                     continue;
                 }
                 if (files.length === 0) {
@@ -601,10 +608,22 @@ export class ReviewOrchestratorService {
             },
         });
 
+        // Built here, from each output's lens labels, because a batch with no
+        // failed lens records no warning of its own (see heavyLenses).
+        const lensWarnings = agentResults.flatMap((r) =>
+            r.heavyLenses?.failed.length
+                ? [
+                      buildHeavyLensesFailedWarning({
+                          ...r.heavyLenses,
+                          agentName: r.agentName,
+                      }),
+                  ]
+                : [],
+        );
         const warnings = dedupReviewWarnings(
             agentResults
                 .flatMap((r) => r.warnings ?? [])
-                .concat(rejectedWarnings),
+                .concat(rejectedWarnings, lensWarnings),
         );
 
         return {

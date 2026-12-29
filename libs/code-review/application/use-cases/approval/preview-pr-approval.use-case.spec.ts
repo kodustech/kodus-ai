@@ -92,6 +92,16 @@ describe(PreviewPrApprovalUseCase.name, () => {
         return { useCase, evaluate, executions, codeManagement, pullRequests };
     }
 
+    it("resolves the platform of the repository's own connection", async () => {
+        const { useCase, codeManagement } = setup();
+
+        await useCase.execute(input);
+
+        expect(codeManagement.getTypeIntegration.mock.calls).toEqual([
+            [input.organizationAndTeamData, { id: 'repo', name: 'example' }],
+        ]);
+    });
+
     it('uses only the matching recorded clean snapshot and delegates to the real policy service', async () => {
         const { useCase, evaluate, executions } = setup();
         const result = await useCase.execute(input);
@@ -115,6 +125,21 @@ describe(PreviewPrApprovalUseCase.name, () => {
                 fullPrFiles: files,
                 config: expect.objectContaining({ approvalPolicies: [policy] }),
             }),
+        );
+    });
+
+    it('accepts a recorded review whose only failure was the PR summary', async () => {
+        const { useCase, evaluate, executions } = setup();
+        const recorded =
+            (await executions.findPullRequestExecutionsByOrganizationAndTeam()) as any;
+        recorded.data[0].status = AutomationStatus.PARTIAL_ERROR;
+        recorded.data[0].dataExecution.reviewApprovalBlocked = false;
+
+        const result = await useCase.execute(input);
+
+        expect(result.decision).toMatchObject({ kind: 'approve' });
+        expect(evaluate).toHaveBeenCalledWith(
+            expect.objectContaining({ reviewClean: true }),
         );
     });
 

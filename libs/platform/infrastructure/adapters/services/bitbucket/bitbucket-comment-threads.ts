@@ -1,6 +1,8 @@
+// The SDK's `PullrequestComment` declares every field optional; the API
+// always sends an id.
 type BitbucketComment = {
-    id: number | string;
-    parent?: { id: number | string } | null;
+    id?: number | string;
+    parent?: { id?: number | string } | null;
     created_on?: string;
     replies?: BitbucketComment[];
     [key: string]: unknown;

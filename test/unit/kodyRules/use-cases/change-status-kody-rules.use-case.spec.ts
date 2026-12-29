@@ -387,4 +387,26 @@ describe('ChangeStatusKodyRulesUseCase', () => {
             },
         ]);
     });
+
+    it('checks a rule stored without a repository as a workspace rule', async () => {
+        findRulesUseCaseMock.execute.mockResolvedValue([
+            { uuid: 'rule-1', title: 'Rule 1', rule: 'Do X' },
+            { uuid: 'rule-2', repositoryId: 'repo-1', title: 'Rule 2' },
+        ]);
+        authorizationServiceMock.ensure.mockRejectedValueOnce(
+            new Error('refused'),
+        );
+
+        await expect(
+            useCase.execute({
+                ruleIds: ['rule-1', 'rule-2'],
+                status: KodyRulesStatus.ACTIVE,
+            }),
+        ).rejects.toThrow();
+
+        expect(authorizationServiceMock.ensure).toHaveBeenCalledWith(
+            expect.objectContaining({ repoIds: ['global', 'repo-1'] }),
+        );
+        expect(createOrUpdateUseCaseMock.execute).not.toHaveBeenCalled();
+    });
 });

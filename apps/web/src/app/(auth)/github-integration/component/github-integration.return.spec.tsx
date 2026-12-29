@@ -1,12 +1,13 @@
 /** @jest-environment jsdom */
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 
 import GithubIntegrationClient from "./github-integration";
 
 const mockReplace = jest.fn();
+const mockPush = jest.fn();
 const mockSearch = { value: new URLSearchParams() };
 jest.mock("next/navigation", () => ({
-    useRouter: () => ({ replace: mockReplace, push: jest.fn() }),
+    useRouter: () => ({ replace: mockReplace, push: mockPush }),
     useSearchParams: () => mockSearch.value,
 }));
 
@@ -33,8 +34,10 @@ jest.mock("src/core/utils/axios", () => ({
 }));
 jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
 const mockGetCookie = jest.fn();
+const mockSetCookie = jest.fn();
 jest.mock("cookies-next/client", () => ({
     getCookie: (name: string) => mockGetCookie(name),
+    setCookie: (...args: unknown[]) => mockSetCookie(...args),
     deleteCookie: jest.fn(),
 }));
 
@@ -81,13 +84,56 @@ describe("GithubIntegrationClient", () => {
         expect(getByText(/took too long/)).toBeTruthy();
     });
 
-    it("asks to log in when no team started the install", () => {
+    it("offers a signed-out visitor to sign up and keeps the installation", () => {
         mockSearch.value = new URLSearchParams({ installation_id: "42" });
 
         const { getByText } = render(<GithubIntegrationClient />);
 
         expect(mockReplace).not.toHaveBeenCalled();
         expect(mockStart).not.toHaveBeenCalled();
-        expect(getByText("Copy link")).toBeTruthy();
+        expect(mockSetCookie).toHaveBeenCalledWith(
+            "pending-github-installation",
+            "42",
+            { path: "/", maxAge: 86400, sameSite: "lax" },
+        );
+
+        fireEvent.click(getByText("Create account"));
+        expect(mockPush).toHaveBeenCalledWith("/sign-up");
+
+        fireEvent.click(getByText("Log in"));
+        expect(mockPush).toHaveBeenCalledWith(
+            "/sign-in?callbackUrl=%2Fgithub-integration%3Finstallation_id%3D42",
+        );
+    });
+
+    it("links a signed-in user's install to their own team", () => {
+        mockSearch.value = new URLSearchParams({ installation_id: "42" });
+
+        render(
+            <GithubIntegrationClient
+                signedIn
+                defaultTeam={{ uuid: "team-1", name: "Team" }}
+            />,
+        );
+
+        expect(mockStart).toHaveBeenCalledWith(
+            "42",
+            "/github-integration?installation_id=42",
+        );
+        expect(mockSetCookie).not.toHaveBeenCalled();
+    });
+
+    it("sends a signed-in user without a workspace to the onboarding", () => {
+        mockSearch.value = new URLSearchParams({ installation_id: "42" });
+
+        render(<GithubIntegrationClient signedIn defaultTeam={null} />);
+
+        expect(mockStart).not.toHaveBeenCalled();
+        expect(mockSetCookie).toHaveBeenCalledWith(
+            "pending-github-installation",
+            "42",
+            { path: "/", maxAge: 86400, sameSite: "lax" },
+        );
+        expect(mockReplace).toHaveBeenCalledWith("/setup");
     });
 });

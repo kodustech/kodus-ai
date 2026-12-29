@@ -61,6 +61,9 @@ export class GetPullRequestSuggestionsUseCase {
                 .filter(
                     (suggestion) =>
                         suggestion.deliveryStatus === DeliveryStatus.SENT &&
+                        // Listed once, inside the PR-level comment of its
+                        // single-comment agent (#2964).
+                        !suggestion.singleCommentId &&
                         matchesFilters(suggestion),
                 )
                 .map((suggestion) => ({

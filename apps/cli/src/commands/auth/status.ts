@@ -99,7 +99,13 @@ export async function statusAction(): Promise<void> {
             );
 
             if (trialStatus.isLimited) {
-                cliInfo(chalk.yellow('\n⚡ Daily limit reached!'));
+                cliInfo(
+                    chalk.yellow(
+                        trialStatus.limitReason === 'capacity'
+                            ? '\n⚡ Trial reviews are at capacity right now. Try again after the reset.'
+                            : '\n⚡ Trial limit reached!',
+                    ),
+                );
             }
 
             cliInfo(

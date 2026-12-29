@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "playwright": "^1.65.0",
-    "undici": "^8.7.0",
+    "undici": "^8.14.0",
     "yaml": "^2.6.0",
     "zod": "^4.6.6"
   },

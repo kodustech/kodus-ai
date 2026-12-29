@@ -65,8 +65,12 @@ SEED="${PREVIEW_SECRET_SEED:-}"
 derive() {
     if [ -n "$SEED" ]; then
         printf '%s' "$1" | openssl dgst -sha256 -hmac "$SEED" -r | cut -d' ' -f1
-    else
+    elif command -v openssl >/dev/null 2>&1; then
         openssl rand -hex 32
+    else
+        # Images without openssl (the Runtime cell's init container is plain
+        # bash on busybox): the same 32 random bytes as hex.
+        od -An -tx1 -N32 /dev/urandom | tr -d ' \n'
     fi
 }
 
@@ -83,7 +87,7 @@ fi
 count=0
 for key in $KEYS; do
     case "$key" in
-        DATABASE_URL | API_PG_DB_URL | MONGODB_URI | API_MG_DB_URI) value="" ;;
+        DATABASE_URL | API_PG_DB_URL | DATABASE_DIRECT_URL | MONGODB_URI | API_MG_DB_URI) value="" ;;
         NEXTAUTH_SECRET | WEB_NEXTAUTH_SECRET) value="$NEXTAUTH" ;;
         API_LLM_API_KEY) value="" ;;
         *)

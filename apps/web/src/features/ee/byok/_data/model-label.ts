@@ -29,7 +29,8 @@ const ACRONYMS = new Set([
 ]);
 
 export function formatModelLabel(id: string): string {
-    if (!id) return id;
+    // Ids can come from a request; anything but a string is not a model id.
+    if (typeof id !== 'string' || !id) return typeof id === 'string' ? id : '';
     // Deep-pathed ids (e.g. "accounts/fireworks/models/x") name the model in the
     // last segment; the path prefix is routing, not identity.
     const last = id.slice(id.lastIndexOf("/") + 1);

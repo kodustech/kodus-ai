@@ -145,6 +145,7 @@ ${instructions}
 export function buildCustomAgentLaneFocus(
     agent: Pick<CustomAgentConfig, 'name' | 'instructions' | 'tools'>,
     guides: readonly string[] = [],
+    specs: readonly string[] = [],
 ): string {
     const instructions = (agent.instructions || '').trim();
     const tools = [
@@ -158,6 +159,9 @@ export function buildCustomAgentLaneFocus(
         `Reviewer: "${agent.name}"`,
         `Instructions:\n${instructions || '(none)'}`,
         guides.length ? `Linked guides and skills: ${guides.join(', ')}` : '',
+        specs.length
+            ? `Specs: ${specs.join(', ')} (the one this pull request implements)`
+            : '',
         tools.length ? `Tools: ${tools.join('; ')}` : '',
     ]
         .filter(Boolean)
@@ -245,6 +249,10 @@ export class CustomAgentProvider extends BaseCodeReviewAgentProvider {
         ];
     }
 
+    protected getConventionSpecs(input: ReviewAgentInput): string[] {
+        return input.knowledge?.specs ?? [];
+    }
+
     protected getTeamInstructions(): string | undefined {
         return this.agent.instructions || undefined;
     }
@@ -253,6 +261,7 @@ export class CustomAgentProvider extends BaseCodeReviewAgentProvider {
         return buildCustomAgentLaneFocus(
             this.agent,
             this.getConventionGuides(input),
+            this.getConventionSpecs(input),
         );
     }
 

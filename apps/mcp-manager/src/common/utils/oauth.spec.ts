@@ -158,6 +158,38 @@ describe('the RFC 8707 resource parameter', () => {
         expect(sentResource(1)).toBeNull();
     });
 
+    const authorizationResource = (authorizationEndpoint: string) =>
+        new URL(
+            buildAuthorizationUrl({
+                authorizationEndpoint,
+                clientId: 'client-1',
+                redirectUri: params.redirectUri,
+                challenge: 'challenge',
+                state: 'state',
+                baseUrl: 'https://mcp.dev.azure.com/acme',
+                oauthScopes: ['https://mcp.dev.azure.com/.default'],
+            }),
+        ).searchParams.get('resource');
+
+    it.each([
+        'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/authorize',
+        'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize',
+        'https://login.microsoftonline.us/00000000-0000-0000-0000-000000000000/oauth2/v2.0/authorize',
+    ])(
+        'is left off the authorization request to Microsoft Entra v2.0, which takes it from the scopes (%s)',
+        (endpoint) => {
+            expect(authorizationResource(endpoint)).toBeNull();
+        },
+    );
+
+    it('is still sent to the Microsoft Entra v1 endpoint, which needs it', () => {
+        expect(
+            authorizationResource(
+                'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/authorize',
+            ),
+        ).toBe('https://mcp.dev.azure.com/acme');
+    });
+
     it('is not retried for any other refusal', async () => {
         post.mockResolvedValue({
             status: 400,

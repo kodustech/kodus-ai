@@ -73,6 +73,65 @@ async function lf(pathname, params) {
     return r.json();
 }
 
+/** Langfuse v4 removed GET /api/public/traces (Cloud, 2026-11-16): a trace is
+ *  read back as its observation rows from /api/public/v2/observations. Input
+ *  and output come back as strings, so they are parsed here once. */
+const asJson = (v) => {
+    if (typeof v !== 'string') return v;
+    try {
+        return JSON.parse(v);
+    } catch {
+        return v;
+    }
+};
+
+async function observations(params, max = Infinity) {
+    const rows = [];
+    let cursor;
+    do {
+        const r = await lf('/api/public/v2/observations', {
+            ...params,
+            limit: 1000,
+            ...(cursor ? { cursor } : {}),
+        });
+        // A malformed page fails the capture: read as empty, it would turn
+        // into a run with zero verifier rows that looks like a result.
+        if (!Array.isArray(r.data))
+            throw new Error(
+                'langfuse: /api/public/v2/observations answered without a data array',
+            );
+        for (const o of r.data)
+            rows.push({
+                ...o,
+                input: asJson(o.input),
+                output: asJson(o.output),
+            });
+        cursor = r.meta?.cursor;
+    } while (cursor && rows.length < max);
+    return rows;
+}
+
+/** The v3 trace shape rowsFromTrace reads, rebuilt from the trace's rows: the
+ *  root observation carries what the trace recorded as its output. */
+async function fetchTrace(id, window) {
+    // Only the lower bound: every span of a trace starts at or after its root,
+    // which is inside the window, and a span still running when the capture
+    // started would be cut by an upper bound.
+    const obs = await observations({
+        traceId: id,
+        fromStartTime: window.fromStartTime,
+        fields: 'core,basic,io,model',
+    });
+    if (!obs.length)
+        throw new Error(`langfuse: no observations for trace ${id}`);
+    // Langfuse can mark a root that still carries a parent id.
+    const root =
+        obs.find((o) => o.isRootObservation) ??
+        obs.find((o) => !o.parentObservationId);
+    const timestamp = obs.map((o) => o.startTime).sort()[0];
+    return { id, timestamp, output: root?.output, observations: obs };
+}
+
 const S = (v) =>
     typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v);
 
@@ -176,30 +235,40 @@ const KEEP_FALSE =
 
 (async () => {
     const one = arg('trace');
+    const days = Number(arg('days', one ? 90 : 10));
+    // v2 reads must be bounded by start time, or a busy project times out.
+    const window = {
+        fromStartTime: new Date(Date.now() - days * 864e5).toISOString(),
+        toStartTime: new Date().toISOString(),
+    };
     let traces = [];
     if (one) {
-        traces = [await lf(`/api/public/traces/${one}`)];
+        traces = [await fetchTrace(one, window)];
     } else {
-        const days = Number(arg('days', 10));
         const limit = Number(arg('limit', 200));
-        const fromTimestamp = new Date(Date.now() - days * 864e5).toISOString();
-        const ids = [];
-        for (let page = 1; ids.length < limit; page++) {
-            const r = await lf('/api/public/traces', {
-                name: 'kodus-generalist-review-agent',
-                fromTimestamp,
-                limit: 50,
-                page,
-            });
-            const d = r.data || [];
-            if (!d.length) break;
-            for (const t of d) if (ids.length < limit) ids.push(t.id);
-        }
+        // One root observation per trace, newest first.
+        const roots = await observations(
+            {
+                ...window,
+                isRootObservation: true,
+                fields: 'core',
+                filter: JSON.stringify([
+                    {
+                        type: 'string',
+                        column: 'traceName',
+                        operator: '=',
+                        value: 'kodus-generalist-review-agent',
+                    },
+                ]),
+            },
+            limit,
+        );
+        const ids = [...new Set(roots.map((o) => o.traceId))].slice(0, limit);
         process.stderr.write(`fetching ${ids.length} traces…\n`);
         let failed = 0;
         for (const id of ids) {
             try {
-                traces.push(await lf(`/api/public/traces/${id}`));
+                traces.push(await fetchTrace(id, window));
             } catch {
                 failed++;
             }
@@ -292,7 +361,11 @@ const KEEP_FALSE =
                     capturedAt: new Date().toISOString(),
                     traces: traces.length,
                     verifierRuns: rows.length,
-                    delivery: { tool: T.tool, text: T.text + T['text?'], none: T.none },
+                    delivery: {
+                        tool: T.tool,
+                        text: T.text + T['text?'],
+                        none: T.none,
+                    },
                     refutationsDeliveredAsText: T.refutations,
                     byModel: agg,
                     caveats: [

@@ -5,18 +5,23 @@
  * dimensions the Langfuse UI filters and groups BY.
  */
 const propagated: { params: any[] } = { params: [] };
+const updates: unknown[] = [];
+const observed: string[] = [];
 jest.mock('@langfuse/tracing', () => ({
     propagateAttributes: (params: any, fn: () => unknown) => {
         propagated.params.push(params);
         return fn();
     },
     getActiveTraceId: () => 'trace-1',
-    startActiveObservation: (_name: string, cb: (o: any) => unknown) =>
-        cb({
-            update: () => {
+    startActiveObservation: (name: string, cb: (o: any) => unknown) => {
+        observed.push(name);
+        return cb({
+            update: (arg: unknown) => {
+                updates.push(arg);
                 throw new Error('langfuse export failed');
             },
-        }),
+        });
+    },
 }));
 
 import {
@@ -42,6 +47,43 @@ describe('withLangfuseObservation', () => {
         ).resolves.toBe('ok');
         expect(fn).toHaveBeenCalledTimes(1);
         expect(fn).toHaveBeenCalledWith('trace-1');
+    });
+
+    it('records what output makes of the result, and still returns it when the update throws', async () => {
+        process.env.LANGFUSE_TRACING = 'true';
+        process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
+        process.env.LANGFUSE_SECRET_KEY = 'sk-test';
+        updates.length = 0;
+
+        await expect(
+            withLangfuseObservation(
+                'open',
+                async () => ({ wasCreated: true, secret: 'x' }),
+                undefined,
+                (r) => ({ wasCreated: r.wasCreated }),
+            ),
+        ).resolves.toEqual({ wasCreated: true, secret: 'x' });
+        expect(updates).toEqual([{ output: { wasCreated: true } }]);
+    });
+
+    it('returns the result when building the output throws', async () => {
+        process.env.LANGFUSE_TRACING = 'true';
+        process.env.LANGFUSE_PUBLIC_KEY = 'pk-test';
+        process.env.LANGFUSE_SECRET_KEY = 'sk-test';
+        const buildOutput = jest.fn((): never => {
+            throw new Error('bad output');
+        });
+
+        await expect(
+            withLangfuseObservation(
+                'open',
+                async () => 'lease',
+                undefined,
+                buildOutput,
+            ),
+        ).resolves.toBe('lease');
+        // The output was built, and its failure did not reach the caller.
+        expect(buildOutput).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -88,6 +130,8 @@ describe('withLangfuseTrace', () => {
     const originalEnv = { ...process.env };
     beforeEach(() => {
         propagated.params = [];
+        observed.length = 0;
+        updates.length = 0;
     });
     afterEach(() => {
         process.env = { ...originalEnv };
@@ -152,5 +196,29 @@ describe('withLangfuseTrace', () => {
             sessionId: 'thread-1',
             userId: 'org-1',
         });
+    });
+
+    it('opens one root observation that records input and output, and returns the result when the update throws', async () => {
+        enableTracing();
+
+        const result = await withLangfuseTrace(
+            {
+                traceName: 'conversationAgent',
+                sessionId: 'thread-1',
+                input: 'why is this slow?',
+            },
+            async () => ({ answer: 'the N+1 query', secret: 'x' }),
+            (r) => r.answer,
+        );
+
+        expect(result).toEqual({ answer: 'the N+1 query', secret: 'x' });
+        // Langfuse v4 reads the trace input/output from this root.
+        expect(observed).toEqual(['conversationAgent']);
+        expect(updates).toEqual([
+            { input: 'why is this slow?' },
+            { output: 'the N+1 query' },
+        ]);
+        // input is a root-observation field, not a propagated attribute.
+        expect(propagated.params[0]).not.toHaveProperty('input');
     });
 });

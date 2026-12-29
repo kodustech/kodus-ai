@@ -2495,6 +2495,71 @@ describe('checkClaims — fails closed (KRC-05, KRC-08)', () => {
     });
 });
 
+describe('checkClaims - a grep cut at the output cap (KRC-05)', () => {
+    it('drops an unused non-import claim as unverifiable instead of keeping it', async () => {
+        const lookup = fakeLookup({
+            grep: () =>
+                'src/orders/order-mapper.ts:3:const d = formatDate(x);\n[output truncated]',
+        });
+        const res = await checkClaims({
+            violations: [
+                violation({ claimKind: 'unused', claimSymbol: 'formatDate' }),
+            ],
+            changedFiles: [],
+            lookup,
+        });
+        expect(res.kept).toEqual([]);
+        expect(res.dropped).toHaveLength(1);
+        expect(res.dropped[0].reason).toContain('unverifiable');
+        expect(res.dropped[0].reason).toContain('output cap');
+    });
+
+    it('drops an unused import claim as unverifiable instead of keeping it', async () => {
+        const lookup = fakeLookup({
+            grep: () =>
+                'helpers/report.js:2:import { debounce } from "./timing.js";\n[output truncated]',
+        });
+        const res = await checkClaims({
+            violations: [
+                violation({
+                    relevantFile: 'helpers/report.js',
+                    relevantLinesStart: 2,
+                    relevantLinesEnd: 2,
+                    claimKind: 'unused',
+                    claimSymbol: 'debounce',
+                }),
+            ],
+            changedFiles: [],
+            lookup,
+        });
+        expect(res.kept).toEqual([]);
+        expect(res.dropped).toHaveLength(1);
+        expect(res.dropped[0].reason).toContain('unverifiable');
+        expect(res.dropped[0].reason).toContain('output cap');
+    });
+
+    it('does not refute a duplicate claim because a truncated grep saw no other match', async () => {
+        const lookup = fakeLookup({
+            grep: () =>
+                'src/orders/order-mapper.ts:3:function formatDate(d) {\n[output truncated]',
+        });
+        const res = await checkClaims({
+            violations: [
+                violation({
+                    claimKind: 'duplicate',
+                    claimSymbol: 'formatDate',
+                }),
+            ],
+            changedFiles: [],
+            lookup,
+        });
+        expect(res.kept).toEqual([]);
+        expect(res.dropped).toHaveLength(1);
+        expect(res.dropped[0].reason).toContain('unverifiable');
+        expect(res.dropped[0].reason).toContain('output cap');
+    });
+});
+
 describe('checkClaims — batch behavior (KRC-07)', () => {
     it('never runs more checks at once than the given concurrency', async () => {
         let inFlight = 0;

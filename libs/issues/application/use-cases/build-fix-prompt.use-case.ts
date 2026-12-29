@@ -16,7 +16,11 @@ import {
 } from '@libs/issues/domain/contracts/issues.service.contract';
 import {
     buildFixPrompt,
+    buildFixPromptHeader,
+    buildRemediationSections,
     FIX_PROMPT_MAX_ISSUES,
+    fixPromptFacts,
+    type FixPromptFacts,
 } from '@libs/issues/domain/fix-prompt';
 import { KodyIssuesManagementService } from '@libs/issues/infrastructure/adapters/service/kodyIssuesManagement.service';
 
@@ -26,6 +30,15 @@ export interface FixPromptResult {
     included: string[];
     /** Asked for but not carried: unknown, another tenant's, or a repository the caller cannot read. */
     skipped: string[];
+    /** For a large selection: what this request's issues add to its header. */
+    facts?: FixPromptFacts;
+    /** The header of the whole selection, on the request that asked for it. */
+    header?: string;
+}
+
+/** What the earlier requests of a large selection carried. */
+export interface FixPromptHeaderSoFar extends FixPromptFacts {
+    included: number;
 }
 
 /**
@@ -46,7 +59,12 @@ export class BuildFixPromptUseCase implements IUseCase {
         private readonly kodyIssuesManagementService: KodyIssuesManagementService,
     ) {}
 
-    async execute(ids: string[]): Promise<FixPromptResult> {
+    async execute(
+        ids: string[],
+        remediationSections = false,
+        /** Set on a large selection's last request: its header comes back. */
+        headerSoFar?: FixPromptHeaderSoFar,
+    ): Promise<FixPromptResult> {
         const wanted = [...new Set(ids)].slice(0, FIX_PROMPT_MAX_ISSUES);
         const organizationId = this.request.user.organization.uuid;
         const readable = await this.authorizationService.getRepositoryScope({
@@ -89,10 +107,34 @@ export class BuildFixPromptUseCase implements IUseCase {
         const included = kept.map((issue) => issue.uuid);
         const includedIds = new Set(included);
 
+        if (!remediationSections) {
+            return {
+                prompt: kept.length ? buildFixPrompt(kept) : '',
+                included,
+                skipped: wanted.filter((id) => !includedIds.has(id)),
+            };
+        }
+        const facts = fixPromptFacts(kept);
+        const count = (headerSoFar?.included ?? 0) + included.length;
         return {
-            prompt: kept.length ? buildFixPrompt(kept) : '',
+            prompt: buildRemediationSections(kept),
             included,
             skipped: wanted.filter((id) => !includedIds.has(id)),
+            facts,
+            ...(headerSoFar && count
+                ? {
+                      header: buildFixPromptHeader({
+                          count,
+                          anyTest: headerSoFar.anyTest || facts.anyTest,
+                          repositories: [
+                              ...new Set([
+                                  ...headerSoFar.repositories,
+                                  ...facts.repositories,
+                              ]),
+                          ],
+                      }),
+                  }
+                : {}),
         };
     }
 }

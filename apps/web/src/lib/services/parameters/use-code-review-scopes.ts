@@ -20,15 +20,18 @@ export type CodeReviewScope = {
  * and never reads `kodus-config.yml` from the git provider — safe to fetch
  * from a menu or a drawer. `enabled` keeps it lazy.
  */
-export const useCodeReviewScopes = (enabled = true) => {
+export const useCodeReviewScopesQuery = (enabled = true) => {
     const { teamId } = useSelectedTeamId();
-    const { data } = useFetch<Array<CodeReviewScope>>(
+    return useFetch<Array<CodeReviewScope>>(
         PARAMETERS_PATHS.CODE_REVIEW_SCOPES,
         { params: { teamId } },
         enabled && Boolean(teamId),
         { staleTime: 60_000 },
     );
-    return data ?? [];
+};
+
+export const useCodeReviewScopes = (enabled = true) => {
+    return useCodeReviewScopesQuery(enabled).data ?? [];
 };
 
 /**

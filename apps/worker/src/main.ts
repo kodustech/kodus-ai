@@ -4,6 +4,7 @@ import 'source-map-support/register';
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { configureLongFetchTimeouts } from '@libs/core/infrastructure/http/fetch-timeouts';
+import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-options';
 
 // Bump undici HTTP timeouts before any fetch() happens — Gemini calls with
 // high reasoning can take 4-7 minutes before the first byte. Must run
@@ -30,10 +31,8 @@ import { runSecurityScanSliceProcess } from './run-security-scan-slice-process';
 import { resolveWorkerRole } from './worker-role';
 import { WorkerModule } from './worker.module';
 import { startEventLoopMonitor } from './event-loop-monitor';
-import {
-    SECURITY_SCAN_WORKER_CHANNELS,
-    startHealthProbe,
-} from './health-probe';
+import { startHealthProbe } from './health-probe';
+import { workerHealthProbeOptions } from './health-probe-options';
 
 declare const module: any;
 
@@ -60,7 +59,7 @@ async function bootstrap() {
     try {
         appContext = await NestFactory.createApplicationContext(
             WorkerModule.forRoot(),
-            { snapshot: true },
+            { ...NEST_APP_OPTIONS },
         );
 
         logger = appContext.get(LoggerWrapperService);
@@ -179,19 +178,10 @@ async function bootstrap() {
             process.env.WORKER_HEALTH_PORT ?? '3334',
             10,
         );
-        // The code-review and security-scan roles subscribe to AMQP, each
-        // on its own channels; the analytics role has no RabbitMQ consumers,
-        // so checking AMQP health there would flap the task unhealthy
-        // permanently.
         const healthServer = startHealthProbe({
             port: healthPort,
             appContext,
-            requireAmqp:
-                role !== 'analytics' &&
-                process.env.API_RABBITMQ_ENABLED !== 'false',
-            ...(role === 'security-scan'
-                ? { requiredChannels: SECURITY_SCAN_WORKER_CHANNELS }
-                : {}),
+            ...workerHealthProbeOptions(role, process.env),
         });
         // Close the probe when Node receives SIGTERM so we don't keep the
         // port reserved during the grace period. Nest's own shutdown hooks

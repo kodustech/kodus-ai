@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import { join } from 'path';
 
-import { DataSource, DataSourceOptions } from 'typeorm';
+import { DataSourceOptions } from 'typeorm';
+
+import { KodusDataSource } from '@libs/core/infrastructure/database/typeorm/kodus-data-source';
+import { sortedMigrationFiles } from '@libs/core/infrastructure/database/typeorm/migration-files';
 
 import { ANALYTICS_ENTITIES } from '../entities';
 import { ANALYTICS_SCHEMA } from '../schema.constant';
@@ -52,7 +55,6 @@ const port = parseInt(
 );
 
 export const analyticsDataSourceOptions: DataSourceOptions = {
-    name: 'analytics',
     type: 'postgres',
     host,
     port,
@@ -79,7 +81,7 @@ export const analyticsDataSourceOptions: DataSourceOptions = {
     migrationsTransactionMode: 'each',
     migrationsTableName: 'migrations',
     entities: ANALYTICS_ENTITIES,
-    migrations: [join(__dirname, '../migrations/*{.ts,.js}')],
+    migrations: sortedMigrationFiles(join(__dirname, '../migrations')),
     ssl: useSSL,
     extra: {
         max: 5,
@@ -91,4 +93,6 @@ export const analyticsDataSourceOptions: DataSourceOptions = {
     },
 };
 
-export const analyticsDataSource = new DataSource(analyticsDataSourceOptions);
+export const analyticsDataSource = new KodusDataSource(
+    analyticsDataSourceOptions,
+);

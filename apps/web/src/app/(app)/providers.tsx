@@ -5,7 +5,7 @@ import { MagicModalPortal } from "@components/ui/magic-modal";
 import { PermissionsMap } from "@services/permissions/types";
 import type { Team } from "@services/teams/types";
 import type { Session } from "next-auth";
-import { FEATURE_FLAGS } from "src/core/config/feature-flags";
+import type { LayoutFeatureFlags } from "src/core/config/feature-flags";
 import { AllTeamsProvider } from "src/core/providers/all-teams-context";
 import { AuthProvider } from "src/core/providers/auth.provider";
 import { SubsciptionStatusProvider } from "src/core/providers/byok.provider";
@@ -26,9 +26,7 @@ type ProvidersProps = PropsWithChildren<{
     isBYOK: boolean;
     isTrial: boolean;
     isEnterprise: boolean;
-    featureFlags: Partial<{
-        [K in keyof typeof FEATURE_FLAGS]: boolean;
-    }>;
+    featureFlags: LayoutFeatureFlags;
     initialSelectedTeamId?: string;
 }>;
 

@@ -14,8 +14,12 @@ import {
     checkPermissions,
     checkRepoPermissions,
     checkRole,
+    checkWorkspacePermissions,
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import { ParametersKey } from '@libs/core/domain/enums';
+
+import { checkTeamParameterPermissions } from '../parameters.policy';
 
 /**
  * Shared RBAC matrix extraction + evaluation.
@@ -52,6 +56,8 @@ const HTTP_DECORATORS = new Set([
 export type HandlerSpec =
     | { kind: 'permissions'; action: string; resource: string }
     | { kind: 'repoPermissions'; action: string; resource: string }
+    | { kind: 'workspacePermissions'; action: string; resource: string }
+    | { kind: 'teamParameter' }
     | { kind: 'role'; role: string }
     | {
           kind: 'anyPermission';
@@ -149,6 +155,21 @@ function specFromCall(
             action: o.action,
             resource: o.resource,
         };
+    }
+    if (
+        name === 'checkWorkspacePermissions' &&
+        arg0 &&
+        ts.isObjectLiteralExpression(arg0)
+    ) {
+        const o = parseObjectArg(arg0, source);
+        return {
+            kind: 'workspacePermissions',
+            action: o.action,
+            resource: o.resource,
+        };
+    }
+    if (name === 'checkTeamParameterPermissions' && !arg0) {
+        return { kind: 'teamParameter' };
     }
     if (name === 'checkRole' && arg0 && ts.isObjectLiteralExpression(arg0)) {
         const o = parseObjectArg(arg0, source);
@@ -352,6 +373,19 @@ async function evaluate(
                 resource: (ResourceType as any)[spec.resource],
                 repo: { custom: ASSIGNED_REPO },
             })(ability, req as any) as boolean;
+        case 'workspacePermissions':
+            return checkWorkspacePermissions({
+                action: (Action as any)[spec.action],
+                resource: (ResourceType as any)[spec.resource],
+            })(ability, req as any) as boolean;
+        case 'teamParameter':
+            // The verdict depends on the key: the grid holds the one of a
+            // workspace setting, the strictest. The others are in
+            // parameters.controller.authorization.spec.ts.
+            return checkTeamParameterPermissions()(ability, {
+                ...req,
+                body: { key: ParametersKey.LANGUAGE_CONFIG },
+            } as any) as boolean;
         case 'role':
             return checkRole({ role: (Role as any)[spec.role] })(
                 ability,

@@ -13,7 +13,7 @@ import type {
 } from '@libs/ai-engine/infrastructure/adapters/services/context/context-pack';
 import { IExternalPromptContext } from '@libs/ai-engine/domain/prompt/interfaces/promptExternalReference.interface';
 import { ContextAugmentationsMap } from '@libs/ai-engine/infrastructure/adapters/services/context/interfaces/code-review-context-pack.interface';
-import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
+import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
     CreateSandboxParams,
     SandboxInstance,
@@ -33,6 +33,7 @@ import { environment } from '@libs/ee/configs/environment';
 import type { ReviewWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import type { CustomAgentCliProvisioning } from '@libs/code-review/infrastructure/agents/custom-agent-cli/custom-agent-cli.provisioner';
 import type { LinkedRepositoriesReviewMetadata } from '@libs/ee/linked-repositories';
+import type { RepoLookupCause } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import { PlatformType } from '@libs/core/domain/enums';
 import type {
     ApprovalDecision,
@@ -70,6 +71,7 @@ export type PullRequestType = {
     repository: Repository;
     isDraft: boolean;
     tags?: string[];
+    labelsUnavailable?: boolean;
     stats: {
         total_additions: number;
         total_deletions: number;
@@ -121,6 +123,15 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      */
     ultra?: UltraReviewState;
 
+    /** The execution whose Kody Rules findings this retry reused instead of
+     *  running the rules again (#2412); the final comment says so. */
+    kodyRulesReusedFrom?: string;
+
+    /** Whether each comment stage stored its findings; a Kody Rules retry
+     *  reuses only an execution that stored both (#2412). */
+    prLevelSuggestionsSaved?: boolean;
+    fileSuggestionsSaved?: boolean;
+
     codeReviewConfig?: CodeReviewConfig;
     automaticReviewStatus?: AutomaticReviewStatus;
 
@@ -137,6 +148,9 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     changedFiles?: FileChange[];
     /** Path inventory of the PR for rules that also examine prior rounds. */
     prFilePaths?: string[];
+    /** Every file of the PR, every round and ignored ones included, when a
+     *  custom agent links a spec (#2921): a spec counts only for its PR. */
+    specPullRequestFiles?: string[];
 
     /** List of files ignored by configuration patterns */
     ignoredFiles?: string[];
@@ -159,6 +173,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         lastAnalyzedCommit?: any;
         /** Base branch the last review read the PR against. */
         reviewedBaseBranch?: string;
+        /** Base commit the last review read the PR against (#2872). */
+        reviewedBaseSha?: string;
         riskAssessment?: RiskAssessmentResult;
         approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     };
@@ -179,7 +195,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
         pipelineName?: string;
         parentPipelineId?: string;
         rootPipelineId?: string;
-        lastExecution?: AutomationExecutionEntity;
+        /** The execution this run writes to: its uuid, plus the data the
+         *  trigger carried over from the previous successful run (a plain
+         *  object, not an AutomationExecutionEntity). */
+        lastExecution?: Partial<IAutomationExecution> & { uuid: string };
         notificationHandled?: boolean;
         showStatusFeedback?: boolean;
         forceFullRerun?: boolean;
@@ -233,8 +252,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
                   unchangedFiles: number;
                   partialFiles: number;
                   uncomparedFiles: number;
+                  /** Files that lost a reviewed change: reviewed whole when
+                   *  still in the PR (#2872). */
+                  revertedFiles: number;
                   hunksKept: number;
                   hunksDropped: number;
+                  /** What the earlier diff was read against (#2872). */
+                  previousDiffBase: 'reviewed_sha' | 'base_branch';
               }
             | { fallback: string };
     };
@@ -247,6 +271,13 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebaseInterdiffFiles?: FileChange[];
 
     validSuggestionsByPR?: ISuggestionByPR[];
+    /**
+     * Findings of `single-comment` custom agents, delivered inside one
+     * PR-level comment each (`singleCommentId`). CreateFileCommentsStage
+     * stores them with the file suggestions, without posting them, so the
+     * implementation check judges each one (#2964).
+     */
+    singleCommentFindings?: Partial<CodeSuggestion>[];
     validCrossFileSuggestions?: CodeSuggestion[];
 
     /** Business logic validation results — merged into PR-level comments by CreatePrLevelCommentsStage. */
@@ -259,10 +290,17 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * which is NOT what we want when only this validation is skipped.
      */
     businessLogicOutcome?: {
-        kind: 'success' | 'gap_found' | 'skipped' | 'error';
+        /** `pending`: started beside the review, not ended yet (#2747). */
+        kind: 'pending' | 'success' | 'gap_found' | 'skipped' | 'error';
         message: string;
         reason?: string;
     };
+
+    /**
+     * The validation BusinessLogicValidationStage started beside the review;
+     * AwaitBusinessLogicValidationStage settles it (#2747).
+     */
+    businessLogicPendingId?: string;
 
     /**
      * Set by BusinessLogicValidationStage when a business-logic message was
@@ -297,7 +335,17 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     lineComments?: CommentResult[];
 
     /** Approval policy result for this reviewed head; reused by the finish stage. */
+    mainReviewCompleted?: boolean;
+    noPendingReviewFindings?: boolean;
+    unchangedReviewedHead?: boolean;
+    /** A rebase that changed nothing since a clean review: that review's readiness, at the rebased head (#2896). */
+    rebasedHumanReview?: { headSha: string; baseSha: string; reason: string };
+    unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
+    /** This run's own approval landed on the host, on this snapshot: the
+     *  approval check gives it back if the host takes it away on a push that
+     *  leaves this code as it is (#3101). */
+    kodyApproved?: { headSha: string; baseSha: string };
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     approvalReviewSummary?: {
         lineFindings: number;
@@ -310,6 +358,8 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     /** Shared pre-review result, including disabled and unavailable states. */
     riskAssessment?: RiskAssessmentResult;
     /** Intentional automatic skips, including reviews stopped before dispatch. */
+    /** Custom agents a run condition kept from starting: confirmed risk
+     *  (`risk-not-found`, …) or pull-request conditions (`condition N: …`). */
     customAgentRiskSkips?: Array<{ id: string; reason: string }>;
     /** Complete base-to-head diff; never filtered for incremental review or ignorePaths. */
     fullPrFiles?: FileChange[];
@@ -383,6 +433,28 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * is not reported as a review that lost its checkout.
      */
     sandboxSuperseded?: boolean;
+
+    /**
+     * Why the review has no sandbox when it is a capacity matter (the wait for
+     * one outlasted SANDBOX_QUEUE_MAX_WAIT_MS). Shown in the SANDBOX_UNAVAILABLE
+     * warning so the admin sees "waited N min for capacity", not a mystery.
+     */
+    sandboxUnavailableReason?: string;
+    /**
+     * Why the review has no sandbox, in words for the team, when the reason
+     * is theirs to act on: today only a Git host that refused Kodus's shared
+     * network for a team without the fixed outbound IP. The "sandbox
+     * unavailable" warning carries it instead of the generic text.
+     */
+    sandboxUnavailableDetail?: string;
+    /**
+     * The category of why the review has no sandbox, when it is one the team
+     * acts on: the Git host refused Kodus's network, or refused the
+     * integration's credentials. Kody Rules that needed the repository name it
+     * when they say why they were not judged (#2947). Absent means "no sandbox"
+     * with no cause of the team's.
+     */
+    sandboxUnavailableCause?: RepoLookupCause;
 
     /**
      * Team CLIs installed and fenced in the E2B sandbox for the custom agents

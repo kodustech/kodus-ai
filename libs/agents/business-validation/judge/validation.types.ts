@@ -14,6 +14,8 @@ export type BusinessLogicReason =
     | 'task_context_weak'
     | 'pr_diff_missing'
     | 'analyzer_failure'
+    /** The model did not answer within the analyzer's limit (#2747). */
+    | 'analyzer_timeout'
     | 'parser_fallback';
 
 /** The analyzer's conclusion on a completed analysis. */

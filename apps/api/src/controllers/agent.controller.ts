@@ -12,6 +12,16 @@ import {
 } from '@nestjs/swagger';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
 import { TenantScopeGuard } from '../guards/tenant-scope.guard';
+import { FullConnectionAccessGuard } from '@libs/identity/infrastructure/adapters/services/permissions/full-connection-access.guard';
+import {
+    Action,
+    ResourceType,
+} from '@libs/identity/domain/permissions/enums/permissions.enum';
+import {
+    CheckPolicies,
+    PolicyGuard,
+} from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import { checkWorkspacePermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 
 @ApiTags('Agent')
 @ApiBearerAuth('jwt')
@@ -27,6 +37,17 @@ export class AgentController {
     ) {}
 
     @Post('/conversation')
+    // Its tools read every Git connection of the organization: a member
+    // granted only some connections is refused until they are scoped.
+    @UseGuards(FullConnectionAccessGuard, PolicyGuard)
+    // Its tools also write the rules, memories and issues of every
+    // repository of the workspace.
+    @CheckPolicies(
+        checkWorkspacePermissions({
+            action: Action.Manage,
+            resource: ResourceType.KodyRules,
+        }),
+    )
     @ApiOperation({
         summary: 'Start agent conversation',
         description: 'Send a prompt to the agent and return its response.',
@@ -84,6 +105,16 @@ export class AgentController {
             },
         );
 
-        return this.conversationAgentUseCase.execute({ ...body, thread });
+        // Only these travel on: the rest of the conversation's context is
+        // built by the server, never taken from the request.
+        return this.conversationAgentUseCase.execute({
+            prompt: body.prompt,
+            organizationAndTeamData: {
+                organizationId,
+                ...(teamId ? { teamId } : {}),
+            },
+            thread,
+            organizationAccess: {},
+        });
     }
 }

@@ -4,6 +4,8 @@ export enum ParametersKey {
     LANGUAGE_CONFIG = 'language_config',
     ISSUE_CREATION_CONFIG = 'issue_creation_config',
     CENTRALIZED_CONFIG = 'centralized_config',
+    /** Server-written only: which Git connection takes a reserved workspace plan. */
+    GIT_CONNECTION_PLAN_RESERVATION = 'git_connection_plan_reservation',
 
     //DEPRECATED
     TEAM_ARTIFACTS_CONFIG = 'team_artifacts_config',

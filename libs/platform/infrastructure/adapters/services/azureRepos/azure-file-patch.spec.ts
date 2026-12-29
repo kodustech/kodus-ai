@@ -8,17 +8,17 @@ import {
 // Longest the loop may be held: the synchronous attempt plus scheduling slack.
 const MAX_GAP_MS = AZURE_FILE_DIFF_SYNC_BUDGET_MS + 150;
 
-// A large file whose every line changed: Myers' O(N·D) worst case, the
-// shape that froze workers for minutes on Azure Repos PRs.
+// A large file whose every line moved: Myers' O(N·D) worst case, the shape
+// that froze workers for minutes on Azure Repos PRs. Every line exists on
+// both sides, so the library cannot skip lines unique to one side and has to
+// do the full work.
 function fullyChangedFile(lines: number) {
-    const before = Array.from(
+    const all = Array.from(
         { length: lines },
         (_, i) => `const value${i} = compute(${i}, "before");`,
-    ).join('\n');
-    const after = Array.from(
-        { length: lines },
-        (_, i) => `let renamed${i * 7} = other(${i * 3}, "after");`,
-    ).join('\n');
+    );
+    const before = all.join('\n');
+    const after = [...all].reverse().join('\n');
     return { before, after };
 }
 
@@ -172,7 +172,7 @@ describe('createFilePatchYielding', () => {
         // ~100ms each, inside the sync budget: no slow fallback, so the
         // test stays quick on a loaded CI runner, while six of them back to
         // back (~600ms) would exceed one turn's bound.
-        const files = Array.from({ length: 6 }, () => fullyChangedFile(1_200));
+        const files = Array.from({ length: 6 }, () => fullyChangedFile(1_000));
         const { result, maxGapMs } = await maxEventLoopGap(() =>
             Promise.all(
                 files.map(({ before, after }) =>

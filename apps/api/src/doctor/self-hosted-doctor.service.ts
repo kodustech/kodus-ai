@@ -30,6 +30,9 @@ import {
     amqpBrokerProbe,
     staleJobsCheck,
 } from './checks/broker.checks';
+import { databaseCheck } from './checks/database.checks';
+import { CrossProcessEventsBridge } from '@libs/core/workflow/infrastructure/cross-process-events.bridge';
+import { DistributedLockRepository } from '@libs/core/workflow/infrastructure/repositories/distributed-lock.repository';
 import { bootEnvCheck, configEnvCheck } from './checks/env.checks';
 import {
     DeliveredEvents,
@@ -109,6 +112,23 @@ export function unlicensedSkipsParams(teamId: string, since: Date): unknown[] {
     return [teamId, since];
 }
 
+/**
+ * Code graph status of a team's selected repositories, read by platform and
+ * external id as reviews read it. A record is shared by every team selecting
+ * the repository, so the config it points at does not decide whose it is.
+ */
+export const AST_STATUSES_SQL = `SELECT r.external_id AS "externalId",
+                    r.ast_graph_status::text AS status
+               FROM repositories r
+              WHERE r.platform = $1
+                AND r.external_id = ANY($2::text[])`;
+
+export function astStatusesParams(
+    team: Pick<DoctorTeam, 'platform' | 'repositories'>,
+): unknown[] {
+    return [team.platform, team.repositories.map((repo) => repo.id)];
+}
+
 @Injectable()
 export class SelfHostedDoctorService {
     private readonly logger = createLogger(SelfHostedDoctorService.name);
@@ -165,6 +185,14 @@ export class SelfHostedDoctorService {
             bootEnvCheck,
             mongoCheck(() => this.pingMongo()),
             brokerCheck(amqpBrokerProbe),
+            databaseCheck({
+                locksReady: async () => {
+                    await new DistributedLockRepository(this.dataSource).isHeld(
+                        'doctor:probe',
+                    );
+                },
+                listen: () => CrossProcessEventsBridge.listenStatus(),
+            }),
             staleJobsCheck(this.dataSource),
             setupCheck,
             llmCheck({
@@ -574,6 +602,9 @@ export class SelfHostedDoctorService {
                             'suggestion.createdAt': {
                                 $gte: since.toISOString(),
                             },
+                            // Counted once, as their single-comment agent's
+                            // PR-level comment (#2964).
+                            'suggestion.singleCommentId': { $exists: false },
                         },
                     },
                     {
@@ -712,11 +743,8 @@ export class SelfHostedDoctorService {
         )) {
             const rows: Array<{ externalId: string; status: string | null }> =
                 await this.dataSource.query(
-                    `SELECT r.external_id AS "externalId", r.ast_graph_status::text AS status
-                       FROM repositories r
-                       JOIN integration_configs ic ON ic.uuid = r.integration_config_id
-                      WHERE ic.team_id = $1`,
-                    [team.teamId],
+                    AST_STATUSES_SQL,
+                    astStatusesParams(team),
                 );
             const byId = new Map(rows.map((r) => [r.externalId, r.status]));
             for (const repo of team.repositories) {

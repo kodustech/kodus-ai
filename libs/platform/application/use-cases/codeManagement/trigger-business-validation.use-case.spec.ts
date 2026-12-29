@@ -515,6 +515,144 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
     });
 
     describe('execute (local diff)', () => {
+        const metOutcome = (extra: object) => ({
+            kind: 'validated',
+            checks: [
+                {
+                    task: { tracker: 'Linear', id: 'KOD-1' },
+                    verdict: {
+                        needsMoreInfo: false,
+                        summary: 'x',
+                        requirements: [
+                            {
+                                requirement: 'Show the refund status',
+                                state: 'met',
+                                evidence: [],
+                                confidence: 'high',
+                            },
+                        ],
+                        outOfScope: [],
+                    },
+                    passed: true,
+                    readAt: '2026-12-05T00:00:00.000Z',
+                },
+            ],
+            thinTasks: [],
+            passed: true,
+            unseenFiles: [],
+            ...extra,
+        });
+
+        const runCli = async (outcome: object) => {
+            const cli = new TriggerBusinessValidationUseCase(
+                {
+                    getTypeIntegration: jest.fn().mockResolvedValue('github'),
+                } as any,
+                {
+                    findIntegrationConfigFormatted: jest
+                        .fn()
+                        .mockResolvedValue([]),
+                } as any,
+                {
+                    validate: jest.fn().mockResolvedValue({
+                        outcome,
+                        references: [],
+                        attempts: [],
+                        trackers: ['Linear'],
+                    }),
+                } as any,
+                {
+                    configFor: jest.fn().mockResolvedValue({
+                        settings: {},
+                        enabled: true,
+                    }),
+                    withRepository: jest.fn((r: unknown) => r),
+                    publish: jest.fn(),
+                } as any,
+                { create: jest.fn().mockResolvedValue('run-1') } as any,
+            );
+
+            const result = await cli.execute({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                input: { diff: '+x', taskId: 'KOD-1' },
+            });
+            return result;
+        };
+
+        it('reads a check with a task the model never answered for as incomplete, naming that task (#2747)', async () => {
+            const result = await runCli(
+                metOutcome({
+                    notJudged: [
+                        {
+                            task: { tracker: 'Linear', id: 'KOD-2' },
+                            timeout: { model: 'gpt-5.5', seconds: 300 },
+                        },
+                    ],
+                }),
+            );
+
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+                notJudged: [
+                    {
+                        tracker: 'Linear',
+                        id: 'KOD-2',
+                        timeout: { model: 'gpt-5.5', seconds: 300 },
+                    },
+                ],
+            });
+            expect(result.result).toContain('status: incomplete');
+        });
+
+        it("reads a met check with a document Kody didn't read as incomplete, as a judge timeout is (#2724 QA retest)", async () => {
+            const outcome = metOutcome({});
+            outcome.checks[0].task = {
+                ...outcome.checks[0].task,
+                unreadDocuments: ['qa.md (over the 3-document limit)'],
+            } as any;
+
+            const result = await runCli(outcome);
+
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+            });
+            expect(result.result).toContain('status: incomplete');
+        });
+
+        it('reads a check with a task too thin to check beside it as incomplete, naming that task (#2724)', async () => {
+            const result = await runCli(
+                metOutcome({
+                    thinTasks: [
+                        {
+                            tracker: 'GitHub',
+                            id: '#81',
+                            unreadDocuments: [
+                                'qa.md (over the 3-document limit)',
+                            ],
+                        },
+                    ],
+                }),
+            );
+
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+                thinTasks: [
+                    {
+                        tracker: 'GitHub',
+                        id: '#81',
+                        unreadDocuments: ['qa.md (over the 3-document limit)'],
+                    },
+                ],
+            });
+            expect(result.result).toContain('status: incomplete');
+        });
+
         it('returns the verdict as text and JSON, records the run and writes nothing to a PR (UC-41)', async () => {
             const outcome = {
                 kind: 'validated',
@@ -738,13 +876,45 @@ describe('TriggerBusinessValidationUseCase.testOnPullRequest', () => {
             publisher as any,
             runs as any,
         );
-        return { useCase, service, publisher, runs };
+        return { useCase, service, publisher, runs, code };
     }
 
     const organizationAndTeamData = {
         organizationId: 'org-1',
         teamId: 'team-1',
     };
+
+    it("resolves the platform of the PR's repository, not of the workspace", async () => {
+        const { useCase, code } = build();
+
+        await useCase.testOnPullRequest({
+            organizationAndTeamData,
+            prUrl,
+            settings: { recheckOn: 'push' },
+        });
+
+        expect(code.getTypeIntegration.mock.calls).toEqual([
+            [organizationAndTeamData, { id: 'repo-1', name: 'notes' }],
+        ]);
+    });
+
+    it('resolves the platform of the named repository on the CLI door too', async () => {
+        const { useCase, code } = build();
+
+        await useCase.execute({
+            organizationAndTeamData,
+            input: {
+                repositoryId: 'repo-1',
+                repository: 'acme/notes',
+                prNumber: 47,
+            },
+        });
+
+        expect(code.getTypeIntegration.mock.calls[0]).toEqual([
+            organizationAndTeamData,
+            { id: 'repo-1', name: 'acme/notes' },
+        ]);
+    });
 
     it('runs with the settings on screen and writes nothing', async () => {
         const { useCase, service, publisher, runs } = build();

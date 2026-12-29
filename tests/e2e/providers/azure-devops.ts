@@ -17,7 +17,11 @@ import {
     resolveTargetRepo,
 } from "./base.js";
 import { ensureOk, http } from "../lib/http.js";
-import { isKodyFinding, isKodyReviewOutput } from "../lib/kody-markers.js";
+import {
+    isKodyFinding,
+    isKodyLicenseNotice,
+    isKodyReviewOutput,
+} from "../lib/kody-markers.js";
 import { prepareBranch } from "../lib/git.js";
 
 interface AzureThread {
@@ -421,6 +425,9 @@ export class AzureDevOpsProvider extends BaseProvider {
                             continue;
                         const text = c.content ?? "";
                         if (text.toLowerCase().startsWith("@kody")) continue;
+                        // The seat gate's notice is proof the review was
+                        // blocked, not a review.
+                        if (isKodyLicenseNotice(text)) continue;
                         // Drop "Started!" placeholder but keep "Complete!" —
                         // the latter is a valid mechanics signal even when
                         // Kody found no inline findings.
@@ -689,10 +696,10 @@ export class AzureDevOpsProvider extends BaseProvider {
         pr: { number: number },
         opts: { sinceIso: string; timeoutSec?: number },
     ): Promise<boolean> {
-        // USER_NOT_LICENSED → on Azure the stage posts a 👎 thread comment
-        // linking the emoji-meaning docs (createIssueComment with
-        // `[👎](https://docs.kodus.io/...what-each-emoji-means)`) rather than
-        // a reaction. Scan PR threads for the 👎 in any comment body.
+        // USER_NOT_LICENSED → Azure has no PR reactions, so the stage posts a
+        // thread comment. Since #2594 that comment is the "Kodus license not
+        // found" notice; before it, a 👎 linking the emoji docs. Accept both so
+        // the detector holds across the version boundary (upgrade scenarios).
         const repoId = await this.resolveRepoId();
         const found = await pollUntil<boolean>(
             async () => {
@@ -704,7 +711,9 @@ export class AzureDevOpsProvider extends BaseProvider {
                 for (const thread of resp.body.value ?? []) {
                     if (thread.isDeleted) continue;
                     for (const c of thread.comments ?? []) {
-                        if ((c.content ?? "").includes("👎")) return true;
+                        const text = c.content ?? "";
+                        if (text.includes("👎") || isKodyLicenseNotice(text))
+                            return true;
                     }
                 }
                 return null;

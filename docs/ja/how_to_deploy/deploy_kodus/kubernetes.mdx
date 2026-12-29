@@ -68,11 +68,14 @@ Web ホストを開いてアカウントを作成し、**AI providers** でモ�
 
 本番環境では、`external` または `operator` を推奨します。データベースの運用を、
 専用に作られたものに任せられるためです。外部の PostgreSQL には `vector` 拡張が必要で、
-外部の RabbitMQ には delayed message exchange プラグイン、`kodus-ai` と
-`kodus-ast` の仮想ホスト、`consumer_timeout = 7200000` が必要です。各ストアの
+外部の RabbitMQ には `kodus-ai` と `kodus-ast` の仮想ホスト、
+`consumer_timeout = 7200000` が必要です（Kodus 2.2.19 以前では delayed message exchange
+プラグインも必要です）。各ストアの
 前提条件は、チャートの README に記載されています。
 
 TLS が必須の外部 PostgreSQL を使う場合は、`global.config.API_DATABASE_DISABLE_SSL` を `"false"` に設定します。
+
+PostgreSQL を PgBouncer 越しに使う場合や、`operator` モードで CloudNativePG の `Pooler` を使う場合は、[コネクションプーラー越しの PostgreSQL](/ja/how_to_deploy/deploy_kodus/postgres_pooler) を参照してください。
 
 ## OpenShift
 

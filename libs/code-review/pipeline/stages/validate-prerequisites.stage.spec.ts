@@ -1,3 +1,4 @@
+import { isKodyAuthoredBody } from '@libs/common/utils/kody-identifiers';
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
 import { Test, TestingModule } from '@nestjs/testing';
 
@@ -18,12 +19,15 @@ import { NotificationService } from '@libs/notifications/application/notificatio
 import { NotificationRateLimiter } from '@libs/notifications/application/notification-rate-limiter.service';
 import { PrAuthorRecipientResolver } from '@libs/notifications/application/pr-author-recipient.resolver';
 import { USER_SERVICE_TOKEN } from '@libs/identity/domain/user/contracts/user.service.contract';
-import { CODE_BASE_CONFIG_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
+import {
+    CODE_BASE_CONFIG_SERVICE_TOKEN,
+    KodusConfigFileReadError,
+} from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
 import { PULL_REQUEST_MANAGER_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { AUTOMATION_EXECUTION_SERVICE_TOKEN } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import {
-    USER_NO_LICENSE_NOTICE,
+    licenseNoticeBody,
     ValidatePrerequisitesStage,
 } from './validate-prerequisites.stage';
 
@@ -62,7 +66,10 @@ describe('ValidatePrerequisitesStage', () => {
         find: jest.Mock;
         countByAuthor: jest.Mock;
     };
-    let mockCodeBaseConfigService: { getConfig: jest.Mock };
+    let mockCodeBaseConfigService: {
+        getConfig: jest.Mock;
+        getKodusConfigFile: jest.Mock;
+    };
     let mockPullRequestManagerService: { getChangedFilesMetadata: jest.Mock };
     let mockAutomationExecutionService: {
         hasPullRequestExecutionWithDataKey: jest.Mock;
@@ -156,6 +163,7 @@ describe('ValidatePrerequisitesStage', () => {
             getConfig: jest
                 .fn()
                 .mockResolvedValue({ automatedReviewActive: true }),
+            getKodusConfigFile: jest.fn().mockResolvedValue(undefined),
         };
 
         mockPullRequestManagerService = {
@@ -653,6 +661,65 @@ describe('ValidatePrerequisitesStage', () => {
             );
         });
 
+        it('applies the ignore list of the Git connection the PR came through', async () => {
+            const context = makeContext({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                    integrationId: 'gl-b',
+                },
+            });
+
+            mockOrganizationParametersService.findByKey.mockResolvedValue({
+                configValue: {
+                    ignoredUsers: [],
+                    connections: { 'gl-b': { ignoredUsers: ['user-1'] } },
+                },
+            });
+            mockParametersService.findByKey.mockResolvedValue({
+                configValue: {
+                    configs: { showStatusFeedback: true },
+                    repositories: [],
+                },
+            });
+
+            const result = await stage.execute(context);
+
+            expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
+        });
+
+        it("does not apply another connection's ignore list", async () => {
+            const context = makeContext({
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                    integrationId: 'gh-a',
+                },
+            });
+
+            mockOrganizationParametersService.findByKey.mockResolvedValue({
+                configValue: {
+                    ignoredUsers: [],
+                    connections: { 'gl-b': { ignoredUsers: ['user-1'] } },
+                },
+            });
+            mockPermissionValidationService.validateExecutionPermissions.mockResolvedValue(
+                { allowed: true, errorType: ValidationErrorType.NOT_ERROR },
+            );
+            mockParametersService.findByKey.mockResolvedValue({
+                configValue: {
+                    configs: { showStatusFeedback: true },
+                    repositories: [],
+                },
+            });
+
+            const result = await stage.execute(context);
+
+            expect(result.statusInfo?.status).not.toBe(
+                AutomationStatus.SKIPPED,
+            );
+        });
+
         it('does not look up seats when the identity is not filtered out', async () => {
             const context = makeContext();
 
@@ -740,7 +807,9 @@ describe('ValidatePrerequisitesStage', () => {
             expect(body).toContain('/byok');
             expect(body).not.toContain('trial has ended');
             expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
-            expect(result.statusInfo?.message).toContain('Trial Reviews Used Up');
+            expect(result.statusInfo?.message).toContain(
+                'Trial Reviews Used Up',
+            );
             expect(result.statusInfo?.message).not.toContain(
                 'Plan Limit Exceeded',
             );
@@ -846,6 +915,65 @@ describe('ValidatePrerequisitesStage', () => {
             ).toHaveBeenCalledTimes(1);
         });
 
+        describe.each([
+            ['trial ended', { errorType: ValidationErrorType.INVALID_LICENSE }],
+            [
+                'trial credits exhausted',
+                {
+                    errorType: ValidationErrorType.PLAN_LIMIT_EXCEEDED,
+                    subscriptionStatus: 'trial',
+                    metadata: { trialCreditsExhausted: true },
+                },
+            ],
+            [
+                'license unavailable',
+                { errorType: ValidationErrorType.LICENSE_UNAVAILABLE },
+            ],
+            ['BYOK required', { errorType: ValidationErrorType.BYOK_REQUIRED }],
+            [
+                'credits exhausted',
+                {
+                    errorType: ValidationErrorType.CREDITS_EXHAUSTED,
+                    subscriptionStatus: 'active',
+                    metadata: { creditsExhausted: true, creditBalanceUsd: 0 },
+                },
+            ],
+        ])('the %s notice', (_name, validation) => {
+            const postedBody = async (platformType: PlatformType) => {
+                mockPermissionValidationService.validateExecutionPermissions.mockResolvedValue(
+                    { allowed: false, ...validation },
+                );
+                mockParametersService.findByKey.mockResolvedValue({
+                    configValue: {
+                        configs: { showStatusFeedback: true },
+                        repositories: [],
+                    },
+                });
+
+                await stage.execute(makeContext({ platformType }));
+
+                return mockCodeManagementService.createIssueComment.mock
+                    .calls[0][0].body as string;
+            };
+
+            it('opens with the chip on Bitbucket and carries no HTML comment', async () => {
+                const body = await postedBody(PlatformType.BITBUCKET);
+
+                expect(body.startsWith('`kody|code-review`\n\n## ')).toBe(true);
+                expect(body).not.toContain('<!--');
+                expect(isKodyAuthoredBody(body)).toBe(true);
+            });
+
+            it('ends with the HTML comment off Bitbucket', async () => {
+                const body = await postedBody(PlatformType.GITHUB);
+
+                expect(body.startsWith('## ')).toBe(true);
+                expect(body.endsWith('\n\n<!-- kody-codereview -->')).toBe(
+                    true,
+                );
+            });
+        });
+
         it('keeps the generic "Plan Limit Exceeded" SKIPPED status for a non-trial plan limit', async () => {
             const context = makeContext();
 
@@ -909,9 +1037,7 @@ describe('ValidatePrerequisitesStage', () => {
                 expect(
                     mockAutoAssignLicenseUseCase.execute,
                 ).not.toHaveBeenCalled();
-                expect(result.statusInfo.status).toBe(
-                    AutomationStatus.SKIPPED,
-                );
+                expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
                 expect(
                     mockCodeManagementService.addReactionToPR,
                 ).not.toHaveBeenCalled();
@@ -939,9 +1065,9 @@ describe('ValidatePrerequisitesStage', () => {
                     2,
                 );
                 expect(mockPullRequestsService.find).not.toHaveBeenCalled();
-                expect(mockAutoAssignLicenseUseCase.execute).toHaveBeenCalledWith(
-                    expect.objectContaining({ prCount: 2 }),
-                );
+                expect(
+                    mockAutoAssignLicenseUseCase.execute,
+                ).toHaveBeenCalledWith(expect.objectContaining({ prCount: 2 }));
             });
 
             it('assigns the seat as before when the effective setting is on', async () => {
@@ -1028,9 +1154,7 @@ describe('ValidatePrerequisitesStage', () => {
 
             const result = await stage.execute(makeContext());
 
-            expect(
-                mockAutoAssignLicenseUseCase.execute,
-            ).not.toHaveBeenCalled();
+            expect(mockAutoAssignLicenseUseCase.execute).not.toHaveBeenCalled();
             expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
         });
 
@@ -1084,7 +1208,7 @@ describe('ValidatePrerequisitesStage', () => {
             ).toHaveBeenCalledWith(
                 expect.objectContaining({
                     prNumber: 42,
-                    body: USER_NO_LICENSE_NOTICE,
+                    body: licenseNoticeBody(PlatformType.GITHUB),
                 }),
             );
             expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
@@ -1131,7 +1255,9 @@ describe('ValidatePrerequisitesStage', () => {
                 expect(
                     mockCodeManagementService.createIssueComment,
                 ).toHaveBeenCalledWith(
-                    expect.objectContaining({ body: USER_NO_LICENSE_NOTICE }),
+                    expect.objectContaining({
+                        body: licenseNoticeBody(platformType),
+                    }),
                 );
                 expect(
                     mockCodeManagementService.addReactionToPR,
@@ -1158,7 +1284,7 @@ describe('ValidatePrerequisitesStage', () => {
             ).toHaveBeenCalledWith(
                 expect.objectContaining({
                     inReplyToId: 77,
-                    body: USER_NO_LICENSE_NOTICE,
+                    body: licenseNoticeBody(PlatformType.BITBUCKET),
                 }),
             );
             expect(
@@ -1195,7 +1321,9 @@ describe('ValidatePrerequisitesStage', () => {
             expect(
                 mockCodeManagementService.createIssueComment,
             ).toHaveBeenCalledWith(
-                expect.objectContaining({ body: USER_NO_LICENSE_NOTICE }),
+                expect.objectContaining({
+                    body: licenseNoticeBody(PlatformType.GITHUB),
+                }),
             );
             expect(result.licenseNoticePostedAt).toEqual(expect.any(String));
         });
@@ -1241,6 +1369,200 @@ describe('ValidatePrerequisitesStage', () => {
                 AutomationStatus.SKIPPED,
             );
             expect(result.licenseNoticePostedAt).toBeUndefined();
+        });
+
+        it('marks the notice with the HTML comment off Bitbucket and the chip on it', () => {
+            for (const platformType of [
+                PlatformType.GITHUB,
+                PlatformType.GITLAB,
+                PlatformType.AZURE_REPOS,
+                PlatformType.FORGEJO,
+            ]) {
+                const body = licenseNoticeBody(platformType);
+                expect(body.endsWith('<!-- kody-codereview -->')).toBe(true);
+                expect(isKodyAuthoredBody(body)).toBe(true);
+            }
+
+            const bitbucket = licenseNoticeBody(PlatformType.BITBUCKET);
+            expect(bitbucket.startsWith('`kody|code-review`\n\n## ')).toBe(
+                true,
+            );
+            expect(bitbucket).not.toContain('<!--');
+            expect(isKodyAuthoredBody(bitbucket)).toBe(true);
+        });
+
+        describe('showStatusFeedback in kodus-config.yml', () => {
+            const storedConfig = (
+                showStatusFeedback: boolean,
+                fileOverridesWeb: boolean | undefined,
+            ) =>
+                mockParametersService.findByKey.mockResolvedValue({
+                    configValue: {
+                        configs: { showStatusFeedback },
+                        repositories: [
+                            {
+                                id: 'repo-1',
+                                configs:
+                                    fileOverridesWeb === undefined
+                                        ? {}
+                                        : {
+                                              kodusConfigFileOverridesWebPreferences:
+                                                  fileOverridesWeb,
+                                          },
+                            },
+                        ],
+                    },
+                });
+
+            it('silences the reaction and the notice when the file turns it off', async () => {
+                failNoSeat();
+                storedConfig(true, true);
+                mockCodeBaseConfigService.getKodusConfigFile.mockResolvedValue({
+                    showStatusFeedback: false,
+                });
+
+                const result = await stage.execute(makeContext());
+
+                expect(
+                    mockCodeBaseConfigService.getKodusConfigFile,
+                ).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        repository: { id: 'repo-1', name: 'repo-1' },
+                        overrideConfig: true,
+                        tolerateReviewSettingsErrors: true,
+                        throwOnReadError: true,
+                    }),
+                );
+                expect(
+                    mockCodeManagementService.addReactionToPR,
+                ).not.toHaveBeenCalled();
+                expect(
+                    mockCodeManagementService.createIssueComment,
+                ).not.toHaveBeenCalled();
+                expect(result.statusInfo?.status).toBe(
+                    AutomationStatus.SKIPPED,
+                );
+                expect(result.pipelineMetadata?.showStatusFeedback).toBe(false);
+                expect(result.licenseNoticePostedAt).toBeUndefined();
+            });
+
+            it('posts when the file turns it on over web settings that have it off', async () => {
+                failNoSeat();
+                storedConfig(false, true);
+                mockCodeBaseConfigService.getKodusConfigFile.mockResolvedValue({
+                    showStatusFeedback: true,
+                });
+                mockCodeManagementService.createIssueComment.mockResolvedValue({
+                    id: 1,
+                });
+
+                const result = await stage.execute(makeContext());
+
+                expect(
+                    mockCodeManagementService.addReactionToPR,
+                ).toHaveBeenCalled();
+                expect(
+                    mockCodeManagementService.createIssueComment,
+                ).toHaveBeenCalledTimes(1);
+                expect(result.pipelineMetadata?.showStatusFeedback).toBe(true);
+                expect(result.licenseNoticePostedAt).toEqual(
+                    expect.any(String),
+                );
+            });
+
+            it.each([false, undefined])(
+                'leaves the web settings in charge when the repository has the file override %s',
+                async (fileOverridesWeb) => {
+                    failNoSeat();
+                    storedConfig(true, fileOverridesWeb);
+                    mockCodeBaseConfigService.getKodusConfigFile.mockResolvedValue(
+                        { showStatusFeedback: false },
+                    );
+                    mockCodeManagementService.createIssueComment.mockResolvedValue(
+                        { id: 1 },
+                    );
+
+                    await stage.execute(makeContext());
+
+                    expect(
+                        mockCodeBaseConfigService.getKodusConfigFile,
+                    ).not.toHaveBeenCalled();
+                    expect(
+                        mockCodeManagementService.createIssueComment,
+                    ).toHaveBeenCalledTimes(1);
+                },
+            );
+
+            it('leaves the web settings in charge when the file has no value or cannot be read', async () => {
+                failNoSeat();
+                storedConfig(true, true);
+                mockCodeManagementService.createIssueComment.mockResolvedValue({
+                    id: 1,
+                });
+
+                mockCodeBaseConfigService.getKodusConfigFile.mockResolvedValueOnce(
+                    { ignorePaths: [] },
+                );
+                await stage.execute(makeContext());
+
+                mockCodeBaseConfigService.getKodusConfigFile.mockRejectedValueOnce(
+                    new Error('provider down'),
+                );
+                await stage.execute(makeContext());
+
+                expect(
+                    mockCodeBaseConfigService.getKodusConfigFile,
+                ).toHaveBeenCalledTimes(2);
+                expect(
+                    mockCodeManagementService.createIssueComment,
+                ).toHaveBeenCalledTimes(2);
+            });
+
+            it('holds the notice when the provider fails to read the file, and posts on a later run that reads it', async () => {
+                failNoSeat();
+                storedConfig(true, true);
+                mockCodeManagementService.createIssueComment.mockResolvedValue({
+                    id: 1,
+                });
+
+                mockCodeBaseConfigService.getKodusConfigFile.mockRejectedValueOnce(
+                    new KodusConfigFileReadError(new Error('502')),
+                );
+                const held = await stage.execute(makeContext());
+
+                expect(
+                    mockCodeManagementService.addReactionToPR,
+                ).not.toHaveBeenCalled();
+                expect(
+                    mockCodeManagementService.createIssueComment,
+                ).not.toHaveBeenCalled();
+                expect(held.licenseNoticePostedAt).toBeUndefined();
+                expect(held.pipelineMetadata?.showStatusFeedback).toBe(false);
+
+                mockCodeBaseConfigService.getKodusConfigFile.mockResolvedValueOnce(
+                    { showStatusFeedback: true },
+                );
+                const next = await stage.execute(makeContext());
+
+                expect(
+                    mockCodeManagementService.createIssueComment,
+                ).toHaveBeenCalledTimes(1);
+                expect(next.licenseNoticePostedAt).toEqual(expect.any(String));
+            });
+
+            it.each(['IGNORED_USER', 'NOT_ALLOWED_USER'])(
+                'does not read the file for a %s author',
+                async (reason) => {
+                    failNoSeat(reason);
+                    storedConfig(true, true);
+
+                    await stage.execute(makeContext());
+
+                    expect(
+                        mockCodeBaseConfigService.getKodusConfigFile,
+                    ).not.toHaveBeenCalled();
+                },
+            );
         });
     });
 });

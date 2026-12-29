@@ -99,8 +99,8 @@ async function main() {
                 // eslint-disable-next-line no-await-in-loop
                 const run = await harness.reviewCase(world, c, { filesDir: FILES, verifyAnalyzerResult: !!args.verify, storedConfig: ROUTE.storedConfig });
                 if (run.outcome?.kind === 'error') throw new Error(run.outcome.message);
-                // The judge's call failed (a key, a quota, a timeout): nothing was judged.
-                const failedCall = run.judgeFailures.find((f) => f.reason === 'analyzer_failure');
+                // The judge's call failed or ran out of time: nothing was judged, an infra error.
+                const failedCall = run.judgeFailures.find((f) => f.reason === 'analyzer_failure' || f.reason === 'analyzer_timeout');
                 if (failedCall) throw new Error(`the judge's call failed: ${failedCall.cause}`);
                 const scored = score(c, run.decided);
                 for (const d of scored.detail) {

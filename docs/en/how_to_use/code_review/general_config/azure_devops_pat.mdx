@@ -63,7 +63,7 @@ If Kody is connected but **nothing happens on new pull requests** — no reactio
 
 Open the PAT in Azure DevOps and confirm every scope listed under [Generating the PAT](#generating-the-pat-personal-access-token) is enabled. The one most often missed is **Code (read and write)**. With only **Code (read)**, Kody can read your repositories but cannot post review comments, so the reviews "run silently".
 
-If the PAT was created before a scope was added, Azure DevOps won't retroactively add it. Create a new PAT with the full scope list and reconnect with it (**Repositories** → **Reset** on the provider card → **Just reset the integration**, then connect Azure Repos again with the new token).
+If the PAT was created before a scope was added, Azure DevOps won't retroactively add it. Create a new PAT with the full scope list and replace the old one with it (**Repositories** → **Update credential** on the **Azure Repos** card, paste the new PAT and click **Update credential**). Webhooks, selected repositories and settings are kept.
 
 ### 2. Check the user's project permissions
 

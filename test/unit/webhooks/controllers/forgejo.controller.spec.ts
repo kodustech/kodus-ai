@@ -47,6 +47,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: forgejoPullRequestOpenedPayload,
             });
@@ -71,6 +72,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -94,6 +96,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened' },
             });
@@ -165,6 +168,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -188,6 +192,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -211,6 +216,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'issue_comment',
                 payload: forgejoIssueCommentPayload,
             });
@@ -234,6 +240,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'pull_request_review_comment',
                 payload: forgejoPullRequestReviewCommentPayload,
             });
@@ -260,6 +267,7 @@ describe('ForgejoController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'FORGEJO',
+                signature: null,
                 event: 'push',
                 payload: {
                     ref: 'refs/heads/main',

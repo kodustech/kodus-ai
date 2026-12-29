@@ -8,7 +8,7 @@ const loggerMock = {
 };
 
 const emptyZodShape = { __placeholder: z.string().optional() };
-const toShapeMock = jest.fn(() => emptyZodShape);
+const toShapeMock = jest.fn((_schema: unknown) => emptyZodShape);
 
 const mockRegisterTool = jest.fn();
 const mockConnect = jest.fn();

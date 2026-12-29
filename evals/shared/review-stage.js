@@ -402,7 +402,7 @@ async function teamStore({ language, memories = [], rules = [], codeReviewConfig
  * listing and reads the review does there (the coding-agent instructions a case
  * gives); without it that branch lists nothing.
  */
-function platform({ baseRef, prFiles, prCommits, content, targetBranchFiles = {}, filesSinceLastReview }) {
+function platform({ baseRef, prFiles, prCommits, content, targetBranchFiles = {}, filesSinceLastReview, reviewThreads }) {
     const onTarget = (ref) => ref === baseRef;
     return {
         // A read on the target branch answers from targetBranchFiles; any other
@@ -422,6 +422,14 @@ function platform({ baseRef, prFiles, prCommits, content, targetBranchFiles = {}
         getFilesByPullRequestId: async () => prFiles,
         ...(filesSinceLastReview ? { getChangedFilesSinceLastCommit: filesSinceLastReview } : {}),
         getCommitsForPullRequestForCodeReview: async () => prCommits,
+        // The PR's review threads as the host returns them, read through the
+        // providers' shared helper; only when the case gives them.
+        ...(reviewThreads
+            ? {
+                  getAnsweredReviewThreadRootIds: async () =>
+                      require('../../libs/common/utils/codeManagement/answered-review-threads.ts').answeredThreadRootIds(reviewThreads),
+              }
+            : {}),
         // Only when the case gives the target branch files: a review that lists
         // nothing there behaves as before this listing existed.
         ...(Object.keys(targetBranchFiles).length
@@ -464,7 +472,21 @@ async function resolveTeamConfig({ permissionService, store, codeManagement, rep
     return service.getConfig(EVAL_ORG, repository, preliminaryFiles);
 }
 
-function buildAgentReviewStage({ permissionService, codeManagement, previousDecisionsUseCase }) {
+/**
+ * The graph service the stage reads, or, when the case fixes the graph
+ * (`{ xml }`: '' for none, else the captured XML), one that answers with it
+ * instead of building one from the checkout.
+ */
+function graphContextFor(service, callGraph) {
+    if (!callGraph) return service;
+    return {
+        generateContext: async () => callGraph.xml,
+        generateContextLegacy: async () => callGraph.xml,
+        readGraphJson: async () => undefined,
+    };
+}
+
+function buildAgentReviewStage({ permissionService, codeManagement, previousDecisionsUseCase, callGraph }) {
     const { AgentReviewStage } = lib('code-review/pipeline/stages/agent-review.stage.ts');
     const { ReviewOrchestratorService } = lib('code-review/infrastructure/agents/review-orchestrator.service.ts');
     const { GeneralistAgentProvider } = lib('code-review/infrastructure/agents/providers/generalist-agent.provider.ts');
@@ -497,7 +519,7 @@ function buildAgentReviewStage({ permissionService, codeManagement, previousDeci
         repositoryService,
         orchestrator,
         undefined, // observabilityService: not read by the stage
-        new GraphContextService(undefined, repositoryService, new KodusGraphCli()),
+        graphContextFor(new GraphContextService(undefined, repositoryService, new KodusGraphCli()), callGraph),
         // featureGate: the org is on no release track, every gated feature off.
         { isEnabled: async () => false },
         { getReleaseTrack: async () => null }, // organizationService
@@ -658,6 +680,7 @@ async function prepareReview({ pr, team = {}, route, permissionService, previous
             content: (file) => contentAt(repo.cloneUrl, repo.head, file),
             targetBranchFiles: pr.targetBranchFiles,
             filesSinceLastReview: repo.lastReviewed && (({ lastCommit }) => pullRequestFiles(repo.cloneUrl, lastCommit.sha, repo.branch)),
+            reviewThreads: pr.reviewThreads,
         });
         const codeReviewConfig = await routedTeamConfig({
             team,
@@ -741,7 +764,7 @@ async function reviewPullRequest({ pr, team = {}, route, permissionService, prev
         }
     }
     try {
-        const stage = buildAgentReviewStage({ permissionService, codeManagement, previousDecisionsUseCase: decisionsUseCase });
+        const stage = buildAgentReviewStage({ permissionService, codeManagement, previousDecisionsUseCase: decisionsUseCase, callGraph: pr.callGraph });
         const store = { loops: [], agentLoop, steps: observeSteps ? {} : undefined, finder: [] };
         const ruleReviews = [];
         const reviewed = sandbox ? { ...context, sandboxHandle: wrapSandbox ? wrapSandbox(sandbox) : sandbox } : context;
@@ -766,4 +789,4 @@ async function reviewPullRequest({ pr, team = {}, route, permissionService, prev
     }
 }
 
-module.exports = { reviewPullRequest, prepareReview, teamContext, buildAgentReviewStage, observeTheLoop, observeTheReview, observedLoops, loopKey, teamStore, platform, checkout };
+module.exports = { reviewPullRequest, prepareReview, teamContext, buildAgentReviewStage, graphContextFor, observeTheLoop, observeTheReview, observedLoops, loopKey, teamStore, platform, checkout };

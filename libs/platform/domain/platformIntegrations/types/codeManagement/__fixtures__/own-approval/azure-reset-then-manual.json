@@ -1,0 +1,181 @@
+{
+  "source": "Azure DevOps kodustech/kodus-e2e PR 3291 (2026-12-17): approve, equivalent amend with \"Reset all approval votes\", approve, remove the vote by hand. Identities renamed.",
+  "threads": [
+    {
+      "publishedDate": "2026-12-17T13:36:10.3Z",
+      "identities": {
+        "1": {
+          "id": "kody-identity"
+        }
+      },
+      "properties": {
+        "CodeReviewThreadType": {
+          "$type": "System.String",
+          "$value": "ReviewersUpdate"
+        },
+        "CodeReviewReviewersUpdatedNumAdded": {
+          "$type": "System.Int32",
+          "$value": 1
+        },
+        "CodeReviewReviewersUpdatedNumChanged": {
+          "$type": "System.Int32",
+          "$value": 0
+        },
+        "CodeReviewReviewersUpdatedNumDeclined": {
+          "$type": "System.Int32",
+          "$value": 0
+        },
+        "CodeReviewReviewersUpdatedNumRemoved": {
+          "$type": "System.Int32",
+          "$value": 0
+        },
+        "CodeReviewReviewersUpdatedAddedIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        },
+        "CodeReviewReviewersUpdatedByIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        }
+      }
+    },
+    {
+      "publishedDate": "2026-12-17T13:36:10.32Z",
+      "identities": {
+        "1": {
+          "id": "kody-identity"
+        }
+      },
+      "properties": {
+        "CodeReviewThreadType": {
+          "$type": "System.String",
+          "$value": "VoteUpdate"
+        },
+        "CodeReviewVoteResult": {
+          "$type": "System.String",
+          "$value": "10"
+        },
+        "CodeReviewVotedByInitiatorIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        },
+        "CodeReviewVotedByIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        }
+      }
+    },
+    {
+      "publishedDate": "2026-12-17T13:36:16.66Z",
+      "identities": {
+        "1": {
+          "id": "kody-identity"
+        }
+      },
+      "properties": {
+        "CodeReviewThreadType": {
+          "$type": "System.String",
+          "$value": "RefUpdate"
+        },
+        "CodeReviewRefName": {
+          "$type": "System.String",
+          "$value": "refs/heads/feat"
+        },
+        "CodeReviewRefNewCommits": {
+          "$type": "System.String",
+          "$value": "d674a68d6f98f6e48a3ff9c50c9e46879f530cdf"
+        },
+        "CodeReviewRefNewCommitsCount": {
+          "$type": "System.Int32",
+          "$value": 1
+        },
+        "CodeReviewRefNewHeadCommit": {
+          "$type": "System.String",
+          "$value": "d674a68d6f98f6e48a3ff9c50c9e46879f530cdf"
+        },
+        "CodeReviewRefUpdatedByIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        }
+      }
+    },
+    {
+      "publishedDate": "2026-12-17T13:36:16.807Z",
+      "identities": {
+        "1": {
+          "id": "kody-identity"
+        }
+      },
+      "properties": {
+        "CodeReviewThreadType": {
+          "$type": "System.String",
+          "$value": "ResetMultipleVotes"
+        },
+        "CodeReviewResetMultipleVotesNumVoters": {
+          "$type": "System.Int32",
+          "$value": 1
+        },
+        "CodeReviewResetMultipleVotesReason": {
+          "$type": "System.String",
+          "$value": "Changes pushed to source branch"
+        },
+        "CodeReviewResetMultipleVotesExampleVoterIdentities": {
+          "$type": "System.String",
+          "$value": "[\"1\"]"
+        }
+      }
+    },
+    {
+      "publishedDate": "2026-12-17T13:36:45.457Z",
+      "identities": {
+        "1": {
+          "id": "kody-identity"
+        }
+      },
+      "properties": {
+        "CodeReviewThreadType": {
+          "$type": "System.String",
+          "$value": "VoteUpdate"
+        },
+        "CodeReviewVoteResult": {
+          "$type": "System.String",
+          "$value": "10"
+        },
+        "CodeReviewVotedByInitiatorIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        },
+        "CodeReviewVotedByIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        }
+      }
+    },
+    {
+      "publishedDate": "2026-12-17T13:36:47.713Z",
+      "identities": {
+        "1": {
+          "id": "kody-identity"
+        }
+      },
+      "properties": {
+        "CodeReviewThreadType": {
+          "$type": "System.String",
+          "$value": "VoteUpdate"
+        },
+        "CodeReviewVoteResult": {
+          "$type": "System.String",
+          "$value": "0"
+        },
+        "CodeReviewVotedByInitiatorIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        },
+        "CodeReviewVotedByIdentity": {
+          "$type": "System.String",
+          "$value": "1"
+        }
+      }
+    }
+  ]
+}
