@@ -876,6 +876,34 @@ describe('where a probe goes, and the status it asserts', () => {
             expect(p.given).toEqual([LOGIN]);
         });
 
+        // Seen live (2026-12-29): a route failed every request that did not say which store it is for. The planner's said it and
+        // showed the change; the check of the PR's text did not, read 500, and counted as "not what the PR describes".
+        describe("the app's own headers", () => {
+            const store = (id: string, more = {}) => request({ role: 'buyer', headers: { 'X-Store-Id': id, Accept: 'text/csv', 'X-Api-Key': 'k-1', ...more } });
+            const sent = (routes: PlannedProbe[], description = DESCRIPTION, headers?: Record<string, string>) =>
+                (checkIntentProbes(
+                    answer([{ quote: description, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 }, ...(headers ? { headers } : {}) }, assertions: [{ kind: 'status', status: 400 }] }]),
+                    input({ description, entryPoints: [{ id: 'POST /v1/orders' }], servedRoutes: servedRoutesOf(routes, DECLARED) }),
+                ).probes[0].probe.spec as { headers: Record<string, string> }).headers;
+            const TYPE = { 'Content-Type': 'application/json' };
+
+            it('come with the check when every planned request to the route carried them', () => {
+                expect(sent([store('a'), store('b')])).toEqual({ ...TYPE, 'X-Store-Id': 'a' });
+                expect(sent([store('a', { 'X-Trace': '1' }), store('b')])).toEqual({ ...TYPE, 'X-Store-Id': 'a' });
+            });
+
+            it('do not when one planned request had none, or its value is captured', () => {
+                expect(sent([store('a'), request({})])).toEqual(TYPE);
+                expect(sent([store('{{store}}')])).toEqual(TYPE);
+            });
+
+            it("are the check's own when it writes them or its sentence is about them", () => {
+                expect(sent([store('a')], DESCRIPTION, { 'x-store-id': 'z' })).toEqual({ ...TYPE, 'x-store-id': 'z' });
+                expect(sent([store('a')], '`POST /v1/orders` without a store and quantity 0 is refused.')).toEqual(TYPE);
+                expect(sent([store('a')], '`POST /v1/orders` with quantity 0 is refused when X-Store-Id is empty.')).toEqual(TYPE);
+            });
+        });
+
         it('takes the role a planned request signed in with', () => {
             const [p] = ask({ servedRoutes: servedRoutesOf([request({ role: 'buyer' })], DECLARED) }).probes;
             expect(p.probe.spec).toMatchObject({ role: 'buyer' });

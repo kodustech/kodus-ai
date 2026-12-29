@@ -72,6 +72,8 @@ export interface ServedRoute {
     headers?: Record<string, string>;
     /** How the planned request signed in: a role of the recipe, or a header with a value its given requests capture. */
     signIn?: SignIn;
+    /** The app's own headers the request carried (`x-store-id`), by name: an app may refuse, or fail, any request without them. */
+    usual?: Record<string, string>;
 }
 
 interface SignIn {
@@ -175,6 +177,9 @@ export function requestTemplatesOf(planned: readonly PlannedProbe[], routes: rea
 /** A header that names the app a shared port hands the request to: `x-forwarded-host`, `x-original-host`. */
 const HOST_HEADER = /(^|-)host$/i;
 
+/** A header of HTTP itself: what a check sends there is its own choice, never one to take from another request. */
+const STANDARD_HEADER = /^(accept|content|if|sec|access-control)(-|$)|^(cache-control|connection|date|expect|forwarded|from|origin|pragma|prefer|range|referer|te|trailer|upgrade|user-agent|via|x-http-method-override)$/i;
+
 function headersThat(headers: Record<string, string> | undefined, keep: (name: string, value: string) => boolean): Record<string, string> | undefined {
     const kept = Object.entries(headers ?? {}).filter(([name, value]) => keep(name, value));
     return kept.length ? Object.fromEntries(kept) : undefined;
@@ -222,12 +227,14 @@ export function servedRoutesOf(planned: readonly PlannedProbe[], declared: reado
         const mount = sent.slice(0, Math.max(0, sent.length - pathSegments(route).length));
         const headers = headersThat(spec.headers, (name) => HOST_HEADER.test(name));
         const signIn = signInOf(p);
+        const usual = headersThat(spec.headers, (name, value) => ![HOST_HEADER, SECRET_HEADER, STANDARD_HEADER].some((r) => r.test(name)) && !value.includes('{{'));
         const served: ServedRoute = {
             entryPoint,
             target: { service: spec.target.service, port: spec.target.port },
             prefix: mount.map((s) => `/${s}`).join(''),
             ...(headers ? { headers } : {}),
             ...(signIn ? { signIn } : {}),
+            ...(usual ? { usual } : {}),
         };
         out.set(JSON.stringify(served), served);
     }
@@ -252,6 +259,15 @@ const sameAddress = (a: ServedRoute, b: ServedRoute) => a.target.service === b.t
 /** The one address every route given shares; undefined with none, or with two. */
 const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.every((r) => sameAddress(r, routes[0])) ? routes[0] : undefined);
 
+/** The headers of the app that every planned request to the route carried, with the first one's values. */
+function usualOf(own: readonly ServedRoute[]): Record<string, string> | undefined {
+    const has = (r: ServedRoute, name: string) => Object.keys(r.usual ?? {}).some((n) => n.toLowerCase() === name.toLowerCase());
+    return headersThat(own[0]?.usual, (name) => own.every((r) => has(r, name)));
+}
+
+/** A sentence about what a request lacks: the check is sent as written. */
+const ABOUT_ABSENCE = /\b(without|missing|absent|lacks?|omit\w*|sem|falta\w*|ausente|ausência|omiti\w*)\b/i;
+
 /**
  * The author's request sent where the app answers its route: the service and the mount a planned request to that route
  * used, else the one every planned request shares. Unchanged, to the first HTTP service, when no planned request says;
@@ -261,7 +277,7 @@ const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.
 function addressed<R extends { method: string; path: string; headers?: Record<string, string> }>(
     request: R,
     input: IntentAuthorInput,
-): { request: R; target: HttpTarget; signIn?: SignIn } | undefined {
+): { request: R; target: HttpTarget; signIn?: SignIn; usual?: Record<string, string> } | undefined {
     const served = input.servedRoutes ?? [];
     const [path] = request.path.split('?');
     const named = served.filter((r) => requestMatchesEntryPoint(r.entryPoint, { method: request.method, route: path }));
@@ -277,10 +293,12 @@ function addressed<R extends { method: string; path: string; headers?: Record<st
     const mounted = at.prefix === '' || (!(own.length && !named.length) && (path === at.prefix || path.startsWith(`${at.prefix}/`)));
     // Signed in only as a planned request to this very route was: another route's credential may be another user's.
     const signIn = own.find((r) => r.signIn)?.signIn;
+    const usual = usualOf(own);
     return {
         request: { ...request, ...(mounted ? {} : { path: `${at.prefix}${request.path}` }), ...(at.headers ? { headers: { ...request.headers, ...at.headers } } : {}) },
         target: at.target,
         ...(signIn ? { signIn } : {}),
+        ...(usual ? { usual } : {}),
     };
 }
 
@@ -788,7 +806,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             }
             continue;
         }
-        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, target, address.signIn);
+        const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, target, address.signIn, address.usual);
         if (typeof built === 'string') {
             refuse(i, `${at}: ${built}`);
             continue;
@@ -1003,13 +1021,18 @@ function intentProbeOf(
     assertions: IntentAssertion[],
     target: IntentAuthorInput['target'],
     signIn?: SignIn,
+    usual?: Record<string, string>,
 ): IntentProbe | string {
     // A check about the refusal itself, or one that brings its own credential, is sent as written.
     const refusal = assertions.some((a) => a.kind === 'status' && (a.status === 401 || a.status === 403));
     const as = refusal || headersThat(request.headers, (name) => SECRET_HEADER.test(name)) ? undefined : signIn;
     const body = request.body === undefined ? undefined : typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
     const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
-    const headers = { ...(request.headers ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
+    const written = new Set(Object.keys(request.headers ?? {}).map((k) => k.toLowerCase()));
+    const quoted = intent.quote.toLowerCase();
+    // A header the check wrote, or its sentence names, is the check's own to send or to leave out.
+    const taken = ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
+    const headers = { ...(request.headers ?? {}), ...(taken ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
     const probe = ProbeSchema.safeParse({
         id,
         origin: 'agent',
