@@ -942,6 +942,7 @@ describe('where a probe goes, and the status it asserts', () => {
                 ['A `POST /v1/orders` with a missing token is answered with 404.', 404],
                 ['Without a session cookie, `POST /v1/orders` answers 404.', 404],
                 ['Without a token POST /v1/orders answers 404.', 404],
+                ['Without a token requests to `POST /v1/orders` receive 404.', 404],
                 ['`POST /v1/orders` without an auth token header answers 400.', 400],
                 ['`POST /v1/orders` answers 404 without a token.', 404],
                 ['If the access token is missing, `POST /v1/orders` answers 400.', 400],

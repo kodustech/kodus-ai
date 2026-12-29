@@ -281,6 +281,7 @@ const LOGIN_NOUN_PT = String.raw`(?:token|sess[ãa]o|login|autentica[çc][ãa]o|
 const LOGIN_ENDS = String.raw`(?![\p{L}\p{N}_]|['’]s(?!\p{L})|-\p{L})(?!\s+(?!(?:${[
     'headers?|value|at\\s+all|a|an|the|and|or|nor|but|then|so|if|when|while|as|by|for|from|in|into|of|on|to|with|via|it|they|this|that|which|who|we|you|there',
     'is|are|was|were|be|has|have|had|do|does|did|can|cannot|could|must|may|might|should|shall|will|would|now|still|also|always|never|no|not|only|again|already|today|instead',
+    'requests?|callers?|users?|visitors?|clients?|guests?|nobody|nothing|every(?:one|body)|any(?:one|body)|all',
     'answers?|returns?|responds?|replies|gets?|gives?|receives?|yields?|fails?|sees|reads?|creates?|goes|ends?|leads?|keeps?|works?|throws?|results?|redirects?|reaches|shows?|sends?|makes?|calls?',
     'answered|returned|refused|rejected|denied|blocked|allowed|accepted|redirected|sent|given|get|post|put|patch|delete|head|options',
 ].join('|')})(?![\p{L}\p{N}_]))[\p{L}\p{N}_])`;
