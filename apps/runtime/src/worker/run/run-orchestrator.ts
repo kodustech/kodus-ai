@@ -17,10 +17,12 @@ import {
 import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { DeclinedCause, IntentProbe } from '@libs/runtime/contracts/run-plan';
 import type { Probe } from '@libs/runtime/probe/probe.schema';
+import { exercisedShortfall } from '@libs/runtime/run/exercised-lines';
 import { authorTextOf, hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf, servedRoutesOf } from '@libs/runtime/planner/intent-author';
 import {
     canTransition,
     decideRunVerdict,
+    onlyIntendedLeft,
     onlyUnreachableLeft,
     NOTHING_TO_TEST,
     type BootFacts,
@@ -82,7 +84,7 @@ import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
-import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, uncoveredNotCompared, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, attributeToNotBootedServices, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, uncoveredNotCompared, noProbeCauseOf, ownEntryPoints, probeNotSentOf, uncoveredByMemberNotBooted, attributeToNotBootedServices, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
@@ -717,6 +719,7 @@ export async function publish(
                       noRuntimeEffect: current?.noRuntimeEffect,
                       coldBuild: current?.coldBuild,
                       undeliveredAccounts: current?.undeliveredAccounts,
+                      filesOfOtherEnvironments: current?.filesOfOtherEnvironments,
                       budgetCause: current?.budgetCause,
                       providerQuota: current?.providerQuota,
                       timeoutCause: current?.timeoutCause,
@@ -1403,7 +1406,8 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     // What the probes decided before the cutoff (a probe both sides answered the same settles its entry point). The Run does not wait for
     // the repository's e2e suite: it goes on beside the Run and publishes its own check (docs/runtime/e2e-suites.md 10.2).
     const probes = redactDeep(t.classified.map(sealProbe), canaries);
-    const decided = decideRunVerdict({ entryPoints: t.verdictEntryPoints, probes });
+    const { own, ofOthers } = answeredEntryPoints(run, t);
+    const decided = decideRunVerdict({ entryPoints: own, probes });
     // The Run stopped early: it is never a green one, whatever the probes before the cutoff settled.
     const verdict = decided.verdictState === 'no_regressions' ? { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, 'a side stopped answering'] } : decided;
     await deps.step('uncovered:unreachable', async () => {
@@ -1412,10 +1416,17 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
             probes,
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
             uncovered: uncoveredOf(probes, verdict.uncoveredEntryPoints, true),
+            ...(ofOthers.length ? { filesOfOtherEnvironments: ofOthers } : {}),
         });
     });
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, run.canaries);
     return finishRun(run, verdict.verdictState === 'regression' ? 'regression' : 'partly_tested', verdict, unreachableReason(u, clean));
+}
+
+/** The entry points this Run answers for, and the changed files left to the repository's other environments (ownEntryPoints). */
+function answeredEntryPoints(run: RunScope, t: TestedRun): ReturnType<typeof ownEntryPoints> {
+    const probed = new Set([...t.plan.probes.map((p) => p.entryPoint), ...t.classified.map((p) => p.entryPoint)]);
+    return ownEntryPoints(t.verdictEntryPoints, probed, run.req.environment.filesOfOtherEnvironments);
 }
 
 /** The fixed phrase of a Run whose time ended with checks left, on one that would otherwise be green. */
@@ -2186,10 +2197,12 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
  * in one step. Absent when the diff has none or the Run stopped early. A cell that gives no answer
  * (or a malformed one) never fails the Run: the summary reads not measured and the verdict stays.
  */
-async function exercisedOnPr(run: RunScope, pr: Claim): Promise<ReportExercised | undefined> {
+async function exercisedOnPr(run: RunScope, pr: Claim, ofOthers: readonly { path: string }[]): Promise<ReportExercised | undefined> {
     const { deps, req, ctx } = run;
     if (ctx.stoppedEarly) return undefined;
-    const files = (await diffAnalysisOf(run)).executable;
+    // The lines of a file another environment tests are not ones this machine was meant to run.
+    const elsewhere = new Set(ofOthers.map((f) => f.path));
+    const files = (await diffAnalysisOf(run)).executable.filter((f) => !elsewhere.has(f.path));
     if (!files.length) return undefined;
     // The org's setting the request carries (snapshotted when the Run was asked), else the worker's.
     const threshold = (req.exercisedLinesThresholdPercent ?? deps.exercisedLinesThresholdPercent ?? DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT) / 100;
@@ -2252,14 +2265,18 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         leak ??= 'publish';
         probes = redactDeep(probes, canaries);
     }
-    ctx.dependencyChangeUntested = t.dependency.length > 0 && !verdicts.some((v) => t.dependency.some((d) => d.id === v.entryPoint));
+    const { own, ofOthers } = answeredEntryPoints(run, t);
+    // Another environment's Dockerfile or lockfile is that one's to boot.
+    const elsewhere = new Set(req.environment.filesOfOtherEnvironments?.map((f) => f.path));
+    const dependency = t.dependency.filter((d) => !elsewhere.has(d.match.file));
+    ctx.dependencyChangeUntested = dependency.length > 0 && !verdicts.some((v) => dependency.some((d) => d.id === v.entryPoint));
     // The Run does not wait for the repository's e2e suite: it goes on beside the Run and publishes its own check (docs/runtime/e2e-suites.md
     // 10.2). The verdict is what the probes decide; a halt for safety (a leak, a security violation) stops the suite in finishRun.
-    const exercised = await exercisedOnPr(run, pr);
+    const exercised = await exercisedOnPr(run, pr, ofOthers);
     // Every kept check of the request has an outcome, from the final verdicts (after intent): a halt leaves the rest skipped.
     const kept = req.keptChecks?.length ? keptOutcomesOf(req.keptChecks, t.kept, probes) : undefined;
     const gate = decideRunVerdict({
-        entryPoints: t.verdictEntryPoints,
+        entryPoints: own,
         probes,
         blockedOutbound: egress.hosts.filter((e) => e.phase === 'test').length,
         dependencyChangeUntested: ctx.dependencyChangeUntested,
@@ -2302,7 +2319,10 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const verdict =
         uncovered.length === decided.uncoveredEntryPoints.length && onlyUnreachableLeft(decided, uncovered, (entryPoint) => inPlace.get(entryPoint) === true && unreachableByPlan(plan.declinedCauses, entryPoint))
             ? { ...decided, unreachableOnly: true as const }
-            : decided;
+            : // The gate holds only a green Run for its share of changed lines run: "tested" is not said of one below it either.
+              !t.pastDeadline && !exercisedShortfall(exercised?.summary) && onlyIntendedLeft(decided, decided.uncoveredEntryPoints.length)
+              ? { ...decided, intendedOnly: true as const }
+              : decided;
     tally.findings = verdict.findings.length;
     if (ctx.securityViolation) await securityViolationEvent(deps, req, ctx.securityViolation);
     else if (leak) await securityEvent(deps, req, leak);
@@ -2325,6 +2345,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
             ...(reproduction ? { reproduction: redactDeep(reproduction, canaries) } : {}),
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
             uncovered: reportedUncovered,
+            ...(ofOthers.length ? { filesOfOtherEnvironments: ofOthers } : {}),
             verdictState: verdict.verdictState,
             ...(exercised ? { exercised } : {}),
             ...(kept ? { keptChecks: kept } : {}),

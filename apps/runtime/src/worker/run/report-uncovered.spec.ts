@@ -4,7 +4,7 @@ import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
 import { BROWSER_REFUSAL_WORDS } from '@libs/runtime/run/run-report';
 import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
-import { attributeToNotBootedServices, bootBlockerOf, buildReport, noProbeCauseOf, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
+import { attributeToNotBootedServices, bootBlockerOf, buildReport, noProbeCauseOf, ownEntryPoints, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
 
 import { provedPair } from '@libs/runtime/run/testing/proved-pair';
 
@@ -581,5 +581,25 @@ describe('test accounts the machines could not receive', () => {
         expect(RuntimeRunReportSchema.safeParse(built(['Not a name', 'admin'])).success).toBe(true);
         expect(built([])).not.toHaveProperty('undeliveredAccounts');
         expect(built()).not.toHaveProperty('undeliveredAccounts');
+    });
+});
+
+describe('ownEntryPoints', () => {
+    const others = [{ path: 'apps/owner/a.ts', environment: 'owner' }];
+
+    it('leaves out a file of another environment no check names', () => {
+        expect(ownEntryPoints(['GET /tables', 'unmapped:apps/owner/a.ts'], new Set(['GET /tables']), others)).toEqual({ own: ['GET /tables'], ofOthers: others });
+    });
+
+    it('keeps the one a check of this Run names, whatever became of the check', () => {
+        expect(ownEntryPoints(['GET /tables', 'unmapped:apps/owner/a.ts'], new Set(['unmapped:apps/owner/a.ts']), others)).toEqual({ own: ['GET /tables', 'unmapped:apps/owner/a.ts'], ofOthers: [] });
+    });
+
+    it('keeps every file when nothing else is left', () => {
+        expect(ownEntryPoints(['unmapped:apps/owner/a.ts'], new Set(), others)).toEqual({ own: ['unmapped:apps/owner/a.ts'], ofOthers: [] });
+    });
+
+    it('keeps everything when the request names no other environment', () => {
+        expect(ownEntryPoints(['unmapped:x.ts'], new Set(), undefined)).toEqual({ own: ['unmapped:x.ts'], ofOthers: [] });
     });
 });

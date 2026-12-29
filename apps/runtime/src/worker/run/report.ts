@@ -15,6 +15,7 @@ import type { Observed, ProbeVerdict, ReproducibleProbe, ReportBrowserStep, Repo
 import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { prEgressDeniedOf } from '@libs/runtime/run/run-diagnosis';
+import { filesByEnvironment, FILES_OF_OTHERS_SHOWN, type FileOfOtherEnvironment } from '@libs/runtime/contracts/other-environments';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
 import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, REPORT_ALSO_VIA_MAX, type ReportIntent } from '@libs/runtime/run/run-report';
 import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
@@ -187,6 +188,8 @@ export function buildReport(args: {
     coldBuild?: RuntimeRunReport['coldBuild'];
     /** The projection's undeliveredAccounts. */
     undeliveredAccounts?: string[];
+    /** The projection's filesOfOtherEnvironments. */
+    filesOfOtherEnvironments?: FileOfOtherEnvironment[];
     /** The projection's budgetCause: the LLM budget that stopped an errored Run. */
     budgetCause?: RuntimeRunReport['budgetCause'];
     /** The projection's providerQuota: the organization's model provider ran out of quota. */
@@ -272,6 +275,7 @@ export function buildReport(args: {
         ...reportPrEgressDeniedOf(args.state, args.bootFailure),
         ...(args.intentChecks ? { intent: intentOf(args.intentChecks.state, args.probes) } : {}),
         ...undeliveredAccountsOf(args.undeliveredAccounts),
+        ...(args.filesOfOtherEnvironments?.length ? { filesOfOtherEnvironments: filesByEnvironment(args.filesOfOtherEnvironments).slice(0, FILES_OF_OTHERS_SHOWN) } : {}),
         ...(args.diagnosis ? { diagnosis: args.diagnosis } : {}),
         ...(args.changeIntent ? { changeIntent: clipChars(args.changeIntent, CHANGE_INTENT_MAX) } : {}),
     };
@@ -413,6 +417,23 @@ export function uncoveredOf(
         const notPlayed = reason === 'inconclusive' && !refused ? probe?.browserRefusal : undefined;
         return { entryPoint: clipChars(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(declinedWhy ? { declinedCause: declinedWhy } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
     });
+}
+
+/**
+ * The entry points of the PR this Run answers for, and the changed files another environment of the repository tests
+ * (RuntimeRunRequested.environment.filesOfOtherEnvironments) that no check of this one touched. A file a planned probe
+ * names stays here, whatever became of the probe, as does a route: two files can declare one. When nothing else is
+ * left every file stays: a Run never ends with no path of its own because of a scope.
+ */
+export function ownEntryPoints(
+    entryPoints: string[],
+    probed: ReadonlySet<string>,
+    others: readonly FileOfOtherEnvironment[] | undefined,
+): { own: string[]; ofOthers: FileOfOtherEnvironment[] } {
+    const owner = new Map((others ?? []).map((f) => [`unmapped:${f.path}`, f]));
+    const own = entryPoints.filter((e) => probed.has(e) || !owner.has(e));
+    if (!own.length) return { own: entryPoints, ofOthers: [] };
+    return { own, ofOthers: entryPoints.filter((e) => !probed.has(e) && owner.has(e)).map((e) => owner.get(e)!) };
 }
 
 /**

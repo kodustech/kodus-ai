@@ -552,10 +552,32 @@ describe('renderReportComment (screen 7)', () => {
         const intended = { ...report().paths[0], intent: 'intended' as const, suggestionId: undefined };
         const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] });
         const body = renderReportComment(r, links);
-        expect(body.split('\n')[0]).toBe('### 🟡 Kody Proof · Partly tested · 1 intended change');
+        expect(body.split('\n')[0]).toBe('### 🟡 Kody Proof · Tested · 1 change to confirm');
+        expect(body).toContain('Confirm it is what you want; nothing needs to run again.');
+        expect(body).not.toContain('Why partly tested');
+        expect(renderCheckOutput(r, links).summary).toContain('Every check ran on both versions. 1 answer changed in a way this pull request seems to intend: confirm the change.');
         expect(body).toContain('- 🟡 **Intended change** `POST /orders`');
         expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
         expect(body).toContain('A test that already existed on main expects it.');
+    });
+
+    it.each([
+        ['a file nothing tested', { uncovered: [{ entryPoint: 'unmapped:src/a.ts', reason: 'no_probe' as const }] }],
+        ['a dependency change nothing tested', { dependencyChangeUntested: true }],
+        ['a blocked outbound request', { blockedOutbound: [{ host: 'api.example.com' }] }],
+        ['a Run out of time', { timeoutCause: 'ran_too_long' as const }],
+        ['too few changed lines run', { exercised: { summary: { measured: true, exercised: 1, changed: 10, threshold: 0.5 }, files: [] } }],
+    ])('an intended change beside %s is still partly tested', (_what, patch) => {
+        const intended = { ...report().paths[0], intent: 'intended' as const, suggestionId: undefined };
+        const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [], ...(patch as Partial<RuntimeRunReport>) });
+        expect(renderReportComment(r, links).split('\n')[0]).toContain('Partly tested · 1 intended change');
+    });
+
+    it("names the environments that test the files this Run does not", () => {
+        const r = RuntimeRunReportSchema.parse(report({ filesOfOtherEnvironments: [{ environment: 'owner', files: 9 }, { environment: '@waiter`x', files: 1 }] }));
+        expect(renderReportComment(r, links)).toMatch(/\*\*Not tested here\*\*: 10 changed files belong to the environments `owner` \(9\), .*waiter.* \(1\)\. This check says nothing about them\./);
+        const one = RuntimeRunReportSchema.parse(report({ filesOfOtherEnvironments: [{ environment: 'owner', files: 1 }] }));
+        expect(renderReportComment(one, links)).toContain('**Not tested here**: 1 changed file belongs to the environment `owner`. This check says nothing about it.');
     });
 
     it("says an intended change the diff spells out comes from the diff, not from a test", () => {
