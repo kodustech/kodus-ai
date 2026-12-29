@@ -146,7 +146,8 @@ type AuthContext = {
     /**
      * The PR answered an HTML page on every round to a request no entry point of the diff backs: the app's page server
      * answered (a single-page app serves its index for any path), not the route the text names. Nothing is decided.
-     * So is the same 404/405 on every round of both sides of such a request.
+     * So is the same 404/405 on every round of both sides of such a request, and a page on every round of both sides
+     * where the text reads a field of the route's JSON answer.
      */
     pageServed?: boolean;
 };
@@ -436,6 +437,8 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
 const mainReachedHandler = (status: string | undefined, addedByDiff: boolean) =>
     /^\d{3}$/.test(status ?? '') && !['401', '403'].includes(status!) && !(addedByDiff && ['404', '405'].includes(status!));
 
+/** The reason of a check whose route is not served here: the app's pages answered both sides. */
+const INTENT_PAGE_SERVED = "the app's page server answered both sides with a page: the route the pull request's text names is not served in this environment";
 /** The reason of an intent probe the app's authentication refused (report.ts reads it as not authenticated). */
 export const INTENT_AUTH_REFUSED = "the app refused this PR's request with 401/403 before what the pull request's text describes";
 
@@ -512,7 +515,12 @@ export function decideStatedIntent<D extends VerdictLike>(
         if (all.length === rounds.length || !all.every((s) => ['404', '405'].includes(s.fields.status!))) return false;
         return new Set(all.map((s) => JSON.stringify(Object.entries(s.fields).sort(([a], [b]) => (a < b ? -1 : 1))))).size === 1;
     };
-    const pageServed = opts.entryPoint === 'unmapped' && base.length > 0 && ((rounds.every(html) && base.every(html)) || refusedAlike());
+    const allHtml = base.length > 0 && rounds.every(html) && base.every(html);
+    // A route the diff changes may answer a page itself. Not where the text reads a field of its JSON answer: a page on
+    // every round of both sides is then the page server's (an environment that serves the app without its API).
+    const readsJsonField = checks.some((c) => c.assertions.some((a) => 'path' in a && a.path !== '$'));
+    const apiNotServed = allHtml && opts.entryPoint !== 'unmapped' && readsJsonField;
+    const pageServed = apiNotServed || (opts.entryPoint === 'unmapped' && base.length > 0 && (allHtml || refusedAlike()));
     const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.
@@ -526,6 +534,8 @@ export function decideStatedIntent<D extends VerdictLike>(
     const statedIntents = evaluated.map(({ r }) => r);
     const pr5xx = rounds.some((s) => Number(s.fields.status) >= 500);
     const { findingKind: _kind, intendedChange: _intended, ...rest } = decision;
+    // Nor does the same page twice say the route answers as before.
+    if (apiNotServed && MISMATCH_OVER.has(decision.verdict)) return { decision: { ...rest, verdict: 'inconclusive', reason: INTENT_PAGE_SERVED } as D, statedIntents };
     if (statedIntents.some((r) => r.failures.length)) {
         const overridable = MISMATCH_OVER.has(decision.verdict) || (decision.verdict === 'finding' && decision.findingKind === 'behavior_change' && !pr5xx);
         if (!opts.mismatch || !overridable) return { decision, statedIntents };

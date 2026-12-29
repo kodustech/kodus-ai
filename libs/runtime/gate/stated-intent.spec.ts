@@ -1068,6 +1068,21 @@ describe('decideStatedIntent: an HTML page answered where the text names an API 
         expect(out.decision.verdict).toBe('intent_mismatch');
     });
 
+    // Seen live: the diff changes the API's route, and the environment serves only the app's pages: `POST .../rule-requests`
+    // answered the app's index on both sides, published as "not what the PR describes".
+    it('is not decided on a route of the diff when the text reads a field of its JSON answer', () => {
+        const field = check('intent-1', 'O status `applied` passa a sair de pedidos novos.', { kind: 'equals', path: '$.status', value: 'applied' });
+        const on = (of: GateStep[], c = field) => decideStatedIntent(decision, of, [c], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
+        const out = on(steps);
+        expect(out.decision).toMatchObject({ verdict: 'inconclusive', reason: expect.stringContaining('not served in this environment') });
+        expect(out.statedIntents).toEqual([expect.objectContaining({ held: 0, inconclusive: 1, failures: [] })]);
+        // What the page itself says is still read on it.
+        expect(on(steps, check('intent-1', 'The page says `Till closed`.', { kind: 'includes', path: '$', value: 'Till closed' })).decision.verdict).toBe('intent_mismatch');
+        // Main served the route: a page the PR alone answers is its own.
+        const json = { ...steps[0], fields: normalizeFields(p, { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'application/json' }, body: '{"status":"waiting"}' } } as unknown as ProbeResult) };
+        expect(on([json, { ...json, stepId: 'other', round: 2 }, steps[2]]).decision.verdict).toBe('intent_mismatch');
+    });
+
     // Every page below answers a request no entry point of the diff backs, on both sides, through the real gate: the
     // page server's answer, whatever the PR did to that page, decides no claim about the API route the text names
     // (review of #3187). Telling a changed view from a changed fallback page would need another signal (the diff
