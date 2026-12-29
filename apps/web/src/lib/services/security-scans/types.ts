@@ -290,7 +290,7 @@ export type SecurityScan = {
             assumption?: string;
             evidence: {
                 id: string;
-                kind: "cloud" | "code" | "secret" | "agent";
+                kind: "cloud" | "code" | "secret" | "agent" | "access";
                 label: string;
                 place?: string;
                 account?: string;
@@ -458,6 +458,18 @@ export type SecurityScan = {
                 name?: string;
                 facts?: string[];
             }[];
+            /** Protections of the sign-in, the database and stored chats not found. */
+            safeguardRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
+            attemptLimit?: true;
+            /** The search for them stopped early. */
+            safeguardsUnread?: true;
             /** How the repository's Terraform sets up its cloud. */
             terraformRisks?: {
                 rule: string;

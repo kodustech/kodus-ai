@@ -92,6 +92,7 @@ describe('every builder of fix text goes through the guard', () => {
             [
                 'AGENT_RULES',
                 'CONTAINER_RULES',
+                'SAFEGUARD_RULES',
                 'SECRET_RULES',
                 'SENSITIVE_RULES',
                 'TERRAFORM_RULES',

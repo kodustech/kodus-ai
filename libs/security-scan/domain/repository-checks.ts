@@ -75,6 +75,8 @@ export type CheckSource = {
     agentRisks?: Risk[];
     containerRisks?: Risk[];
     terraformRisks?: Risk[];
+    safeguardRisks?: Risk[];
+    attemptLimit?: true;
     /** .github/dependabot.yml was read and lists github-actions. */
     githubActionsUpdates?: true;
     secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
@@ -401,6 +403,10 @@ export const STANDARDS: Record<string, string[]> = {
     'tf-admin-policy': ['CWE-250'],
     'tf-trail-single-region': ['CWE-778', 'CIS AWS 3.1'],
     'tf-http-listener': ['CWE-319'],
+    'signin-no-attempt-limit': ['CWE-307'],
+    'db-write-everything': ['CWE-250'],
+    'db-reader-can-write': ['CWE-250'],
+    'chat-stored-unmasked': ['CWE-312'],
 };
 
 /** Where a standard ID is described, on its publisher's site. */
@@ -1327,6 +1333,48 @@ export const TERRAFORM_RULES: RuleCopy = {
 export const terraformIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.terraformRisks, TERRAFORM_RULES, 'terraform');
 
+/** Our words for protections the code does not show: "not found", never "open". */
+export const SAFEGUARD_RULES: RuleCopy = {
+    'signin-no-attempt-limit': {
+        title: 'No limit on sign-in attempts found',
+        source: 'People reuse passwords, and lists of leaked ones are sold: without a limit, a script tries thousands of them on your sign-in in minutes',
+        fix: 'Kodus searched the code and the infrastructure files and found no limit. If your proxy, firewall or sign-in provider already limits attempts, mark this as accepted and say where. If nothing does, limit attempts per account and per IP address, and ask for a second step (a code or a passkey) at least for administrators.',
+    },
+    'db-reader-can-write': {
+        title: 'Database user that reads can also write',
+        source: 'Its name says it only reads. If someone gets into the service that uses it, they can also change and delete data',
+        fix: 'Kodus did not check what this user runs. If it only reads, grant it SELECT only, on the tables it needs, and try it in a test environment first.',
+    },
+    'db-write-everything': {
+        title: 'Database user that can change every table',
+        source: 'One hole in the service that uses it reaches all the data, not only what that service works with',
+        fix: 'Kodus did not check which service uses this user. If more than one does, give each its own user, with write access only to the tables it changes.',
+    },
+    'chat-stored-unmasked': {
+        title: 'AI chats stored with no masking found',
+        source: 'People paste passwords, keys and documents into a chat. Stored as typed, one leak of the chats leaks those too',
+        fix: 'Kodus found where messages are stored and no step that hides secrets first. If the messages are stored as typed, replace passwords, keys, card and ID numbers before saving them, and set how long chats are kept.',
+    },
+};
+
+/**
+ * A limit in any repository read together (a gateway, the infrastructure)
+ * may be the one of this sign-in: the row stays only when none has it.
+ */
+export function safeguardIssues(sources: CheckSource[]): CheckIssue[] {
+    const limited = sources.some((s) => s.attemptLimit);
+    return ruleIssues(
+        sources,
+        (s) =>
+            s.safeguardRisks?.filter(
+                (r) => !limited || r.rule !== 'signin-no-attempt-limit',
+            ),
+        SAFEGUARD_RULES,
+        'safeguard',
+        true,
+    );
+}
+
 /**
  * An image reference and how much it can change under the build:
  * - moving: no tag or `latest`, a different image on most pushes.
@@ -1625,6 +1673,7 @@ export function repositoryChecks(
         ...agentIssues(sources),
         ...containerIssues(sources),
         ...terraformIssues(sources),
+        ...safeguardIssues(sources),
         ...imageIssues(sources),
     ].sort((a, b) => rank[a.severity] - rank[b.severity]);
 }

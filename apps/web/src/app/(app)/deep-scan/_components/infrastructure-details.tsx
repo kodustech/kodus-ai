@@ -40,6 +40,7 @@ const GROUPS = [
     ["agents", "AI agents and CI"],
     ["containers", "Containers"],
     ["terraform", "Terraform"],
+    ["protections", "Sign-in, database and chats"],
 ] as const;
 type Group = (typeof GROUPS)[number][0];
 const GROUP_OF: Record<string, Group> = {
@@ -49,6 +50,7 @@ const GROUP_OF: Record<string, Group> = {
     container: "containers",
     image: "containers",
     terraform: "terraform",
+    safeguard: "protections",
 };
 const groupOf = (issue: Issue) => GROUP_OF[issue.key.split(":")[0]];
 

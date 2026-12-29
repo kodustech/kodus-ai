@@ -25,6 +25,11 @@ const scan = {
     contextProfile: 'dev',
 } as SecurityScanRecord;
 
+// Searched apart (safeguard-sweep.spec.ts): these tests count the Git reads.
+jest.mock('./safeguard-sweep', () => ({
+    sweepSafeguards: jest.fn(async () => ({ risks: [], incomplete: true })),
+}));
+
 it('only reads regular Git blobs and propagates cancellation', async () => {
     const body = 'FROM node:24';
     const hash = 'a'.repeat(40);

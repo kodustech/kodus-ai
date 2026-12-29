@@ -113,7 +113,8 @@ export const TYPESCRIPT_SURFACE: LanguageSurface = {
             'ts.sql.line-built',
             'injection',
             'CWE-89',
-            sqlLine(String.raw`\$\{`),
+            // `${ORDERS_TABLE}` is a constant of the code, not a caller's word.
+            sqlLine(String.raw`\$\{\s*[a-z(]`),
         ),
         sink(
             'ts.sql.text-from-variable',

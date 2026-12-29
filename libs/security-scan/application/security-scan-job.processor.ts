@@ -7,6 +7,7 @@ import {
     buildChainVerifyPrompt,
     chainFiles,
     CHAIN_VERIFY_SYSTEM_PROMPT,
+    afterTheHole,
     chainEvidence,
     testChains,
     proposeChains,
@@ -486,8 +487,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             maxUnits: 0,
             reproduce: false,
         } as SecurityScanEngineParams;
+        const after = afterTheHole(
+            chainEvidence(report, unique, scan.repository.id),
+            unique,
+        );
         return testChains(
-            proposed,
+            // First: it is the one asked when the limit is near.
+            after ? [after, ...proposed] : proposed,
             (chain) => {
                 run.signal?.throwIfAborted();
                 return engine

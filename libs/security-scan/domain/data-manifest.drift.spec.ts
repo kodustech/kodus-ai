@@ -73,6 +73,9 @@ const ALLOWED: Record<string, Partial<Record<Kind, number>>> = {
     'application/scan-fix-review.ts': { getFileContentAtRef: 1 },
     // local: CODEOWNERS and history, for an owner lookup.
     'application/scan-owner-resolver.ts': { remoteCommands: 1, sandboxRun: 2 },
+    // local: places, and a grant up to the database user's name; the user's
+    // name reaches the chain prompt, never the rest of the line.
+    'application/safeguard-sweep.ts': { sandboxRun: 1 },
     // local: masked hints and counts, never the value.
     'application/secret-sweep.ts': { sandboxRun: 2 },
     // prompt: lens and verifier tools (guardOf), the surface search, the

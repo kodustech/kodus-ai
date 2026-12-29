@@ -80,6 +80,12 @@ whole scans of the same four (two of them with the switch off) the other
 classes reported each bug under `authz` or `injection`, which the score counts
 as missed because it matches by class.
 
+`--set=breach` scans a multi-tenant panel (`breach-cases.json`) with a query
+written over several lines, one joined from parts and a read across tenants,
+and a twin that fixes each. It does not cover the attack-chain step, which
+runs in the job, nor the searches of `application/safeguard-sweep.ts`, which
+their spec covers without a model.
+
 `--set=all --cases=<ids>` puts vulnerable cases and clean controls in one
 bounded queue (default two repositories at a time); avoid parallel runner
 processes sharing a provider key. Each completed case is saved immediately to

@@ -1,5 +1,6 @@
 import * as yaml from 'js-yaml';
 import { parseToObject } from 'hcl2-parser';
+import type { SafeguardRisk } from './app-safeguards';
 import { terraformRisks, type TerraformRisk } from './terraform-surface';
 import type { ContractRepository } from './service-contracts';
 import type { PackageReach } from './advisory-details';
@@ -150,6 +151,16 @@ export type Source = {
     containerRisks?: ContainerRisk[];
     /** How the repository's Terraform sets up its cloud. */
     terraformRisks?: TerraformRisk[];
+    /**
+     * Protections of the sign-in, the stored chats and the database that the
+     * repository does not show; see app-safeguards.ts. Absent on scans from
+     * before it, and when Infrastructure was not read.
+     */
+    safeguardRisks?: SafeguardRisk[];
+    /** A limit on sign-in attempts was found, maybe for another repository's app. */
+    attemptLimit?: true;
+    /** The search for them stopped early: a missing one is not known. */
+    safeguardsUnread?: true;
     /** Credentials written anywhere in the checkout, by kind; see secret-sweep.ts. */
     secretRisks?: {
         rule: string;
@@ -314,7 +325,7 @@ export type CloudPriority = {
 /** One observation an attack chain is built from, in Kodus's words. */
 export type ChainEvidence = {
     id: string;
-    kind: 'cloud' | 'code' | 'secret' | 'agent';
+    kind: 'cloud' | 'code' | 'secret' | 'agent' | 'access';
     label: string;
     /** file:line in the repository, when the observation has one. */
     place?: string;

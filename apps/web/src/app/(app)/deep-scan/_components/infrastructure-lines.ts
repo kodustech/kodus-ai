@@ -183,6 +183,20 @@ export function infrastructureLines(
                   )
                 : older("which Terraform files it read"),
         ],
+        [
+            "Sign-in, database and chats",
+            sources.some((s) => s.safeguardRisks)
+                ? line(
+                      "Searched the code for a limit on sign-in attempts, for what database users may change and for chats stored unmasked. What sits only in your cloud or provider is not seen.",
+                      sources.some(
+                          (s) => !s.safeguardRisks || s.safeguardsUnread,
+                      )
+                          ? "Part of the search did not finish, so issues may be missing."
+                          : undefined,
+                      ended,
+                  )
+                : older("the protections of the sign-in and the database"),
+        ],
     ];
 }
 

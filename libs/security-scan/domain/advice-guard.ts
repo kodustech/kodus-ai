@@ -183,6 +183,7 @@ const TABLE_OF_PREFIX: Record<string, string> = {
     container: 'CONTAINER_RULES',
     secret: 'SECRET_RULES',
     terraform: 'TERRAFORM_RULES',
+    safeguard: 'SAFEGUARD_RULES',
 };
 
 /** The fix of a rule table entry: kept as written when it is a condition or its rule is on the static list. */

@@ -184,7 +184,7 @@ function precisionOf(cases) {
 function rescore(file) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const c of saved.cases) {
-        const known = [...DATA.cases, ...require('./llm-cases.json').cases, ...require('./rule-cases.json').cases, ...DECOYS.loadCases()].find((k) => k.id === c.id);
+        const known = [...DATA.cases, ...require('./llm-cases.json').cases, ...require('./rule-cases.json').cases, ...require('./breach-cases.json').cases, ...DECOYS.loadCases()].find((k) => k.id === c.id);
         if (known) {
             const asFinding = (f) => ({ vulnerabilityClass: f.class, cwe: f.cwe, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1], severity: f.severity });
             const scored = known.decoys ? scoreDecoys(c.findings.map(asFinding), known.advisories, known.decoys) : { ...assignAdvisories(c.findings.map(asFinding), known.advisories), decoyOf: [] };
@@ -249,8 +249,8 @@ async function main() {
     }
     const all = args.set === 'decoys' ? decoyCases : args.set === 'wiring' ? [require('./wiring-case')] : args.set === 'negative' ? controls : args.set === 'all' ? [...DATA.cases, ...controls]
         : args.set === 'rules' ? rules : args.set === 'rules-twins' ? rules.filter(c => c.expectedFindings === 0) : args.set === 'rules-vulnerable' ? rules.filter(c => c.expectedFindings === undefined)
-        : args.set === 'llm' ? llm : args.set === 'llm-twins' ? llm.filter(c => c.expectedFindings === 0) : args.set === 'llm-vulnerable' ? llm.filter(c => c.expectedFindings === undefined) : DATA.cases;
-    const datasets = args.set === 'decoys' ? ['decoys-cases.json'] : args.set === 'all' ? ['vulngym-cases.json', 'clean-controls.json'] : String(args.set ?? '').startsWith('rules') ? ['rule-cases.json'] : String(args.set ?? '').startsWith('llm') ? ['llm-cases.json'] : [args.set === 'negative' ? 'clean-controls.json' : 'vulngym-cases.json'];
+        : args.set === 'breach' ? require('./breach-cases.json').cases : args.set === 'llm' ? llm : args.set === 'llm-twins' ? llm.filter(c => c.expectedFindings === 0) : args.set === 'llm-vulnerable' ? llm.filter(c => c.expectedFindings === undefined) : DATA.cases;
+    const datasets = args.set === 'decoys' ? ['decoys-cases.json'] : args.set === 'all' ? ['vulngym-cases.json', 'clean-controls.json'] : args.set === 'breach' ? ['breach-cases.json'] : String(args.set ?? '').startsWith('rules') ? ['rule-cases.json'] : String(args.set ?? '').startsWith('llm') ? ['llm-cases.json'] : [args.set === 'negative' ? 'clean-controls.json' : 'vulngym-cases.json'];
     measurement = runProvenance(datasets.map(file => path.join(__dirname, file)));
     const picked = args.cases ? [...new Set(String(args.cases).split(','))].map(id => all.find(c => c.id === id)).filter(Boolean) : all;
 

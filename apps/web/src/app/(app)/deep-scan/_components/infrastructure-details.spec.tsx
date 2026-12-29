@@ -63,7 +63,8 @@ const list = () => screen.getByRole("region", { name: "Issues" });
 const read = (extra: object = {}) => ({
     ...(source([]) as object),
     agents: [],
-    agentsScanner: 2,
+    safeguardRisks: [],
+        agentsScanner: 2,
     sensitiveFiles: [],
     ...extra,
 });
@@ -276,7 +277,7 @@ describe("what was checked", () => {
         const rows = screen.getByRole("list", {
             name: "What was checked",
         }).textContent!;
-        expect(rows.match(/Partly checked/g)).toHaveLength(4);
+        expect(rows.match(/Partly checked/g)).toHaveLength(5);
         expect(screen.queryByText("No issues found.")).toBeNull();
     });
 
@@ -285,7 +286,7 @@ describe("what was checked", () => {
         const rows = screen.getByRole("list", {
             name: "What was checked",
         }).textContent!;
-        expect(rows.match(/Not checked/g)).toHaveLength(4);
+        expect(rows.match(/Not checked/g)).toHaveLength(5);
         expect(rows).toContain("Run a new scan");
     });
 

@@ -1,4 +1,5 @@
 import {
+    afterTheHole,
     buildChainVerifyPrompt,
     chainEvidence,
     chainFiles,
@@ -209,5 +210,52 @@ describe('testing the proposed chains', () => {
         );
         expect(result.kept.map((c) => c.title)).toEqual(['a']);
         expect(result.unchecked).toEqual(['b']);
+    });
+});
+
+describe('afterTheHole', () => {
+    const report = {
+        sources: [
+            { repository: { id: 'r1', fullName: 'org/app' }, resources: [] },
+            {
+                repository: { id: 'r2', fullName: 'org/infra' },
+                resources: [],
+                safeguardRisks: [
+                    {
+                        rule: 'db-reader-can-write',
+                        severity: 'medium',
+                        path: 'db/roles.sql',
+                        line: 2,
+                        name: 'reports_reader',
+                    },
+                ],
+            },
+        ],
+    } as any;
+    const finding = (cwe: string, severity: string) =>
+        ({
+            title: 'A filter reaches the query',
+            vulnerabilityClass: 'injection',
+            filePath: 'src/query.ts',
+            startLine: 9,
+            cwe,
+            severity,
+        }) as any;
+    const after = (f: any) =>
+        afterTheHole(chainEvidence(report, [f], 'r1'), [f]);
+
+    it('asks what a confirmed hole into the database opens, with the grant of a linked repository', () => {
+        expect(after(finding('CWE-89', 'high'))?.evidence).toEqual([
+            expect.objectContaining({ id: 'F0', place: 'src/query.ts:9' }),
+            expect.objectContaining({
+                kind: 'access',
+                place: 'org/infra/db/roles.sql:2',
+            }),
+        ]);
+    });
+
+    it('asks nothing for another weakness or a lesser one', () => {
+        expect(after(finding('CWE-639', 'high'))).toBeUndefined();
+        expect(after(finding('CWE-89', 'medium'))).toBeUndefined();
     });
 });

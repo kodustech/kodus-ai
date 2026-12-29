@@ -20,6 +20,7 @@ import {
     parseCodeowners,
     type CodeownersRule,
 } from '../domain/codeowners';
+import { sweepSafeguards } from './safeguard-sweep';
 import {
     AGENT_SCANNER_VERSION,
     type AgentUnread,
@@ -112,6 +113,7 @@ function ownersOfPaths(source: Source, rules: CodeownersRule[]) {
         ...(source.agentRisks ?? []),
         ...(source.containerRisks ?? []),
         ...(source.terraformRisks ?? []),
+        ...(source.safeguardRisks ?? []),
     ]) {
         paths.add(risk.path);
         for (const other of (risk as { alsoIn?: string[] }).alsoIn ?? [])
@@ -503,6 +505,18 @@ export async function readContext(
     const codeownersText = codeowners ? files.get(codeowners.path) : undefined;
     if (codeowners) files.delete(codeowners.path);
     const source = inventory({ ...repo, revision }, files, catalog());
+    if (agentsInScope) {
+        const { risks, attemptLimit, incomplete } = await sweepSafeguards(
+            sandbox,
+            readSignal,
+        ).catch(() => {
+            signal?.throwIfAborted();
+            return { risks: [], attemptLimit: undefined, incomplete: true };
+        });
+        source.safeguardRisks = risks;
+        if (attemptLimit) source.attemptLimit = true;
+        if (incomplete) source.safeguardsUnread = true;
+    }
     if (agentsInScope && treeRead) {
         source.sensitiveFiles = sensitive;
         if (sensitiveMore || treeCut) source.sensitiveFilesMore = true;

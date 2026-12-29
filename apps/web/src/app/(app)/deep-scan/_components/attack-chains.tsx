@@ -16,6 +16,7 @@ const KIND: Record<Chain["evidence"][number]["kind"], string> = {
     code: "Code",
     secret: "Credential",
     agent: "AI agent",
+    access: "Protection",
 };
 
 /** What a developer's coding agent needs to break one chain. */
