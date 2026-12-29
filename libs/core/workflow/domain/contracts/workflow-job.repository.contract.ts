@@ -40,16 +40,6 @@ export interface IWorkflowJobRepository {
         limit?: number;
     }): Promise<number>;
     /**
-     * Reaps jobs orphaned in PROCESSING (worker SIGKILLed before any
-     * terminal update). Flips PROCESSING rows whose updatedAt is older than
-     * `olderThan` to FAILED and returns the reaped rows for logging.
-     */
-    failStaleProcessing?(params: {
-        olderThan: Date;
-        lastError: string;
-        errorClassification: unknown;
-    }): Promise<StaleWorkflowJobReapResult[]>;
-    /**
      * Cancels PENDING and PROCESSING jobs of one workflow run. The status
      * filter is in the UPDATE itself, so a job that finished between the
      * scan cancel and this write is left alone.

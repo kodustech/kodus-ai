@@ -569,12 +569,6 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
             }
             throw error;
         } finally {
-            // The owner entry deliberately outlives this attempt: the router
-            // completes the job AFTER `process` returns, so dropping it here
-            // left `markCompleted` with no owner to guard on and minting a
-            // fresh one that can never match the row - the completion was
-            // silently refused. It is dropped by whoever completes the job
-            // (#1902 review).
             if (acquiredLock && !acquiredLock.isReleased()) {
                 try {
                     await acquiredLock.release();
@@ -784,11 +778,11 @@ export class CodeReviewJobProcessorService implements IJobProcessorService {
     /**
      * Terminal transition for a caller that finishes a job outside `process`.
      *
-     * The contract exposes it, but nothing in the codebase calls it today: the
-     * only completion is the one `process` performs, where the attempt's lease
-     * owner is in scope. A caller here holds no lease, so the write is fenced
-     * with a freshly minted owner that can only match a row this process just
-     * claimed, and otherwise leaves the row alone (#1902 review).
+     * A code review job is completed by `process` itself, under the lease of
+     * the attempt that ran it. A caller here holds no lease, so the write is
+     * fenced with a freshly minted owner that no row carries: it never lands,
+     * and the refusal is logged. Completing without that fence could mark
+     * COMPLETED a job that a live worker is still running.
      */
     async markCompleted(jobId: string, result?: unknown): Promise<void> {
         await this.completeJob(jobId, this.ownerForAttempt(), result);

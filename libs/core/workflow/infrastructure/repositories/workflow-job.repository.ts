@@ -436,55 +436,6 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
     }
 
     /**
-     * Reaps jobs orphaned in PROCESSING by a crashed/evicted worker.
-     *
-     * Only `PROCESSING` rows are eligible (never `PENDING` or the
-     * legitimately-paused `WAITING_FOR_EVENT`), and only those whose
-     * `updatedAt` predates the cutoff — a job still making progress bumps
-     * `updatedAt` (currentStage/pipelineState updates) and is left alone.
-     * Single UPDATE ... RETURNING so the selection and mutation are atomic.
-     */
-    async failStaleProcessing(params: {
-        olderThan: Date;
-        lastError: string;
-        errorClassification: ErrorClassification;
-    }): Promise<StaleWorkflowJobReapResult[]> {
-        try {
-            const result = await this.repository
-                .createQueryBuilder()
-                .update(WorkflowJobModel)
-                .set({
-                    status: JobStatus.FAILED,
-                    errorClassification: params.errorClassification,
-                    lastError: params.lastError,
-                    completedAt: () => 'NOW()',
-                })
-                .where('status = :status', { status: JobStatus.PROCESSING })
-                .andWhere('"updatedAt" < :olderThan', {
-                    olderThan: params.olderThan,
-                })
-                .returning([
-                    'uuid',
-                    'workflowType',
-                    'organizationId',
-                    'startedAt',
-                    'payload',
-                ])
-                .execute();
-
-            return (result.raw ?? []) as StaleWorkflowJobReapResult[];
-        } catch (error) {
-            this.logger.error({
-                message: 'Failed to reap stale PROCESSING workflow jobs',
-                context: WorkflowJobRepository.name,
-                error,
-                metadata: { olderThan: params.olderThan },
-            });
-            throw error;
-        }
-    }
-
-    /**
      * Lists PROCESSING jobs owned by a dead/slow worker (issue #1830): a job
      * with a lease whose `leaseExpiresAt` is in the past, or (for legacy rows
      * that pre-date the lease) a job whose `updatedAt` is older than
@@ -973,7 +924,7 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
      * lastError starts with `lastErrorPrefix`). Feeds the windowed loss alert.
      *
      * The cut-off is computed in SQL, on the clock that stamped the rows
-     * (`completedAt` is set to NOW() by failStaleProcessing): a JS Date
+     * (`completedAt` is set to NOW() by failStaleJobs): a JS Date
      * against these `timestamp without time zone` columns shifts with the
      * process time zone. The reap also bumps `updatedAt`, so the same bound
      * on it lets idx_workflow_jobs_updated_at pick the few recent rows
