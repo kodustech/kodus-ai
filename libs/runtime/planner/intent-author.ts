@@ -1033,10 +1033,11 @@ function intentProbeOf(
     const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
     const written = new Set(Object.keys(request.headers ?? {}).map((k) => k.toLowerCase()));
     const quoted = intent.quote.toLowerCase();
-    // A header the check wrote, or its sentence names, is the check's own to send or to leave out. On a refusal, none that says who asks.
+    // A header the check wrote, or its sentence names, is the check's own to send or to leave out. On a refusal, or when something is missing, none that says who asks.
     // One about a request that lacks something and is refused is sent as written: what it lacks may be the header, in other words.
     const refused = assertions.some((a) => a.kind === 'status' && a.status >= 400 && a.status < 500);
-    const taken = refused && ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !(refusal && IDENTITY_HEADER.test(name)) && !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
+    const lacks = ABOUT_ABSENCE.test(quoted);
+    const taken = refused && lacks ? undefined : headersThat(usual, (name) => !((refusal || lacks) && IDENTITY_HEADER.test(name)) && !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
     const headers = { ...(request.headers ?? {}), ...(taken ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
     const probe = ProbeSchema.safeParse({
         id,

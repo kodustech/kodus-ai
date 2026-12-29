@@ -911,6 +911,7 @@ describe('where a probe goes, and the status it asserts', () => {
 
             it('stay on a request that lacks something else and is accepted', () => {
                 expect(sent([store('a')], '`POST /v1/orders` without a coupon and quantity 0 is accepted.', undefined, 201)).toEqual({ ...TYPE, 'X-Store-Id': 'a' });
+                expect(sent([store('a', { 'X-User-Id': 'u-1' })], '`POST /v1/orders` without a user and quantity 0 is accepted.', undefined, 201)).toEqual({ ...TYPE, 'X-Store-Id': 'a' });
             });
         });
 
