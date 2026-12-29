@@ -264,11 +264,11 @@ const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.
 
 /** The headers of the app that every planned request to the route carried, with the first one's values. */
 function usualOf(own: readonly ServedRoute[]): Record<string, string> | undefined {
-    const has = (r: ServedRoute, name: string) => Object.keys(r.usual ?? {}).some((n) => n.toLowerCase() === name.toLowerCase());
-    return headersThat(own[0]?.usual, (name) => own.every((r) => has(r, name)));
+    const carried = own.map((r) => new Set(Object.keys(r.usual ?? {}).map((n) => n.toLowerCase())));
+    return headersThat(own[0]?.usual, (name) => carried.every((names) => names.has(name.toLowerCase())));
 }
 
-/** A sentence about what a request lacks: the check is sent as written. */
+/** A sentence about what a request lacks. */
 const ABOUT_ABSENCE = /\b(without|missing|absent|lacks?|omit\w*|sem|falta\w*|ausente|ausência|omiti\w*)\b/i;
 
 /**
@@ -1034,7 +1034,9 @@ function intentProbeOf(
     const written = new Set(Object.keys(request.headers ?? {}).map((k) => k.toLowerCase()));
     const quoted = intent.quote.toLowerCase();
     // A header the check wrote, or its sentence names, is the check's own to send or to leave out. On a refusal, none that says who asks.
-    const taken = ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !(refusal && IDENTITY_HEADER.test(name)) && !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
+    // One about a request that lacks something and is refused is sent as written: what it lacks may be the header, in other words.
+    const refused = assertions.some((a) => a.kind === 'status' && a.status >= 400 && a.status < 500);
+    const taken = refused && ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !(refusal && IDENTITY_HEADER.test(name)) && !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
     const headers = { ...(request.headers ?? {}), ...(taken ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
     const probe = ProbeSchema.safeParse({
         id,

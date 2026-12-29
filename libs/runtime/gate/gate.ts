@@ -187,6 +187,8 @@ export function stoppedOnTheWayAt(d: GateDecision, steps: readonly GateStep[]): 
     const at = stoppedAtStep(steps[0]?.fields.steps);
     return at !== undefined && d.kind === 'verdict' && d.reason === browserStoppedReason(at) ? at : undefined;
 }
+/** Reason of a list that is the same but for a time or an id main repeats in one entry and varies in another: the PR may have changed that one. */
+export const LIST_ENTRY_MOVED = 'the answers are the same but for a time or an id that main repeats in one entry of a list and varies in another, so whether the PR changed it is not known';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 /**
  * The start of the reason of a probe both sides answered with an empty JSON result on every round (report.ts can read it
@@ -450,9 +452,10 @@ function withSteadyFailures(base: GateStep[], pr: GateStep[], knownUnstable: boo
 
 export function decideProbe(steps: GateStep[], opts: GateOptions): GateDecision {
     const note: { coldStart: Array<{ side: ProbeSide; round: number }> } = { coldStart: [] };
-    const { steps: compared, places } = setAsideVaryingLeaves(steps, opts.maxMaskedFields ?? 5);
-    const d = decideRounds(compared, opts, note);
-    if (d.kind !== 'verdict') return d;
+    const { steps: compared, places, moved } = setAsideVaryingLeaves(steps, opts.maxMaskedFields ?? 5);
+    const decided = decideRounds(compared, opts, note);
+    if (decided.kind !== 'verdict') return decided;
+    const d = moved && decided.verdict === 'not_reproduced' ? { ...decided, verdict: 'inconclusive' as const, reason: LIST_ENTRY_MOVED } : decided;
     return { ...d, ...(places.length > 0 ? { maskedFields: [...d.maskedFields, ...places] } : {}), ...(note.coldStart.length > 0 ? { coldStart: note.coldStart } : {}) };
 }
 

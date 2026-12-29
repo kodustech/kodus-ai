@@ -1,4 +1,5 @@
 import { decideProbe, GateDecision, type GateOptions, GateStep, StabilityPolicy, type StatedIntentCheck, stoppedOnTheWayAt } from '@libs/runtime/gate';
+import { withoutPlaces } from '@libs/runtime/gate/varying-leaves';
 import { EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
@@ -575,7 +576,8 @@ class ProbeReplay {
         const answerOf = (side: 'base' | 'pr') => this.answers[side].find((a) => !setAside.has(`${side}:${a.round}`))?.sample;
         const [base, pr] = [answerOf('base'), answerOf('pr')];
         if (!base || !pr) return {};
-        const responseDiff = responseDiffOf({ base, pr, differing, masked, clean: this.clean });
+        const shown = (s: ResponseSample) => ({ ...s, fields: withoutPlaces(s.fields, masked) });
+        const responseDiff = responseDiffOf({ base: shown(base), pr: shown(pr), differing, masked, clean: this.clean });
         const statusChange = statusChangeOf(base, pr);
         const sameClientError = agreedClientErrorOf(base, pr);
         return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}), ...(sameClientError ? { sameClientError } : {}) };

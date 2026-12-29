@@ -187,12 +187,15 @@ export interface PageRead {
 export function readsOfPage(probe: Probe, planned: readonly Probe[], steps: readonly GateStep[], pinnedImageId: string): PageRead[] {
     const page = firstPage(probe);
     if (page === undefined) return [];
+    const stepsOf = Map.groupBy(steps, (s) => s.probeId);
     return planned.flatMap((p) => {
         if (p.spec.kind !== 'browser' || firstPage(p) !== page) return [];
-        const own = steps.filter((s) => s.probeId === p.id);
+        const own = stepsOf.get(p.id) ?? [];
         const base = healthyBase(own);
         const pr = prRounds(own, pinnedImageId);
-        return p.spec.steps.flatMap((s, i) => {
+        // What it reads after it opens another page is not of this one.
+        const left = p.spec.steps.findIndex((s, i) => i > 0 && 'goto' in s && pagePath(s.goto) !== page);
+        return p.spec.steps.slice(0, left < 0 ? undefined : left).flatMap((s, i) => {
             if (!('expectText' in s)) return [];
             const texts = (rounds: GateStep[]) => rounds.flatMap((r) => r.fields[`step.${i}.value`] ?? []);
             return [{ base: texts(base), pr: texts(pr) }];

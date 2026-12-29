@@ -206,6 +206,12 @@ describe('browser intent checks', () => {
                 const elsewhere = { ...dialog, spec: { ...dialog.spec, steps: [{ goto: '/help' }, { expectText: ['main', 'Total'] }] } } as Probe;
                 expect(both('Total', 'Total\nPaid with a card', elsewhere)).toEqual({ failures: 1, inconclusive: 0 });
             });
+
+            it('nor when the check had left for another page by then', () => {
+                const walks = { ...dialog, spec: { ...dialog.spec, steps: [{ goto: '/' }, { goto: '/help' }, { expectText: ['main', 'Total'] }] } } as Probe;
+                const at = (side: 'base' | 'pr', round: number, text: string) => ({ ...step(side, round, { steps: 'ok,ok,ok', 'step.2.value': text }), probeId: walks.id });
+                expect(readsOfPage(ordersProbe, [walks], [at('base', 1, 'Total'), at('pr', 1, 'Paid with a card')], IMAGE)).toEqual([]);
+            });
         });
 
         it('may come after the point where the cell cut the text', () => {

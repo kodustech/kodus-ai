@@ -908,6 +908,10 @@ describe('where a probe goes, and the status it asserts', () => {
                 expect(sent([store('a')], '`POST /v1/orders` without a store and quantity 0 is refused.')).toEqual(TYPE);
                 expect(sent([store('a')], '`POST /v1/orders` with quantity 0 is refused when X-Store-Id is empty.')).toEqual(TYPE);
             });
+
+            it('stay on a request that lacks something else and is accepted', () => {
+                expect(sent([store('a')], '`POST /v1/orders` without a coupon and quantity 0 is accepted.', undefined, 201)).toEqual({ ...TYPE, 'X-Store-Id': 'a' });
+            });
         });
 
         it('takes the role a planned request signed in with', () => {

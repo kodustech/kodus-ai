@@ -19,6 +19,7 @@ import type { FindingKind, GateStep, Verdict } from './gate';
 import { HTML_MARKUP_FIELD } from './html-fields';
 import { clearsServerError, LATEST_IMAGE } from './gate';
 import { isReworded, type Rewording, rewordingsOf } from './reworded-message';
+import { withoutPlaces } from './varying-leaves';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
 // The intent oracle's verdict (docs/runtime/intent-oracle.md §7, §8): what the
@@ -329,10 +330,12 @@ function leafSetOf(
     if (!unread.some((f) => isContainer(bases[0].fields[f]) || isContainer(pr.fields[f]))) return undefined;
     const leaves: LeafChange[] = [];
     let truncated = false;
+    // A time or an id main's list varies on (varying-leaves.ts) is no change in any of its entries.
+    const [firstBase, firstPr] = [bases[0], pr].map((s) => withoutPlaces(s.fields, masked));
     for (const f of unread) {
         const prefix = f === 'json' ? '' : f.slice('json.'.length);
         const exclude = bases.slice(1).flatMap((b) => leafChanges(bases[0].fields[f], b.fields[f], { prefix }).leaves.map((l) => l.path));
-        const out = leafChanges(bases[0].fields[f], pr.fields[f], { prefix, exclude, ...(clean ? { clean } : {}) });
+        const out = leafChanges(firstBase[f], firstPr[f], { prefix, exclude, ...(clean ? { clean } : {}) });
         leaves.push(...out.leaves);
         truncated ||= out.truncated;
     }

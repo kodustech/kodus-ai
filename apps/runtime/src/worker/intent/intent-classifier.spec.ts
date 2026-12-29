@@ -274,7 +274,7 @@ describe('classifyIntents', () => {
         };
 
         it('get the same answer when only one could be decided', async () => {
-            expect(await judged(shows('Your invite'))).toMatchObject({ verdict: 'finding', intent: 'intended', intendedQuote: quote });
+            expect(await judged(shows('Your invite'))).toEqual({ ...finding({ probeId: 'b', ...shows('Your invite') }), intent: 'intended', intendedQuote: quote });
         });
 
         it.each<[string, Partial<ProbeVerdict>]>([
@@ -287,6 +287,12 @@ describe('classifyIntents', () => {
             const b = await judged(second);
             expect(b.intent).toBe('uncertain');
             expect(b).not.toHaveProperty('intendedQuote');
+        });
+
+        it.each([['x'.repeat(199) + '…'], ['Your invite [redacted]']])('do not when the text shown is not all of it: %s', async (text) => {
+            const verdicts = [finding(shows(text)), finding({ probeId: 'b', ...shows(text) })];
+            const classifier = { classify: async (v: ProbeVerdict) => (v.probeId === 'b' ? { intent: 'uncertain' as const, reason: 'x' } : { intent: 'intended' as const, quote, reason: 'x' }) };
+            expect((await classifyIntents({ verdicts, ctx: ctx(), classifier, step: direct }))[1].intent).toBe('uncertain');
         });
 
         it('never over an "unintended", of its own or of a third', async () => {

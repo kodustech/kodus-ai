@@ -1,4 +1,6 @@
-import { decideProbe, type GateStep } from './gate';
+import { decideProbe, type GateStep, LIST_ENTRY_MOVED } from './gate';
+import { leavesOfFinding } from './stated-intent';
+import { withoutPlaces } from './varying-leaves';
 
 const IMAGE = 'img';
 let n = 0;
@@ -55,6 +57,31 @@ describe('a list whose entries carry a time or a generated id', () => {
         ['the answer was cut', [`[{"at":${T0},"call":"PO`, `[{"at":${T0 + 9},"call":"PO`]],
     ])('leaves the check undecided when %s', (_, base) => {
         expect(decide(base, [base[0]])).toMatchObject({ verdict: 'inconclusive', reason: 'the base itself varies on json, which the verdict rests on' });
+    });
+
+    it('does the same for a list inside an object, whose change beside the time was missed', () => {
+        const inside = (...entries: unknown[]) => ({ data: entries });
+        const steps = (json: Record<string, unknown>, side: 'base' | 'pr', round: number) => ({ ...step(side, round, ''), fields: { status: '200', 'json.data': JSON.stringify(json.data) } });
+        const base = [steps(inside(call(T0)), 'base', 1), steps(inside(call(T0 + 9_000)), 'base', 2)];
+        const pr = (body: string) => [1, 2].map((r) => steps(inside(call(T0 + 60_000, body)), 'pr', r));
+        expect(decideProbe([...base, ...pr('hello')], { pinnedImageId: IMAGE })).toMatchObject({ verdict: 'not_reproduced', maskedFields: ['json.data[].at'] });
+        const all = [...base, ...pr('hello, Ana')];
+        const d = decideProbe(all, { pinnedImageId: IMAGE });
+        expect(d).toMatchObject({ verdict: 'finding', differingFields: ['json.data'] });
+        // What the PR changed, and not the time beside it.
+        expect(leavesOfFinding(d as never, all)?.undescribed.map((l) => l.path)).toEqual(['data[0].body']);
+    });
+
+    it('is undecided when the PR has another time in an entry where main repeats its own', () => {
+        const base = [[call(T0), call(T0 + 5)], [call(T0), call(T0 + 9_000)]];
+        expect(decide(base, [[call(T0), call(T0 + 70_000)]]).verdict).toBe('not_reproduced');
+        expect(decide(base, [[call(T0 + 3_600_000), call(T0 + 70_000)]])).toMatchObject({ verdict: 'inconclusive', reason: LIST_ENTRY_MOVED });
+    });
+
+    it('leaves a list nested thousands deep as it came', () => {
+        const deep = (at: number) => `${'['.repeat(20_000)}${at}${']'.repeat(20_000)}`;
+        expect(withoutPlaces({ json: deep(T0) }, ['json[].at']).json).toBe(deep(T0));
+        expect(() => decide([deep(T0), deep(T0 + 9)], [deep(T0)])).not.toThrow();
     });
 
     it('does not touch a time main repeats: one the PR changes is a change', () => {

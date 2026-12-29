@@ -3,6 +3,7 @@ import { goesToJudge } from '@libs/runtime/gate';
 import { authorQuoteOf, authorQuoteProblem, statedIntentSources } from '@libs/runtime/planner/intent-author';
 import { clipChars } from '@libs/runtime/redaction';
 import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
+import { RESPONSE_DIFF_VALUE_MAX } from '@libs/runtime/run/response-diff';
 
 import { addUsage, type LlmGateway, type LlmMessage, type LlmResponse } from '../agent/llm-gateway';
 import type { StepRunner } from '../run/ports';
@@ -243,6 +244,8 @@ export class IntentClassifier implements FindingIntentClassifier {
 /** One key for two findings of a route that show the very same difference; undefined when the recorded one is not whole. */
 function differenceOf(v: ProbeVerdict): string | undefined {
     if (!v.responseDiff?.fields.length || v.responseDiff.truncated) return undefined;
+    // Two values cut at the same length, or with a part taken out, may differ in what is not shown.
+    if (v.responseDiff.fields.some((f) => [f.base, f.pr].some((x) => x !== undefined && (x.length >= RESPONSE_DIFF_VALUE_MAX || /\[redacted/i.test(x))))) return undefined;
     return JSON.stringify([v.entryPoint, v.findingKind, v.statusChange?.base, v.statusChange?.pr, v.responseDiff.fields.map((f) => [f.path, f.base, f.pr])]);
 }
 
