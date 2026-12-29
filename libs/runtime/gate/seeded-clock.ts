@@ -14,7 +14,7 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}
 const EPOCH_MS = /^1\d{12}$/;
 
 /** The instant a leaf's JSON text holds; undefined for a date without a time, a number of another size or any other text. */
-function instantOf(leaf: string | undefined): number | undefined {
+export function instantOf(leaf: string | undefined): number | undefined {
     if (leaf === undefined) return undefined;
     if (EPOCH_MS.test(leaf)) return Number(leaf);
     const text = leaf.startsWith('"') && leaf.endsWith('"') ? leaf.slice(1, -1) : leaf;

@@ -741,6 +741,7 @@
             "libs/runtime/gate/reworded-message.spec.ts",
             "libs/runtime/gate/seeded-clock.spec.ts",
             "libs/runtime/gate/stated-intent.spec.ts",
+            "libs/runtime/gate/varying-leaves.spec.ts",
             "libs/runtime/health/stuck.spec.ts",
             "libs/runtime/module-docs.spec.ts",
             "libs/runtime/placement/candidate-pools.spec.ts",

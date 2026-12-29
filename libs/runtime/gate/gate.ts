@@ -9,6 +9,7 @@ import { parsedJson } from '@libs/runtime/contracts/json-text';
 import type { IntendedChange } from './intended-change';
 import { linesDiffer } from './screen-lines';
 import { movedWithTheBoot, type ReadyTimes, textMovedWithTheBoot } from './seeded-clock';
+import { setAsideVaryingLeaves } from './varying-leaves';
 
 export type { ProbeSide };
 /** @deprecated use ProbeSide (the environment's Side also has 'setup'). */
@@ -449,8 +450,10 @@ function withSteadyFailures(base: GateStep[], pr: GateStep[], knownUnstable: boo
 
 export function decideProbe(steps: GateStep[], opts: GateOptions): GateDecision {
     const note: { coldStart: Array<{ side: ProbeSide; round: number }> } = { coldStart: [] };
-    const d = decideRounds(steps, opts, note);
-    return d.kind === 'verdict' && note.coldStart.length > 0 ? { ...d, coldStart: note.coldStart } : d;
+    const { steps: compared, places } = setAsideVaryingLeaves(steps, opts.maxMaskedFields ?? 5);
+    const d = decideRounds(compared, opts, note);
+    if (d.kind !== 'verdict') return d;
+    return { ...d, ...(places.length > 0 ? { maskedFields: [...d.maskedFields, ...places] } : {}), ...(note.coldStart.length > 0 ? { coldStart: note.coldStart } : {}) };
 }
 
 function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: Array<{ side: ProbeSide; round: number }> }): GateDecision {
