@@ -630,7 +630,8 @@ describe('a held status explains a planned probe of the same request shape (kr-s
         const { checks } = statedIntentChecksFor({ probe: planned, entryPoint: 'POST /orders' }, intents);
         const { decision, steps } = replay(planned, { status: 500, body: { error: 'Internal server error' } }, { status: 201, body: { id: 3, item: 'widget', quantity: 1 } });
         const out = decideStatedIntent(decision, steps, checks, { entryPoint: 'POST /mapped', mismatch: false, pinnedImageId: IMAGE });
-        expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(out.decision).toEqual(decision);
     });
 
     it('another key set, another query or another route gets nothing', () => {
