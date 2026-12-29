@@ -1,4 +1,4 @@
-import { parseRecipe } from './recipe';
+import { parseRecipe, suiteBatchOf, suiteShardCeiling } from './recipe';
 
 // docs/runtime/e2e-suites.md section 3: the `suite:` block. The fixtures in
 // fixtures/recipes pin the same verdicts for the cell (recipe-contract.spec.ts).
@@ -32,6 +32,23 @@ describe('recipe suite block', () => {
     it('is not an unapplied key: the cell ignores the block and the worker acts on it', () => {
         const r = parseRecipe(suite(CYPRESS));
         expect(r.ok && r.recipe.unapplied).toBeFalsy();
+    });
+
+    it('resolves suite.batch with the target in seconds, and leaves it out when absent (automatic)', () => {
+        const r = parseRecipe(suite(`${CYPRESS}\nbatch: { specs: 4, target: 3m }`));
+        expect(r.ok && r.recipe.suite?.batch).toEqual({ specs: 4, targetSeconds: 180 });
+        const plain = parseRecipe(suite(CYPRESS));
+        expect(plain.ok && plain.recipe.suite && 'batch' in plain.recipe.suite).toBe(false);
+    });
+
+    it.each([
+        ['zero specs', 'batch: { specs: 0 }'],
+        ['more than 50 specs', 'batch: { specs: 51 }'],
+        ['a target under 30s', 'batch: { target: 10s }'],
+        ['a target over 30m', 'batch: { target: 2h }'],
+        ['an unknown batch key', 'batch: { parallel: 2 }'],
+    ])('refuses a suite.batch with %s', (_name, line) => {
+        expect(parseRecipe(suite(`${CYPRESS}\n${line}`)).ok).toBe(false);
     });
 
     it('is absent from the resolved recipe when the file has none', () => {
@@ -159,4 +176,15 @@ it('requires a placeholder and JUnit output for custom suites', () => {
     expect(parseRecipe(suite(base + results)).ok).toBe(true);
     expect(parseRecipe(suite(base)).ok).toBe(false);
     expect(parseRecipe(suite(base.replace('{specs}', '') + results)).ok).toBe(false);
+});
+
+describe('suite tuning honored by origin', () => {
+    it('honors suite.batch only in a committed or submitted recipe, like suite.shards', () => {
+        expect(suiteBatchOf({ specs: 2, targetSeconds: 60 }, true)).toEqual({ specs: 2, targetSeconds: 60 });
+        expect(suiteBatchOf({ specs: 2 }, false)).toBeUndefined();
+        expect(suiteBatchOf({}, true)).toBeUndefined();
+        expect(suiteBatchOf(undefined, true)).toBeUndefined();
+        expect(suiteShardCeiling(3, false)).toBe(24);
+        expect(suiteShardCeiling(3, true)).toBe(3);
+    });
 });

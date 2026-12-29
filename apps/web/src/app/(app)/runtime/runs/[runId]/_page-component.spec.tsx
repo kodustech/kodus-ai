@@ -168,7 +168,7 @@ describe("RunDetailPage", () => {
                 ),
             ).toBeInTheDocument();
             expect(
-                screen.getByRole("button", { name: "Run the setup on L · 32 GB · 4 CPUs" }),
+                screen.getByRole("button", { name: "Run the setup on L · 32 GB · 8 CPUs" }),
             ).toBeInTheDocument();
             expect(screen.queryByText(/has to need less/)).not.toBeInTheDocument();
         });

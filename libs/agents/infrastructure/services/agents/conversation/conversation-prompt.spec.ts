@@ -50,6 +50,58 @@ describe('buildSystemPrompt', () => {
         expect(prompt).toContain('Write your ENTIRE response in pt-BR');
         expect(prompt).toContain('LANGUAGE REQUIREMENTS (NON-NEGOTIABLE)');
     });
+
+    it('says the review resolves implemented threads silently after a push', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            'After a push, the review silently resolves the threads of suggestions it verifies as implemented: it posts no reply.',
+        );
+        expect(prompt).toContain(
+            'It leaves the other threads open, also without a reply.',
+        );
+        expect(prompt).toContain(
+            'Never promise a reply or an explanation after a push',
+        );
+    });
+
+    it("ties the mention rule to the developer's own replies", () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            "For Kody to answer a developer's reply in its own thread, the developer mentions Kody, unless implicit replies are on and the thread is under its reply cap.",
+        );
+        expect(prompt).toContain(
+            'On Forgejo, the developer always mentions Kody to get a reply.',
+        );
+        expect(prompt).not.toContain('does not need to mention Kody');
+    });
+
+    it('says a push changes nothing in a Forgejo thread', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            'On Forgejo, a push changes nothing in the thread: Kody neither resolves it nor replies in it.',
+        );
+        expect(prompt).toContain(
+            'To have a fix checked, the developer mentions Kody in the thread; the developer resolves the thread.',
+        );
+        expect(prompt).toContain(
+            'Never promise a resolution, a reply or a re-check after a push on Forgejo.',
+        );
+    });
+
+    it('requires reading the current code before confirming a fix', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toMatch(
+            /Before confirming that a finding is fixed[\s\S]*read the cited file at the current head/,
+        );
+        expect(prompt).toMatch(
+            /If no repository tool is available, say you could not verify it/,
+        );
+        expect(prompt).toContain('do not invent requirements');
+    });
 });
 
 describe('buildIdentifiersBlock', () => {

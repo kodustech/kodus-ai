@@ -192,6 +192,12 @@ export const RULE_EXAMPLES: RuleExample[] = [
         input: { kind: 'platform', signature: 'authored_files_unsupported', message: 'the cell does not write authored files' },
     },
     {
+        rule: 'submodules_unsupported',
+        behavior: 'reads a cell too old to fetch git submodules as an update to make',
+        card: { kind: 'platform', signature: 'submodules_unsupported', fixes: ['retry_setup'] },
+        input: { kind: 'platform', signature: 'submodules_unsupported', message: 'the cell does not fetch git submodules' },
+    },
+    {
         rule: 'authored_files',
         behavior: "names the path that kept Kody's build files from being written",
         card: { kind: 'toolchain', signature: 'authored_files', fixes: ['fix_recipe'] },

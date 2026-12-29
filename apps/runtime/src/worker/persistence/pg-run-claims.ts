@@ -78,6 +78,18 @@ export class PgRunClaims implements RunClaims, HardExpiredClaims {
         return at === undefined ? undefined : new Date(at).toISOString();
     }
 
+    async cellBasesOf(organizationId: string, cellIds: string[]) {
+        if (!cellIds.length) return {};
+        // The fleet host each cell registered from (a host made for the org: a Run's hosts are bound to it), and its base.
+        const r = await this.pool.query(
+            `SELECT ce.cell_id, h.cell_base FROM runtime.runtime_cells ce
+               JOIN runtime.runtime_hosts h ON h.host_id = ce.host_id
+              WHERE ce.cell_id = ANY($1::text[]) AND h.organization_id = $2 AND h.cell_base IS NOT NULL`,
+            [cellIds, organizationId],
+        );
+        return Object.fromEntries(r.rows.map((x) => [x.cell_id as string, x.cell_base as string]));
+    }
+
     /** Claims past their hard expiry that nobody released (input of the reaper), oldest first. */
     async hardExpired(now: Date) {
         const r = await this.pool.query(

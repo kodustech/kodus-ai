@@ -97,9 +97,43 @@ beforeEach(() => {
 });
 
 describe("Settings, e2e suite", () => {
-    it("is not there for an environment whose recipe declares no suite", () => {
-        const { container } = show(suite({ recipe: undefined }));
+    it("is not there when the suite could not be read", () => {
+        const { container } = show(undefined);
         expect(container).toBeEmptyDOMElement();
+    });
+
+    it("guides an environment with no suite: CI inference first, then a valid block per runner, the tuning keys optional", () => {
+        show(suite({ recipe: undefined }));
+        const flows = screen.getByRole("region", { name: "Flows" });
+        expect(within(flows).getByText(/reads your CI workflow/i)).toBeInTheDocument();
+        expect(within(flows).getByLabelText("Cypress suite block")).toHaveTextContent("runner: cypress");
+        fireEvent.click(within(flows).getByRole("radio", { name: "Playwright" }));
+        expect(within(flows).getByLabelText("Playwright suite block")).toHaveTextContent("runner: playwright");
+        fireEvent.click(within(flows).getByRole("radio", { name: "Other runner" }));
+        expect(within(flows).getByLabelText("Other runner suite block")).toHaveTextContent("results: { junit");
+        expect(within(flows).getByLabelText("Optional tuning keys")).toHaveTextContent("batch:");
+        expect(within(flows).getByRole("link", { name: "Add it to the recipe" })).toHaveAttribute("href", "/runtime/environments/env-1#recipe");
+        // No switch acts on a suite that does not exist.
+        expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    });
+
+    it("shows the measured suggestions with their YAML, and the automatic sizing in the summary", () => {
+        show(
+            suite({
+                recipe: { ...suite().recipe!, shards: undefined, source: "environment", origin: "inferred", tuning: "automatic", maxHosts: 24 },
+                hints: [{ kind: "spec_cap", longestSeconds: 150, suggestedSeconds: 480 }],
+            }),
+        );
+        const hints = screen.getByRole("list", { name: "Suggestions from measured runs" });
+        expect(within(hints).getByText("Cap how long one spec may run")).toBeInTheDocument();
+        expect(within(hints).getByLabelText("Suggested YAML: Cap how long one spec may run")).toHaveTextContent("spec: 480s");
+        expect(screen.getByText(/automatic, up to 24 hosts/)).toBeInTheDocument();
+        expect(screen.getByText(/inferred from the repository and its CI/)).toBeInTheDocument();
+    });
+
+    it("has no suggestions section when nothing was measured", () => {
+        show(suite());
+        expect(screen.queryByRole("list", { name: "Suggestions from measured runs" })).not.toBeInTheDocument();
     });
 
     it("shows what the recipe says as facts, with the way to edit it, and no control for what the recipe owns", () => {
@@ -127,7 +161,7 @@ describe("Settings, e2e suite", () => {
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
         expect(screen.queryByRole("radio")).not.toBeInTheDocument();
         expect(
-            within(recipe).getByText(/command, specs, shards and gate/i),
+            within(recipe).getByText(/command, specs, shards, batch and gate/i),
         ).toBeInTheDocument();
     });
 

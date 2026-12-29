@@ -6,18 +6,20 @@ import {
     type ModelTurnRequest,
     type ModelTurnResponse,
     type ModelTurnScope,
+    type ModelTurnToolset,
 } from '@libs/runtime/contracts/model-turn';
 
 /** Pure framing only: transport, credentials, redaction and execution belong to later adapters. */
 export function toModelTurnRequest(
     scope: ModelTurnScope,
     call: unknown,
+    toolset: ModelTurnToolset = 'runtime-planner-v1',
 ): ModelTurnRequest {
     return parseModelTurnRequest({
         v: 1,
         scope,
         task: 'runtime.plan',
-        toolset: 'runtime-planner-v1',
+        toolset,
         call: modelTurnSdkJson(call),
     });
 }

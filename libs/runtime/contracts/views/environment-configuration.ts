@@ -1,3 +1,4 @@
+import type { SessionFailureCode } from '../login-session';
 export type BindingScope = 'app' | 'e2e' | 'both';
 export type AuthMethod = 'email_password' | 'header_token' | 'login_command';
 export interface VariableFields {
@@ -20,6 +21,14 @@ export interface AccountFields {
     tokenEnv: string | null;
     loginCommand: string | null;
 }
+/** An email_password account's learned login (docs/runtime/environment-login.md): the web renders exactly this. */
+export interface AccountLoginState {
+    /** 'unavailable': the state could not be read, which says nothing about whether the sign-in was learned. */
+    state: 'learned' | 'not_learned' | 'failed' | 'unavailable';
+    at?: string;
+    code?: SessionFailureCode;
+    step?: number;
+}
 export interface BindingMetadata {
     id: string;
     version: number;
@@ -28,7 +37,7 @@ export interface BindingMetadata {
 }
 export interface EnvironmentConfiguration {
     variables: Array<VariableFields & BindingMetadata>;
-    accounts: Array<AccountFields & BindingMetadata>;
+    accounts: Array<AccountView>;
     shared: Array<{ name: string; hosts: string[] }>;
     inheritedVariables: VariableFields[];
     inheritedRoles: Record<string, { service: string; header: string; scheme?: string; env: string }>;
@@ -36,3 +45,4 @@ export interface EnvironmentConfiguration {
     canManageCredentials: boolean;
     setupStatus?: { requested: string; active?: string; failed: boolean };
 }
+export type AccountView = AccountFields & BindingMetadata & { login?: AccountLoginState };

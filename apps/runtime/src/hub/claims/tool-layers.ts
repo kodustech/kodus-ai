@@ -169,7 +169,6 @@ export class ToolLayerBuilds {
     private readonly flights = new Set<string>();
     private readonly queue: QueuedBuild[] = [];
     private readonly active = new Map<string, ActiveBuild>();
-    private starting = 0;
     private seq = 0;
     private timer?: NodeJS.Timeout;
 

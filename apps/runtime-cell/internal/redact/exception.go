@@ -29,17 +29,26 @@ var linePrefix = regexp.MustCompile(`^(?:[\w.-]+\s+\|\s?)?(?:\d{4}-\d{2}-\d{2}[T
 
 // FirstException is the index of the first exception line in lines, -1 when
 // there is none. A Python traceback counts by its exception line.
-func FirstException(lines []string) int {
+func FirstException(lines []string) int { return firstException(lines, nil) }
+
+// firstException is FirstException; read, when set, is called for every line it reads (a test counts them).
+func firstException(lines []string, read func()) int {
 	// A traceback whose scan reached the end found no line that is not
 	// indented after it, nor will any later one: scanned once.
 	tracebacksDone := false
 	for i := 0; i < len(lines); i++ {
+		if read != nil {
+			read()
+		}
 		if traceback.MatchString(lines[i]) {
 			if tracebacksDone {
 				continue
 			}
 			tracebacksDone = true
 			for j := i + 1; j < len(lines); j++ {
+				if read != nil {
+					read()
+				}
 				body := linePrefix.ReplaceAllString(lines[j], "")
 				if strings.TrimSpace(body) != "" && body[0] != ' ' && body[0] != '\t' {
 					return j

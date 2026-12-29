@@ -1,9 +1,9 @@
-import { metrics, propagation, trace } from '@opentelemetry/api';
+import { metrics, trace } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { MeterProvider } from '@opentelemetry/sdk-metrics';
-import { BatchSpanProcessor, ConsoleSpanExporter, SpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { BatchSpanProcessor, ConsoleSpanExporter, SpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
+import { registerTracerProvider } from '@libs/core/observability/register-tracer-provider';
 import { RedactingSpanExporter } from '@libs/runtime/telemetry/redacting-span-exporter';
 import { type RuntimeProcessIdentity, runtimeResource } from './resource';
 
@@ -19,16 +19,16 @@ import { type RuntimeProcessIdentity, runtimeResource } from './resource';
  */
 export async function setupRuntimeOtel(identity: RuntimeProcessIdentity, metricsPort?: number): Promise<() => Promise<void>> {
     const resource = runtimeResource(identity);
-    propagation.setGlobalPropagator(new W3CTraceContextPropagator());
 
     const processors: SpanProcessor[] = [];
     if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
         const { OTLPTraceExporter } = await import('@opentelemetry/exporter-trace-otlp-http');
-        processors.push(new BatchSpanProcessor(new RedactingSpanExporter(new OTLPTraceExporter())));
+        processors.push(new BatchSpanProcessor({ exporter: new RedactingSpanExporter(new OTLPTraceExporter()) }));
     }
-    if (process.env.OTEL_TRACES_EXPORTER === 'console') processors.push(new BatchSpanProcessor(new RedactingSpanExporter(new ConsoleSpanExporter())));
-    const tracer = new NodeTracerProvider({ resource, spanProcessors: processors });
-    tracer.register();
+    if (process.env.OTEL_TRACES_EXPORTER === 'console') processors.push(new BatchSpanProcessor({ exporter: new RedactingSpanExporter(new ConsoleSpanExporter()) }));
+    const tracer = new TracerProvider({ resource, spanProcessors: processors });
+    // W3C trace context only, as before: this process never propagated baggage.
+    registerTracerProvider(tracer, new W3CTraceContextPropagator());
 
     let meter: MeterProvider | undefined;
     if (metricsPort) {

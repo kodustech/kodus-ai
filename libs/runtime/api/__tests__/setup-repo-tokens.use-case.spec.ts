@@ -1,9 +1,11 @@
 import { HttpException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 
+import { openRepoToken } from '@libs/runtime/contracts/repo-token-bundle';
 import { SETUP_REPO_TOKENS_CALLS_MAX } from '@libs/runtime/contracts/setup-repo-tokens';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { RuntimeEnvironmentMembers } from '../application/environment-members.service';
+import { SubmoduleAwareRepoTokenIssuer } from '../application/submodule-tokens';
 import { RuntimeSetupRepoTokensUseCase } from '../application/use-cases/setup-repo-tokens.use-case';
 import type { ProductEnvironment } from '../domain/ports';
 import { signRunToken, signSetupToken } from '../domain/run-token';
@@ -57,7 +59,7 @@ class CountingCounter implements SetupCallCounter {
     }
 }
 
-function make(opts: { setup?: EnvironmentSetupRecord | null; members?: string[]; templates?: EnvironmentSetupRecord[] } = {}) {
+function make(opts: { setup?: EnvironmentSetupRecord | null; members?: string[]; templates?: EnvironmentSetupRecord[]; issuer?: (base: { issue: (i: { repositoryId: string }) => Promise<string> }) => any } = {}) {
     const record = opts.setup === undefined ? setup() : opts.setup;
     const setups = {
         get: async (org: string, env: string) => (record && record.organizationId === org && record.environmentId === env ? record : null),
@@ -75,7 +77,7 @@ function make(opts: { setup?: EnvironmentSetupRecord | null; members?: string[];
         },
     };
     const counter = new CountingCounter();
-    const uc = new RuntimeSetupRepoTokensUseCase(config(), clock, setups, products, repoTokens, counter, new RuntimeEnvironmentMembers(products, rows));
+    const uc = new RuntimeSetupRepoTokensUseCase(config(), clock, setups, products, opts.issuer ? opts.issuer(repoTokens) : repoTokens, counter, new RuntimeEnvironmentMembers(products, rows));
     const addMember = async (repositoryId: string, alias: string) =>
         rows.add({ environmentId: 'env-1', organizationId: ORG, repositoryId, repositoryName: `acme/${alias}`, fullName: `acme/${alias}`, role: 'member', alias, triggers: true, pairBranches: false });
     return { uc, minted, counter, addMember, rows };
@@ -185,6 +187,30 @@ describe('POST /internal/runtime/setup-repo-tokens', () => {
         expect(outcomes).toEqual([200, 200, 200, 200, 200, 429]);
         // Its own count: the repairs keep theirs.
         await expect(t.uc.execute({ authorization: bearer(), body: { attempt: 'repair-1' } })).resolves.toBeDefined();
+    });
+
+    it("a repair or learn boot of a setup with submodules gets them again, read from the setup's commit", async () => {
+        const COMMONS = 'packages/commons';
+        const PIN = '6'.repeat(40);
+        const files: Record<string, string> = {
+            '.gitmodules': `[submodule "${COMMONS}"]\n\tpath = ${COMMONS}\n\turl = git@github.com:acme/commons.git\n`,
+            '.kodus/workspace.yaml': `version: 1\nsubmodules: [./${COMMONS}/]\nservices:\n  compose:\n    files: [docker-compose.yml]\n`,
+        };
+        const git = {
+            readFileAtCommit: async (i: { path: string; sha: string }) => (i.sha === SHA ? (files[i.path] ?? null) : null),
+            readSubmoduleAtCommit: async (i: { path: string; sha: string }) => (i.sha === SHA && i.path === COMMONS ? { sha: PIN } : null),
+        };
+        const issuer = (base: { issue: (i: { repositoryId: string }) => Promise<string> }) =>
+            new SubmoduleAwareRepoTokenIssuer({ issue: base.issue, issueForSubmodule: async () => 'ghs_commons' } as any, git as any);
+        const learning = setup({
+            state: 'blocked',
+            finishedAt: '2026-10-29T12:20:00.000Z',
+            learn: { tried: [{ signature: 'sig', count: 2 }], attempts: [{ n: 2, signature: 'sig', result: 'trying', setupKey: KEY, at: '2026-10-29T12:21:00.000Z' }] },
+        });
+        for (const [record, attempt] of [[setup(), 'repair-1'], [setup(), 'boot'], [learning, 'learn-3']] as const) {
+            const out = await make({ setup: record, issuer }).uc.execute({ authorization: bearer(), body: { attempt } });
+            expect(openRepoToken(openSealed(out.repoToken, KEY)).submodules).toEqual([{ path: COMMONS, fullName: 'acme/commons', token: 'ghs_commons', pins: { [SHA]: PIN } }]);
+        }
     });
 
     it("a learn boot gets tokens while the blocked setup's learn loop is trying that hypothesis, its replay included", async () => {

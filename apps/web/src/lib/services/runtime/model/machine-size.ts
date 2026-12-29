@@ -40,7 +40,7 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         size: { memoryMb: 8_192, cpus: 4 },
         usableMemoryMb: 5_751,
         diskGb: 6,
-        usdPerVmMinute: 0.001,
+        usdPerVmMinute: 0.002,
         multiplier: 1,
         hint: "Most web apps, APIs, and standard builds.",
     },
@@ -50,17 +50,17 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         size: { memoryMb: 16_384, cpus: 4 },
         usableMemoryMb: 13_803,
         diskGb: 12,
-        usdPerVmMinute: 0.002,
-        multiplier: 2,
+        usdPerVmMinute: 0.003,
+        multiplier: 1.5,
         hint: "Large JS/TS monorepos, Next.js, Java, and multi-service stacks.",
     },
     {
         value: "large",
         label: "L",
-        size: { memoryMb: 32_768, cpus: 4 },
+        size: { memoryMb: 32_768, cpus: 8 },
         usableMemoryMb: 29_729,
         diskGb: 24,
-        usdPerVmMinute: 0.003,
+        usdPerVmMinute: 0.006,
         multiplier: 3,
         hint: "Memory-heavy builds, large Docker Compose stacks, and heavy test suites.",
     },
@@ -70,8 +70,8 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         size: { memoryMb: 65_536, cpus: 8 },
         usableMemoryMb: 60_000,
         diskGb: 48,
-        usdPerVmMinute: 0.006,
-        multiplier: 6,
+        usdPerVmMinute: 0.01,
+        multiplier: 5,
         hint: "Maximum compute for Rust, C++, or massive multi-repo environments.",
     },
 ];
@@ -84,14 +84,14 @@ export const formatMemoryGb = (mb: number) =>
 export const formatMachineSize = (s: MachineSize) =>
     `${s.memoryMb % 1_024 === 0 ? s.memoryMb / 1_024 : (s.memoryMb / 1_024).toFixed(1)} GB · ${s.cpus} CPU${s.cpus === 1 ? "" : "s"}`;
 
-/** "$0.001 / min". */
+/** "$0.002 / min". */
 export const formatMachinePrice = (usdPerVmMinute: number) =>
     `$${usdPerVmMinute.toFixed(3)} / min`;
 
 export const machineSizeOption = (choice: string) =>
     MACHINE_SIZE_OPTIONS.find((o) => o.value === choice);
 
-/** A choice as a sentence reads it: "L · 32 GB · 4 CPUs", or "the host default". */
+/** A choice as a sentence reads it: "L · 32 GB · 8 CPUs", or "the host default". */
 export const machineSizeChoiceLabel = (choice: MachineSizeChoice) => {
     const o = machineSizeOption(choice);
     return o?.size

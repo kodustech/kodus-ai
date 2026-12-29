@@ -50,9 +50,15 @@ const setup = (
             mode: team.mode ?? 'all',
             includeForksAndMirrors: team.includeForksAndMirrors,
         });
-        store.set(key(t, IntegrationConfigKey.REPOSITORIES), team.selected ?? []);
+        store.set(
+            key(t, IntegrationConfigKey.REPOSITORIES),
+            team.selected ?? [],
+        );
         if (team.state) {
-            store.set(key(t, IntegrationConfigKey.REPOSITORY_SYNC_STATE), team.state);
+            store.set(
+                key(t, IntegrationConfigKey.REPOSITORY_SYNC_STATE),
+                team.state,
+            );
         }
         if (team.failures) {
             store.set(key(t, IntegrationConfigKey.WEBHOOK_CREATION_FAILURES), {
@@ -89,7 +95,12 @@ const setup = (
             async () => new Set(opts.listedElsewhere ?? []),
         ),
         createOrUpdateConfig: jest.fn(
-            async (configKey: string, value: unknown, _int: string, orgTeam) => {
+            async (
+                configKey: string,
+                value: unknown,
+                _int: string,
+                orgTeam,
+            ) => {
                 store.set(key(orgTeam.teamId, configKey), value);
                 return { configValue: value };
             },
@@ -147,7 +158,9 @@ const setup = (
             uuid: `rec-${externalId}`,
         })),
         enqueueAstBuild: jest.fn().mockResolvedValue(true),
-        countInFlightAstBuilds: jest.fn().mockResolvedValue(opts.inFlightAst ?? 0),
+        countInFlightAstBuilds: jest
+            .fn()
+            .mockResolvedValue(opts.inFlightAst ?? 0),
         startHistoricalBackfill: jest.fn().mockReturnValue(true),
     };
 
@@ -155,7 +168,9 @@ const setup = (
     const distributedLockService = {
         acquire: jest
             .fn()
-            .mockResolvedValue(opts.lockAcquired === false ? null : { release }),
+            .mockResolvedValue(
+                opts.lockAcquired === false ? null : { release },
+            ),
     };
 
     const useCase = new SyncAllRepositoriesUseCase(
@@ -168,11 +183,13 @@ const setup = (
     );
 
     const state = (teamId: string) =>
-        store.get(key(teamId, IntegrationConfigKey.REPOSITORY_SYNC_STATE)) as any;
+        store.get(
+            key(teamId, IntegrationConfigKey.REPOSITORY_SYNC_STATE),
+        ) as any;
     const selected = (teamId: string) =>
-        (store.get(key(teamId, IntegrationConfigKey.REPOSITORIES)) as any[]).map(
-            (r) => r.id,
-        );
+        (
+            store.get(key(teamId, IntegrationConfigKey.REPOSITORIES)) as any[]
+        ).map((r) => r.id);
 
     return {
         useCase,
@@ -210,7 +227,9 @@ describe('SyncAllRepositoriesUseCase', () => {
                 configKey: IntegrationConfigKey.REPOSITORIES,
                 type: 'append',
                 deferWebhooks: true,
-                configValue: [expect.objectContaining({ id: '2', selected: true })],
+                configValue: [
+                    expect.objectContaining({ id: '2', selected: true }),
+                ],
             }),
             'GITLAB',
         );
@@ -311,9 +330,14 @@ describe('SyncAllRepositoriesUseCase', () => {
             .sort();
         expect(ids).toEqual(['1', '2']);
         expect(
-            (t.store.get(
-                key('team-a', IntegrationConfigKey.WEBHOOK_CREATION_FAILURES),
-            ) as any).failures,
+            (
+                t.store.get(
+                    key(
+                        'team-a',
+                        IntegrationConfigKey.WEBHOOK_CREATION_FAILURES,
+                    ),
+                ) as any
+            ).failures,
         ).toEqual({});
     });
 
@@ -343,12 +367,19 @@ describe('SyncAllRepositoriesUseCase', () => {
         expect(t.state('team-a')).toMatchObject({ status: 'rate_limited' });
         expect(
             Object.keys(
-                (t.store.get(
-                    key('team-a', IntegrationConfigKey.WEBHOOK_CREATION_FAILURES),
-                ) as any).failures,
+                (
+                    t.store.get(
+                        key(
+                            'team-a',
+                            IntegrationConfigKey.WEBHOOK_CREATION_FAILURES,
+                        ),
+                    ) as any
+                ).failures,
             ).sort(),
         ).toEqual(['2', '3']);
-        expect(t.codeManagementService.ensureRepositoryWebhooks).toHaveBeenCalledTimes(1);
+        expect(
+            t.codeManagementService.ensureRepositoryWebhooks,
+        ).toHaveBeenCalledTimes(1);
         // The 429'd repository was attempted; the one after it was not.
         expect(t.state('team-a').done).toBe(2);
         expect(t.state('team-b')).toMatchObject({ status: 'rate_limited' });
@@ -368,10 +399,14 @@ describe('SyncAllRepositoriesUseCase', () => {
 
         await t.useCase.syncTeam(TEAMS.a, 'enable');
 
-        expect(t.codeManagementService.ensureRepositoryWebhooks).toHaveBeenCalledTimes(1);
-        const failures = (t.store.get(
-            key('team-a', IntegrationConfigKey.WEBHOOK_CREATION_FAILURES),
-        ) as any).failures;
+        expect(
+            t.codeManagementService.ensureRepositoryWebhooks,
+        ).toHaveBeenCalledTimes(1);
+        const failures = (
+            t.store.get(
+                key('team-a', IntegrationConfigKey.WEBHOOK_CREATION_FAILURES),
+            ) as any
+        ).failures;
         expect(Object.keys(failures)).toHaveLength(60);
         expect(failures['59'].kind).toBe('deferred');
         expect(t.state('team-a')).toMatchObject({
@@ -424,7 +459,9 @@ describe('SyncAllRepositoriesUseCase', () => {
 
         await t.useCase.runScheduledSync();
 
-        expect(t.codeManagementService.getRepositories).toHaveBeenCalledTimes(1);
+        expect(t.codeManagementService.getRepositories).toHaveBeenCalledTimes(
+            1,
+        );
         expect(t.selected('team-a')).toEqual(['1']);
         expect(t.selected('team-b')).toEqual(['1']);
     });
@@ -440,7 +477,9 @@ describe('SyncAllRepositoriesUseCase', () => {
 
         await t.useCase.runScheduledSync();
 
-        expect(t.codeManagementService.getRepositories).toHaveBeenCalledTimes(2);
+        expect(t.codeManagementService.getRepositories).toHaveBeenCalledTimes(
+            2,
+        );
     });
 
     it('skips the run when another process holds the credential lock', async () => {
@@ -591,7 +630,9 @@ describe('SyncAllRepositoriesUseCase', () => {
                 },
             ],
         });
-        t.repositoryConnectionService.findRepositoryRecord.mockResolvedValue(null);
+        t.repositoryConnectionService.findRepositoryRecord.mockResolvedValue(
+            null,
+        );
         const runs = SyncAllRepositoriesUseCase.AST_MAX_ATTEMPTS;
 
         for (let run = 1; run < runs; run += 1) {
@@ -633,7 +674,9 @@ describe('SyncAllRepositoriesUseCase', () => {
 
         await t.useCase.syncTeam(TEAMS.a, 'cron');
 
-        expect(t.repositoryConnectionService.enqueueAstBuild).toHaveBeenCalledTimes(1);
+        expect(
+            t.repositoryConnectionService.enqueueAstBuild,
+        ).toHaveBeenCalledTimes(1);
         expect(t.state('team-a').pendingAstRepositoryIds).toEqual([]);
         expect(t.state('team-a').pendingAstAttempts).toEqual({});
     });
@@ -664,7 +707,9 @@ describe('SyncAllRepositoriesUseCase', () => {
     it('previews how many repositories enabling would add', async () => {
         const t = setup({
             listing: [repo('1'), repo('2'), repo('3', { archived: true })],
-            teams: [{ orgTeam: TEAMS.a, mode: 'manual', selected: [repo('1')] }],
+            teams: [
+                { orgTeam: TEAMS.a, mode: 'manual', selected: [repo('1')] },
+            ],
         });
 
         await expect(
@@ -685,7 +730,9 @@ describe('SyncAllRepositoriesUseCase', () => {
         const t = setup({
             listing: [repo('1'), repo('2'), repo('3')],
             listedElsewhere: ['2'],
-            teams: [{ orgTeam: TEAMS.a, mode: 'manual', selected: [repo('1')] }],
+            teams: [
+                { orgTeam: TEAMS.a, mode: 'manual', selected: [repo('1')] },
+            ],
         });
 
         await expect(
@@ -739,11 +786,15 @@ describe('SyncAllRepositoriesUseCase', () => {
                     { orgTeam: TEAMS.b, mode: 'all' },
                 ],
             });
-            (t as any).useCase['integrationConfigService'].find.mockImplementation(
+            (t as any).useCase[
+                'integrationConfigService'
+            ].find.mockImplementation(
                 async ({ configKey }: { configKey: string }) =>
                     [TEAMS.a, TEAMS.b].map((orgTeam) => ({
                         configKey,
-                        configValue: t.store.get(key(orgTeam.teamId, configKey)),
+                        configValue: t.store.get(
+                            key(orgTeam.teamId, configKey),
+                        ),
                         team: { uuid: orgTeam.teamId, status: STATUS.ACTIVE },
                         integration: {
                             uuid: `int-${orgTeam.teamId}`,
@@ -777,7 +828,9 @@ describe('SyncAllRepositoriesUseCase', () => {
 
             await t.useCase.syncInstallation('7');
 
-            expect(t.codeManagementService.getRepositories).not.toHaveBeenCalled();
+            expect(
+                t.codeManagementService.getRepositories,
+            ).not.toHaveBeenCalled();
         });
     });
 });

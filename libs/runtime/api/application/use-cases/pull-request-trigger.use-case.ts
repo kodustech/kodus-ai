@@ -39,17 +39,19 @@ import {
     type RuntimeRepositorySettingsRecord,
     type RuntimeSettingsStore,
 } from '../../domain/ports';
-import { EnvironmentNotPreparedException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
+import { BaseEnvironmentChangedException, BasePredatesRecipeException, EnvironmentNotPreparedException, RuntimeRunRequestBuilder } from '../run-request-builder.service';
 import { RuntimeSuiteCiTrigger } from '../suite-ci-trigger.service';
 import { RuntimePullRequestDescriptions } from '../pr-author-description.service';
 import { NoGitConnectionForRunException, RuntimeRunEnqueuer } from '../runtime-run-enqueuer.service';
 import { isAgentAuthor } from '../agent-author';
+import { decideScope } from '../../domain/environment-scope';
+import { runtimeEnvironmentNameKey } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 
 
-/** The environment a `@kody proof` was decided for (a Run enqueued, or one already running on the head), when one was. */
-function proofEnvironmentOf(outcome: TriggerOutcome): string | undefined {
-    if (outcome.action !== 'per_environment') return undefined;
-    return outcome.outcomes.find((o) => o.action === 'enqueued' || (o.action === 'skipped' && o.reason === 'already_running'))?.environmentId;
+/** The environments a `@kody proof` was decided for (a Run enqueued, or one already running on the head). */
+function proofEnvironmentsOf(outcome: TriggerOutcome): string[] {
+    if (outcome.action !== 'per_environment') return [];
+    return outcome.outcomes.filter((o) => o.action === 'enqueued' || (o.action === 'skipped' && o.reason === 'already_running')).map((o) => o.environmentId);
 }
 
 /** Whether the PR's author is a bot or a coding agent (agent-author.ts); kept here for its importers. */
@@ -58,8 +60,8 @@ export { isAgentAuthor };
 export type TriggerOutcome =
     | { action: 'enqueued'; runId: string; trigger: 'pull_request' | 'comment' }
     | { action: 'cancelled'; reason: 'pr_closed' | 'superseded' }
-    /** `setup`: for `environment_not_ready`, where the environment's setup stands. */
-    | { action: 'skipped'; reason: string; detail?: string; setup?: SkippedSetupState }
+    /** `setup`: for `environment_not_ready`, where the environment's setup stands. `changedFile`: for `base_environment_changed`, the compose file that differs. */
+    | { action: 'skipped'; reason: string; detail?: string; setup?: SkippedSetupState; changedFile?: string }
     /** A repository in several environments that trigger on it: one outcome per environment. */
     | { action: 'per_environment'; outcomes: Array<EnvironmentOutcome & { environmentId: string }> };
 
@@ -122,7 +124,7 @@ export class RuntimePullRequestTriggerUseCase {
         @Inject(RUNTIME_RUN_PROJECTION_STORE)
         private readonly runs: Pick<RunProjectionReader, 'findLive' | 'list'>,
         @Inject(RUNTIME_GIT_PORT)
-        private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'userCanWrite' | 'isOrganizationMember' | 'repositoryReadAccess' | 'acknowledgeComment'>,
+        private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'userCanWrite' | 'isOrganizationMember' | 'isCommandByIdentity' | 'repositoryReadAccess' | 'acknowledgeComment'>,
         private readonly requests: RuntimeRunRequestBuilder,
         private readonly enqueuer: RuntimeRunEnqueuer,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
@@ -220,13 +222,13 @@ export class RuntimePullRequestTriggerUseCase {
         const metadata = { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, ...outcome };
         let reply: SkippedTriggerReplyOutcome['outcome'] | 'not_posted' | undefined;
         try {
-            reply = ev.event === 'comment' ? await this.answerSkipped(ev, outcome, facts) : undefined;
+            reply = ev.event === 'comment' ? await this.answerSkipped(ev, outcome, facts) : await this.answerSkippedAutomatic(ev, outcome, facts);
         } catch (error) {
             // The broker retries the event: the decision is idempotent and the answer's key posts it once.
             // Logged here, with the event's ids: the broker's consumer and retry handler log only the error's message.
             if (opts.reportFailures !== false) {
                 this.logger.warn({
-                    message: 'Runtime trigger: the answer to a skipped comment was not posted; retrying',
+                    message: 'Runtime trigger: the answer to a skipped trigger was not posted; retrying',
                     context: RuntimePullRequestTriggerUseCase.name,
                     error: error instanceof Error ? error : undefined,
                     metadata,
@@ -253,10 +255,15 @@ export class RuntimePullRequestTriggerUseCase {
         if (!this.suiteCi || ev.event === 'closed') return;
         if (ev.event === 'comment' && (ev.flows !== true || facts.commenterAllowed !== true)) return;
         try {
-            const proofEnv = ev.event === 'comment' ? proofEnvironmentOf(outcome) : undefined;
-            const suite = await (proofEnv ? this.suiteCi.onPullRequest(ev, proofEnv) : this.suiteCi.onPullRequest(ev));
-            this.logger.log({ message: 'Runtime trigger: suite', context: RuntimePullRequestTriggerUseCase.name, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, ...(suite ?? {}) } });
-            if (suite?.status === 'skipped' && suite.reason === 'merge_pending') return 'merge_pending';
+            // `@kody proof --all` runs Flows where the Proof runs: each environment it was decided for.
+            const proofEnvs = ev.event === 'comment' ? proofEnvironmentsOf(outcome) : [];
+            const suites = proofEnvs.length ? await Promise.all(proofEnvs.map((id) => this.suiteCi!.onPullRequest(ev, id))) : [await this.suiteCi.onPullRequest(ev)];
+            let pending = false;
+            for (const suite of suites) {
+                this.logger.log({ message: 'Runtime trigger: suite', context: RuntimePullRequestTriggerUseCase.name, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, ...(suite ?? {}) } });
+                if (suite?.status === 'skipped' && suite.reason === 'merge_pending') pending = true;
+            }
+            if (pending) return 'merge_pending';
         } catch (error) {
             this.logger.warn({ message: 'Runtime trigger: the suite CI trigger failed', context: RuntimePullRequestTriggerUseCase.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, prNumber: ev.prNumber } });
         }
@@ -288,6 +295,8 @@ export class RuntimePullRequestTriggerUseCase {
             headSha: facts.head?.headSha ?? ev.headSha,
             reason: skipped.reason,
             ...(skipped.setup ? { setup: skipped.setup } : {}),
+            ...((skipped.reason === 'base_predates_recipe' || skipped.reason === 'base_environment_changed') && facts.head?.baseBranch ? { baseBranch: facts.head.baseBranch } : {}),
+            ...(skipped.changedFile ? { changedFile: skipped.changedFile } : {}),
         };
         try {
             return (await this.skipReplies.answer(request)).outcome;
@@ -295,6 +304,45 @@ export class RuntimePullRequestTriggerUseCase {
             // Any other answer is retried by the broker (execute); a broken connection's is not.
             if (!broken) throw error;
             return this.notPosted(ev, skipped.reason, 'post', error);
+        }
+    }
+
+    /**
+     * The answer on the PR to an automatic event (a push, an open) that the repository's rules would have run but whose
+     * base moved the environment: without it the PR silently gets no Proof. Only that reason is answered (every other
+     * automatic skip is the repository's own choice, or one a comment answers), and once per PR, not on every push.
+     * Nobody asked, so no permission is checked: the repository's rules chose to run. A post that fails is logged and the
+     * event goes on: a PR that can never take it (a locked conversation, no permission) must not send every push to the
+     * dead-letter queue, nor skip Proof Flows for it.
+     */
+    private async answerSkippedAutomatic(ev: RuntimePullRequestObserved, outcome: TriggerOutcome, facts: DecisionFacts): Promise<SkippedTriggerReplyOutcome['outcome'] | 'not_posted' | undefined> {
+        if (!this.skipReplies || ev.event === 'closed') return undefined;
+        // Only when no environment ran (another one's Run is the PR's Proof, and "did not run" would be wrong), and found
+        // among them all: another environment's own skip listed first must not hide it.
+        const outcomes = outcome.action === 'per_environment' ? outcome.outcomes : [outcome];
+        const skipped = outcomes.every((o) => o.action === 'skipped') ? outcomes.find((o): o is SkippedOutcome => o.action === 'skipped' && o.reason === 'base_environment_changed') : undefined;
+        if (!skipped) return undefined;
+        try {
+            const answered = await this.skipReplies.answer({
+                organizationId: ev.organizationId,
+                teamId: (facts.orgTeam ?? { teamId: ev.teamId }).teamId,
+                repositoryId: ev.repository.id,
+                prNumber: ev.prNumber,
+                headSha: facts.head?.headSha ?? ev.headSha,
+                reason: skipped.reason,
+                oncePerPullRequest: true,
+                ...(facts.head?.baseBranch ? { baseBranch: facts.head.baseBranch } : {}),
+                ...(skipped.changedFile ? { changedFile: skipped.changedFile } : {}),
+            });
+            return answered.outcome;
+        } catch (error) {
+            this.logger.warn({
+                message: 'Runtime trigger: the answer to a skipped automatic event was not posted; the event goes on',
+                context: RuntimePullRequestTriggerUseCase.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, event: ev.event, reason: skipped.reason },
+            });
+            return 'not_posted';
         }
     }
 
@@ -454,7 +502,16 @@ export class RuntimePullRequestTriggerUseCase {
         const outcomes: Array<EnvironmentOutcome & { environmentId: string }> = [];
         // Two environments can both have this repository as their primary: each Run then needs its own id.
         const sharedPrimary = triggering.filter((m) => m.member.role === 'primary').length > 1;
+        // `@kody proof legacy`: the environments the comment names run, whatever their scope; the others stay out.
+        const named = ev.event === 'comment' && ev.environments?.length ? new Set(ev.environments) : undefined;
+        if (named && !triggering.some(({ env }) => named.has(runtimeEnvironmentNameKey(env.name ?? '')))) {
+            return { action: 'skipped', reason: 'environment_not_found' };
+        }
         for (const membership of triggering) {
+            if (named && !named.has(runtimeEnvironmentNameKey(membership.env.name ?? ''))) {
+                outcomes.push({ action: 'skipped', reason: 'environment_not_named', environmentId: membership.env.environmentId });
+                continue;
+            }
             // The PR repository controls enablement; the environment's primary supplies trigger rules.
             const outcome = await this.decideFor(
                 ev,
@@ -465,6 +522,7 @@ export class RuntimePullRequestTriggerUseCase {
                 facts,
                 enabled?.(membership.env.teamId, ev.repository.id),
                 sharedPrimary,
+                !!named,
             );
             outcomes.push({ ...outcome, environmentId: membership.env.environmentId });
         }
@@ -485,6 +543,7 @@ export class RuntimePullRequestTriggerUseCase {
         facts: DecisionFacts,
         preference?: RuntimeReviewPreference,
         sharedPrimary = false,
+        named = false,
     ): Promise<EnvironmentOutcome> {
         const policyMode =
             typeof preference === 'object' && preference !== null
@@ -511,6 +570,22 @@ export class RuntimePullRequestTriggerUseCase {
         const orgTeam: OrgTeam = { organizationId: ev.organizationId, teamId: env.teamId };
         const repo: Repo = { repositoryId: ev.repository.id, repositoryName: member.repositoryName };
         const ofThis = <T extends { environmentId: string }>(runs: T[]) => runs.filter((r) => r.environmentId === env.environmentId);
+        let diff: PullRequestDiff | undefined;
+        // Which PRs this environment is for (environment-scope.ts): the repository's mode says when, the scope says which.
+        // An environment a comment named runs whatever its scope says. Read before the setup and the pool: a PR outside
+        // the scope neither warms this environment's machines nor hears that it is not ready.
+        let allowed: boolean | undefined;
+        const commenterAllowed = async (): Promise<boolean> => {
+            allowed ??= (await this.askPermission(envSettings, ev, orgTeam, repo)) === true;
+            facts.commenterAllowed ??= allowed;
+            return allowed;
+        };
+        if (head && env.scope && !named) {
+            // Whoever may not ask hears nothing, as below: never a word about this environment's scope.
+            if (ev.event === 'comment' && !(await commenterAllowed())) return { action: 'skipped', reason: 'commenter_not_allowed' };
+            diff ??= await diffOf(orgTeam, head);
+            if (!decideScope(env.scope, diff).inScope) return { action: 'skipped', reason: 'not_in_scope' };
+        }
         // A store that cannot be read is not an environment that is not ready: the event fails and is
         // retried (the broker's backoff, or the reconciler's ledger), and the head is never settled on it.
         const setup = await this.setups.get(ev.organizationId, env.environmentId).catch((error: unknown) => {
@@ -536,11 +611,8 @@ export class RuntimePullRequestTriggerUseCase {
         const fork = decideForkRun(env.forkPullRequests, head);
         if (fork.start === false) return { action: 'skipped', reason: fork.reason };
 
-        let diff: PullRequestDiff | undefined;
         if (ev.event === 'comment') {
-            const allowed = (await this.askPermission(envSettings, ev, orgTeam, repo)) === true;
-            facts.commenterAllowed ??= allowed;
-            if (!allowed) return { action: 'skipped', reason: 'commenter_not_allowed' };
+            if (!(await commenterAllowed())) return { action: 'skipped', reason: 'commenter_not_allowed' };
             // One count with the Runs asked from Kodus (Run again, Run on this PR); `@kody proof --all` (the suite) is never refused by it.
             if (ev.flows !== true && (await askedRunsReached(this.runs, key, env.environmentId, this.config?.askedRunsPerPrDay))) {
                 return { action: 'skipped', reason: 'comment_runs_per_day_reached', detail: askedRunsReachedDetail(this.config?.askedRunsPerPrDay) };
@@ -554,7 +626,7 @@ export class RuntimePullRequestTriggerUseCase {
             if (before.some((r) => r.headSha === head.headSha)) {
                 return { action: 'skipped', reason: 'already_ran_on_head' };
             }
-            diff = await diffOf(orgTeam, head);
+            diff ??= await diffOf(orgTeam, head);
         } else {
             if (policyMode === 'risk') {
                 return {
@@ -567,7 +639,7 @@ export class RuntimePullRequestTriggerUseCase {
             if (head.draft === true) return { action: 'skipped', reason: 'draft' };
             const before = ofThis(await this.runs.list({ ...key, limit: 50 }));
             if (before.some((r) => r.headSha === head.headSha)) return { action: 'skipped', reason: 'already_ran_on_head' };
-            diff = await diffOf(orgTeam, head);
+            diff ??= await diffOf(orgTeam, head);
             if (policyMode !== 'automatic') {
                 const decision = decideRun(trigger, {
                     changedPaths: diff.files.map((d) => d.path),
@@ -606,6 +678,10 @@ export class RuntimePullRequestTriggerUseCase {
         } catch (e) {
             // Not a pinning problem: the environment's own image is not there yet (it can be, on the next comment).
             if (e instanceof EnvironmentNotPreparedException) return { action: 'skipped', reason: 'environment_not_prepared', detail: e.message };
+            // The PR's base commit has none of the recipe's compose files: its base cannot boot until the branch is updated.
+            if (e instanceof BasePredatesRecipeException) return { action: 'skipped', reason: 'base_predates_recipe', detail: e.message };
+            // A compose file of the recipe moved on the base since the branch: the two sides would boot different environments.
+            if (e instanceof BaseEnvironmentChangedException) return { action: 'skipped', reason: 'base_environment_changed', detail: e.message, changedFile: e.path };
             // A repository of the environment Kodus cannot pin never becomes valid on a retry of this event.
             if (e instanceof ConflictException) return { action: 'skipped', reason: 'workspace_unresolved', detail: e.message };
             // Nor does a Git connection that cannot give the Runtime its download token (a PAT, no App installation).
@@ -643,6 +719,12 @@ export class RuntimePullRequestTriggerUseCase {
             });
             return undefined;
         };
+        // Who asked is the webhook's word, and a webhook may not be signed: the comment is read back first.
+        if (!ev.commentId) return false;
+        const asked = await this.git
+            .isCommandByIdentity({ ...orgTeam, ...repo, prNumber: ev.prNumber, commentId: ev.commentId, identity })
+            .catch(failed('comment'));
+        if (asked !== true) return asked;
         if (who === 'anyone_in_org') {
             return this.git.isOrganizationMember({ ...orgTeam, identity }).catch(failed('organization_member'));
         }
@@ -675,11 +757,15 @@ function hasSkipReason(outcome: TriggerOutcome, reason: string): boolean {
     return outcome.action === 'per_environment' && outcome.outcomes.some((o) => o.action === 'skipped' && o.reason === reason);
 }
 
-/** The skip a comment is answered with: the only environment's, or the first answered one when no environment started a Run. */
+/**
+ * The skip a comment is answered with: the only environment's, or, when no environment started a Run, the first answered
+ * one of an environment the PR needs (its setup, its daily count), and "outside the scope" only when no environment needs it.
+ */
 function answeredSkipOf(outcome: TriggerOutcome): SkippedOutcome | undefined {
     if (outcome.action === 'skipped') return isAnsweredSkip(outcome.reason) ? outcome : undefined;
     if (outcome.action !== 'per_environment' || outcome.outcomes.some((o) => o.action !== 'skipped')) return undefined;
-    return outcome.outcomes.find((o): o is SkippedOutcome & { environmentId: string } => o.action === 'skipped' && isAnsweredSkip(o.reason));
+    const answered = outcome.outcomes.filter((o): o is SkippedOutcome & { environmentId: string } => o.action === 'skipped' && isAnsweredSkip(o.reason));
+    return answered.find((o) => o.reason !== 'not_in_scope') ?? answered[0];
 }
 
 /** A store the decision could not read: thrown so the event is retried, never decided on a guess. */

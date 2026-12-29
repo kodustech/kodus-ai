@@ -1,4 +1,3 @@
-import { createLogger } from '@libs/core/log/logger';
 import {
     BadRequestException,
     Inject,
@@ -26,10 +25,6 @@ export type ManageImportedRulesAction = 'pause' | 'resume' | 'delete';
 
 @Injectable()
 export class ManageImportedKodyRulesUseCase {
-    private readonly logger = createLogger(
-        ManageImportedKodyRulesUseCase.name,
-    );
-
     constructor(
         private readonly syncService: KodyRulesSyncService,
         private readonly authorizationService: AuthorizationService,

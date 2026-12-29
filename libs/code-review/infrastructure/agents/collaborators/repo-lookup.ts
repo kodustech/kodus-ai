@@ -43,6 +43,20 @@ export const grepIsEmpty = (output: string): boolean => {
     return !text || text === GREP_NO_MATCHES;
 };
 
+/**
+ * The line both sandbox providers append when a command's output hit their
+ * cap: the complete lines before it were kept, every match after it was
+ * dropped. Absence in a truncated answer is not evidence that nothing matched.
+ */
+export const GREP_TRUNCATED_MARK = '[output truncated]';
+
+/** True when a grep answer was cut at the provider's output cap. */
+export const grepWasTruncated = (output: string): boolean => {
+    const text = output?.trimEnd() ?? '';
+    const lastLine = text.slice(text.lastIndexOf('\n') + 1).trim();
+    return lastLine === GREP_TRUNCATED_MARK;
+};
+
 /** Thrown by every accessor when the repository cannot be looked at. */
 export class RepoLookupUnavailableError extends Error {
     constructor(operation: string, reason: string) {

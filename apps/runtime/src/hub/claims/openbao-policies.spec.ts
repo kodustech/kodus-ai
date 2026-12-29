@@ -103,10 +103,12 @@ describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrat
     it('touches only the runtime AppRoles, the runtime policies, the claim token role and tokens by accessor; no secret path, no identity, sudo only to enable AppRole auth', () => {
         const ops = policy(OPS_ADMIN);
         for (const p of ops) {
-            expect(p.path).not.toMatch(/^(runtime-kv|identity|sys\/(seal|unseal|audit|raw|rotate|generate-root|init|storage|leases))/);
+            // Of the secrets mount, only its settings (runtime-kv/config: the versions kept per secret); never data or metadata.
+            if (p.path !== 'runtime-kv/config') expect(p.path).not.toMatch(/^(runtime-kv|identity|sys\/(seal|unseal|audit|raw|rotate|generate-root|init|storage|leases))/);
             if (p.capabilities.includes('sudo')) expect(p.path).toBe('sys/auth/approle');
             const allowed =
                 (p.path === 'sys/mounts/runtime-kv' && p.capabilities.sort().join() === 'create,update') ||
+                (p.path === 'runtime-kv/config' && p.capabilities.sort().join() === 'read,update') ||
                 (p.path === 'sys/auth/approle' && p.capabilities.sort().join() === 'create,sudo,update') ||
                 APPLIED_POLICIES.some((n) => p.path === `sys/policies/acl/${n}`) ||
                 p.path === 'sys/policies/acl' ||
@@ -124,6 +126,40 @@ describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrat
         // The legacy per-org policies are only listed and removed, never written.
         expect(ops.find((p) => p.path === 'sys/policies/acl/runtime-*')!.capabilities.sort()).toEqual(['delete', 'read']);
         expect(ops.find((p) => p.path === 'sys/policies/acl')!.capabilities).toEqual(['list']);
+    });
+});
+
+describe('OpenBao as shipped: the audit log names the accessor a session is ended with', () => {
+    it('writes token accessors as they are and nothing else in the clear', () => {
+        const server = parseHcl(readFileSync(join(ROOT, 'docker', 'openbao', 'config', 'openbao.hcl'), 'utf8'));
+        const audit = server.blocks.filter((b) => b.type === 'audit');
+        expect(audit).toHaveLength(1);
+        // Revoking by accessor is ops-admin's way to end a session (auth/token/revoke-accessor): an HMAC'd accessor
+        // cannot be given to it, and ops-admin has no sys/audit-hash.
+        expect(audit[0].body.attributes.options).toEqual({ file_path: 'stdout', hmac_accessor: 'false' });
+        expect(policy('kodus-runtime-ops-admin').some((p) => p.path === 'auth/token/revoke-accessor')).toBe(true);
+    });
+});
+
+describe('OpenBao as shipped: one version per secret, so a replaced value is not kept behind the new one', () => {
+    it('the self-initialization sets it on the mount, late in the list, and a first start never fails on it', () => {
+        const r = requestTo('runtime-kv/config');
+        expect(r?.body.attributes.operation).toBe('update');
+        expect(data(r)).toEqual({ max_versions: 1 });
+        // A KV v2 mount refuses requests until its upgrade ends, a moment after it is mounted: as late as the list allows
+        // (the hub's login stays last, what a readiness check waits for), and allowed to fail.
+        expect(r?.body.attributes.allow_failure).toBe(true);
+        expect(requests.at(-2)).toBe(r);
+        expect(requests.findIndex((x) => x.body.attributes.path === 'sys/mounts/runtime-kv')).toBe(0);
+    });
+
+    it('the roles script sets the same as ops-admin, and goes on when a store from before refuses it', () => {
+        const script = readFileSync(join(ROOT, 'scripts', 'runtime', 'openbao-apply-roles.sh'), 'utf8');
+        expect(script).toContain(`bao_call POST runtime-kv/config '{"max_versions":1}'`);
+        expect(script).toMatch(/"\$kv_versions" == 403 \]\]; then echo "note:/);
+        expect(policy('kodus-runtime-ops-admin').find((p) => p.path === 'runtime-kv/config')?.capabilities.sort()).toEqual(['read', 'update']);
+        // No AppRole reads an earlier version through the mount's settings: the API's and the hub's policies do not name it.
+        for (const name of ['kodus-runtime-api', 'kodus-runtime-hub']) expect(policy(name).some((p) => p.path === 'runtime-kv/config')).toBe(false);
     });
 });
 

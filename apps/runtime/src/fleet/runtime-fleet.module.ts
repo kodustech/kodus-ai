@@ -119,7 +119,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 sealer: this.sealer ?? new HubHostSealer({ hub, poll: { sleep: poll.sleep, attempts: 40, intervalMs: 3_000 } }),
                 poolOf: async (poolId: string) => (await store.pool(poolId))?.pool,
                 installation: c.installation,
-                bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
+                bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa, ...(c.hostVault ? { vault: c.hostVault } : {}) },
                 poll,
                 log,
                 egressHosts,
@@ -178,7 +178,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             templates,
             warmTemplates,
             installation: c.installation,
-            bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa },
+            bootstrap: { hubUrl: c.hubPublicUrl, hubCa: c.hubCa, ...(c.hostVault ? { vault: c.hostVault } : {}) },
             sealKey: c.secretSealKey,
             egressHosts,
             spares: spareStore,
@@ -196,6 +196,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
             spares: { store: spareStore, installation: c.installation, recentEnvironments: (poolId, withinMs) => store.recentEnvironments(poolId, withinMs), templates: warmTemplates, egressHosts, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)), log } },
             c.reconcileIntervalMs,
             { prune: (now) => pruneFleetHistory(store, now) },
+            () => store.newestOpenDemand(),
         );
         this.reconciler.start();
         this.logger.write('info', 'runtime-fleet started', { installation: c.installation, providers: this.providers.kinds() });

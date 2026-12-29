@@ -9,7 +9,10 @@ import (
 )
 
 // spellings is every variant of every secret at least MinKnownLen long,
-// longest first, without repeats.
+// longest first, without repeats: Variants, the value in one case (a host
+// that hands a header back lower-cased or upper-cased, as some do for a
+// name, a host or an address field) and moreSpellings (the other common
+// percent and JSON encoders).
 func spellings(secrets []string) []string {
 	set := map[string]bool{}
 	for _, s := range secrets {
@@ -17,6 +20,10 @@ func spellings(secrets []string) []string {
 			continue
 		}
 		for _, v := range Variants(s) {
+			set[v] = true
+		}
+		set[strings.ToLower(s)], set[strings.ToUpper(s)] = true, true
+		for _, v := range moreSpellings(s) {
 			set[v] = true
 		}
 	}

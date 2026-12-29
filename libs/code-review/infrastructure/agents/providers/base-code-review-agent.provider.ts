@@ -65,6 +65,7 @@ import { providerErrorFromResult } from '@libs/code-review/infrastructure/agents
 import {
     SPECIALISTS_CATEGORY,
     finishedSpecialists,
+    heavyLensesOf,
     keptByLensTotal,
     runningSpecialists,
 } from '@libs/code-review/infrastructure/agents/collaborators/specialist-agents';
@@ -1123,6 +1124,14 @@ export abstract class BaseCodeReviewAgentProvider {
                 turnsUsed: agentResult.steps,
                 durationMs,
                 ...(lensKept > 0 && { specialistFindings: lensKept }),
+                ...(agentResult.heavyLensOutcomes?.length
+                    ? {
+                          heavyLenses: heavyLensesOf(
+                              agentResult.heavyLensOutcomes,
+                              modelName,
+                          ),
+                      }
+                    : {}),
                 // Merge agent-loop-emitted warnings (currently none — the
                 // loop's warnings: [] is the PR1 placeholder) with the
                 // strategy warnings emitted in this provider above.

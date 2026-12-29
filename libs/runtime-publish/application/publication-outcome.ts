@@ -2,7 +2,7 @@ import type { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 import type { PreviewOffer } from '../domain/render-runtime-comment';
-import type { RunTargetWorkspaceRef } from '../domain/run-target';
+import type { PublishEnvironmentRef, RunTargetWorkspaceRef } from '../domain/run-target';
 import type { PublicationRetryState, PublicationScope } from '../domain/runtime-publication';
 import type { PublishRepository } from '../domain/runtime-publish.ports';
 
@@ -79,6 +79,8 @@ export type PublishTarget = {
     platformType: PlatformType;
     /** The commits every repository of a multi-repository Run ran at, as the product stored them; absent for one repository. */
     workspace?: RunTargetWorkspaceRef[];
+    /** The environment's own comment and check slot, when it shares its primary repository with others (run-target.ts). */
+    publishEnvironment?: PublishEnvironmentRef;
     /** The preview the comment and the check offer; absent: previews are off here. */
     preview?: PreviewOffer;
 };

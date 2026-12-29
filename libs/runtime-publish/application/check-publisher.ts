@@ -75,7 +75,7 @@ export class CheckPublisher {
             organizationId: target.scope.organizationId,
             repositoryId: target.scope.repositoryId,
             headSha: target.scope.headSha,
-            checkName: checkNameOf(publishEnvironmentOf({ repositoryId: target.scope.repositoryId, workspace: target.workspace })),
+            checkName: checkNameOf(publishEnvironmentOf({ repositoryId: target.scope.repositoryId, workspace: target.workspace, publishEnvironment: target.publishEnvironment })),
         };
         const owner = `${msg.key}#${randomUUID()}`;
         const slot = await this.slots.acquire(ref, owner);
@@ -166,7 +166,7 @@ export class CheckPublisher {
 
         const adapter = this.checks.getAdapter(platformType);
         // One check per environment the PR runs in, named with the environment: a later success elsewhere never hides a failure here.
-        const checkName = checkNameOf(publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace }));
+        const checkName = checkNameOf(publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace, publishEnvironment: target.publishEnvironment }));
         const repo = { owner: repository.owner, name: repository.name };
 
         // A connection that cannot create check runs (a GitHub personal

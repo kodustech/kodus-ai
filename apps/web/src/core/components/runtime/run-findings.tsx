@@ -546,7 +546,12 @@ export const FindingCard = ({
                                 {proof.request}
                             </code>
                         )}
-                        {finding.via && <ViaNote via={finding.via} />}
+                        {finding.via && (
+                            <ViaNote
+                                via={finding.via}
+                                alsoVia={finding.alsoVia}
+                            />
+                        )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
                         {finding.reproducible && (

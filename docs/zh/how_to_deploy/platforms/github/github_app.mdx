@@ -54,7 +54,7 @@ Webhook 通知 Kodus 关于拉取请求中的事件。
   ```
 
 - 确保 **Active** 选项已勾选
-- 将 **Secret** 留空
+- 将 **Secret** 设置为 `.env` 中 `CODE_MANAGEMENT_WEBHOOK_TOKEN` 的值。Kodus 用它校验每次投递；不设置也能工作，但无法区分其投递与伪造的投递
 
 ## 步骤 4：设置权限并订阅事件
 

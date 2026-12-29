@@ -63,6 +63,11 @@ export interface RuntimeEnvironmentView {
     /** Every repository of the environment, the primary first (an environment of the product table only). */
     repositories?: RuntimeEnvironmentRepositoryView[];
     state?: RuntimeEnvironmentState;
+    /**
+     * When the product row last asked for a setup. With `setup.requestedAt` it says how old the setup on its way is: the
+     * web waits for it only as long as the API does (isSetupInFlight, SETUP_IN_FLIGHT_MAX_MS).
+     */
+    setupRequestedAt?: string;
     /** The org admin's diagnostic hold for failed default-branch setups (§11 runbook). */
     diagnosticHold?: boolean;
     /**
@@ -92,6 +97,11 @@ export interface RuntimeEnvironmentView {
     effectiveForkPullRequests?: ForkPullRequestPolicy;
     /** The org's secrets in this environment's previews (none, or the same as its Runs); set only for an environment of the product table. */
     previewSecrets?: PreviewSecrets;
+    /**
+     * Which PRs of its repository need this environment, when the repository has several (a monorepo's apps, one product
+     * in two shapes). Null: every PR. Set only for an environment of the product table.
+     */
+    scope?: { paths: string[]; ignore?: string[]; diffMentions?: string[] } | null;
     /**
      * The warm pool: the size when ready (the admin's choice, null: the plan's default) and the plan's bounds,
      * when it is kept ready (policy), what the cell holds now and why, the month's estimated spend and the

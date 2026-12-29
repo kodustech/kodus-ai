@@ -257,7 +257,8 @@ fi
 # is encrypted under the unseal key it holds).
 # Rerun as well when the server half is missing: an earlier layout kept it (the ops-admin AppRole included) under .runtime-certs,
 # and when api.env still names the API's variables RUNTIME_OPENBAO_* (they are API_RUNTIME_OPENBAO_* now).
-if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" ]] && grep -q '^API_RUNTIME_OPENBAO_ADDR=' "$CERTS/openbao/api.env"; then step "OpenBao material already present"
+# And when the hub's AppRole is still in the directory every service mounts (it is in .runtime-openbao/hub now, runtime-hub's alone).
+if [[ -f "$CERTS/openbao/api.env" && -f "$ROOT/.runtime-openbao/unseal.key" && -f "$ROOT/.runtime-openbao/hub/hub-secret-id" && ! -e "$CERTS/openbao/hub-secret-id" ]] && grep -q '^API_RUNTIME_OPENBAO_ADDR=' "$CERTS/openbao/api.env"; then step "OpenBao material already present"
 else step "generating the OpenBao material"; "$ROOT/scripts/runtime/dev-openbao.sh" "$CERTS"; fi
 
 # 5. Compose overrides and pool file ----------------------------------------------------------------

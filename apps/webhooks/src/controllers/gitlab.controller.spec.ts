@@ -84,6 +84,7 @@ it('accepts a burst and queues only configured pushes with at most 16 lookups in
     expect(execute).toHaveBeenCalledWith({
         platformType: 'GITLAB',
         event: 'Push Hook',
+        signature: null,
         payload: {
             project: { id: 17, default_branch: 'main' },
             ref: 'refs/heads/other',

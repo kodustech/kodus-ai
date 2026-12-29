@@ -33,6 +33,12 @@ PREVIEW_DOMAIN="${RUNTIME_PREVIEW_DOMAIN:-kodus-preview.localhost}"
 CELL_ID="${2:-cell-dev-1}"
 DAYS_LEAF=1   # short-lived, like the certificates the hub issues
 command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 1; }
+# A dev service started before this script covers the directory with a tmpfs (docker-compose.dev.yml), and Docker then
+# leaves it here as an empty mount point, owned by root on Linux.
+if [[ -e "$OUT" && ! -w "$OUT" ]]; then
+  echo "$OUT is not writable by $(id -un) (a container may have created it as an empty mount point): give it to that user and run this again" >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 chmod 700 "$OUT"
 umask 077

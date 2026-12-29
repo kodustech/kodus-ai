@@ -1,4 +1,4 @@
-import { setupTurn, type SetupWorkflowLite } from './setup-turn';
+import { SETUP_TURN_MAX_WAIT_MS, setupTurn, type SetupWorkflowLite } from './setup-turn';
 
 const w = (id: string, createdAt: number, status: string): SetupWorkflowLite => ({ workflowID: `setup:env-1:${id}`, createdAt, status });
 const me = w('b', 200, 'PENDING');
@@ -35,5 +35,18 @@ describe('setupTurn: one setup of an environment builds at a time, and the newes
     it('breaks a tie on the creation time by workflow id, and never counts itself or an admission rejection', () => {
         expect(setupTurn(w('b', 100, 'PENDING'), [w('a', 100, 'PENDING')])).toBe('wait');
         expect(setupTurn(w('a', 100, 'PENDING'), [w('a', 100, 'PENDING'), { ...w('z', 300, 'SUCCESS'), workflowID: 'setup:env-1:z:admission-rejected' }])).toBe('go');
+    });
+});
+
+describe('setupTurn: a setup waits for an earlier one only so long', () => {
+    it('stops waiting past SETUP_TURN_MAX_WAIT_MS from its own creation: the earlier one is stuck, this one ends', () => {
+        expect(setupTurn(me, [w('a', 100, 'PENDING')], 200 + SETUP_TURN_MAX_WAIT_MS + 1)).toBe('expired');
+        expect(setupTurn(me, [w('a', 100, 'PENDING')], 200 + SETUP_TURN_MAX_WAIT_MS)).toBe('wait');
+        // Only a wait expires: a setup whose turn came, or that a newer one supersedes, is decided as before.
+        expect(setupTurn(me, [w('a', 100, 'SUCCESS')], 200 + 10 * SETUP_TURN_MAX_WAIT_MS)).toBe('go');
+    });
+
+    it('waits as long as the product keeps a request on its way (SETUP_IN_FLIGHT_MAX_MS)', () => {
+        expect(SETUP_TURN_MAX_WAIT_MS).toBe(3 * 60 * 60 * 1_000);
     });
 });

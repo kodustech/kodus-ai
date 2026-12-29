@@ -622,9 +622,11 @@ describe('TeamMemberService — deterministic logic', () => {
                 const { openInvitation } = jest.requireActual(
                     '@libs/identity/domain/user/invitation-token',
                 );
+                // Mailed: the email's recipient holds it.
                 expect(openInvitation(token)).toEqual({
                     userId: 'insider',
                     email: 'insider@acme.dev',
+                    mailed: true,
                 });
                 // Sealed, not encoded: under another key it does not open.
                 process.env.API_CRYPTO_KEY = 'ef'.repeat(32);
@@ -660,6 +662,72 @@ describe('TeamMemberService — deterministic logic', () => {
 
             expect(createNewUser).not.toHaveBeenCalled();
             expect(response.results).toEqual([]);
+        });
+    });
+
+    describe('updateOrCreateMembers — the invited address has one reading', () => {
+        const build = () => {
+            const usersService = {
+                findOne: jest.fn(),
+                findInOrganizationByEmailsIgnoringCase: jest
+                    .fn()
+                    .mockResolvedValue([]),
+                findUsersWithEmailsInDifferentOrganizations: jest
+                    .fn()
+                    .mockResolvedValue([]),
+            };
+            const service = makeService({}, usersService, {});
+            jest.spyOn(service, 'findManyByOrganizationId').mockResolvedValue(
+                [],
+            );
+            const createNewUser = jest
+                .spyOn(service as any, 'createNewUser')
+                .mockResolvedValue({ uuid: 'u-1', email: 'x' });
+            return { service, usersService, createNewUser };
+        };
+
+        it.each([
+            '"a@example.test@"@other.test',
+            'a@other.test@example.test',
+            'Name <a@example.test>',
+            'a b@example.test',
+            'example.test',
+        ])('refuses %s before it becomes a user', async (email) => {
+            const { service, usersService, createNewUser } = build();
+
+            const response = await service.updateOrCreateMembers(
+                [{ email }] as any,
+                { organizationId: 'org-1', teamId: 'team-1' },
+            );
+
+            expect(response.success).toBe(false);
+            expect(response.results).toEqual([
+                expect.objectContaining({ email, status: 'invalid_email' }),
+            ]);
+            expect(createNewUser).not.toHaveBeenCalled();
+            expect(
+                usersService.findInOrganizationByEmailsIgnoringCase,
+            ).not.toHaveBeenCalledWith(
+                expect.anything(),
+                expect.arrayContaining([email]),
+            );
+        });
+
+        it('reads an address with surrounding blanks as the address itself', async () => {
+            const { service, usersService } = build();
+
+            await service
+                .updateOrCreateMembers([{ email: '  dev@acme.test ' }] as any, {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                })
+                .catch(() => undefined);
+
+            const looked = JSON.stringify(
+                usersService.findInOrganizationByEmailsIgnoringCase.mock.calls,
+            );
+            expect(looked).toContain('"dev@acme.test"');
+            expect(looked).not.toContain(' dev@acme.test');
         });
     });
 
@@ -878,7 +946,6 @@ describe('TeamMemberService — deterministic logic', () => {
                     {
                         email: 'taken@other.dev',
                         status: 'user_already_registered_in_other_organization',
-                        uuid: 'u-x',
                         message:
                             'User already registered in another organization',
                     },
@@ -1184,7 +1251,6 @@ describe('TeamMemberService — deterministic logic', () => {
                         {
                             email: 'bob@acme.dev',
                             status: 'user_already_registered_in_other_organization',
-                            uuid: 'u-other',
                             message:
                                 'User already registered in another organization',
                         },

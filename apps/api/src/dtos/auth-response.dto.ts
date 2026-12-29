@@ -14,38 +14,9 @@ export class AuthTokensResponseDto extends ApiResponseBaseDto {
     data: AuthTokensDto;
 }
 
-export class AuthLogoutDetailsDto {
-    @ApiProperty({ format: 'date-time' })
-    expiresAt: string;
-
-    @ApiProperty()
-    refreshToken: string;
-}
-
 export class AuthLogoutResponseDataDto {
-    @ApiProperty({ format: 'uuid' })
-    uuid: string;
-
-    @ApiProperty({ format: 'date-time' })
-    createdAt: string;
-
-    @ApiProperty({ format: 'date-time' })
-    updatedAt: string;
-
     @ApiProperty()
-    refreshToken: string;
-
-    @ApiProperty({ format: 'date-time' })
-    expiryDate: string;
-
-    @ApiProperty()
-    used: boolean;
-
-    @ApiProperty({ type: AuthLogoutDetailsDto })
-    authDetails: AuthLogoutDetailsDto;
-
-    @ApiProperty()
-    authProvider: string;
+    success: boolean;
 }
 
 export class AuthLogoutResponseDto extends ApiResponseBaseDto {

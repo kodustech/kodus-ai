@@ -1,4 +1,5 @@
 import { insertionOrderJson, sha256Hex } from '@libs/runtime/contracts/derive-id';
+import { lineCovers } from '@libs/runtime/contracts/run-plan';
 
 import type { RunProjectionStore, RuntimeRunProjection } from '@libs/runtime/run';
 
@@ -26,7 +27,12 @@ import type { AgentPlan } from '../agent/runtime-agent';
 // was used was taken again after the role existed, its two probes refused
 // again, and the reuse skipped the reconnaissance that would have named it.
 // The same holds for a probe answered 404 on every round (route_not_served): a
-// plan made against an app that did not serve the route is asked again.
+// plan made against an app that did not serve the route is asked again. Nor one
+// with a probe that was never sent (probe_not_sent): its preparation asks for
+// something the app does not have, and would fail the same way every time. And for
+// a plan that declined an entry point for want of a login (cause needs_login):
+// the PR comment asks for a test account, and the accounts the Run is given are
+// not in the key, so the next Run asks the planner again with what it has now.
 
 /** Earlier Runs of the same PR read for a plan, newest first. */
 export const PLAN_REUSE_RUNS = 3;
@@ -43,6 +49,15 @@ export interface PlanReuseInput {
     plannerVersion: string;
     /** The recipe the Run booted with (its content): its roles and notes reach the planner. */
     recipe?: string;
+    /** What the PR's author wrote: an edited title or description is another question to the planner. */
+    pullRequest?: { title?: string; description?: string };
+    /**
+     * The environment's test accounts as the planner is told them: header roles (name, service, header, scheme) and email &
+     * password logins (name, kind 'session'). An account added since a plan was made changes the question; never a value.
+     */
+    accounts?: { roles: Array<[string, string, string, string?]>; logins: string[] };
+    /** The app holds a secret (Claim.holdsAppSecret): the plan was made with no browser and no command, so it only stands while that holds. */
+    holdsAppSecret?: boolean;
 }
 
 /** The key of a plan's input: two Runs with the same key ask the planner the same question. */
@@ -51,6 +66,10 @@ export function planReuseKey(input: PlanReuseInput): string {
     // The recipe is appended only when there is one, so a key made without it keeps the value shipped releases stored.
     const parts: unknown[] = [input.plannerVersion, input.headSha, input.baseSha, input.environmentId, [...input.entryPoints].sort(), input.targets];
     if (input.recipe !== undefined) parts.push(sha256Hex(input.recipe));
+    // Appended only when the environment has an account, so a key made without one keeps its stored value.
+    if (input.accounts && (input.accounts.roles.length || input.accounts.logins.length)) parts.push({ accounts: input.accounts });
+    if (input.pullRequest) parts.push({ pullRequest: sha256Hex(JSON.stringify([input.pullRequest.title ?? '', input.pullRequest.description ?? ''])) });
+    if (input.holdsAppSecret) parts.push({ holdsAppSecret: true });
     return sha256Hex(insertionOrderJson(parts));
 }
 
@@ -78,14 +97,21 @@ function planOf(steps: Array<{ name: string; output: unknown }>): unknown {
     return late && !late.claimFailure ? late : undefined;
 }
 
-/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve ("<entry point>: <why>"). */
+/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve, by name or by a folder above it. */
 function declaresGaps(run: RuntimeRunProjection, plan: AgentPlan): boolean {
-    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => c.startsWith(`${u.entryPoint}:`)));
+    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => lineCovers(c, u.entryPoint)));
 }
 
-/** A Run in which a probe was refused on every round (the app wanted a credential the plan did not send): its plan is asked again. */
+const ASK_AGAIN: ReadonlySet<string> = new Set(['not_authenticated', 'route_not_served', 'probe_not_sent']);
+
+/** A Run in which a probe was refused on every round, or never sent: its plan is asked again. */
 function refusedProbes(run: RuntimeRunProjection): boolean {
-    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && (u.inconclusiveCause === 'not_authenticated' || u.inconclusiveCause === 'route_not_served'));
+    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && !!u.inconclusiveCause && ASK_AGAIN.has(u.inconclusiveCause));
+}
+
+/** A plan that declined an entry point because no test account could log in to it: its next Run asks again. */
+function declinedForLogin(plan: AgentPlan): boolean {
+    return (plan.declinedCauses ?? []).some((d) => d.cause === 'needs_login');
 }
 
 export class StepPastPlans implements PastPlans {
@@ -104,7 +130,7 @@ export class StepPastPlans implements PastPlans {
         for (const r of same) {
             const steps = await this.listSteps(r.runId);
             const plan = steps && planOf(steps);
-            if (reusable(plan, q.key) && declaresGaps(r, plan) && !refusedProbes(r)) return { runId: r.runId, plan };
+            if (reusable(plan, q.key) && declaresGaps(r, plan) && !refusedProbes(r) && !declinedForLogin(plan)) return { runId: r.runId, plan };
         }
         return undefined;
     }

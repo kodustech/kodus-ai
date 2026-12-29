@@ -16,6 +16,20 @@ const run = (patch: Partial<RuntimeRunSummary> = {}): RuntimeRunSummary => ({
 });
 
 describe("a row of the Runs list", () => {
+    it("a Run left only with changes no request reaches reads as its check does: review as code, nothing waiting", () => {
+        const row = runListRow(
+            run({
+                state: "partly_tested",
+                check: {
+                    conclusion: "neutral",
+                    title: "No request reaches these changes · review them as code",
+                },
+            }),
+        );
+        expect(row.verdict).toEqual({ label: "Review as code", tone: "neutral" });
+        expect(row.detail).toBe("No request reaches these changes");
+    });
+
     it("reads its verdict once: a check title that repeats the state adds nothing", () => {
         const row = runListRow(
             run({
@@ -110,4 +124,55 @@ describe("a row of the Runs list", () => {
             expect(runListRow(run({ prTitle })).prTitle).toBeUndefined();
         },
     );
+    describe("a partly tested Run that compared none of the PR's entry points", () => {
+        it("reads Nothing tested, as the PR list and the Run page say", () => {
+            const row = runListRow(
+                run({
+                    state: "partly_tested",
+                    tested: 0,
+                    check: { conclusion: "neutral", title: "Nothing tested" },
+                }),
+            );
+            expect(row.verdict).toEqual({
+                label: "Nothing tested",
+                tone: "alert",
+            });
+            expect(row.detail).toBeUndefined();
+        });
+
+        it("keeps only what the check adds, whether the check was titled before or after the words changed", () => {
+            for (const title of [
+                "Nothing tested · 3 blocked outbound requests",
+                "Partly tested · 3 blocked outbound requests",
+            ]) {
+                expect(
+                    runListRow(
+                        run({
+                            state: "partly_tested",
+                            tested: 0,
+                            check: { conclusion: "neutral", title },
+                        }),
+                    ).detail,
+                ).toBe("3 blocked outbound requests");
+            }
+            expect(
+                runListRow(
+                    run({
+                        state: "partly_tested",
+                        tested: 0,
+                        check: { conclusion: "neutral", title: "Partly tested" },
+                    }),
+                ).detail,
+            ).toBeUndefined();
+        });
+
+        it("reads Partly tested once a path was compared, and from an older API that sends no count", () => {
+            for (const tested of [2, undefined]) {
+                expect(
+                    runListRow(run({ state: "partly_tested", tested })).verdict
+                        .label,
+                ).toBe("Partly tested");
+            }
+        });
+    });
 });

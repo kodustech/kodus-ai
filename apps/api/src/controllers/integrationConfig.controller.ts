@@ -27,10 +27,13 @@ import {
 } from '@nestjs/swagger';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
 import { ApiArrayResponseDto } from '../dtos/api-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Integration Config')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('integration-config')
 export class IntegrationConfigController {
     constructor(

@@ -50,5 +50,6 @@ Imported by:
 - [`libs/runtime-publish/infrastructure`](../infrastructure/AGENTS.md)
 - [`libs/runtime/api`](../../runtime/api/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../../runtime/api/application/use-cases/AGENTS.md)
+- [`libs/runtime/api/infrastructure`](../../runtime/api/infrastructure/AGENTS.md)
 
 <!-- module-map:end -->

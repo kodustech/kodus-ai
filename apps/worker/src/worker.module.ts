@@ -33,6 +33,7 @@ import { FeatureGateModule } from '@libs/feature-gate/modules/feature-gate.modul
 import { ConditionalApprovalAccessService } from '@libs/code-review/infrastructure/approval/conditional-approval-access.service';
 import { CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN } from '@libs/code-review/domain/approval/conditional-approval-access.contract';
 import { LicenseModule } from '@libs/ee/license/license.module';
+import { PermissionValidationModule } from '@libs/ee/shared/permission-validation.module';
 import { ParametersModule } from '@libs/organization/modules/parameters.module';
 import { TeamModule } from '@libs/organization/modules/team.module';
 import { PlatformDataModule } from '@libs/platformData/platformData.module';
@@ -209,6 +210,8 @@ export class WorkerModule {
                 // that token.
                 CockpitModule,
                 OrganizationModule,
+                // The PR-type classifier reads the self-hosted org's BYOK model.
+                PermissionValidationModule,
             ],
             providers: [
                 WorkerDrainService,

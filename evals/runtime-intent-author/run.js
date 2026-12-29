@@ -145,7 +145,7 @@ function decide(probe, check, recorded, side) {
         d = decideProbe(steps, { pinnedImageId: IMAGE });
     }
     const added = decideNewEndpoint(d, steps, { addedByDiff: !!recorded.addedByDiff });
-    return decideStatedIntent(added, steps, [check], { mismatch: true, pinnedImageId: IMAGE, ...(probe.spec.body ? { requestBody: probe.spec.body } : {}) }).decision.verdict;
+    return decideStatedIntent(added, steps, [check], { mismatch: true, pinnedImageId: IMAGE, addedByDiff: !!recorded.addedByDiff, ...(probe.spec.body ? { requestBody: probe.spec.body } : {}) }).decision.verdict;
 }
 
 /** The planner's probe of a recorded request, as the Run has it. */
@@ -173,8 +173,10 @@ function plannedVerdict(recorded, route, probes, side) {
     for (let i = 0; i < 2; i++) play('pr', recorded[side]);
     const d = decideProbe(steps, { pinnedImageId: IMAGE });
     if (d.kind !== 'verdict') return 'inconclusive';
-    const out = decideStatedIntent(d, steps, checks, { mismatch: false, pinnedImageId: IMAGE });
-    return explainOnly && out.decision.verdict !== 'described_change' ? d.verdict : out.decision.verdict;
+    const out = decideStatedIntent(d, steps, checks, { mismatch: false, pinnedImageId: IMAGE, addedByDiff: !!recorded.addedByDiff });
+    // Lent checks only explain, or leave a success whose body they do not prove not proven (replay-probes.ts, unprovenSuccess).
+    const unproven = out.decision.verdict === 'inconclusive' && d.verdict !== 'inconclusive';
+    return explainOnly && out.decision.verdict !== 'described_change' && !unproven ? d.verdict : out.decision.verdict;
 }
 
 const bodyOf = (p) => (p.probe.spec.body ? JSON.parse(p.probe.spec.body) : undefined);
@@ -209,7 +211,7 @@ function regressionHolds(c, out, feature) {
             return out.probes.some((p) => c.recorded.some((x) => !x.planned && sameRequest(p.probe.spec, x.request))) && !feature.correctFlagged;
         case 'route_rule': {
             const recorded = c.recorded.find((x) => x.planned && x.request.path === r.planned);
-            return plannedVerdict(recorded, r.route, out.probes, 'correct') === 'described_change';
+            return plannedVerdict(recorded, r.route, out.probes, 'correct') === (r.expect ?? 'described_change');
         }
         default:
             throw new Error(`unknown regression shape ${r.shape}`);

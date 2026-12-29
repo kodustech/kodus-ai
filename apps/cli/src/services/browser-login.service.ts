@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
 import open from 'open';
@@ -32,6 +33,8 @@ export interface BrowserLoginResult {
 
 interface CallbackResult {
     state: string;
+    /** One-time code from the server; absent when the server predates it. */
+    code?: string;
 }
 
 /**
@@ -43,10 +46,13 @@ interface CallbackResult {
  *      verification URI (already composed from API_FRONTEND_URL on the
  *      server side, so self-hosted just works).
  *   3. Open the verification URI in the user's browser.
- *   4. After the user clicks "Authorize" on the web, the backend redirects
- *      the browser to http://127.0.0.1:<port>/callback?state=<state>.
- *   5. Server resolves the callback, then we GET /cli/auth/login-poll?state=
- *      over HTTPS to fetch the JWT. The token never traverses the browser.
+ *   4. After the user clicks "Authorize" on the web, the browser is sent to
+ *      http://127.0.0.1:<port>/callback?state=<state>&code=<one-time code>.
+ *   5. We POST /cli/auth/login-poll with state, code and the PKCE verifier
+ *      (RFC 7636) over HTTPS to fetch the JWT. The token never traverses the
+ *      browser, and only this process holds the verifier, so neither the
+ *      state nor a session opened elsewhere and approved by this user can
+ *      be redeemed elsewhere.
  */
 export async function loginViaBrowser({
     onOpenUrl,
@@ -54,9 +60,13 @@ export async function loginViaBrowser({
     onOpenUrl?: (url: string) => void;
 } = {}): Promise<BrowserLoginResult> {
     const { server, port, callbackPromise } = await startCallbackServer();
+    const codeVerifier = randomBytes(32).toString('base64url');
+    const codeChallenge = createHash('sha256')
+        .update(codeVerifier)
+        .digest('base64url');
 
     try {
-        const init = await cliAuthApi.initLoopback(port);
+        const init = await cliAuthApi.initLoopback(port, codeChallenge);
 
         if (onOpenUrl) {
             onOpenUrl(init.verificationUri);
@@ -91,7 +101,11 @@ export async function loginViaBrowser({
             );
         }
 
-        const tokens = await pollUntilTerminal(init.state);
+        // A server without the one-time code predates it; it only knows the
+        // state-based poll.
+        const tokens = callback.code
+            ? await redeem(init.state, callback.code, codeVerifier)
+            : await pollUntilTerminal(init.state);
         return tokens;
     } finally {
         await closeServer(server);
@@ -140,7 +154,10 @@ async function startCallbackServer(): Promise<{
             rejectCallback(new Error('Callback missing state parameter'));
             return;
         }
-        resolveCallback({ state });
+        resolveCallback({
+            state,
+            code: url.searchParams.get('code') ?? undefined,
+        });
     });
 
     // Don't keep keep-alive sockets idle — the browser will sometimes hold
@@ -174,6 +191,29 @@ function closeServer(server: http.Server): Promise<void> {
         }
         server.close(() => resolve());
     });
+}
+
+async function redeem(
+    state: string,
+    code: string,
+    codeVerifier: string,
+): Promise<BrowserLoginResult> {
+    const response = await cliAuthApi.redeem({ state, code, codeVerifier });
+    if (response.status !== 'completed') {
+        throw new Error(
+            `Authorization could not be completed (${response.status}). Run \`kodus auth login\` again.`,
+        );
+    }
+    if (!response.accessToken || !response.refreshToken) {
+        throw new Error(
+            'Authorization completed but the server returned no tokens',
+        );
+    }
+    return {
+        accessToken: response.accessToken,
+        refreshToken: response.refreshToken,
+        userEmail: response.userEmail,
+    };
 }
 
 async function pollUntilTerminal(state: string): Promise<BrowserLoginResult> {

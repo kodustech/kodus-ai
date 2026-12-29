@@ -24,6 +24,8 @@ import {
 import type { RuntimeAuthorization } from '../run-access.service';
 import { defaultAliasOf, RuntimeEnvironmentMembers } from '../environment-members.service';
 import { ensureEnvironment } from '../environment-provisioning';
+import { ensureEnvironmentNameFree } from '../environment-names';
+import { InvalidEnvironmentScopeError, parseEnvironmentScope, type EnvironmentScope } from '../../domain/environment-scope';
 import { RuntimeSetupRequester } from '../runtime-setup-requester.service';
 import { orgOf, validId } from './environment-view';
 
@@ -40,6 +42,8 @@ export interface CreateEnvironmentInput {
     repositoryId?: unknown;
     repositories?: CreateEnvironmentRepositoryInput[];
     recipe?: { content: string; files?: AuthoredFile[] };
+    /** Which PRs of its repository need this environment (environment-scope.ts); absent or null: every PR. */
+    scope?: unknown;
 }
 
 /**
@@ -78,7 +82,15 @@ export class CreateRuntimeEnvironmentUseCase {
         const isStandalone =
             input.name !== undefined ||
             (Array.isArray(input.repositories) && input.repositories.length > 0) ||
-            input.recipe !== undefined;
+            input.recipe !== undefined ||
+            (input.scope !== undefined && input.scope !== null);
+        let scope: EnvironmentScope | null = null;
+        try {
+            scope = input.scope === undefined ? null : parseEnvironmentScope(input.scope);
+        } catch (e) {
+            if (e instanceof InvalidEnvironmentScopeError) throw new BadRequestException(e.message);
+            throw e;
+        }
 
         if (!isStandalone) {
             if (!validId(input.repositoryId)) throw new BadRequestException('repositoryId is required');
@@ -181,6 +193,8 @@ export class CreateRuntimeEnvironmentUseCase {
         }
 
         const [primary, ...extras] = resolvedRepos;
+        // Several environments of one repository are told apart by name: the new one may not take a sibling's.
+        await ensureEnvironmentNameFree(this.environments, { organizationId, repositoryId: primary.repositoryId }, trimmedName || defaultAliasOf(primary.repositoryName));
         const env = await this.environments.create({
             organizationId,
             teamId,
@@ -188,6 +202,7 @@ export class CreateRuntimeEnvironmentUseCase {
             repositoryId: primary.repositoryId,
             repositoryName: primary.repositoryName,
             ...(submittedRecipe ? { submittedRecipe } : {}),
+            ...(scope ? { scope } : {}),
         });
 
         // The primary's row carries what was asked of it: a create with triggers false must never start Runs on its PRs.

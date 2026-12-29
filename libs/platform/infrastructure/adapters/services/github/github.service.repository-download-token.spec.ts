@@ -442,3 +442,31 @@ describe('GithubService.repositorySourceApiHost (part of the Runtime source scop
         await expect(t.service.repositorySourceApiHost(org)).rejects.toMatchObject({ reason: 'unsupported_auth' });
     });
 });
+
+describe('GithubService.issueSubmoduleDownloadToken', () => {
+    const commons = (overrides: Record<string, unknown> = {}) => narrow({ repositories: [{ id: 42, full_name: 'acme/commons' }], ...overrides });
+
+    it('asks the installation for the submodule repository by name, contents:read only', async () => {
+        const t = makeService({ response: commons() });
+        await expect(t.service.issueSubmoduleDownloadToken({ organizationAndTeamData: org, fullName: 'acme/commons' })).resolves.toEqual({ token: TOKEN, expiresAt: EXPIRES });
+        expect(t.request).toHaveBeenCalledWith('POST /app/installations/{installation_id}/access_tokens', { installation_id: 987, repositories: ['commons'], permissions: { contents: 'read' } });
+    });
+
+    it('names the repository when the installation does not reach it (GitHub answers 422)', async () => {
+        const t = makeService({});
+        t.request.mockRejectedValueOnce(Object.assign(new Error('Unprocessable'), { status: 422 }));
+        await expect(t.service.issueSubmoduleDownloadToken({ organizationAndTeamData: org, fullName: 'acme/commons' })).rejects.toMatchObject({ reason: 'no_installation', message: expect.stringContaining('acme/commons') });
+    });
+
+    it("refuses and revokes a token for another owner's repository of the same name", async () => {
+        const t = makeService({ response: commons({ repositories: [{ id: 42, full_name: 'other/commons' }] }) });
+        await expect(t.service.issueSubmoduleDownloadToken({ organizationAndTeamData: org, fullName: 'acme/commons' })).rejects.toMatchObject({ reason: 'no_installation' });
+        expect(t.revoke).toHaveBeenCalledWith(TOKEN);
+    });
+
+    it('never hands out the PAT of a token-auth organization', async () => {
+        const t = makeService({ authDetail: { authMode: AuthMode.TOKEN, installationId: undefined, authToken: encrypt('ghp_personal') } });
+        await expect(t.service.issueSubmoduleDownloadToken({ organizationAndTeamData: org, fullName: 'acme/commons' })).rejects.toMatchObject({ reason: 'personal_token' });
+        expect(t.request).not.toHaveBeenCalled();
+    });
+});

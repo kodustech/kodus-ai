@@ -1,4 +1,5 @@
 import type { RepoReader } from '../repo-reader';
+import { ENTRY_FINDER_LIMITS } from './entry-finder';
 import { entriesReaching } from './reach';
 
 const treeOf = (files: Record<string, string>): RepoReader => ({
@@ -50,6 +51,23 @@ const SHOP = {
 const lines = (text: string, needle: string) => [text.split('\n').findIndex((l) => l.includes(needle)) + 1];
 
 describe('entries reaching a changed function', () => {
+    it('reads a Nest controller prefix bound to a same-file constant, and gives no route for one it cannot read', async () => {
+        const target = 'src/things/things.service.ts';
+        const service = 'export class ThingsService {\n  record() {\n    return 1;\n  }\n}';
+        const controller = (head: string) =>
+            `import { ThingsService } from './things.service';\n${head}\nexport class ThingsController {\n  constructor(private readonly things: ThingsService) {}\n  @Post('/changed')\n  changed() { return this.things.record(); }\n}`;
+        const files = { [target]: service, 'src/things/things.controller.ts': controller("export const THINGS_PATH = '/things/events';\n@Controller(THINGS_PATH)") };
+        const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf(files) }, [target], [target], () => [3]);
+        // The handler's references are keyed by the whole route, so the change is followed into it.
+        expect((entries[target] ?? []).map((e) => [e.declared, e.calls])).toEqual([['POST /things/events/changed', 'yes']]);
+        const imported = { [target]: service, 'src/things/things.controller.ts': controller("import { THINGS_PATH } from './paths';\n@Controller(THINGS_PATH)") };
+        const none = await entriesReaching({ base: treeOf(imported), head: treeOf(imported) }, [target], [target], () => [3]);
+        expect(none.entries[target] ?? []).toEqual([]);
+        const options = { [target]: service, 'src/things/things.controller.ts': controller("@Controller({ path: 'things/events', version: '1' })") };
+        const withOptions = await entriesReaching({ base: treeOf(options), head: treeOf(options) }, [target], [target], () => [3]);
+        expect((withOptions.entries[target] ?? []).map((e) => [e.declared, e.calls])).toEqual([['POST /things/events/changed', 'yes']]);
+    });
+
     it('ranks the route whose handler calls the changed function first, and serves it at the emulator URL of its export', async () => {
         const target = 'functions/order/src/api/utils/bag.ts';
         const { entries } = await entriesReaching({ base: treeOf(SHOP), head: treeOf({ ...SHOP, [target]: BAG_AFTER }) }, [target], [target], () => lines(BAG_AFTER, 'product.description'));
@@ -63,6 +81,82 @@ describe('entries reaching a changed function', () => {
             function: { exportName: 'order-checkout', region: 'us-central1' },
             urlPath: '/shop-dev/us-central1/order-checkout/v1/orders',
             chain: [target, 'functions/order/src/api/controllers/orders.ts', 'functions/order/src/api/routes.ts', 'functions/order/src/api/app.ts', 'functions/order/src/codebases/core.ts'],
+        });
+    });
+
+    describe('a route file with several routers', () => {
+        const target = 'functions/order/src/api/utils/bag.ts';
+        const routes = 'functions/order/src/api/routes.ts';
+        const reached = async (files: Record<string, string>) => {
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: BAG_AFTER }) }, [target], [target], () => lines(BAG_AFTER, 'product.description'));
+            return entries[target].map((e) => [e.route, e.calls, e.urlPath]);
+        };
+        const code = (...body: string[]) => ["import { Router } from 'express';", "import { createOrder, listOrders } from './controllers/orders';", ...body].join('\n');
+        const app = (...body: string[]) => ["import express from 'express';", ...body, 'export default app;'].join('\n');
+
+        it('serves a route of a router nested in the same file under both prefixes', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', 'const mineRouter = Router();', "mineRouter.post('/by-paths', createOrder);", "router.use('/mine', signedIn, mineRouter);", "router.get('/orders', listOrders);", 'export default router;'),
+            };
+            expect(await reached(files)).toEqual([
+                ['POST /v1/mine/by-paths', 'yes', '/shop-dev/us-central1/order-checkout/v1/mine/by-paths'],
+                ['GET /v1/orders', 'no', '/shop-dev/us-central1/order-checkout/v1/orders'],
+            ]);
+        });
+
+        it('keeps the prefix of the nested router when no function serves the app', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', 'const mineRouter = Router();', "mineRouter.post('/by-paths', createOrder);", "router.use('/mine', mineRouter);", 'export default router;'),
+                'functions/order/src/codebases/core.ts': "import app from '../api/app';\nexport const checkout = app;",
+            };
+            expect(await reached(files)).toEqual([['POST /mine/by-paths', 'yes', undefined]]);
+        });
+
+        it('gives the same path on two routers its own handler and its own mount', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('export const ordersRouter = Router();', 'export const storeOrdersRouter = Router();', "ordersRouter.post('/', listOrders);", "storeOrdersRouter.post('/', createOrder);"),
+                'functions/order/src/api/app.ts': app("import { ordersRouter, storeOrdersRouter } from './routes';", 'const app = express();', "app.use('/orders', ordersRouter);", "app.use('/stores/:storeId/orders', storeOrdersRouter);"),
+            };
+            expect((await reached(files)).map(([route, calls]) => [route, calls])).toEqual([
+                ['POST /stores/:storeId/orders', 'yes'],
+                ['POST /orders', 'no'],
+            ]);
+        });
+
+        it('keeps the handler of a route declared on no named router beside a named one', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', "router.get('/orders', listOrders);", "Router().get('/orders', createOrder);", 'export default router;'),
+            };
+            expect((await reached(files)).map(([route, calls]) => [route, calls])).toEqual([
+                ['GET /v1/orders', 'yes'],
+                ['GET /v1/orders', 'no'],
+            ]);
+        });
+
+        it('names no prefix for a router the file above does not import, rather than its neighbour\'s', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('export const ordersRouter = Router();', 'export const storeOrdersRouter = Router();', "ordersRouter.get('/list', listOrders);", "storeOrdersRouter.post('/new', createOrder);"),
+                'functions/order/src/api/app.ts': app("import { ordersRouter } from './routes';", 'const app = express();', "app.use('/orders', ordersRouter);"),
+            };
+            expect(await reached(files)).toEqual([
+                ['POST /new', 'yes', undefined],
+                ['GET /orders/list', 'no', '/shop-dev/us-central1/order-checkout/orders/list'],
+            ]);
+        });
+
+        it('follows a router through a barrel that renames it and a nested router of the app file', async () => {
+            const files = {
+                ...SHOP,
+                [routes]: code('const router = Router();', "router.post('/orders', createOrder);", 'export { router };'),
+                'functions/order/src/api/barrel.ts': "export { router as ordersRouter } from './routes';",
+                'functions/order/src/api/app.ts': app("import { ordersRouter } from './barrel';", 'const app = express();', 'const v2 = express.Router();', "v2.use('/shop', ordersRouter);", "app.use('/v2', v2);"),
+            };
+            expect((await reached(files))[0][0]).toBe('POST /v2/shop/orders');
         });
     });
 
@@ -337,6 +431,268 @@ describe('entries reaching a changed function', () => {
             const head = shop('item.price * 2');
             const { entries } = await entriesReaching({ base: cutAt(shop('item.price')), head: cutAt(head) }, [target], [target], () => lines(head[target], 'price * 2'));
             expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['POST /orders', 'unknown']]);
+        });
+    });
+
+    describe('a Nest controller given several use cases that all expose execute()', () => {
+        // One controller, many injected use cases, every handler calls `this.<useCase>.execute()`. The broad answer (any
+        // `.execute(`) says yes for each; the handler that calls it on the property holding the changed use case comes first.
+        const useCase = (body: string) =>
+            [
+                "import { Injectable } from '@nestjs/common';",
+                '@Injectable()',
+                'export class UpdateReviewSettingsUseCase {',
+                '    async execute(input: { key: string }) {',
+                `        return ${body};`,
+                '    }',
+                '}',
+            ].join('\n');
+        const target = 'src/params/update-review-settings.use-case.ts';
+        const ALL = ['FindParameter', 'CreateParameter', 'DeleteParameter', 'ListLabels', 'PreviewSummary', 'GetDefaults', 'GetScopes', 'SyncConfig', 'DownloadConfig'];
+        const camel = (n: string) => n[0].toLowerCase() + n.slice(1);
+        type Shape = { others?: string[]; extra?: string[]; ctor?: string[]; ctorBody?: string; head?: string; imports?: string[]; files?: Record<string, string> };
+        const controller = ({ others = ALL, extra = [], ctor = [], ctorBody = '', head = 'export class ParametersController {', imports = [] }: Shape = {}) =>
+            [
+                "import { Body, Controller, Get, Post } from '@nestjs/common';",
+                "import { UpdateReviewSettingsUseCase } from './update-review-settings.use-case';",
+                ...imports,
+                ...others.map((n) => `import { ${n}UseCase } from './${camel(n)}.use-case';`),
+                "@Controller('parameters')",
+                head,
+                '    constructor(',
+                ...others.map((n) => `        private readonly ${camel(n)}UseCase: ${n}UseCase,`),
+                '        private readonly updateReviewSettingsUseCase: UpdateReviewSettingsUseCase,',
+                ...ctor,
+                `    ) {${ctorBody ? `\n        ${ctorBody}\n    ` : ''}}`,
+                ...others.flatMap((n) => [`    @Get('/${camel(n)}')`, `    ${camel(n)}(@Body() body: any) {`, `        return this.${camel(n)}UseCase.execute(body);`, '    }']),
+                "    @Post('/update-review-settings')",
+                '    updateReviewSettings(@Body() body: any) {',
+                '        return this.updateReviewSettingsUseCase.execute(body);',
+                '    }',
+                ...extra,
+                '}',
+            ].join('\n');
+        const run = async (shape: Shape = {}) => {
+            const files = {
+                [target]: useCase('input.key'),
+                ...Object.fromEntries((shape.others ?? ALL).map((n) => [`src/params/${camel(n)}.use-case.ts`, `export class ${n}UseCase {\n    async execute(input: unknown) {\n        return input;\n    }\n}`])),
+                ...(shape.files ?? {}),
+                'src/params/parameters.controller.ts': controller(shape),
+            };
+            const changed = useCase('input.key.trim()');
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf({ ...files, [target]: changed }) }, [target], [target], () => lines(changed, 'trim()'));
+            return entries[target].map((e) => [e.route, e.calls]);
+        };
+
+        it('puts the handler that runs the changed use case first, so the cut to the first candidates keeps it (3130)', async () => {
+            const got = await run();
+            // The broad answer (any `.execute(`) is still the answer: every handler says yes, as on main.
+            expect(got).toEqual([
+                ['POST /parameters/update-review-settings', 'yes'],
+                ...['createParameter', 'deleteParameter', 'downloadConfig', 'findParameter', 'getDefaults', 'getScopes', 'listLabels'].map((n) => [`GET /parameters/${n}`, 'yes']),
+            ]);
+            expect(got).toHaveLength(ENTRY_FINDER_LIMITS.candidates);
+        });
+
+        it('does not count a handler that passes this along as a match: a crowd of them cannot push the right route out of the cut', async () => {
+            const passThis = Array.from({ length: 9 }, (_, i) => [`    @Get('/n${i + 1}')`, `    n${i + 1}(@Body() body: any) {`, '        return this.findParameterUseCase.execute(body, this);', '    }']).flat();
+            const right = ["    @Get('/a-right')", '    aRight(@Body() body: any) {', '        const s = this.updateReviewSettingsUseCase.withRetry();', '        return s.execute(body);', '    }'];
+            expect(await run({ others: ['FindParameter'], extra: [...passThis, ...right] })).toEqual([
+                ['POST /parameters/update-review-settings', 'yes'],
+                ['GET /parameters/a-right', 'yes'],
+                ['GET /parameters/findParameter', 'yes'],
+                ...[1, 2, 3, 4, 5].map((i) => [`GET /parameters/n${i}`, 'yes']),
+            ]);
+        });
+
+        // Every way a handler can reach the instance that the reviews found. None may lose its place: the route stays a
+        // candidate with the broad answer's verdict, and only a handler matched on the holding property moves ahead.
+        const through = (body: string, fields: string[] = []) => ["    @Post('/through')", '    through(@Body() body: any) {', `        ${body}`, '    }', ...fields];
+        const settings = ['    private settings: any;'];
+        const onInit = (code: string) => ['    onModuleInit() {', `        ${code}`, '    }'];
+        const FORMS: [string, Shape, boolean, ('yes' | 'no')?][] = [
+            ['a constructor alias of the parameter', { ctorBody: 'this.settings = updateReviewSettingsUseCase;', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['a constructor alias of the property', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase;', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['an alias inside an if', { ctorBody: 'if (updateReviewSettingsUseCase) this.settings = updateReviewSettingsUseCase;', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['an alias inside a try', { ctorBody: 'try { this.settings = this.updateReviewSettingsUseCase; } catch {}', extra: through('return this.settings.execute(body);', settings) }, false],
+            // A field initializer is a member whose refs reach the handler: the property match catches it.
+            ['an alias in a field initializer', { extra: through('return this.settings.execute(body);', ['    private settings = this.updateReviewSettingsUseCase;']) }, true],
+            ...[
+                ['outside the constructor', 'this.settings = this.updateReviewSettingsUseCase;'],
+                ['through a cast', 'this.settings = this.updateReviewSettingsUseCase as any;'],
+                ['through a non-null assertion', 'this.settings = this.updateReviewSettingsUseCase!;'],
+                ['through parentheses', 'this.settings = (this.updateReviewSettingsUseCase);'],
+                ['through an element write', "this['settings'] = this.updateReviewSettingsUseCase;"],
+                ['through Object.assign', 'Object.assign(this, { settings: this.updateReviewSettingsUseCase });'],
+                ['through a local', 'const s = this.updateReviewSettingsUseCase; this.settings = s;'],
+                ['through destructuring from this', 'const { updateReviewSettingsUseCase: u } = this; this.settings = u;'],
+                ['through a nullish default', 'this.settings = this.updateReviewSettingsUseCase ?? null;'],
+            ].map(([name, code]): [string, Shape, boolean] => [`an alias made ${name}`, { extra: through('return this.settings.execute(body);', [...settings, ...onInit(code)]) }, false]),
+            ...[
+                ['defaulted', 'this.settings = this.settings ?? null;'],
+                ['wrapped', 'this.settings = wrap(this.settings);'],
+                ['replaced by a call on itself', 'this.settings = this.settings.withRetry();'],
+                ['overwritten', 'this.settings = this.findParameterUseCase;'],
+            ].map(([name, code]): [string, Shape, boolean] => [`an alias ${name} after the first`, { ctorBody: `this.settings = this.updateReviewSettingsUseCase;\n        ${code}`, extra: through('return this.settings.execute(body);', settings) }, false]),
+            ['this stored on itself', { ctorBody: 'this.self = this;', extra: through('return this.self.updateReviewSettingsUseCase.execute(body);', ['    private self: any;']) }, false],
+            ['this spread into an object', { ctorBody: 'this.copy = { ...this };', extra: through('return this.copy.updateReviewSettingsUseCase.execute(body);', ['    private copy: any;']) }, false],
+            ['an alias read into a local before it is overwritten', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase;\n        const s = this.settings;\n        this.settings = this.findParameterUseCase;\n        this.kept = s;', extra: through('return this.kept.execute(body);', [...settings, '    private kept: any;']) }, false],
+            ['a property assigned to itself', { ctorBody: 'this.updateReviewSettingsUseCase = this.updateReviewSettingsUseCase;', extra: through('return this.updateReviewSettingsUseCase.execute(body);') }, true],
+            ['a helper method', { extra: [...through('return this.save(body);'), '    private save(body: any) {', '        return this.updateReviewSettingsUseCase.execute(body);', '    }'] }, true],
+            ['the instance handed around', { extra: through('return [this.updateReviewSettingsUseCase].map((u) => u.execute(body));') }, true],
+            // A bare `this` is no match: these keep the broad order.
+            ['destructuring in the handler', { extra: through('const { updateReviewSettingsUseCase } = this; return updateReviewSettingsUseCase.execute(body);') }, false],
+            ['a computed name', { extra: through("return this['updateReviewSettingsUseCase'].execute(body);") }, false],
+            // The ninth review's forms.
+            ['a fluent call on the property', { extra: through('const s = this.updateReviewSettingsUseCase.withRetry(); return s.execute(body);') }, false],
+            ['a fluent call in a constructor alias', { ctorBody: 'this.settings = this.updateReviewSettingsUseCase.withRetry();', extra: through('return this.settings.execute(body);', settings) }, false],
+            ['a fluent call in a field initializer', { extra: through('return this.settings.execute(body);', ['    private settings = this.updateReviewSettingsUseCase.withRetry();']) }, false],
+            [
+                'a property of a base class in another file',
+                {
+                    head: 'export class ParametersController extends BaseController {',
+                    imports: ["import { BaseController } from './base.controller';"],
+                    files: { 'src/params/base.controller.ts': "import { UpdateReviewSettingsUseCase } from './update-review-settings.use-case';\nexport class BaseController {\n    constructor(protected readonly baseU: UpdateReviewSettingsUseCase) {}\n}" },
+                    extra: through('return this.baseU.execute(body);'),
+                },
+                false,
+            ],
+            // Main's broad answer already says no here (a constructor is no named member it follows); it is kept as main has it.
+            ['an arrow made in the constructor', { ctorBody: 'this.run = (b: any) => this.updateReviewSettingsUseCase.execute(b);', extra: through('return this.run(body);', ['    private run: (b: any) => unknown;']) }, false, 'no'],
+            [
+                'an instance taken from the module ref while it is also injected',
+                {
+                    imports: ["import { ModuleRef } from '@nestjs/core';"],
+                    ctor: ['        private readonly moduleRef: ModuleRef,'],
+                    ctorBody: 'this.s = this.moduleRef.get(UpdateReviewSettingsUseCase);',
+                    extra: through('return this.s.execute(body);', ['    private s: any;']),
+                },
+                false,
+            ],
+        ];
+        const OTHERS = ['FindParameter', 'CreateParameter', 'DeleteParameter'];
+        it.each(FORMS)('keeps the route of a handler reached by %s a candidate, in the broad order', async (_, shape, precise, verdict = 'yes') => {
+            const got = await run({ ...shape, others: OTHERS });
+            const rest = ['createParameter', 'deleteParameter', 'findParameter'].map((n) => [`GET /parameters/${n}`, 'yes']);
+            const own = ['POST /parameters/update-review-settings', 'yes'];
+            const handler = ['POST /parameters/through', verdict];
+            // A handler matched on the holding property goes with the first; any other keeps the place the broad answer gives it.
+            expect(got).toEqual(precise ? [handler, own, ...rest] : [own, ...rest, handler]);
+        });
+    });
+
+    describe('a NestJS app that injects by token (the class is imported only by the module that binds it)', () => {
+        // Consumers import the token from a contract file and @Inject it; only the module imports the implementations.
+        const repo = (pick: string) =>
+            [
+                "import { Injectable } from '@nestjs/common';",
+                "import { ITeamRepository } from '../domain/team.repository.contract';",
+                '@Injectable()',
+                'export class TeamDatabaseRepository implements ITeamRepository {',
+                '    async findFirstOfOrg(orgId: string) {',
+                '        const teams = await this.all(orgId);',
+                `        return ${pick};`,
+                '    }',
+                '    async all(orgId: string) {',
+                '        return [{ orgId, status: "active" }];',
+                '    }',
+                '}',
+            ].join('\n');
+        const target = 'src/teams/infrastructure/team.repository.ts';
+        const app = (bindings: string, extra: Record<string, string> = {}, moduleImports: string[] = []) => ({
+            'src/teams/domain/team.repository.contract.ts': "export const TEAM_REPOSITORY_TOKEN = Symbol.for('TeamRepository');\nexport interface ITeamRepository { findFirstOfOrg(orgId: string): Promise<unknown>; all(orgId: string): Promise<unknown[]>; }",
+            'src/teams/domain/team.service.contract.ts': "export const TEAM_SERVICE_TOKEN = Symbol.for('TeamService');\nexport interface ITeamService { findFirstOfOrg(orgId: string): Promise<unknown>; count(orgId: string): Promise<number>; }",
+            [target]: repo("teams.find((t) => t.status === 'active')"),
+            'src/teams/infrastructure/team.service.ts': [
+                "import { Inject, Injectable } from '@nestjs/common';",
+                "import { ITeamRepository, TEAM_REPOSITORY_TOKEN } from '../domain/team.repository.contract';",
+                '@Injectable()',
+                'export class TeamService {',
+                '    constructor(@Inject(TEAM_REPOSITORY_TOKEN) private readonly teamRepository: ITeamRepository) {}',
+                '    findFirstOfOrg(orgId: string) {',
+                '        return this.teamRepository.findFirstOfOrg(orgId);',
+                '    }',
+                '    async count(orgId: string) {',
+                '        return 3;',
+                '    }',
+                '}',
+            ].join('\n'),
+            'src/teams/team.module.ts': [
+                "import { Module } from '@nestjs/common';",
+                "import { TEAM_REPOSITORY_TOKEN } from './domain/team.repository.contract';",
+                "import { TEAM_SERVICE_TOKEN } from './domain/team.service.contract';",
+                "import { TeamDatabaseRepository } from './infrastructure/team.repository';",
+                "import { TeamService } from './infrastructure/team.service';",
+                "import { TeamController } from './team.controller';",
+                ...moduleImports,
+                `@Module({ controllers: [TeamController], providers: [${bindings}] })`,
+                'export class TeamModule {}',
+            ].join('\n'),
+            'src/teams/team.controller.ts': [
+                "import { Controller, Get, Inject, Query } from '@nestjs/common';",
+                "import { ITeamService, TEAM_SERVICE_TOKEN } from './domain/team.service.contract';",
+                "@Controller('teams')",
+                'export class TeamController {',
+                '    constructor(@Inject(TEAM_SERVICE_TOKEN) private readonly teams: ITeamService) {}',
+                "    @Get('first')",
+                "    first(@Query('org') org: string) {",
+                '        return this.teams.findFirstOfOrg(org);',
+                '    }',
+                "    @Get('count')",
+                "    count(@Query('org') org: string) {",
+                '        return this.teams.count(org);',
+                '    }',
+                '}',
+            ].join('\n'),
+            // A barrel that re-exports the module, imported by an unrelated controller for a constant: the module tree is no way up.
+            'src/teams/index.ts': "export * from './team.module';\nexport const TEAMS_PAGE_SIZE = 20;",
+            'src/status/status.controller.ts': "import { Controller, Get } from '@nestjs/common';\nimport { TEAMS_PAGE_SIZE } from '../teams';\n@Controller('status')\nexport class StatusController {\n    @Get()\n    status() {\n        return { pageSize: TEAMS_PAGE_SIZE };\n    }\n}",
+            'src/app.module.ts': "import { Module } from '@nestjs/common';\nimport { TeamModule } from './teams';\n@Module({ imports: [TeamModule] })\nexport class AppModule {}",
+            ...extra,
+        });
+        const BY_TOKEN = '{ provide: TEAM_SERVICE_TOKEN, useClass: TeamService }, { provide: TEAM_REPOSITORY_TOKEN, useClass: TeamDatabaseRepository }';
+        const changed = repo("teams.find((t) => t.status === 'active') ?? teams[0]");
+
+        it('reaches the route whose handler runs the changed method through the injected tokens, and not through the module tree', async () => {
+            const files = app(BY_TOKEN);
+            const head = { ...files, [target]: changed };
+            const { routes, entries } = await entriesReaching({ base: treeOf(files), head: treeOf(head) }, [target], [target], () => lines(changed, '?? teams[0]'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([
+                ['GET /teams/first', 'yes'],
+                ['GET /teams/count', 'no'],
+            ]);
+            expect(entries[target][0].chain).toEqual([target, 'src/teams/infrastructure/team.service.ts', 'src/teams/team.controller.ts']);
+            expect(routes[target].map((r) => r.file)).not.toContain('src/status/status.controller.ts');
+        });
+
+        it('follows a factory provider and a class injected by its type', async () => {
+            // The service is bound by a factory that is given the class; the controller asks for the abstract class by type.
+            const factory = '{ provide: TEAM_REPOSITORY_TOKEN, useClass: TeamDatabaseRepository }, { provide: TeamReader, inject: [TeamService], useFactory: (s: TeamService) => s }';
+            const files = app(factory, {
+                'src/teams/domain/team.reader.ts': 'export abstract class TeamReader {\n    abstract findFirstOfOrg(orgId: string): Promise<unknown>;\n    abstract count(orgId: string): Promise<number>;\n}',
+                'src/teams/team.controller.ts': [
+                    "import { Controller, Get, Query } from '@nestjs/common';",
+                    "import { TeamReader } from './domain/team.reader';",
+                    "@Controller('teams')",
+                    'export class TeamController {',
+                    '    constructor(private readonly teams: TeamReader) {}',
+                    "    @Get('first')",
+                    "    first(@Query('org') org: string) {",
+                    '        return this.teams.findFirstOfOrg(org);',
+                    '    }',
+                    "    @Get('count')",
+                    "    count(@Query('org') org: string) {",
+                    '        return this.teams.count(org);',
+                    '    }',
+                    '}',
+                ].join('\n'),
+            }, ["import { TeamReader } from './domain/team.reader';"]);
+            const head = { ...files, [target]: changed };
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf(head) }, [target], [target], () => lines(changed, '?? teams[0]'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([
+                ['GET /teams/first', 'yes'],
+                ['GET /teams/count', 'no'],
+            ]);
         });
     });
 });

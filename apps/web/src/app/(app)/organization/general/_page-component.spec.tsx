@@ -1,17 +1,26 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
 
+import { toast } from "@components/ui/toaster/use-toast";
 import { createOrUpdateOrganizationParameter } from "@services/organizationParameters/fetch";
 import {
     setFixedEgressIp,
     type FixedEgressIp,
 } from "@services/organizationParameters/fixedEgressIp";
+import { updateOrganizationName } from "@services/organizations/update-name";
 import {
     OrganizationParametersConfigKey,
     Timezone,
 } from "@services/parameters/types";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 import { FeatureFlagsProvider } from "src/app/(app)/settings/_components/context";
+import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
 
 import { GeneralOrganizationSettingsPage } from "./_page-component";
 
@@ -20,6 +29,9 @@ jest.mock("next/navigation", () => ({
 }));
 jest.mock("@services/organizationParameters/fetch", () => ({
     createOrUpdateOrganizationParameter: jest.fn().mockResolvedValue({}),
+}));
+jest.mock("@services/organizations/update-name", () => ({
+    updateOrganizationName: jest.fn().mockResolvedValue({ name: "R10" }),
 }));
 jest.mock("src/core/utils/revalidate-server-side", () => ({
     revalidateServerSidePath: jest.fn().mockResolvedValue(undefined),
@@ -56,11 +68,14 @@ const renderPage = (
     },
     fixedEgressIp: FixedEgressIp = NO_FIXED_IP,
     ultraReview = true,
+    /** Null: the name could not be read. */
+    organizationName: string | null = "Acme",
 ) =>
     render(
         <FeatureFlagsProvider featureFlags={{ ultraReview }}>
             <GeneralOrganizationSettingsPage
                 email="owner@acme.dev"
+                organizationName={organizationName ?? undefined}
                 timezone={Timezone.NEW_YORK}
                 autoJoinConfig={{ enabled: false, domains: ["acme.dev"] }}
                 reviewCommandModes={reviewCommandModes ?? undefined}
@@ -198,5 +213,177 @@ describe("General settings — fixed outbound IP", () => {
         });
         expect(setFixedEgressIp).toHaveBeenCalledWith({ enabled: true });
         expect(createOrUpdateOrganizationParameter).not.toHaveBeenCalled();
+    });
+});
+
+describe("General settings — organization name", () => {
+    beforeEach(() => jest.clearAllMocks());
+
+    const nameInput = () => screen.getByLabelText("Name") as HTMLInputElement;
+
+    const typeName = async (value: string) => {
+        await act(async () => {
+            fireEvent.change(nameInput(), { target: { value } });
+        });
+    };
+
+    const submit = async () => {
+        await act(async () => {
+            fireEvent.submit(nameInput().closest("form")!);
+        });
+    };
+
+    it("shows the stored name before the timezone", () => {
+        renderPage();
+        expect(nameInput()).toHaveValue("Acme");
+        expect(
+            nameInput().compareDocumentPosition(
+                screen.getByLabelText("Timezone"),
+            ) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+    });
+
+    it("saves a name with digits, trimmed, and refreshes every layout", async () => {
+        renderPage();
+        await typeName("  R10  ");
+        await submit();
+
+        expect(updateOrganizationName).toHaveBeenCalledWith("R10");
+        expect(createOrUpdateOrganizationParameter).not.toHaveBeenCalled();
+        expect(revalidateServerSidePath).toHaveBeenCalledWith("/", "layout");
+    });
+
+    it.each([
+        ["", "The organization name is required."],
+        ["   ", "The organization name is required."],
+        ["123456", "The organization name must contain at least one letter."],
+        [
+            "a".repeat(101),
+            "The organization name must have at most 100 characters.",
+        ],
+    ])("rejects %j without saving", async (value, message) => {
+        renderPage();
+        await typeName(value);
+        await waitFor(() =>
+            expect(screen.getByText(message)).toBeInTheDocument(),
+        );
+        await submit();
+
+        expect(updateOrganizationName).not.toHaveBeenCalled();
+    });
+
+    it("lets other settings save when the stored name breaks the rename rule", async () => {
+        renderPage(
+            { heavyBlocked: true, ultraBlocked: false },
+            NO_FIXED_IP,
+            true,
+            "123456",
+        );
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        );
+        await submit();
+
+        expect(updateOrganizationName).not.toHaveBeenCalled();
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledTimes(1);
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledWith(
+            OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
+            { heavyBlocked: true, ultraBlocked: true },
+        );
+    });
+
+    it("keeps an edit made while the save was pending", async () => {
+        let finish!: () => void;
+        (updateOrganizationName as jest.Mock).mockReturnValueOnce(
+            new Promise<void>((resolve) => {
+                finish = resolve;
+            }),
+        );
+        renderPage();
+        await typeName("R10");
+        await submit();
+        await typeName("R10 Labs");
+        await act(async () => finish());
+
+        expect(nameInput()).toHaveValue("R10 Labs");
+        // Still unsaved against the new baseline: Save stays available.
+        expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
+    });
+
+    it("refreshes every layout after a rename even when another setting fails", async () => {
+        (
+            createOrUpdateOrganizationParameter as jest.Mock
+        ).mockRejectedValueOnce(new Error("parameter save failed"));
+        renderPage({ heavyBlocked: true, ultraBlocked: false });
+        await typeName("R10");
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        );
+        await submit();
+
+        expect(updateOrganizationName).toHaveBeenCalledWith("R10");
+        expect(revalidateServerSidePath).toHaveBeenCalledWith("/", "layout");
+        expect(toast).toHaveBeenCalledWith(
+            expect.objectContaining({
+                description: "parameter save failed",
+                variant: "danger",
+            }),
+        );
+
+        // The saved name is the new baseline: Reset keeps it and only undoes
+        // the setting that failed.
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+        });
+        expect(nameInput()).toHaveValue("R10");
+        expect(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        ).toBeChecked();
+    });
+
+    it("does not send the name when only another setting changed", async () => {
+        renderPage({ heavyBlocked: true, ultraBlocked: false });
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        );
+        await submit();
+
+        expect(updateOrganizationName).not.toHaveBeenCalled();
+        expect(revalidateServerSidePath).toHaveBeenCalledWith(
+            "/organization/general",
+            undefined,
+        );
+    });
+
+    it("shows the name unknown and never saves it when it could not be read", async () => {
+        renderPage(undefined, NO_FIXED_IP, true, null);
+        expect(nameInput()).toBeDisabled();
+        expect(
+            screen.getByText(
+                "The name could not be loaded. Reload the page to try again.",
+            ),
+        ).toBeInTheDocument();
+
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Allow Heavy review by command",
+            }),
+        );
+        await submit();
+
+        expect(updateOrganizationName).not.toHaveBeenCalled();
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledTimes(1);
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledWith(
+            OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
+            { heavyBlocked: true, ultraBlocked: false },
+        );
     });
 });

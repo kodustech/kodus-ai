@@ -67,16 +67,19 @@ describe('shardCount', () => {
         expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 2 * MIN, claimMs: 3 * MIN })).toBe(11);
         expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 24, specCount: 74, startMs: 2 * MIN })).toBe(7);
     });
-    it('takes every host it may when the fixed cost leaves the target no room: fewer shards would only be slower', () => {
-        // dev 2026-12-09: an 8 min PR build per shard planned 7 shards as a cost, a 13.4 min first pass where 20 shards took 8.
-        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN })).toBe(20);
-        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 7.5 * MIN })).toBe(20);
+    it('gives each shard half the target of specs when the fixed cost leaves the target no room: another host repeats the whole build', () => {
+        // prod 2026-12-18: 29 specs, 14.2 min of work behind a 14 min PR build; 3 shards beat 6 on time (20.9 vs 24.4 min) and hosts (61 vs 129 min).
+        expect(shardCount({ totalMs: 14.2 * MIN, maxShards: 24, headroom: 20, specCount: 29, startMs: 0.5 * MIN, claimMs: 14 * MIN, longestMs: 1.7 * MIN })).toBe(3);
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN })).toBe(11);
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 7.5 * MIN })).toBe(11);
+        // Still the recipe ceiling and the pool's headroom.
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 6, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN })).toBe(6);
     });
     it('never plans more shards than the work over the longest spec: no shard ends before it', () => {
         // dev 2026-12-09: a PR's 26 specs, 19.7 min of work, the longest 2.8 min, a 10.6 min fixed cost: 20 shards were planned, 8 end as soon.
-        expect(shardCount({ totalMs: 19.7 * MIN, maxShards: 24, headroom: 20, specCount: 26, startMs: 2 * MIN, claimMs: 8.6 * MIN, longestMs: 2.8 * MIN })).toBe(8);
-        // The full suite still spreads wide: 53 min of work over a 2.9 min longest spec.
-        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN, longestMs: 2.9 * MIN })).toBe(19);
+        expect(shardCount({ totalMs: 19.7 * MIN, maxShards: 24, headroom: 20, specCount: 26, startMs: 2 * MIN, claimMs: 8.6 * MIN, longestMs: 2.8 * MIN })).toBe(4);
+        // A longest spec above half the target sets the share: 53 min over a 6 min longest spec.
+        expect(shardCount({ totalMs: 53 * MIN, maxShards: 24, headroom: 20, specCount: 74, startMs: 2 * MIN, claimMs: 8 * MIN, longestMs: 6 * MIN })).toBe(9);
         // Room for 1.5 min a shard but a 3 min spec: the longest spec sets the count.
         expect(shardCount({ totalMs: 30 * MIN, maxShards: 24, headroom: 24, specCount: 40, targetShardMs: 5 * MIN, startMs: 2 * MIN, claimMs: 1.5 * MIN, longestMs: 3 * MIN })).toBe(10);
     });

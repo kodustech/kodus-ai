@@ -200,6 +200,38 @@ describe('KodyRulesService.createOrUpdateMemory', () => {
         expect(mockRun).toHaveBeenCalledTimes(1);
     });
 
+    it('compares a generated memory only with the stored memories it is given', async () => {
+        const { service } = setup({
+            llmResult: {
+                action: 'skip',
+                targetMemoryUuid: 'existing-memory-1',
+            },
+        });
+        const created = { ...createGeneratedMemory(), uuid: 'new-memory' };
+        const createOrUpdateSpy = jest
+            .spyOn(service, 'createOrUpdate')
+            .mockResolvedValue(created as any);
+        const comparable = jest.fn(
+            (stored: Partial<IKodyRule>) => stored.repositoryId === 'repo-2',
+        );
+
+        const result = await service.createOrUpdateMemory(
+            organizationAndTeamData,
+            createGeneratedMemory(),
+            { userId: 'kody', userEmail: 'kody@kodus.io' },
+            comparable,
+        );
+
+        expect(comparable).toHaveBeenCalledWith(existingMemory);
+        expect(mockRun).not.toHaveBeenCalled();
+        expect(result?.action).toBe('created');
+        expect(createOrUpdateSpy).toHaveBeenCalledWith(
+            organizationAndTeamData,
+            expect.not.objectContaining({ uuid: 'existing-memory-1' }),
+            expect.anything(),
+        );
+    });
+
     it('updates existing memory when LLM indicates refinement', async () => {
         const { service } = setup({
             llmResult: {

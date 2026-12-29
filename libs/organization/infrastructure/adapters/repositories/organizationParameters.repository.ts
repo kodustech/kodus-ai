@@ -24,6 +24,11 @@ import {
     mapSimpleModelToEntity,
     mapSimpleModelsToEntities,
 } from '@libs/core/infrastructure/repositories/mappers';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('OrganizationParametersRepository');
 
 @Injectable()
 export class OrganizationParametersRepository implements IOrganizationParametersRepository {
@@ -61,7 +66,11 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                 OrganizationParametersEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'find failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
 
@@ -96,7 +105,11 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                 OrganizationParametersEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findOne failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
 
@@ -126,7 +139,11 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                 OrganizationParametersEntity,
             );
         } catch (err) {
-            console.log(err);
+            failureLogger.error({
+                message: 'findByOrganizationName failed',
+                context: 'OrganizationParametersRepository',
+                error: err,
+            });
         }
     }
 
@@ -146,7 +163,11 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                 OrganizationParametersEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findById failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
 
@@ -188,7 +209,11 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                 );
             }
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'create failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
 
@@ -240,14 +265,22 @@ export class OrganizationParametersRepository implements IOrganizationParameters
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'update failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
     async delete(uuid: string): Promise<void> {
         try {
             await this.organizationParametersRepository.delete(uuid);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'delete failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
 
@@ -296,6 +329,22 @@ export class OrganizationParametersRepository implements IOrganizationParameters
             configKey,
             merge,
             connectionId ? { connections: { [connectionId]: patch } } : patch,
+        );
+    }
+
+    async removeConfigValueConnection(
+        configKey: OrganizationParametersKey,
+        organizationId: string,
+        connectionId: string,
+    ): Promise<void> {
+        await this.organizationParametersRepository.manager.query(
+            `UPDATE "organization_parameters" op
+                SET "configValue" = COALESCE(op."configValue", '{}'::jsonb) #- ARRAY['connections', $3::text],
+                    "updatedAt" = now()
+              WHERE op."organization_id" = $1
+                AND op."configKey" = $2
+                AND COALESCE(op."configValue"->'connections', '{}'::jsonb) ? $3::text`,
+            [organizationId, configKey, connectionId],
         );
     }
 
@@ -504,7 +553,11 @@ export class OrganizationParametersRepository implements IOrganizationParameters
                 OrganizationParametersEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findByKeyAndValue failed',
+                context: 'OrganizationParametersRepository',
+                error,
+            });
         }
     }
 }

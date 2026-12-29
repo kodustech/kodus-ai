@@ -40,6 +40,8 @@ export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
  * upstream current, so a hand-typed number is a stopgap, never the source.
  */
 const MANUAL_OVERRIDES: Record<string, number> = {
+    // Both Silk and Refuseless publish context_length 1048576 for Flash 1214.
+    deepseekv41flash1214: 1_048_576,
     // OpenAI
     gptoss: 131_072,
     // Google — the 2.0 Flash pair lost its windowed row upstream on 2026-09-23.

@@ -16,6 +16,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/kodyexec"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // The recipe's boot steps (setup, data.migrate, data.seed) run in
@@ -35,10 +36,11 @@ import (
 // a reset is down -v, so the containers and the data volumes are new, and
 // only running the steps again gives every round the first boot's state.
 // What a round can skip is data.seed when it is already in the data: after
-// the environment's baked volumes were copied in (data.reset: snapshot; the
-// bake was taken after the setup's own seed), or when the compose file binds
-// the same SQL file into postgres's initdb directory, which runs it on every
-// new volume as part of the database's own start (seedRunsAtInit). data.migrate still runs there, since the bake is the
+// the environment's baked volumes were copied in (data.reset: snapshot or
+// data-only; the bake was taken after the setup's own seed), or when the
+// compose file binds the same SQL file into postgres's initdb directory,
+// which runs it on every new volume as part of the database's own start
+// (seedRunsAtInit). data.migrate still runs there, since the bake is the
 // default branch's and a PR's migrations are not in it; a migration tool
 // applies only what is pending. A recipe with no steps costs a round nothing.
 
@@ -196,7 +198,7 @@ func lastLines(stderr, stdout string) string {
 		out = strings.TrimSpace(stdout)
 	}
 	if len(out) > 1000 {
-		out = "..." + out[len(out)-1000:]
+		out = "..." + redact.Tail(out, 1000)
 	}
 	if out == "" {
 		return "no output"

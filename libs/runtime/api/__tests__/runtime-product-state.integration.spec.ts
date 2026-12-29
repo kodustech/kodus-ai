@@ -205,6 +205,22 @@ const schema = `runtime_state_it_${process.pid}`;
             expect(results.filter((r) => r.state === 'running')).toHaveLength(15);
         });
 
+        it('lists the answered attempts of a prefix, newest first, without the ones still running or expired', async () => {
+            const store = new TypeOrmRecipeAuthorReceipts(sql);
+            const prefix = `list_%:${randomUUID()}:`;
+            for (const [name, expiresAt] of [['a', later(1_000)], ['b', later(2_000)], ['running', later(3_000)], ['expired', later(-1)]] as const) {
+                await claim(prefix + name, 'o1', { expiresAt });
+                if (name !== 'running') await store.complete(prefix + name, 'o1', { status: 200, body: { name } });
+            }
+            await claim(prefix.replace('_', 'x') + 'c', 'o1');
+            await store.complete(prefix.replace('_', 'x') + 'c', 'o1', { status: 200, body: {} });
+            expect(await store.answered(prefix, NOW, 10)).toEqual([
+                { key: `${prefix}b`, outcome: { status: 200, body: { name: 'b' } } },
+                { key: `${prefix}a`, outcome: { status: 200, body: { name: 'a' } } },
+            ]);
+            expect(await store.answered(prefix, NOW, 1)).toEqual([{ key: `${prefix}b`, outcome: { status: 200, body: { name: 'b' } } }]);
+        });
+
         it("an attempt's answer is read back by a restarted API, and a later call can never replace it", async () => {
             const key = randomUUID();
             const store = new TypeOrmRecipeAuthorReceipts(sql);

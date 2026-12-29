@@ -283,12 +283,12 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         const until = new Date('2026-12-01T00:03:00Z');
         await pool.query("INSERT INTO runtime.runtime_cells (cell_id, owner, topology) VALUES ($1, 'kodus', 'managed')", [cell]);
         const c = { ...claim('bound', cell), orgId };
-        await store.insertClaim({ ...c, metering: { driver: 'docker-gvisor', bootMb: 2048, readyMb: 2048, allocatableMb: 32768, workloadMemoryMb: 16384 } });
+        await store.insertClaim({ ...c, metering: { driver: 'docker-gvisor', bootMb: 2048, readyMb: 2048, allocatableMb: 32768, workloadMemoryMb: 13803, machineSize: 'medium' } });
         await pool.query("UPDATE runtime.runtime_claims SET admitted_at = $2::timestamptz - interval '1 hour', hard_expires_at = $2::timestamptz + interval '1 hour' WHERE claim_id = $1", [c.claimId, start]);
         const readDb = new RuntimeReadDb(url);
         try {
             const reader = new PgRuntimeUsageReportReader(readDb);
-            expect(await reader.billingMachineTime(orgId, start, until)).toEqual([{ memoryMb: 16384, minutes: 3 }]);
+            expect(await reader.billingMachineTime(orgId, start, until)).toEqual([{ size: 'medium', memoryMb: 13803, minutes: 3 }]);
             expect(await reader.billingMachineTime(randomUUID(), start, until)).toEqual([]);
         } finally {
             await readDb.onModuleDestroy();

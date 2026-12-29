@@ -13,6 +13,11 @@
  * on a transient (5xx/network) blip; it never touches a 2nd model.
  * (Reliability caveat accepted 2026-07-29; resilience is re-addressed in Phase 5.)
  */
+import { enabledOffering } from './providers/kodus/routes';
+import {
+    KodusRouteCooling,
+    KodusWaitBudget,
+} from './providers/kodus/route-error';
 import { reportUsage, reportUsageFromError } from '@libs/llm/usage-meter';
 import {
     Output,
@@ -87,12 +92,14 @@ import {
     sleep,
 } from '@libs/llm/retry-policy';
 import {
+    RateLimitPausedClock,
     newWindowBudget,
     rateLimitKey,
     reportRateLimitOnlyIfFinal,
     retryThroughNamedWindows,
     waitRateLimitWindow,
 } from '@libs/llm/rate-limit-window';
+import { kodusCall } from './providers/kodus/receipt';
 import { getLlmObservability } from '@libs/llm/llm-observability';
 import { abortedInFlightAttrs } from '@libs/llm/aborted-in-flight';
 import {
@@ -153,8 +160,8 @@ export interface BaseReviewCallParams {
     runName: string;
     organizationId?: string;
     attrs?: Record<string, unknown>;
-    /** Per-call hard-timeout budget (ms). Defaults to LLM_CALL_TIMEOUT_MS (10min).
-     *  Secondary passes that must not hold a pipeline slot pass a shorter one. */
+    /** Active model budget in ms. Explicit deadlines on managed gateway
+     *  selections allow up to one additional provider wait budget. */
     timeoutMs?: number;
     /** Force a default model on the env/managed path (no BYOK slot) — the trial
      *  default (e.g. the PR summary's KODUS_TRIAL_MODEL). Ignored when a real slot
@@ -444,12 +451,43 @@ function runReviewCall<T>(
     params: BaseReviewCallParams,
     mode: ReviewCallMode<T>,
 ): Promise<T> {
-    return reportRateLimitOnlyIfFinal(() => runReviewCallOnce(params, mode));
+    const { timeoutMs, byokConfig } = params;
+    if (
+        timeoutMs == null ||
+        byokConfig?.provider !== 'kodus' ||
+        !enabledOffering(byokConfig.model)
+    ) {
+        return reportRateLimitOnlyIfFinal(() =>
+            runReviewCallOnce(params, mode),
+        );
+    }
+
+    // Only named waits pause the active budget. Bound combined cooldowns
+    // and rate-limit windows even if the caller supplies no wall deadline.
+    const clock = new RateLimitPausedClock();
+    const deadline = AbortSignal.any([
+        clock.timeoutSignal(timeoutMs),
+        timeoutSignal(timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS),
+    ]);
+    return clock.run(async () => {
+        try {
+            return await reportRateLimitOnlyIfFinal(() =>
+                runReviewCallOnce(params, mode, deadline),
+            );
+        } catch (error) {
+            // Let reporting see a wait's original 429 cause before restoring
+            // the timeout reason lost by an abortable sleep.
+            if (deadline.aborted && !params.signal?.aborted)
+                throw deadline.reason;
+            throw error;
+        }
+    });
 }
 
 async function runReviewCallOnce<T>(
     params: BaseReviewCallParams,
     mode: ReviewCallMode<T>,
+    deadline?: AbortSignal,
 ): Promise<T> {
     const {
         byokConfig,
@@ -467,8 +505,12 @@ async function runReviewCallOnce<T>(
         providerOptions: providerOptionsOverride,
         suppressReasoning: callerSuppressReasoning,
         promptCache,
-        signal: callSignal,
     } = params;
+
+    const callSignal =
+        deadline && params.signal
+            ? AbortSignal.any([deadline, params.signal])
+            : (deadline ?? params.signal);
 
     const mainSlot = byokConfig;
 
@@ -610,11 +652,15 @@ async function runReviewCallOnce<T>(
         // Cap hung provider calls at `timeoutMs` (default 10min) instead of the
         // 30min agent-level fallback; also feeds the BYOK limiter cancellation.
         // Kept here so a span can tell an abort from any other failure (#2389).
-        const ownTimeout = timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
+        const ownTimeout = deadline
+            ? undefined
+            : timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
         const signal =
-            callSignal && ownTimeout
-                ? AbortSignal.any([ownTimeout, callSignal])
-                : (callSignal ?? ownTimeout);
+            deadline && callSignal
+                ? AbortSignal.any([callSignal])
+                : callSignal && ownTimeout
+                  ? AbortSignal.any([ownTimeout, callSignal])
+                  : (callSignal ?? ownTimeout);
         const cached = applyOneShotCache({
             system: systemOverride ?? system,
             prompt: override?.prompt ?? user,
@@ -697,6 +743,7 @@ async function runReviewCallOnce<T>(
                   traced: true,
                   attrs: { ...spanAttrs, ...(extraAttrs ?? {}), ...cacheAttrs },
                   exec,
+                  signal,
                   // The one request was out when the deadline aborted it: its
                   // input is the known gap, never billed (#2389).
                   attrsOnError: () =>
@@ -706,7 +753,11 @@ async function runReviewCallOnce<T>(
                               `${systemOverride ?? system}\n${override?.prompt ?? user}`,
                       ),
               })
-            : exec();
+            // A tool can invoke another model inside a pinned agent loop.
+            // Without a span, isolate its receipt here just as the port does.
+            : mainSlot?.provider === 'kodus'
+              ? kodusCall.run({ requests: 0, durationMs: 0 }, exec)
+              : exec();
 
         return run.then(
             (r: any) => {
@@ -715,7 +766,7 @@ async function runReviewCallOnce<T>(
             },
             (error: unknown) => {
                 // A failed parse was still answered and billed.
-                reportUsageFromError(error, { modelName, runName });
+                reportUsageFromError(error, { modelName, runName }, signal);
                 throw error;
             },
         );
@@ -737,7 +788,7 @@ async function runReviewCallOnce<T>(
         ?.fallback;
     const windowBudget = newWindowBudget(
         rateLimitKey(mainSlot, organizationId),
-        callSignal && !hasFallback ? undefined : RATE_LIMIT_WINDOW_BUDGET_MS,
+        params.signal && !hasFallback ? undefined : RATE_LIMIT_WINDOW_BUDGET_MS,
     );
     const slotInCooldown = () =>
         !!getLimiterForSlot({
@@ -745,13 +796,36 @@ async function runReviewCallOnce<T>(
             organizationId,
         })?.isInCooldown();
     const handToFallback = () => hasFallback && slotInCooldown();
+    const cooldown = new KodusWaitBudget(RATE_LIMIT_WINDOW_BUDGET_MS);
     const call = (...args: Parameters<typeof request>): Promise<T> =>
-        retryThroughNamedWindows(() => request(...args), {
-            provider: mainSlot?.provider,
-            budget: windowBudget,
-            mayWait: () => !handToFallback(),
-            signal: callSignal,
-        });
+        retryThroughNamedWindows(
+            async () => {
+                for (;;) {
+                    try {
+                        return await request(...args);
+                    } catch (err) {
+                        if (
+                            hasFallback ||
+                            !(err instanceof KodusRouteCooling) ||
+                            !cooldown.take(err)
+                        )
+                            throw err;
+
+                        await waitRateLimitWindow(
+                            err.retryAfterMs,
+                            callSignal,
+                            err,
+                        );
+                    }
+                }
+            },
+            {
+                provider: mainSlot?.provider,
+                budget: windowBudget,
+                mayWait: () => !handToFallback(),
+                signal: callSignal,
+            },
+        );
 
     // A 429 that reaches here either spent the call's window budget (it is
     // marked exhausted and goes to the fallback) or named no window. The

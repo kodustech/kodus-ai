@@ -17,7 +17,7 @@ import {
     hasReviewMarker,
     isForceReviewCommand,
     isKodyMentionNonReview,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isReviewCommand,
     parseReviewDirective,
@@ -62,7 +62,9 @@ export { gitlabDefaultBranchPushOf } from './default-branch-push';
  * merge (a closed PR to the Runtime), an update with a new head commit
  * (`synchronize`), and draft to ready (`ready_for_review`).
  */
-export function gitlabRuntimeEventOf(payload: any): RuntimePullRequestEvent | undefined {
+export function gitlabRuntimeEventOf(
+    payload: any,
+): RuntimePullRequestEvent | undefined {
     const attributes = payload?.object_attributes ?? {};
     switch (attributes.action) {
         case 'open':
@@ -85,7 +87,6 @@ export function gitlabRuntimeEventOf(payload: any): RuntimePullRequestEvent | un
             return undefined;
     }
 }
-
 
 const labelTitles = (labels: unknown): string[] =>
     (Array.isArray(labels) ? labels : [])
@@ -197,7 +198,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         if (params.event === 'Push Hook') {
             return (
                 !!this.runtimeGate &&
-                gitlabDefaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush) !== null
+                gitlabDefaultBranchPushOf(
+                    params.event,
+                    params.payload,
+                    !!this.runtimeGate?.shouldRecordPush,
+                ) !== null
             );
         }
         return ['Merge Request Hook', 'Note Hook'].includes(params.event);
@@ -263,7 +268,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.GITLAB,
             String(payload?.project?.id),
-            gitlabWebhookSource(payload),
+            {
+                ...gitlabWebhookSource(payload),
+                signature: params.signature,
+            },
         );
 
         // If no active automation found, complete the webhook processing immediately
@@ -287,8 +295,23 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 context.organizationAndTeamData,
             );
 
+            const triggersReview =
+                this.shouldTriggerCodeReviewForGitLab(payload);
+
+            // A reopen starts no review, but the stored MR must open again.
+            // When it also triggers one (new commits), that path saves it.
+            if (
+                !triggersReview &&
+                payload?.object_attributes?.action === 'reopen'
+            ) {
+                await this.savePullRequestUseCase.execute({
+                    ...params,
+                    organizationAndTeamData: context.organizationAndTeamData,
+                });
+            }
+
             // Check if we should trigger code review based on the MR action
-            if (this.shouldTriggerCodeReviewForGitLab(payload)) {
+            if (triggersReview) {
                 await this.savePullRequestUseCase.execute({
                     ...params,
                     organizationAndTeamData: context?.organizationAndTeamData,
@@ -621,7 +644,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.GITLAB,
             String(payload?.project?.id),
-            gitlabWebhookSource(payload),
+            {
+                ...gitlabWebhookSource(payload),
+                signature: params.signature,
+            },
         );
 
         // `getContext` returns null for a project with no active automation --
@@ -677,7 +703,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 const runtimeCtx = isRuntimeCommand(comment.body)
                     ? await this.runtime.commandContext(
                           String(payload?.project?.id ?? ''),
-                          gitlabWebhookSource(payload),
+                          {
+                              ...gitlabWebhookSource(payload),
+                              signature: params.signature,
+                          },
                       )
                     : undefined;
                 if (runtimeCtx) {
@@ -812,11 +841,13 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
     }
 
     private isBotUser(user: any, botUsername?: string): boolean {
-        const username = typeof user?.username === 'string' ? user.username : '';
+        const username =
+            typeof user?.username === 'string' ? user.username : '';
         return (
             user?.bot === true ||
             GITLAB_BOT_USERNAME.test(username) ||
-            (!!botUsername && username.toLowerCase() === botUsername.toLowerCase())
+            (!!botUsername &&
+                username.toLowerCase() === botUsername.toLowerCase())
         );
     }
 
@@ -886,7 +917,7 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                     : {}),
             },
             commentId: payload?.object_attributes?.id,
-            ...(isRuntimeAllCommand(body) ? { flows: true as const } : {}),
+            ...runtimeCommandOptions(body),
             correlationId: params.correlationId,
         });
     }
@@ -895,19 +926,32 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
     private async recordDefaultBranchPushForRuntime(
         params: IWebhookEventParams,
     ): Promise<void> {
-        const push = gitlabDefaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush);
+        const push = gitlabDefaultBranchPushOf(
+            params.event,
+            params.payload,
+            !!this.runtimeGate?.shouldRecordPush,
+        );
         const repository = this.runtimeRepositoryOf(params.payload);
-        if (!this.runtime.enabled || !push || !repository.id || !repository.name) {
+        if (
+            !this.runtime.enabled ||
+            !push ||
+            !repository.id ||
+            !repository.name
+        ) {
             return;
         }
         await this.runtime.recordDefaultBranchPush({
             platform: PlatformType.GITLAB,
             repository,
-            defaultBranch: push.branch === params.payload?.project?.default_branch,
+            defaultBranch:
+                push.branch === params.payload?.project?.default_branch,
             branch: push.branch,
             headSha: push.after,
             correlationId: params.correlationId,
-            source: gitlabWebhookSource(params.payload),
+            source: {
+                ...gitlabWebhookSource(params.payload),
+                signature: params.signature,
+            },
         });
     }
 

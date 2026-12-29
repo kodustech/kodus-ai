@@ -1,16 +1,18 @@
-import { captureFrom, type Given, givenProbeOf, givenRequestText, type GivenVars, probeWithGiven } from '@libs/runtime/contracts/probe-given';
+import { captureFrom, captureHoldOf, fillHoldOf, type Given, type GivenHeld, givenProbeOf, givenRequestText, type GivenVars, probeWithGiven } from '@libs/runtime/contracts/probe-given';
 import { type EnvError, type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
+import type { ProbeHold } from '@libs/runtime/protocol';
 
 import { prepareRole, type RunRoles } from './probe-roles';
 import { isSecurityViolation } from './security-violation';
 
 // A probe's given requests (contracts/probe-given.ts), played on one side's
 // machine after its reset: each one as an http probe of its own, unrecorded
-// and without evidence capture, so neither its request log (entry-point
-// coverage) nor its logs and db effects (the evidence window starts at the
-// probe) ever count. What they answered decides only whether the probe can be
-// sent at all, and with which captured values.
+// and without evidence capture, so its logs and db effects (the evidence window
+// starts at the probe) never count. What they answered decides only whether the
+// probe can be sent at all, and with which captured values. Its writes, as the
+// observer logged them, go with the round: a probe planned for the route it
+// writes to, and that reads what came of it, tests that route (coverageOf).
 
 /**
  * An app still starting answers these: the given request is sent again, as the warm-up sends a cold route. A write is
@@ -21,11 +23,14 @@ const sendAgain = (method: string, status: number) => STARTING.has(status) && (s
 export const GIVEN_MAX_TRIES = 3;
 export const GIVEN_INTERVAL_MS = 1_000;
 
+type LoggedRequest = { method: string; route: string };
+const isRead = (method: string) => ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+
 export type GivenPlayed =
-    /** Every given request answered 2xx: the probe to send, with the captured values written in. */
-    | { probe: Probe }
+    /** Every given request answered 2xx: the probe to send, with the captured values written in. `hold`: the ones the cell keeps and writes itself, to send with every send of this probe. */
+    | { probe: Probe; hold?: ProbeHold; /** The writes the observer logged (GateStep.givenWrites). */ writes?: LoggedRequest[] }
     /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
-    | { failure: string; imageId: string }
+    | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true; /** The Run tries that sign-in again before the replay (RolePrepared). */ retried?: true; /** What the request answered, when that is the failure. */ status?: number; /** The machine did not keep a masked value: other values in the request change nothing. */ notKept?: true }
     /** The link or the machine failed: the round ends as that error, as a failed reset does. */
     | { error: EnvError };
 
@@ -41,21 +46,29 @@ export async function playGiven(args: {
     roles?: RunRoles;
 }): Promise<GivenPlayed> {
     const vars: GivenVars = {};
+    const held: GivenHeld = {};
+    const writes: LoggedRequest[] = [];
     // The image the machine answered on: the gate checks a round against the Run's pin.
     let imageId = '';
     for (let i = 0; i < args.given.length; i++) {
         const r = args.given[i];
-        const toSend = givenProbeOf(args.probe, args.given, i, vars);
-        if (!toSend) return { failure: `given request ${i + 1} (${givenRequestText(r)}) could not be written: a value it uses was not captured`, imageId };
+        const toSend = givenProbeOf(args.probe, args.given, i, vars, held);
+        if (!toSend) return { failure: `given request ${i + 1} (${givenRequestText(r)}) could not be written: a value it uses was not captured, or reads as a placeholder itself`, imageId };
         let status: number | undefined;
         let body = '';
+        let kept: string[] = [];
+        let answeredBy = '';
+        let logged: LoggedRequest[] = [];
+        const capture = captureHoldOf(r);
+        const fill = fillHoldOf(toSend, held);
+        const hold: ProbeHold | undefined = capture || fill ? { ...(capture ? { capture } : {}), ...(fill ? { fill } : {}) } : undefined;
         // The header of its role, read from the machine this request goes to; never sent as `role`. Try GIVEN_MAX_TRIES is no send's: its step id is the read's.
         const prepared = await prepareRole(args.roles, { env: args.env, claimId: args.claimId, probe: toSend, stepId: args.stepIdOf(i, GIVEN_MAX_TRIES) });
         if ('error' in prepared) return { error: prepared.error };
-        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId };
+        if ('failure' in prepared) return { failure: `given request ${i + 1} (${givenRequestText(r)}): ${prepared.failure}`, imageId, ...(prepared.withheld ? { withheld: true as const } : {}), ...(prepared.retried ? { retried: true as const } : {}) };
         for (let t = 0; t < GIVEN_MAX_TRIES; t++) {
             // Masked the moment it comes back: nothing below reads a role value.
-            const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t));
+            const sent = await args.env.probe(args.claimId, prepared.probe, args.stepIdOf(i, t), undefined, hold);
             const out = args.roles ? args.roles.redact(sent) : sent;
             if (isSecurityViolation(out) || isEnvError(out)) return { error: out };
             // No answer from a lost link or a machine that went down: the round is unhealthy, which the gate reads as such, never as a given failure.
@@ -64,14 +77,23 @@ export async function playGiven(args: {
             imageId = out.imageId;
             status = out.http?.status;
             body = out.http?.body ?? '';
+            kept = out.held ?? [];
+            logged = out.requests ?? [];
+            answeredBy = args.stepIdOf(i, t);
             if (status === undefined || !sendAgain(r.method, status)) break;
             if (t < GIVEN_MAX_TRIES - 1) await args.sleep(GIVEN_INTERVAL_MS);
         }
-        if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId };
-        const captured = captureFrom(r, body);
+        if (status === undefined || status < 200 || status > 299) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status ?? 'nothing'}`, imageId, ...(status !== undefined ? { status } : {}) };
+        const captured = captureFrom(r, body, kept);
+        if ('masked' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} with ${captured.masked} masked, and the machine did not keep it for the next request`, imageId, notKept: true };
         if ('missing' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} without a value for ${captured.missing} at ${r.capture?.[captured.missing]}`, imageId };
+        writes.push(...logged.filter((l) => !isRead(l.method)).map(({ method, route }) => ({ method, route })));
         Object.assign(vars, captured.vars);
+        // A name captured twice is its last value, wherever that one is.
+        for (const name of Object.keys(captured.vars)) delete held[name];
+        for (const name of kept) if (name in (r.capture ?? {})) held[name] = answeredBy;
     }
-    const probe = probeWithGiven(args.probe, vars);
-    return probe ? { probe } : { failure: 'the probe could not be written: a value it uses was not captured', imageId };
+    const probe = probeWithGiven(args.probe, vars, held);
+    const fill = probe ? fillHoldOf(probe, held) : undefined;
+    return probe ? { probe, ...(fill ? { hold: { fill } } : {}), ...(writes.length ? { writes } : {}) } : { failure: 'the probe could not be written: a value it uses was not captured, or reads as a placeholder itself', imageId };
 }

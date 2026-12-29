@@ -225,6 +225,14 @@ export const TokenUsagePageClient = ({
                 />
             </div>
 
+            {breakdownRows.some((row) => row.kodusPricingMissing) && (
+                <p role="status" className="text-warning text-sm">
+                    Some Kodus calls have no recorded rate. Charts and totals
+                    include known charges only. A zero may mean the price is
+                    unavailable.
+                </p>
+            )}
+
             {/* KPI row — period totals; identical across chart dimensions,
                 so they stay put during a view switch (only the chart changes). */}
             <SummaryCards

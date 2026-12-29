@@ -41,7 +41,7 @@ const makeStage = () => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         { runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()) } as any,
         {
@@ -158,11 +158,14 @@ describe('AgentReviewStage — after the finder (#1821)', () => {
                 ? {
                       title: 'Total ignores item quantity',
                       fixStatus: 'local',
-                      improvedCode: 'for (const item of items) total += item.price * item.qty;',
+                      improvedCode:
+                          'for (const item of items) total += item.price * item.qty;',
                   }
                 : { verdicts: [] }) as any);
         const { stage, reviewOrchestrator } = makeStage();
-        reviewOrchestrator.execute.mockResolvedValue(envelope([{ ...kept, label: 'bug' }]));
+        reviewOrchestrator.execute.mockResolvedValue(
+            envelope([{ ...kept, label: 'bug' }]),
+        );
 
         const result = await (stage as any).executeStage(makeContext());
 
@@ -190,10 +193,23 @@ describe('AgentReviewStage — after the finder (#1821)', () => {
 
     it('discards a suggestion in a category the team turned off, never moving it to one that is on', async () => {
         const { stage, reviewOrchestrator } = makeStage();
-        const perf = { ...kept, label: 'performance', suggestionContent: 'Loops twice over the items.' };
-        const invented = { ...kept, suggestionContent: 'An invented label becomes bug, which is off.' };
-        const security = { ...kept, label: 'security', suggestionContent: 'The price comes from the client.' };
-        reviewOrchestrator.execute.mockResolvedValue(envelope([perf, invented, security]));
+        const perf = {
+            ...kept,
+            label: 'performance',
+            suggestionContent: 'Loops twice over the items.',
+        };
+        const invented = {
+            ...kept,
+            suggestionContent: 'An invented label becomes bug, which is off.',
+        };
+        const security = {
+            ...kept,
+            label: 'security',
+            suggestionContent: 'The price comes from the client.',
+        };
+        reviewOrchestrator.execute.mockResolvedValue(
+            envelope([perf, invented, security]),
+        );
 
         const result = await (stage as any).executeStage(
             makeContext({ bug: false, performance: false }),
@@ -208,7 +224,9 @@ describe('AgentReviewStage — after the finder (#1821)', () => {
         );
         expect(
             discarded
-                .filter((s: any) => s.priorityStatus === 'discarded-by-category')
+                .filter(
+                    (s: any) => s.priorityStatus === 'discarded-by-category',
+                )
                 .map((s: any) => s.label)
                 .sort(),
         ).toEqual(['bug', 'performance']);

@@ -12,6 +12,11 @@ import { GivenSchema } from './probe-given';
 
 /** Active kept checks per environment and repository; a Run plays all of them, so it is also the per-Run cap. */
 export const MAX_KEPT_CHECKS_PER_REPOSITORY = 10;
+/**
+ * Requests a kept check may play before its probe: fewer than a planned probe may (GIVEN_LIMITS.maxRequests). A Run request
+ * carries every kept check of its repository, and a worker of the release before refuses the whole request over one with more.
+ */
+export const KEPT_CHECK_MAX_GIVEN = 3;
 /** Wall time of a Run's kept-check phase: a check the phase has not started by then is `skipped`. */
 export const KEPT_CHECKS_BUDGET_MS = 5 * 60_000;
 /** How long the Runtime keeps each Run's outcome of a kept check (the metric reads them). */
@@ -42,7 +47,7 @@ export const KeptCheckProbeSchema = z.strictObject({
     expected: z.string().min(1).max(2_048),
     compare: z.array(CompareFieldSchema).min(1).max(9),
     /** The requests that made the data the probe needs, played before it on each side (probe-given.ts). Absent: none. */
-    given: GivenSchema.optional(),
+    given: GivenSchema.max(KEPT_CHECK_MAX_GIVEN).optional(),
 });
 export type KeptCheckProbe = z.infer<typeof KeptCheckProbeSchema>;
 

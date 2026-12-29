@@ -95,7 +95,8 @@ const repoAdmin: PolicyRule[] = [
 
     { action: Action.Read, resource: ResourceType.CliReview, scope: 'org' },
 
-    // Kody Runtime — read Runs and environments org-wide; asking for a new Run
+    // Kody Runtime — read Runs and environments org-wide (within the granted
+    // Git connections, CONNECTION_SCOPED_READS); asking for a new Run
     // ("Run again") is a repo setting, so it needs the repo assigned. Org-admin
     // actions (stop, cells, egress approvals) stay owner-only.
     { action: Action.Read, resource: ResourceType.RuntimeRun, scope: 'org' },
@@ -189,6 +190,9 @@ export const CONNECTION_SCOPED_READS: ReadonlySet<ResourceType> = new Set([
     ResourceType.CliReview,
     ResourceType.SecurityScan,
     ResourceType.Cockpit,
+    // A Run and an environment hold a repository's code and what it answered.
+    ResourceType.RuntimeRun,
+    ResourceType.RuntimeEnvironment,
 ]);
 
 export const ROLE_POLICIES: Record<Role, PolicyRule[]> = {

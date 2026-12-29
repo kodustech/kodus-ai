@@ -7,6 +7,7 @@ import type { KeptCheckProbe } from '@libs/runtime/contracts/kept-check';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 
+import type { EnvironmentScope } from '../domain/environment-scope';
 import type { PoolPolicy, PoolUsage } from '../domain/pool';
 import type { SubmittedRecipe } from '../domain/ports';
 
@@ -88,6 +89,10 @@ export class RuntimeEnvironmentModel extends CoreModel {
     /** The recipe a developer's agent sent through a team key (env_recipe_submit); null: none. */
     @Column({ name: 'submitted_recipe', type: 'jsonb', nullable: true })
     submittedRecipe: SubmittedRecipe | null;
+
+    /** Which PRs of its repository need this environment (domain/environment-scope.ts); null: every PR. */
+    @Column({ name: 'scope', type: 'jsonb', nullable: true })
+    scope: EnvironmentScope | null;
 }
 
 /**

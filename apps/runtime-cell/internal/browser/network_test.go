@@ -138,7 +138,7 @@ func TestReplayJobCarriesTheClaimsServices(t *testing.T) {
 	}
 	var m map[string]any
 	_ = json.Unmarshal(r.job, &m)
-	if m["origin"] != "http://app.kody.internal:3000" {
+	if m["origin"] != "http://app.localhost:3000" {
 		t.Fatalf("origin %v", m["origin"])
 	}
 }
@@ -165,7 +165,7 @@ func TestExploreJobCarriesTheClaimsServices(t *testing.T) {
 	}
 	var m map[string]any
 	_ = json.Unmarshal(r.job, &m)
-	if m["origin"] != "http://app.kody.internal:3000" || m["mode"] != "explore" {
+	if m["origin"] != "http://app.localhost:3000" || m["mode"] != "explore" {
 		t.Fatalf("job %s", r.job)
 	}
 }

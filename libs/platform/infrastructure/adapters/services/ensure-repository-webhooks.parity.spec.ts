@@ -1,3 +1,4 @@
+import { azureWebhookToken } from '@libs/common/utils/webhooks/webhookSignature';
 jest.mock(
     '../../../../ee/configs/environment/environment',
     () => ({ environment: {} }),
@@ -98,6 +99,8 @@ const HOSTS: Array<{ name: string; make: (plan: Plan) => Made }> = [
                         created.push(idOf(repo));
                         return { data: { id: 1 } };
                     }),
+                    // An existing hook is updated in place to carry the secret.
+                    updateWebhook: jest.fn(async () => ({ data: { id: 9 } })),
                     deleteWebhook: jest.fn(),
                 },
             });
@@ -149,6 +152,7 @@ const HOSTS: Array<{ name: string; make: (plan: Plan) => Made }> = [
                         failFor(plan[idOf(repo_slug)]);
                         created.push(idOf(repo_slug));
                     }),
+                    update: jest.fn(),
                 },
             });
             jest.spyOn(service, 'getPaginatedResults').mockImplementation(
@@ -185,6 +189,7 @@ const HOSTS: Array<{ name: string; make: (plan: Plan) => Made }> = [
                     failFor(plan[idOf(path)]);
                     created.push(idOf(path));
                 }),
+                put: jest.fn(),
             });
             return { service, created, repositories: repositoriesFor };
         },
@@ -211,9 +216,12 @@ const HOSTS: Array<{ name: string; make: (plan: Plan) => Made }> = [
                         id: `sub-${id}-${eventType}`,
                         eventType,
                         status: 'enabled',
-                        publisherInputs: { projectId: 'proj-1', repository: id },
+                        publisherInputs: {
+                            projectId: 'proj-1',
+                            repository: id,
+                        },
                         consumerInputs: {
-                            url: `${URL_}?token=x&team=${orgTeam.teamId}`,
+                            url: `${URL_}?token=${azureWebhookToken({ organizationName: 'acme', repositoryId: id })}&team=${orgTeam.teamId}`,
                         },
                     })),
                 );
@@ -299,7 +307,15 @@ const HOSTS: Array<{ name: string; make: (plan: Plan) => Made }> = [
 ];
 
 describe.each(HOSTS)('ensureRepositoryWebhooks — $name', ({ make }) => {
-    afterEach(() => jest.clearAllMocks());
+    // What a setup does to a hook that already exists is the secret
+    // upgrade's job, covered in webhook-secret-install.spec.ts.
+    beforeEach(() => {
+        process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = 'false';
+    });
+    afterEach(() => {
+        delete process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE;
+        jest.clearAllMocks();
+    });
 
     it('creates the hook only where it is missing, only on the repositories it was given', async () => {
         const { service, created, repositories } = make({

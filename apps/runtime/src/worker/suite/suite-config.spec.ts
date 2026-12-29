@@ -64,6 +64,19 @@ describe('the suite block of a recipe as the engine reads it', () => {
         expect(suiteConfigOf(recipe, { origin: 'authored' })!.config.maxShards).toBe(24);
         expect(suiteConfigOf(recipe, { origin: 'inferred' })!.config.maxShards).toBe(24);
     });
+
+    it('takes suite.batch from a committed or submitted recipe, in ms, and leaves the engine its own batches otherwise', () => {
+        const recipe = recipeWith('suite:\n  runner: playwright\n  command: npx playwright test {specs}\n  specs: "e2e/**/*.spec.ts"\n  batch: { specs: 5, target: 2m }\n');
+        expect(suiteConfigOf(recipe, { origin: 'repository' })!.config.batch).toEqual({ maxSpecs: 5, targetMs: 120_000 });
+        expect(suiteConfigOf(recipe, { origin: 'submitted' })!.config.batch).toEqual({ maxSpecs: 5, targetMs: 120_000 });
+        expect(suiteConfigOf(recipe, { origin: 'authored' })!.config.batch).toBeUndefined();
+        expect(suiteConfigOf(recipe, { origin: 'inferred' })!.config.batch).toBeUndefined();
+    });
+
+    it('has no batch, and so the automatic sizes, for a recipe that names none', () => {
+        const c = suiteConfigOf(recipeWith('suite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n'))!;
+        expect('batch' in c.config).toBe(false);
+    });
 });
 
 it('preserves custom commands and their declared JUnit path', () => {

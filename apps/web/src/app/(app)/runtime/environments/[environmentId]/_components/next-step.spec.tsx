@@ -127,7 +127,7 @@ describe("EnvironmentNextStep", () => {
         render(
             <>
                 <EnvironmentNextStep
-                    env={env({ state: "setting_up", setup: setup() })}
+                    env={env({ state: "setting_up", setup: setup({ requestedAt: new Date().toISOString() }) })}
                     canSetUp
                 />
                 <details id="setup">
@@ -158,7 +158,7 @@ describe("EnvironmentNextStep", () => {
         const { rerender } = render(
             <>
                 <EnvironmentNextStep
-                    env={env({ state: "setting_up", setup: setup() })}
+                    env={env({ state: "setting_up", setup: setup({ requestedAt: new Date().toISOString() }) })}
                     canSetUp
                 />
                 <details id="setup" open>
@@ -176,7 +176,7 @@ describe("EnvironmentNextStep", () => {
         rerender(
             <>
                 <EnvironmentNextStep
-                    env={env({ state: "setting_up", setup: setup() })}
+                    env={env({ state: "setting_up", setup: setup({ requestedAt: new Date().toISOString() }) })}
                     canSetUp
                 />
                 <details id="setup" open>

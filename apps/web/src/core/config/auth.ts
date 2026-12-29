@@ -13,6 +13,7 @@ import {
 import {
     loginEmailPassword,
     loginOAuth,
+    logout,
     refreshAccessToken,
 } from "src/lib/auth/fetchers";
 import {
@@ -21,6 +22,8 @@ import {
 } from "src/lib/auth/types";
 
 import { isJwtExpired, parseJwt } from "../utils/helpers";
+import { pathAfterSignIn } from "../utils/path-after-sign-in";
+import { authSecret } from "./auth-secret";
 
 const getDataFromPayload = (accessToken: string) => {
     const payload = parseJwt(accessToken)?.payload;
@@ -138,16 +141,11 @@ const authOptions: NextAuthConfig = {
         ssoProvider,
     ],
     session: { strategy: "jwt" },
-    secret:
-        process.env.WEB_NEXTAUTH_SECRET ??
-        process.env.NEXTAUTH_SECRET ??
-        process.env.AUTH_SECRET ??
-        (process.env.NODE_ENV !== "production"
-            ? "kodus-web-dev-insecure-secret"
-            : undefined),
+    secret: authSecret,
     pages: { signIn: "/sign-in", error: "/error" },
     callbacks: {
-        redirect: ({ url }) => url, // let middleware control redirects
+        // A path of this app, never an address: the proxy decides the rest.
+        redirect: ({ url }) => pathAfterSignIn(url),
         authorized: ({ auth }) => !!auth,
         async jwt({ token, user, trigger }) {
             // on trigger update
@@ -215,13 +213,18 @@ const authOptions: NextAuthConfig = {
             };
         },
         async session({ session, token }) {
-            return { ...session, user: token };
+            // The refresh token stays in the encrypted session cookie, where
+            // only the jwt callback above reads it; the session the browser
+            // can read never carries it.
+            const { refreshToken: _refreshToken, ...user } = token;
+            // next-auth types this return as the adapter's user, which the
+            // JWT strategy never uses; Session in next-auth.d.ts is the shape.
+            return { ...session, user } as unknown as typeof session;
         },
         async signIn({ account, user }) {
             switch (account?.provider) {
                 case AuthProviders.GITHUB:
                 case AuthProviders.GITLAB:
-                case AuthProviders.GOOGLE:
                     if (!user.name || !user.email || !account.access_token) {
                         return false;
                     }
@@ -268,6 +271,23 @@ const authOptions: NextAuthConfig = {
                     return true;
                 default:
                     return false;
+            }
+        },
+    },
+    events: {
+        // Signing out only clears the session cookie. Revoke the API refresh
+        // token it held too, or it keeps minting access tokens afterwards.
+        async signOut(message) {
+            const token = "token" in message ? message.token : null;
+            if (!token?.refreshToken) return;
+
+            try {
+                await logout({
+                    accessToken: token.accessToken,
+                    refreshToken: token.refreshToken,
+                });
+            } catch {
+                console.error("Failed to revoke refresh token on sign-out");
             }
         },
     },

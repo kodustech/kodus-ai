@@ -1,4 +1,4 @@
-import { EMPTY_RUN_STREAM_VIEW } from "../stream";
+import { EMPTY_RUN_STREAM_VIEW, reduceRunStream } from "../stream";
 import {
     at,
     partlyTestedRun,
@@ -7,6 +7,7 @@ import {
 import { plainText } from "./rich-text";
 import {
     buildStepsLine,
+    plannedChecks,
     runTiming,
     shortStepName,
     timingSummary,
@@ -230,5 +231,46 @@ describe("shortStepName", () => {
         const name = shortStepName(`RUN ${"x".repeat(80)}`);
         expect(name).toHaveLength(60);
         expect(name.endsWith("…")).toBe(true);
+    });
+});
+
+describe("plannedChecks", () => {
+    const t = (s: number) => new Date(Date.UTC(2026, 10, 9, 21, 50, s)).toISOString();
+    const probeStep = (stepId: string, probeId: string) => [
+        {
+            type: "step.started" as const,
+            at: t(30),
+            data: { stepId, side: "base", kind: "probe.run", probeId },
+        },
+    ];
+
+    it("counts the plan's probes, the kept checks and the intent probes, not the plan's alone", () => {
+        const view = reduceRunStream([
+            { type: "phase", at: t(1), data: { phase: "replay", probes: 0, keptChecks: 1 } },
+            { type: "phase", at: t(2), data: { phase: "intent_probes", probes: 1 } },
+        ]);
+        expect(plannedChecks(view)).toBe(2);
+    });
+
+    it("is never fewer than the checks already sent, readiness apart", () => {
+        const view = reduceRunStream([
+            { type: "phase", at: t(1), data: { phase: "replay", probes: 0 } },
+            ...probeStep("s1", "orders-list"),
+            ...probeStep("s2", "orders-create"),
+            ...probeStep("s3", "run-ready"),
+        ]);
+        expect(plannedChecks(view)).toBe(2);
+    });
+
+    it("reads the last attempt's replay phase", () => {
+        const view = reduceRunStream([
+            { type: "phase", at: t(1), data: { phase: "replay", probes: 0 } },
+            { type: "phase", at: t(9), data: { phase: "replay", probes: 3 } },
+        ]);
+        expect(plannedChecks(view)).toBe(3);
+    });
+
+    it("says nothing before the plan and before any check", () => {
+        expect(plannedChecks(EMPTY_RUN_STREAM_VIEW)).toBeUndefined();
     });
 });

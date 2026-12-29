@@ -702,7 +702,7 @@ describe('the template build outcomes the trigger counts', () => {
 describe('adopting the host an environment setup ran on', () => {
     const SETUP_KEY = 'env-1:2026-12-06T14:28:00.000Z';
     const boundKey = boundKeyOfSetup('org-1', SETUP_KEY);
-    const ask = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', boundKey, hostId: 'ph-1', providerId: 'prov-1', source: 'template' as const };
+    const ask = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', boundKey, hostId: 'ph-1', providerId: 'prov-1', source: 'template' as const, cellBase: '' };
     const adoptable = (over: Partial<EnvironmentSetupRecord> = {}) => record({ key: SETUP_KEY, ...over });
     const ROW = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: FP };
     const settle = () => new Promise((r) => setImmediate(r));
@@ -785,6 +785,16 @@ describe('adopting the host an environment setup ran on', () => {
         expect(await w.trigger.adoptSetupHost(ask)).toBe('no');
         expect(w.builds).toEqual([]);
         expect(w.logs).toContainEqual(['template.adopt_skipped', expect.objectContaining({ reason: 'org_not_admitted' })]);
+    });
+
+    it('adopts nothing when the pool moved to another cell base while the setup ran: the host holds the old cell', async () => {
+        const moved = parseHostPool({ kind: 'HostPool', name: 'p', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x16', base: 'kodus-cell-2-gvisor' } } });
+        const w = adoptWorld(adoptable(), { pool: moved });
+        expect(await w.trigger.adoptSetupHost({ ...ask, cellBase: 'kodus-cell-1-gvisor' })).toBe('no');
+        expect(w.builds).toEqual([]);
+        expect(w.logs).toContainEqual(['template.adopt_skipped', expect.objectContaining({ reason: 'other_cell_base' })]);
+        expect(await w.trigger.adoptSetupHost({ ...ask, cellBase: 'kodus-cell-2-gvisor' })).toBe('adopted');
+        w.release();
     });
 
     it('adopts nothing when a template of the key is ready on the pool, or building, or its build failed lately: the same holds as the rebuild pass', async () => {
@@ -883,7 +893,7 @@ describe('a setup host that ends without being adopted, and the pools of one set
     const SETUP_KEY = 'env-1:2026-12-06T14:28:00.000Z';
     const boundKey = boundKeyOfSetup('org-1', SETUP_KEY);
     const ended = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', boundKey, hostId: 'ph-1' };
-    const ask = { ...ended, providerId: 'prov-1', source: 'template' as const };
+    const ask = { ...ended, providerId: 'prov-1', source: 'template' as const, cellBase: '' };
     const settle = () => new Promise((r) => setImmediate(r));
 
     function poolsWorld(opts: { pools?: string[]; live?: boolean; rec?: EnvironmentSetupRecord } = {}) {

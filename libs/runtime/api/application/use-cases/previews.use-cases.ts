@@ -51,6 +51,7 @@ import {
     type Clock,
     type ProductEnvironment,
     type ProductEnvironmentStore,
+    type PullRequestHead,
     type RuntimeApiConfig,
     type RuntimeEnvironmentSetupReader,
     type RuntimeGitPort,
@@ -65,6 +66,7 @@ import {
 } from '../../domain/previews';
 import { RuntimeRunAccessService } from '../run-access.service';
 import { sealForRuntime } from '../secret-sealer';
+import { SubmoduleUnavailableError } from '../submodule-tokens';
 import { botAuthored } from '../run-request-builder.service';
 
 // Preview URLs, the API side (docs/runtime/preview-urls.md §6.1, §9.3). Every
@@ -99,6 +101,8 @@ export interface PreviewOffer {
     prReason?: string;
     idleMinutes: number;
     ceilingMinutes: number;
+    /** A Run's preview opens for as long as its pull request is open. */
+    whilePullRequestOpen: boolean;
     secrets: PreviewSecrets;
 }
 
@@ -126,8 +130,20 @@ function fromPort(e: unknown): never {
     throw e;
 }
 
+const PULL_REQUEST_UNREAD = 'Kodus could not read the pull request. Try again.';
+
 /** A Run that tested its commit: the only kind whose fork PR side may open (the approval gate passed for that sha). */
 const TESTED = new Set(['no_regressions', 'regression', 'partly_tested']);
+
+/**
+ * Whether the PR is a fork's, and whether a bot or coding agent wrote it; an unknown answer counts as a fork (the safe
+ * side), and so does another head than the Run's, except where previews live as long as the pull request (`keep`): a push
+ * no Run tested yet leaves the tested commit open, and a newer Run replaces it.
+ */
+const authorOf = (run: RuntimeRunProjection, head: PullRequestHead | null, keep: boolean): { fork: boolean; bot: boolean } => ({
+    fork: head?.fork !== false || (!keep && head.headSha !== run.headSha),
+    bot: head ? botAuthored(head) : false,
+});
 
 @Injectable()
 export class RuntimePreviewsService {
@@ -172,7 +188,7 @@ export class RuntimePreviewsService {
     }
 
     private baseOffer(settings: PreviewSettings, env: ProductEnvironment | null): PreviewOffer {
-        const common = { idleMinutes: settings.idleMinutes, ceilingMinutes: settings.ceilingMinutes, secrets: env?.previewSecrets ?? 'none' } as const;
+        const common = { idleMinutes: settings.idleMinutes, ceilingMinutes: settings.ceilingMinutes, whilePullRequestOpen: settings.whilePullRequestOpen, secrets: env?.previewSecrets ?? 'none' } as const;
         if (!this.deploymentOn()) return { available: false, code: PREVIEW_OFF_CODE, reason: PREVIEW_DEPLOYMENT_OFF, ...common };
         if (!settings.enabled) return { available: false, code: PREVIEW_DISABLED_CODE, reason: PREVIEW_REASONS.disabled, ...common };
         return { available: true, ...common };
@@ -187,6 +203,7 @@ export class RuntimePreviewsService {
         if (!isTerminal(run.state)) return refuse('run_unfinished', PREVIEW_REFUSALS_TEXT.unfinished);
         // The worker boots one repository per preview; a multi-repository environment boots whole (a later phase).
         if ((await this.access.repositoryIdsOf(run)).length > 1) return refuse('multi_repository', PREVIEW_REFUSALS_TEXT.multiRepository);
+        if (settings.whilePullRequestOpen && (await this.access.hasNewerRun(run))) return refuse('newer_run', PREVIEW_REASONS.newerRun);
         // The stored flag only shapes the card; opening reads the fork from the Git API (forkOf), unknown as a fork.
         const fork = (await this.targets.get(run.runId, { organizationId: run.organizationId }).catch(() => null))?.fork;
         if (fork === true) {
@@ -222,7 +239,15 @@ export class RuntimePreviewsService {
         if ((await this.access.repositoryIdsOf(run)).length > 1) throw new ConflictException(PREVIEW_REFUSALS_TEXT.multiRepository);
         const orgTeam = { organizationId: run.organizationId, teamId: run.teamId };
         const repo = { repositoryId: run.repositoryId, repositoryName: run.repositoryName };
-        const author = side.data === 'pr' ? await this.authorOf(run, orgTeam, repo) : { fork: false, bot: false };
+        const keep = settings.whilePullRequestOpen;
+        const head = side.data === 'pr' || keep ? await this.pullRequestOf(run, orgTeam, repo) : null;
+        // A record that lives as long as the pull request never trusts the close webhook alone: each open asks the Git API.
+        if (keep) {
+            if (!head?.state) throw new ServiceUnavailableException(PULL_REQUEST_UNREAD);
+            const over = await this.overReason(run, head);
+            if (over) throw new ConflictException({ code: 'preview_expired', message: over });
+        }
+        const author = side.data === 'pr' ? authorOf(run, head, keep) : { fork: false, bot: false };
         const fork = author.fork;
         if (fork) {
             // Decision 6: off by default; when on, members only, and only a commit a Run tested after the approval gate.
@@ -242,14 +267,27 @@ export class RuntimePreviewsService {
                 repositoryFullName: run.repositoryName,
                 side: side.data,
                 sha: side.data === 'pr' ? run.headSha : run.baseSha,
-                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
+                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId, env?.repositoryId === run.repositoryId ? { environmentId: run.environmentId, sha: side.data === 'pr' ? run.headSha : run.baseSha } : undefined),
                 openedBy: user.uuid!,
-                policy: this.policyOf(settings, env, fork, author.bot),
+                policy: { ...this.policyOf(settings, env, fork, author.bot), ...(keep ? { whilePullRequestOpen: true as const } : {}) },
                 ...await this.previewBindings(env, previewId, !fork && !author.bot),
             })
             .catch(fromPort);
         // Defense in depth over the worker's own scoping: the answer must be this Run's preview.
         if (view.previewId !== previewId || view.runId !== run.runId) throw notFound();
+        // A close or a newer Run ends only the previews it finds: one that came while this open was on its way did not find it.
+        if (keep && view.state === 'starting') {
+            const now = await this.pullRequestOf(run, orgTeam, repo).catch(() => {
+                this.logger.warn({ msg: 'preview.recheck_failed', previewId, runId: run.runId });
+                return null;
+            });
+            const over = await this.overReason(run, now);
+            // Unread is not open: nothing keeps running on a pull request that may have closed.
+            if (over || !now?.state) {
+                await this.previews.stopPreview({ organizationId: run.organizationId, previewId, actor: user.uuid! }).catch(fromPort);
+                throw over ? new ConflictException({ code: 'preview_expired', message: over }) : new ServiceUnavailableException(PULL_REQUEST_UNREAD);
+            }
+        }
         return view;
     }
 
@@ -270,28 +308,31 @@ export class RuntimePreviewsService {
         const app = (await this.bindings?.pin(env, previewTokenBinding(previewId), true))?.app;
         return app ? {appBindings: app} : {};
     }
-    private async sealedToken(orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }, previewId: string): Promise<string> {
+    private async sealedToken(orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }, previewId: string, checkout?: { environmentId: string; sha: string }): Promise<string> {
         let token: string;
         try {
-            token = await this.repoTokens.issue({ ...orgTeam, ...repo });
-        } catch {
+            // The preview boots that commit: its token carries the submodules the environment's recipe lists (submodule-tokens.ts).
+            token = await this.repoTokens.issue({ ...orgTeam, ...repo, ...(checkout ? { checkout: { commits: [checkout.sha], environmentId: checkout.environmentId } } : {}) });
+        } catch (e) {
+            if (e instanceof SubmoduleUnavailableError) throw e;
             throw new ServiceUnavailableException('Kodus could not issue the download token for this repository.');
         }
         return sealForRuntime(this.config, token, previewTokenBinding(previewId));
     }
 
-    /**
-     * Whether the PR is a fork's, and whether a bot or coding agent wrote it, come from the Git API, never from a stored
-     * flag; an unknown answer counts as a fork (the safe side).
-     */
-    private async authorOf(run: RuntimeRunProjection, orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }): Promise<{ fork: boolean; bot: boolean }> {
-        let head: Awaited<ReturnType<typeof this.git.getPullRequestHead>>;
+    /** Why a Run's preview is over: its pull request closed, or a newer Run replaced it (one stopped or never opened is not ended by either). */
+    private async overReason(run: RuntimeRunProjection, head: PullRequestHead | null): Promise<string | undefined> {
+        if (head?.state && head.state !== 'open') return PREVIEW_REASONS.prClosed;
+        return (await this.access.hasNewerRun(run)) ? PREVIEW_REASONS.newerRun : undefined;
+    }
+
+    /** The Run's pull request as the Git API answers it now, never from a stored flag; null when the platform does not know it. */
+    private async pullRequestOf(run: RuntimeRunProjection, orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }): Promise<PullRequestHead | null> {
         try {
-            head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: run.prNumber });
+            return await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: run.prNumber });
         } catch {
-            throw new ServiceUnavailableException('Kodus could not read the pull request. Try again.');
+            throw new ServiceUnavailableException(PULL_REQUEST_UNREAD);
         }
-        return { fork: head?.fork !== false || head.headSha !== run.headSha, bot: head ? botAuthored(head) : false };
     }
 
     /** The environment, if it is the caller's to preview: every repository of it in the caller's repo scope. */
@@ -346,7 +387,7 @@ export class RuntimePreviewsService {
                 repositoryFullName: env.repositoryName,
                 side: 'base',
                 sha: baked,
-                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
+                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId, { environmentId: env.environmentId, sha: baked }),
                 openedBy: user.uuid!,
                 policy: this.policyOf(settings, env, false),
                 ...await this.previewBindings(env, previewId, true),

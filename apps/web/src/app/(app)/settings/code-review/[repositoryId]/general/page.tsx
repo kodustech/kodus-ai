@@ -94,16 +94,20 @@ export default function General() {
         try {
             const saveResult = await saveSettings(formData, {
                 prepare: async () => {
-                    const languageResult = await createOrUpdateParameter(
-                        ParametersConfigKey.LANGUAGE_CONFIG,
-                        language,
-                        teamId,
-                    );
-
-                    if (languageResult.error) {
-                        throw new Error(
-                            `Failed to save settings: ${languageResult.error}`,
+                    // The language is the workspace's: it is shown and
+                    // saved on the global settings only.
+                    if (repositoryId === "global") {
+                        const languageResult = await createOrUpdateParameter(
+                            ParametersConfigKey.LANGUAGE_CONFIG,
+                            language,
+                            teamId,
                         );
+
+                        if (languageResult.error) {
+                            throw new Error(
+                                `Failed to save settings: ${languageResult.error}`,
+                            );
+                        }
                     }
 
                     return {

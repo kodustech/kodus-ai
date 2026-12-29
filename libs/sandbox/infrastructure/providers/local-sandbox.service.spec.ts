@@ -74,6 +74,59 @@ describe('LocalSandboxService.buildAuthHeader', () => {
     });
 });
 
+describe('LocalSandboxService.reconnectSandbox', () => {
+    let dir: string;
+
+    beforeEach(() => {
+        dir = fs.mkdtempSync(
+            path.join(os.tmpdir(), 'kodus-sandbox-reconnect-'),
+        );
+    });
+
+    afterEach(() => {
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('returns a usable local sandbox for a checkout another consumer holds', async () => {
+        fs.writeFileSync(path.join(dir, 'a.txt'), 'shared checkout');
+        const service = new LocalSandboxService({} as any);
+
+        const sandbox = await service.reconnectSandbox(dir);
+
+        expect(sandbox).not.toBeNull();
+        expect(sandbox!.type).toBe('local');
+        expect(sandbox!.sandboxId).toBe(dir);
+        expect(sandbox!.repoDir).toBe(dir);
+        await expect(sandbox!.readFile('a.txt')).resolves.toBe(
+            'shared checkout',
+        );
+        const run = await sandbox!.run('printf shared', { timeoutMs: 5000 });
+        expect(run).toEqual({ stdout: 'shared', stderr: '', exitCode: 0 });
+    });
+
+    it('never deletes the shared checkout on cleanup (the lease manager owns it)', async () => {
+        const service = new LocalSandboxService({} as any);
+
+        const sandbox = await service.reconnectSandbox(dir);
+        await sandbox!.cleanup();
+
+        expect(fs.existsSync(dir)).toBe(true);
+    });
+
+    it('returns null for a missing directory or a path outside the local sandbox root', async () => {
+        const service = new LocalSandboxService({} as any);
+
+        await expect(
+            service.reconnectSandbox(
+                path.join(os.tmpdir(), `kodus-sandbox-gone-${Date.now()}`),
+            ),
+        ).resolves.toBeNull();
+        await expect(
+            service.reconnectSandbox('/home/user/repo'),
+        ).resolves.toBeNull();
+    });
+});
+
 describe('LocalSandboxService sandbox file access', () => {
     let dir: string;
     let outsideDir: string;
@@ -331,14 +384,14 @@ describe('LocalSandboxService sandbox file access', () => {
         // the immediate parent of the target file.
         const nestedDir = path.join(dir, 'escape', 'nested');
 
-        jest.spyOn(fsPromises, 'realpath').mockImplementation(
-            (async (p: string) => {
-                if (p === nestedDir) {
-                    return '/tmp/outside-escape';
-                }
-                return originalRealpath(p);
-            }) as unknown as typeof fsPromises.realpath,
-        );
+        jest.spyOn(fsPromises, 'realpath').mockImplementation((async (
+            p: string,
+        ) => {
+            if (p === nestedDir) {
+                return '/tmp/outside-escape';
+            }
+            return originalRealpath(p);
+        }) as unknown as typeof fsPromises.realpath);
 
         try {
             await expect(
@@ -393,7 +446,9 @@ onLinux('LocalSandboxService.openRepoWriteHandle (Linux openat)', () => {
 
     beforeEach(() => {
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodus-openat-'));
-        outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodus-openat-out-'));
+        outsideDir = fs.mkdtempSync(
+            path.join(os.tmpdir(), 'kodus-openat-out-'),
+        );
         svc = new LocalSandboxService({} as any);
     });
 

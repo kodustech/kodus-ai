@@ -26,6 +26,7 @@ const (
 	MessageTypeClaimRenew      MessageType = "claim.renew"
 	MessageTypeClaimRelease    MessageType = "claim.release"
 	MessageTypeBrowserExplore  MessageType = "browser.explore"
+	MessageTypeSessionOpen     MessageType = "session.open"
 	MessageTypeProbeRun        MessageType = "probe.run"
 	MessageTypeExec            MessageType = "exec"
 	MessageTypeUpload          MessageType = "upload"
@@ -295,12 +296,20 @@ type ClaimAcquireBodyReposItem struct {
 	RepoSourceURL    *string                     `json:"repoSourceUrl,omitempty"`
 }
 
+type ClaimAcquireBodySubmodulesItem struct {
+	Path      string  `json:"path"`
+	Repo      RepoRef `json:"repo"`
+	Sha       string  `json:"sha"`
+	RepoToken string  `json:"repoToken"`
+}
+
 type ClaimAcquireBodyEnvironmentBindingsItemConsumer string
 
 const (
 	ClaimAcquireBodyEnvironmentBindingsItemConsumerSuite ClaimAcquireBodyEnvironmentBindingsItemConsumer = "suite"
 	ClaimAcquireBodyEnvironmentBindingsItemConsumerProbe ClaimAcquireBodyEnvironmentBindingsItemConsumer = "probe"
 	ClaimAcquireBodyEnvironmentBindingsItemConsumerApp   ClaimAcquireBodyEnvironmentBindingsItemConsumer = "app"
+	ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin ClaimAcquireBodyEnvironmentBindingsItemConsumer = "login"
 )
 
 type ClaimAcquireBodyEnvironmentBindingsItem struct {
@@ -311,6 +320,7 @@ type ClaimAcquireBodyEnvironmentBindingsItem struct {
 	Header   *string                                         `json:"header,omitempty"`
 	Scheme   *string                                         `json:"scheme,omitempty"`
 	Service  *string                                         `json:"service,omitempty"`
+	EmailRef *string                                         `json:"emailRef,omitempty"`
 }
 
 type ClaimAcquireBodySecretsItem struct {
@@ -380,6 +390,7 @@ type ClaimAcquireBody struct {
 	Canaries            []ClaimAcquireBodyCanariesItem            `json:"canaries,omitempty"`
 	Identity            *ClaimAcquireBodyIdentity                 `json:"identity,omitempty"`
 	Repos               []ClaimAcquireBodyReposItem               `json:"repos,omitempty"`
+	Submodules          []ClaimAcquireBodySubmodulesItem          `json:"submodules,omitempty"`
 	EnvironmentBindings []ClaimAcquireBodyEnvironmentBindingsItem `json:"environmentBindings,omitempty"`
 	BindingToken        *string                                   `json:"bindingToken,omitempty"`
 	Secrets             []ClaimAcquireBodySecretsItem             `json:"secrets,omitempty"`
@@ -650,6 +661,7 @@ type BrowserProbeViewport struct {
 
 type BrowserExploreRequest struct {
 	Target    *ProbeTarget         `json:"target,omitempty"`
+	Role      *string              `json:"role,omitempty"`
 	Steps     []BrowserExploreStep `json:"steps"`
 	Viewport  BrowserProbeViewport `json:"viewport"`
 	TimeoutMs int64                `json:"timeoutMs"`
@@ -658,6 +670,32 @@ type BrowserExploreRequest struct {
 type BrowserExploreBody struct {
 	StepID  string                `json:"stepId"`
 	Request BrowserExploreRequest `json:"request"`
+}
+
+type LoginStep struct {
+	Goto    *string  `json:"goto,omitempty"`
+	Click   *string  `json:"click,omitempty"`
+	Fill    []string `json:"fill,omitempty"`
+	Press   *string  `json:"press,omitempty"`
+	WaitFor *string  `json:"waitFor,omitempty"`
+}
+
+type LoginScript struct {
+	Steps    []LoginStep `json:"steps"`
+	SignedIn string      `json:"signedIn"`
+}
+
+type SessionOpenRequest struct {
+	Role      string               `json:"role"`
+	Script    LoginScript          `json:"script"`
+	Target    *ProbeTarget         `json:"target,omitempty"`
+	Viewport  BrowserProbeViewport `json:"viewport"`
+	TimeoutMs int64                `json:"timeoutMs"`
+}
+
+type SessionOpenBody struct {
+	StepID  string             `json:"stepId"`
+	Request SessionOpenRequest `json:"request"`
 }
 
 type HTTPMethod string
@@ -922,10 +960,31 @@ type EvidenceRequest struct {
 	Baseline []BaselineScreenshot `json:"baseline,omitempty"`
 }
 
+type ProbeRunBodyHoldCaptureItemPathItem struct {
+	Key   *string `json:"key,omitempty"`
+	Index *int64  `json:"index,omitempty"`
+}
+
+type ProbeRunBodyHoldCaptureItem struct {
+	Name string                                `json:"name"`
+	Path []ProbeRunBodyHoldCaptureItemPathItem `json:"path"`
+}
+
+type ProbeRunBodyHoldFillItem struct {
+	Name string `json:"name"`
+	From string `json:"from"`
+}
+
+type ProbeRunBodyHold struct {
+	Capture []ProbeRunBodyHoldCaptureItem `json:"capture,omitempty"`
+	Fill    []ProbeRunBodyHoldFillItem    `json:"fill,omitempty"`
+}
+
 type ProbeRunBody struct {
-	StepID   string           `json:"stepId"`
-	Probe    Probe            `json:"probe"`
-	Evidence *EvidenceRequest `json:"evidence,omitempty"`
+	StepID   string            `json:"stepId"`
+	Probe    Probe             `json:"probe"`
+	Evidence *EvidenceRequest  `json:"evidence,omitempty"`
+	Hold     *ProbeRunBodyHold `json:"hold,omitempty"`
 }
 
 type ExecBody struct {
@@ -1177,6 +1236,7 @@ type BrowserStepError string
 const (
 	BrowserStepErrorTimeout    BrowserStepError = "timeout"
 	BrowserStepErrorNotFound   BrowserStepError = "not_found"
+	BrowserStepErrorCovered    BrowserStepError = "covered"
 	BrowserStepErrorMismatch   BrowserStepError = "mismatch"
 	BrowserStepErrorNavigation BrowserStepError = "navigation"
 	BrowserStepErrorRefused    BrowserStepError = "refused"
@@ -1193,6 +1253,7 @@ type BrowserStepOutcome struct {
 	Value      *string           `json:"value,omitempty"`
 	Error      *BrowserStepError `json:"error,omitempty"`
 	Screenshot *int64            `json:"screenshot,omitempty"`
+	Page       *string           `json:"page,omitempty"`
 }
 
 type PixelDiff struct {
@@ -1345,6 +1406,43 @@ type BrowserExploreResult struct {
 	Truncated        bool                         `json:"truncated"`
 }
 
+type SessionOpenStatus string
+
+const (
+	SessionOpenStatusOpen   SessionOpenStatus = "open"
+	SessionOpenStatusFailed SessionOpenStatus = "failed"
+)
+
+type SessionOpenResultCarriesItem string
+
+const (
+	SessionOpenResultCarriesItemCookies       SessionOpenResultCarriesItem = "cookies"
+	SessionOpenResultCarriesItemAuthorization SessionOpenResultCarriesItem = "authorization"
+)
+
+type SessionFailureCode string
+
+const (
+	SessionFailureCodeCredentialUnavailable SessionFailureCode = "credential_unavailable"
+	SessionFailureCodePlaceholderRefused    SessionFailureCode = "placeholder_refused"
+	SessionFailureCodeLoginPage             SessionFailureCode = "login_page"
+	SessionFailureCodeFieldMissing          SessionFailureCode = "field_missing"
+	SessionFailureCodeNotAPasswordField     SessionFailureCode = "not_a_password_field"
+	SessionFailureCodeStepFailed            SessionFailureCode = "step_failed"
+	SessionFailureCodeNotSignedIn           SessionFailureCode = "not_signed_in"
+	SessionFailureCodeTimeout               SessionFailureCode = "timeout"
+	SessionFailureCodeRunnerFailed          SessionFailureCode = "runner_failed"
+	SessionFailureCodeUnavailable           SessionFailureCode = "unavailable"
+)
+
+type SessionOpenResult struct {
+	Status     SessionOpenStatus              `json:"status"`
+	Carries    []SessionOpenResultCarriesItem `json:"carries,omitempty"`
+	Code       *SessionFailureCode            `json:"code,omitempty"`
+	Step       *int64                         `json:"step,omitempty"`
+	DurationMs int64                          `json:"durationMs"`
+}
+
 type StepResultBodyBrowserRefusal string
 
 const (
@@ -1419,6 +1517,8 @@ type StepResultBody struct {
 	Probe              *ProbeResult                  `json:"probe,omitempty"`
 	Services           []StepResultBodyServicesItem  `json:"services,omitempty"`
 	BrowserExploration *BrowserExploreResult         `json:"browserExploration,omitempty"`
+	Session            *SessionOpenResult            `json:"session,omitempty"`
+	Held               []string                      `json:"held,omitempty"`
 	BrowserRefusal     *StepResultBodyBrowserRefusal `json:"browserRefusal,omitempty"`
 	Sandbox            *SandboxResult                `json:"sandbox,omitempty"`
 	Snapshot           *StepResultBodySnapshot       `json:"snapshot,omitempty"`
@@ -1634,6 +1734,8 @@ func newBody(t MessageType) (any, bool) {
 		return new(ClaimReleaseBody), true
 	case MessageTypeBrowserExplore:
 		return new(BrowserExploreBody), true
+	case MessageTypeSessionOpen:
+		return new(SessionOpenBody), true
 	case MessageTypeProbeRun:
 		return new(ProbeRunBody), true
 	case MessageTypeExec:
@@ -1725,6 +1827,8 @@ func bodyType(body any) (MessageType, bool) {
 		return MessageTypeClaimRelease, true
 	case BrowserExploreBody, *BrowserExploreBody:
 		return MessageTypeBrowserExplore, true
+	case SessionOpenBody, *SessionOpenBody:
+		return MessageTypeSessionOpen, true
 	case ProbeRunBody, *ProbeRunBody:
 		return MessageTypeProbeRun, true
 	case ExecBody, *ExecBody:

@@ -451,7 +451,7 @@ as Postgres. Cloud: the KMS key instead; never schedule its deletion (data under
   file), one process, TLS verified; exit 0 unsealed (a standby too), 2 sealed, 1 unreachable or a certificate that
   does not verify (`TestComposeHealthcheckOfOpenBaoAsShipped`). A load balancer's own health check:
   `/v1/sys/health?standbyok=true` on 8210, or a TCP check on 8200 with `mtls.hcl`.
-- OpenBao's own logs: JSON on stdout (`log_format = "json"`), and the audit device `to-stdout` (every request,
+- OpenBao's own logs: JSON on stdout (`log_format = "json"`), and the audit device `stdout-accessors` (every request,
   values HMAC'd). A wrong unseal key logs `failed to unseal core` and the service stays sealed.
 - The API: a write the store refused answers 503 and logs `runtime.secrets.vault_unavailable` with `operation`,
   `organizationId` and a fixed `cause` (`unreachable`, `login answered <status>`, `write answered <status>`,

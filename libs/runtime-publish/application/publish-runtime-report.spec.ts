@@ -349,7 +349,7 @@ describe('Check from the report (screen 9)', () => {
                 conclusion: CheckConclusion.NEUTRAL,
                 output: {
                     title: 'Could not boot',
-                    summary: `Fails on main too: the recipe is outdated. This is not a bug in the pull request. The review is not affected. · [View run](${DASHBOARD}/runtime/runs/${RUN_ID})`,
+                    summary: `Fails on this pull request's base too: the recipe is outdated. This is not a bug in the pull request. The review is not affected. · [View run](${DASHBOARD}/runtime/runs/${RUN_ID})`,
                 },
             }),
         );
@@ -370,7 +370,7 @@ describe('Check from the report (screen 9)', () => {
         const summary = (t.adapter.updateCheckRun as jest.Mock).mock.calls.at(-1)![0].output.summary as string;
         expect(summary).toContain('The cell that ran this has no prepared image of the environment, so nothing was tested.');
         expect(summary).toContain('Set it up again');
-        expect(summary).not.toContain('Fails on main too');
+        expect(summary).not.toContain('Fails on');
         expect(summary).not.toContain('the platform failed');
     });
 });
@@ -398,6 +398,12 @@ describe('the preview line of the result (docs/runtime/preview-urls.md §8.1)', 
         const on = await bodyOf(await setup(PlatformType.GITHUB, { previews: reader({ forks: 'members', idleMinutes: 30 }), fork: true }));
         expect(on).toContain('side=pr');
         expect(on).toContain('stops after 30 idle minutes');
+    });
+
+    it('says the links open until the pull request closes only where the org keeps its previews', async () => {
+        const kept = await bodyOf(await setup(PlatformType.GITHUB, { previews: reader({ whilePullRequestOpen: true }), fork: false }));
+        expect(kept).toContain('until the pull request closes');
+        expect(await bodyOf(await setup(PlatformType.GITHUB, { previews: reader(undefined), fork: false }))).not.toContain('until the pull request closes');
     });
 
     it('is absent where the deployment has no preview domain, or the org turned previews off', async () => {

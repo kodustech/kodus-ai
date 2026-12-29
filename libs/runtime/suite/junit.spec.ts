@@ -175,6 +175,30 @@ describe('streamed JUnit reports', () => {
         expect(() => parseJUnit(retriedTwice.replace(`${header}="1"`, `${header}="2"`), { strict: true })).toThrow(new Error('incomplete JUnit report'));
     });
 
+    it('takes a pending test Cypress counts and writes no row for, and nothing else missing', () => {
+        const report = (tests: number, skipped: string, rows = '<testcase name="one"/><testcase name="two"/>') =>
+            `<testsuites name="Mocha Tests" tests="${tests}" failures="0"${skipped}><testsuite name="Root Suite" tests="0" file="a.cy.ts" failures="0"></testsuite><testsuite name="owner" tests="${tests}" failures="0">${rows}</testsuite></testsuites>`;
+        const [spec] = parseJUnit(report(3, ' skipped="1"'), { strict: true });
+        expect(spec).toMatchObject({ spec: 'a.cy.ts', status: 'passed' });
+        expect(spec.tests.map((t) => t.title)).toEqual(['one', 'two']);
+        // One more missing than the header calls skipped, no skipped at all, or a skip that already has its row.
+        for (const xml of [report(4, ' skipped="1"'), report(3, ''), report(3, ' skipped="1"', '<testcase name="one"/><testcase name="two"><skipped/></testcase>')]) {
+            expect(() => parseJUnit(xml, { strict: true })).toThrow(new Error('incomplete JUnit report'));
+        }
+    });
+
+    it.each([true, false])('takes a spec whose tests are all pending as skipped (strict %s)', (strict) => {
+        const xml = '<testsuites tests="2" failures="0" skipped="2"><testsuite name="Root Suite" tests="0" file="a.cy.ts"></testsuite><testsuite name="owner" tests="2" failures="0"></testsuite></testsuites>';
+        expect(parseJUnit(xml, { strict })).toEqual([{ spec: 'a.cy.ts', tests: [], status: 'skipped', durationMs: 0 }]);
+        // A failure counted anywhere is not a skipped spec, listed or not.
+        for (const wrong of [xml.replace('failures="0" skipped', 'failures="1" skipped'), xml.replace('failures="0" skipped', 'failures="0" errors="1" skipped'), xml.replace('tests="2" failures="0"></testsuite>', 'tests="2" failures="1"></testsuite>')]) {
+            if (strict) expect(() => parseJUnit(wrong, { strict })).toThrow(new Error('incomplete JUnit report'));
+            else expect(parseJUnit(wrong, { strict })).toEqual([]);
+        }
+        // A document just opened says nothing yet.
+        expect(parseJUnit('<testsuites tests="0"><testsuite file="a.cy.ts" tests="0"/></testsuites>')).toEqual([]);
+    });
+
     it('counts nested suites once and keeps explicit skips', () => {
         const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
         expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);

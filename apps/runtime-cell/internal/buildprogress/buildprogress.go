@@ -365,6 +365,27 @@ func (t *Tracker) ExportRunning() bool {
 	return false
 }
 
+// CacheExportRunning says whether BuildKit is writing the cache for later
+// builds and has not said it is done: every step of the project ran by then.
+func (t *Tracker) CacheExportRunning() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, s := range t.steps {
+		if s.done || s.Cached || s.Errored || s.Canceled {
+			continue
+		}
+		if phaseName(s.Name) == "export cache" {
+			return true
+		}
+		if st := t.times[id]; st != nil {
+			if _, ok := st.partStart["export cache"]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // parseSecs is BuildKit's "12.345" seconds, in ms.
 func parseSecs(s string) int64 {
 	secs, _ := strconv.ParseFloat(s, 64)

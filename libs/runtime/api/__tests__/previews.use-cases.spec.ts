@@ -3,7 +3,7 @@ import { createPublicKey, generateKeyPairSync } from 'crypto';
 import { ConflictException, ForbiddenException, HttpException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { DEFAULT_PREVIEW_SETTINGS, environmentPreviewIdFor, previewIdFor, previewTokenBinding, verifyPreviewGrant, type PreviewOpen, type PreviewRef, type PreviewSettings, type PreviewView } from '@libs/runtime/contracts/preview';
+import { DEFAULT_PREVIEW_SETTINGS, environmentPreviewIdFor, PREVIEW_REASONS, previewIdFor, previewTokenBinding, verifyPreviewGrant, type PreviewOpen, type PreviewRef, type PreviewSettings, type PreviewView } from '@libs/runtime/contracts/preview';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { RuntimeRunAccessService } from '../application/run-access.service';
@@ -83,6 +83,8 @@ async function setup(
         assigned?: string[];
         fork?: boolean | undefined;
         authorLogin?: string;
+        /** The PR as the Git API answers it; null: it cannot be read. */
+        pull?: { state?: 'open' | 'closed' | 'merged'; headSha?: string } | null;
         members?: string[];
         settings?: Partial<PreviewSettings>;
         env?: Partial<ProductEnvironment>;
@@ -100,7 +102,8 @@ async function setup(
     const members = opts.members ? { repositoryIdsOfEnvironment: async () => opts.members! } : undefined;
     const access = new RuntimeRunAccessService(await storeWith(...runs), authorization, members as any);
     const git = {
-        getPullRequestHead: async () => ({ headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), fork: opts.fork as boolean, ...(opts.authorLogin ? { authorLogin: opts.authorLogin } : {}) }),
+        getPullRequestHead: async () =>
+            opts.pull === null ? null : { headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), fork: opts.fork as boolean, ...(opts.authorLogin ? { authorLogin: opts.authorLogin } : {}), ...opts.pull },
     };
     const tokens = { issue: async () => 'ghs_example_not_a_real_token' };
     const pem = keys.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
@@ -251,6 +254,128 @@ describe('Runtime previews (API), phase 2', () => {
         await expect(service.open(owner, runs[0].runId, 'pr')).rejects.toMatchObject({ status: 409, response: { code: 'preview_disabled' } });
         expect(previews.opened).toHaveLength(0);
         expect((await service.forRun(owner, runs[0].runId)).offer).toMatchObject({ available: false, code: 'preview_disabled' });
+    });
+
+    describe('kept while the pull request is open', () => {
+        const settings = { whilePullRequestOpen: true };
+
+        it('asks the worker to keep either side only when an owner chose it, and says so on the card', async () => {
+            const on = await setup({ fork: false, settings, pull: { state: 'open' } });
+            for (const side of ['pr', 'base']) await on.service.open(owner, on.runs[0].runId, side);
+            expect(on.previews.opened.map((o) => o.policy?.whilePullRequestOpen)).toEqual([true, true]);
+            expect((await on.service.forRun(owner, on.runs[0].runId)).offer).toMatchObject({ whilePullRequestOpen: true });
+
+            const off = await setup({ fork: false, pull: { state: 'open' } });
+            await off.service.open(owner, off.runs[0].runId, 'pr');
+            // A worker from before the option refuses a field it does not know: absent when off.
+            expect(off.previews.opened[0].policy).not.toHaveProperty('whilePullRequestOpen');
+        });
+
+        it('opens neither side once the Git API says the pull request is closed or merged, even if its webhook never came', async () => {
+            for (const state of ['closed', 'merged'] as const) {
+                for (const side of ['pr', 'base']) {
+                    const { service, previews, runs } = await setup({ fork: false, settings, pull: { state } });
+                    await expect(service.open(owner, runs[0].runId, side)).rejects.toMatchObject({ status: 409, response: { message: PREVIEW_REASONS.prClosed } });
+                    expect(previews.opened).toHaveLength(0);
+                }
+            }
+        });
+
+        it('opens nothing while the pull request cannot be read', async () => {
+            const { service, previews, runs } = await setup({ fork: false, settings, pull: null });
+            await expect(service.open(owner, runs[0].runId, 'base')).rejects.toBeInstanceOf(ServiceUnavailableException);
+            expect(previews.opened).toHaveLength(0);
+        });
+
+        it('checks access and forks on every open, as without the option', async () => {
+            const fork = await setup({ fork: true, settings, pull: { state: 'open' } });
+            await expect(fork.service.open(owner, fork.runs[0].runId, 'pr')).rejects.toThrow(new ConflictException(FORK_PREVIEW_OFF));
+            const { service, runs, previews } = await setup({ fork: false, settings, pull: { state: 'open' } });
+            await expect(service.open(outsider, runs[0].runId, 'pr')).rejects.toBeInstanceOf(NotFoundException);
+            expect(previews.opened).toHaveLength(0);
+        });
+
+        it('a push no Run tested yet leaves the preview open, at the commit its Run tested and with the same policy', async () => {
+            for (const forks of ['off', 'members'] as const) {
+                const { service, previews, runs } = await setup({ fork: false, settings: { ...settings, forks }, env: { previewSecrets: 'run' }, pull: { state: 'open', headSha: 'd'.repeat(40) } });
+                await service.open(owner, runs[0].runId, 'pr');
+                expect(previews.opened[0]).toMatchObject({ sha: runs[0].headSha, policy: { forkPullRequest: false, secrets: true } });
+            }
+        });
+
+        it('a push still counts as a fork when the Git API does not say the pull request is the own repository\'s', async () => {
+            const { service, previews, runs } = await setup({ fork: undefined, settings, pull: { state: 'open', headSha: 'd'.repeat(40) } });
+            await expect(service.open(owner, runs[0].runId, 'pr')).rejects.toThrow(new ConflictException(FORK_PREVIEW_OFF));
+            expect(previews.opened).toHaveLength(0);
+        });
+
+        it('a newer Run of the pull request keeps both sides of the older one from opening, and its card says so', async () => {
+            const older = run({ requestedAt: '2026-10-29T10:00:00.000Z' });
+            const newer = run({ requestedAt: '2026-10-29T11:00:00.000Z' });
+            const elsewhere = [run({ prNumber: 8, requestedAt: '2026-10-29T12:00:00.000Z' }), run({ environmentId: 'env-2', requestedAt: '2026-10-29T12:00:00.000Z' })];
+            const { service, previews } = await setup({ runs: [older, newer, ...elsewhere], fork: false, settings, pull: { state: 'open' } });
+            for (const side of ['pr', 'base']) await expect(service.open(owner, older.runId, side)).rejects.toMatchObject({ status: 409, response: { message: PREVIEW_REASONS.newerRun } });
+            expect(previews.opened).toHaveLength(0);
+            // The card says so before the click, and only on the older Run.
+            expect((await service.forRun(owner, older.runId)).offer).toMatchObject({ available: false, code: 'newer_run', reason: PREVIEW_REASONS.newerRun });
+            expect((await service.forRun(owner, newer.runId)).offer).toMatchObject({ available: true });
+            await service.open(owner, newer.runId, 'pr');
+            expect(previews.opened).toHaveLength(1);
+        });
+
+        it('a later request that ended before testing anything does not replace the tested Run', async () => {
+            for (const state of ['skipped', 'cancelled', 'superseded'] as const) {
+                const tested = run({ requestedAt: '2026-10-29T10:00:00.000Z' });
+                const { service, previews } = await setup({ runs: [tested, run({ state, requestedAt: '2026-10-29T11:00:00.000Z' })], fork: false, settings, pull: { state: 'open' } });
+                expect((await service.forRun(owner, tested.runId)).offer).toMatchObject({ available: true });
+                await service.open(owner, tested.runId, 'pr');
+                expect(previews.opened).toHaveLength(1);
+            }
+        });
+
+        it('a newer Run counts however many later requests ended before testing anything', async () => {
+            const minute = (n: number) => new Date(Date.parse('2026-10-29T10:00:00.000Z') + n * 60_000).toISOString();
+            const older = run({ requestedAt: minute(0) });
+            const later = Array.from({ length: 60 }, (_, i) => run({ state: 'superseded', requestedAt: minute(i + 2) }));
+            const { service, previews } = await setup({ runs: [older, run({ requestedAt: minute(1) }), ...later], fork: false, settings, pull: { state: 'open' } });
+            await expect(service.open(owner, older.runId, 'pr')).rejects.toMatchObject({ status: 409, response: { message: PREVIEW_REASONS.newerRun } });
+            expect(previews.opened).toHaveLength(0);
+        });
+
+        it('stops what it just started when the pull request can no longer be read', async () => {
+            const failing = () => {
+                throw new Error('connection terminated unexpectedly');
+            };
+            for (const second of [failing, () => undefined]) {
+                let reads = 0;
+                const pull = {
+                    get state() {
+                        return reads++ ? second() : ('open' as const);
+                    },
+                };
+                const { service, previews, runs } = await setup({ fork: false, settings, pull });
+                await expect(service.open(owner, runs[0].runId, 'pr')).rejects.toBeInstanceOf(ServiceUnavailableException);
+                expect(previews.stopped).toEqual([expect.objectContaining({ organizationId: ORG, previewId: previewIdFor(ORG, runs[0].runId, 'pr') })]);
+            }
+        });
+
+        it('stops what it just started when the pull request closed meanwhile', async () => {
+            let reads = 0;
+            const pull = {
+                get state() {
+                    return reads++ ? ('merged' as const) : ('open' as const);
+                },
+            };
+            const { service, previews, runs } = await setup({ fork: false, settings, pull });
+            await expect(service.open(owner, runs[0].runId, 'pr')).rejects.toMatchObject({ status: 409, response: { message: PREVIEW_REASONS.prClosed } });
+            expect(previews.stopped).toEqual([expect.objectContaining({ organizationId: ORG, previewId: previewIdFor(ORG, runs[0].runId, 'pr') })]);
+        });
+
+        it("never keeps an environment's own preview: it has no pull request", async () => {
+            const { service, previews } = await setup({ settings });
+            await service.openEnvironment(owner, 'env-1');
+            expect(previews.opened[0].policy).not.toHaveProperty('whilePullRequestOpen');
+        });
     });
 
     it('offers nothing on a deployment without a preview domain', async () => {

@@ -242,6 +242,37 @@ func TestMaskingWriterMasksAcrossChunkBoundaries(t *testing.T) {
 	}
 }
 
+// A host that reflects a value in one case (lower-cased in a Location, upper-
+// cased in a field) used to hand it back unmasked: only the value as written
+// and its encodings were known. Mask, Contains and the stream now know both.
+func TestAValueFoldedToOneCaseIsMasked(t *testing.T) {
+	secret := "Kodus-Test-AbCdEf0123456789"
+	for name, got := range map[string]string{"lower": strings.ToLower(secret), "upper": strings.ToUpper(secret)} {
+		t.Run(name, func(t *testing.T) {
+			text := "Location: https://api.example.com/cb?k=" + got + "&x=1"
+			if out := Mask(text, []string{secret}, "***"); strings.Contains(out, got) || !strings.Contains(out, "k=***&x=1") {
+				t.Fatalf("Mask left %q", out)
+			}
+			if !Contains([]byte(text), []string{secret}) {
+				t.Fatal("Contains did not see it")
+			}
+			var buf bytes.Buffer
+			mw := NewMaskingWriter(&buf, []string{secret}, "***")
+			for i := 0; i < len(text); i += 5 {
+				_, _ = mw.Write([]byte(text[i:min(i+5, len(text))]))
+			}
+			_ = mw.Close()
+			if out := buf.String(); strings.Contains(out, got) || !strings.Contains(out, "k=***&x=1") {
+				t.Fatalf("the stream left %q", out)
+			}
+		})
+	}
+	// Unrelated text keeps its case and its content.
+	if out := Mask("nothing to see", []string{secret}, "***"); out != "nothing to see" {
+		t.Fatalf("masked %q", out)
+	}
+}
+
 // A writer with nothing long enough to mask passes the stream through: no
 // secret, or only ones shorter than MinKnownLen, must not hold bytes back
 // past the end of the buffer.
@@ -259,6 +290,52 @@ func TestMaskingWriterWithNothingToMaskPassesThrough(t *testing.T) {
 		}
 		if out.String() != "hello world" {
 			t.Fatalf("%v: got %q", secrets, out.String())
+		}
+	}
+}
+
+// A Token value is masked as a whole token in any letter case: not inside a longer word, not as a path segment, and
+// the same value with other neighbours (punctuation, space, the ends) is.
+func TestKnownTokenMasksAWholeTokenOnly(t *testing.T) {
+	r := New(Known{Label: "login", Value: "admin", Token: true})
+	for _, kept := range []string{"/admin/users", "Administrator", "badmin", "admin_panel", "admin2", "a/admin", "latest admin1"} {
+		if out, n := r.String(kept); out != kept || n != 0 {
+			t.Errorf("%q became %q", kept, out)
+		}
+	}
+	for text, want := range map[string]string{
+		"Hello admin":    "Hello [redacted:login]",
+		"ADMIN, welcome": "[redacted:login], welcome",
+		"(Admin)":        "([redacted:login])",
+		"admin":          "[redacted:login]",
+		"a=admin&b=1":    "a=[redacted:login]&b=1",
+	} {
+		if out, n := r.String(text); out != want || n != 1 {
+			t.Errorf("%q became %q (%d), want %q", text, out, n, want)
+		}
+	}
+}
+
+// A local part with URL-reserved characters is masked in the spellings a URL or a form body carries it, still as a
+// whole token only.
+func TestKnownTokenMasksItsEncodedSpellings(t *testing.T) {
+	r := New(Known{Label: "login", Value: "qa+kody", Token: true})
+	for text, want := range map[string]string{
+		"hi qa+kody":         "hi [redacted:login]",
+		"?u=qa%2Bkody&x=1":   "?u=[redacted:login]&x=1",
+		"?u=qa%2bkody&x=1":   "?u=[redacted:login]&x=1",
+		"u=QA%2BKODY":        "u=[redacted:login]",
+		"form: qa kody":      "form: [redacted:login]",
+		"form: qa%20kody ok": "form: [redacted:login] ok",
+		"Hello, Qa Kody!":    "Hello, [redacted:login]!",
+	} {
+		if out, n := r.String(text); out != want || n != 1 {
+			t.Errorf("%q became %q (%d), want %q", text, out, n, want)
+		}
+	}
+	for _, kept := range []string{"/qa%2Bkody/x", "xqa%2Bkody", "qa%2Bkody1", "qa kodys"} {
+		if out, n := r.String(kept); out != kept || n != 0 {
+			t.Errorf("%q became %q", kept, out)
 		}
 	}
 }

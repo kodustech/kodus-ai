@@ -525,6 +525,14 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                         );
 
                         if (!anchor) {
+                            this.logger.log({
+                                message: `Discarded finding for ${suggestion.relevantFile}: lines ${startLine ?? line}-${line} hold no added line (GitLab)`,
+                                context: CreateFileCommentsStage.name,
+                                metadata: {
+                                    organizationAndTeamData,
+                                    prNumber: pullRequest?.number,
+                                },
+                            });
                             allDiscardedSuggestions?.push({
                                 ...suggestion,
                                 priorityStatus:

@@ -12,11 +12,11 @@ import type {
 
 import { routesThroughKodus } from "../_utils";
 
-/** Default commercial parameters until billing answers (mirrors the billing
- *  service's creditPricing config; only used to render, never to charge). */
+/** Default purchase bounds until billing answers (only used to render, never
+ *  to charge). The fee is deliberately NOT here: a guessed fee is a price the
+ *  user is quoted and Stripe doesn't charge (#3022). */
 const FALLBACK = {
     packsUsd: [20, 50, 100, 500],
-    markupPct: 7,
     lowThresholdUsd: 5,
     minPurchaseUsd: 15,
     maxPurchaseUsd: 5000,
@@ -51,8 +51,12 @@ export type KodusCreditBalanceView = {
     /** Billing's answer, or null when it has none / is unreachable. */
     balance: CreditBalance | null | undefined;
     loading: boolean;
+    /** Billing's answer is still on its way (the fee is not known yet). */
+    quoteLoading: boolean;
     packsUsd: number[];
-    markupPct: number;
+    /** Billing's top-up fee. Undefined until billing answers: never quote a
+     *  fee billing did not state. */
+    markupPct: number | undefined;
     minPurchaseUsd: number;
     maxPurchaseUsd: number;
     lowThresholdUsd: number;
@@ -72,14 +76,20 @@ export const kodusCreditBalanceKey = (teamId: string | undefined) => [
  * number. Fetches only for orgs that route through Kodus — everyone else
  * pays nothing for this hook.
  */
-export const useKodusCreditBalance = (): KodusCreditBalanceView => {
+export const useKodusCreditBalance = ({
+    quote = false,
+}: {
+    /** The caller quotes a top-up price (the wallet): ask billing even when no
+     *  Kodus model is configured, since the wallet also funds Runtime. */
+    quote?: boolean;
+} = {}): KodusCreditBalanceView => {
     const { teamId } = useSelectedTeamId();
     const credits = useKodusCredits();
 
     const query = useQuery<CreditBalance | null>({
         queryKey: kodusCreditBalanceKey(teamId),
         queryFn: () => getCreditBalanceAction({ teamId }),
-        enabled: !!teamId && credits.usesKodusProvider,
+        enabled: !!teamId && (quote || credits.usesKodusProvider),
         staleTime: 30_000,
     });
 
@@ -120,8 +130,12 @@ export const useKodusCreditBalance = (): KodusCreditBalanceView => {
         autoTopUp: balance?.autoTopUp ?? null,
         balance,
         loading: query.isLoading && !known,
+        quoteLoading: query.isLoading,
         packsUsd: balance?.packsUsd ?? FALLBACK.packsUsd,
-        markupPct: balance?.markupPct ?? FALLBACK.markupPct,
+        markupPct:
+            typeof balance?.markupPct === "number"
+                ? balance.markupPct
+                : undefined,
         minPurchaseUsd: balance?.minPurchaseUsd ?? FALLBACK.minPurchaseUsd,
         maxPurchaseUsd: balance?.maxPurchaseUsd ?? FALLBACK.maxPurchaseUsd,
         lowThresholdUsd,

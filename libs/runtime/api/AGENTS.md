@@ -4,7 +4,7 @@ The product side of the Runtime, as Nest modules: the composition root that wire
 
 ## Owns
 - `runtime-api.module.ts` `RuntimeApiModule`: every provider and port binding (Runtime readers on one `RuntimeReadDb`, TypeORM stores of product tables, the Git port and repo token issuer with their dev stubs, BYOK providers, the env-session and preview clients, OpenBao, A2A, the crons) and what it exports.
-- `runtime-trigger.module.ts` `RuntimeTriggerModule`: `RuntimeTriggerConsumer` and `RuntimeWebhookReconcilerCron`, so only the product worker subscribes to the trigger queue.
+- `runtime-trigger.module.ts` `RuntimeTriggerModule`: `RuntimeTriggerConsumer`, `RuntimeWebhookReconcilerCron` and `RuntimeE2eRepairCron` with what it needs, so only the product worker subscribes to the trigger queue.
 - `index.ts`: the old barrel of `domain/` (budget, cell token, egress, ports, run token, commands) plus `contracts/evidence`.
 - `testing.ts`: in-memory doubles of the API's ports (`InMemoryReconciledHeadStore`, `InMemoryRuntimeEnvAuditStore`).
 
@@ -38,6 +38,7 @@ Imports these Runtime modules:
 - [`libs/runtime-publish/domain`](../../runtime-publish/domain/AGENTS.md)
 - [`libs/runtime-publish/infrastructure`](../../runtime-publish/infrastructure/AGENTS.md)
 - [`libs/runtime/api/application`](application/AGENTS.md)
+- [`libs/runtime/api/application/e2e-repair`](application/e2e-repair/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](application/use-cases/AGENTS.md)
 - [`libs/runtime/api/domain`](domain/AGENTS.md)
 - [`libs/runtime/api/infrastructure`](infrastructure/AGENTS.md)

@@ -1,6 +1,6 @@
 import type { ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
-import { RuntimeTemplateSetupRequests } from '../application/template-setup-requests.service';
+import { RETRY_AFTER_MS, RuntimeTemplateSetupRequests } from '../application/template-setup-requests.service';
 import { FakeOutbox, NOW, ORG, REPO, SHA, TEAM, clock, config, openSealed, runtimeReleaseGate } from './fixtures';
 
 jest.mock('@libs/core/log/logger', () => ({ createLogger: () => ({ log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }) }));
@@ -82,6 +82,27 @@ describe('when the fleet is waiting for the setup of an environment template', (
     });
 });
 
+// The cron passes every 20 seconds (runtime-template-setups.cron.ts); before a request it mints the repository's token.
+it('a request that failed is tried again after its wait, not at every pass', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(NOW.getTime());
+    try {
+        const w = world();
+        const create = w.outbox.create.bind(w.outbox);
+        const down = jest.fn(async () => Promise.reject(new Error('db down')));
+        w.outbox.create = down;
+        expect(await w.step.run()).toMatchObject({ failed: 1 });
+        expect(await w.step.run()).toMatchObject({ failed: 0, skipped: 1 });
+        expect(down).toHaveBeenCalledTimes(1);
+
+        w.outbox.create = create;
+        now.mockReturnValue(NOW.getTime() + RETRY_AFTER_MS);
+        expect(await w.step.run()).toMatchObject({ requested: 1 });
+        expect(setups(w.outbox)).toHaveLength(1);
+    } finally {
+        now.mockRestore();
+    }
+});
+
 describe('RuntimeSetupRequester.request with a key and a bound key', () => {
     it('puts both in the command and seals the tokens to that key', async () => {
         const w = world();
@@ -118,14 +139,16 @@ describe('opt-in default-branch YAML with managed build files', () => {
     it('pins the YAML to the resolved main SHA and keeps the submitted build files', async () => {
         const { result, readFileAtCommit } = setup(async () => RECIPE);
         expect(await result).toMatchObject({ ref: { sha: SHA }, recipe: { content: RECIPE, files, sha: SHA, origin: 'submitted' } });
-        expect(readFileAtCommit).toHaveBeenCalledTimes(1);
+        // Besides the recipe, only the compose files the setup records its services from are read.
+        expect(readFileAtCommit.mock.calls.filter(([file]: any) => file.path === '.kodus/workspace.yaml')).toHaveLength(1);
         expect(readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA, path: '.kodus/workspace.yaml', repositoryId: REPO }));
     });
 
     it('leaves existing saved recipes alone', async () => {
         const { result, readFileAtCommit } = setup(async () => RECIPE, false);
         expect(await result).toMatchObject({ recipe: { content: saved.content, files } });
-        expect(readFileAtCommit).not.toHaveBeenCalled();
+        // The saved recipe is not re-read from Git; only the compose files for the setup's services are.
+        expect(readFileAtCommit.mock.calls.filter(([file]: any) => file.path === '.kodus/workspace.yaml')).toHaveLength(0);
     });
 
     it.each([

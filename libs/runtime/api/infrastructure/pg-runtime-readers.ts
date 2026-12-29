@@ -8,8 +8,11 @@ import { templateSetupKey } from '@libs/runtime/placement/candidate-pools';
 import { checkReadOptions, PgRunProjectionStore, RUN_COLUMNS, RUNTIME_RUNS_TABLE } from '@libs/runtime/run/adapters/pg-run-projection.store';
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
+import { pickEach } from './pg-pull-request-runs.reader';
+
 import type {
     EnvironmentSetupStatus,
+    RunReportEachFields,
     RunSummaryReader,
     RuntimeBuildStateEvictionReader,
     RuntimeTemplateReader,
@@ -78,8 +81,10 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
     /**
      * list() with only `reportFields` of each report: Postgres still reads
      * the report, but only those keys reach the API to be parsed (WP10).
+     * `eachFields` adds, of each object of those report arrays, only the keys
+     * named (the list's tested count reads entryPoint and verdict).
      */
-    async listSummaries(filter: RunListFilter, reportFields: readonly string[]): Promise<RuntimeRunProjection[]> {
+    async listSummaries(filter: RunListFilter, reportFields: readonly string[], eachFields: RunReportEachFields = {}): Promise<RuntimeRunProjection[]> {
         const where = ['organization_id = $1'];
         const values: unknown[] = [filter.organizationId];
         const param = (value: unknown) => {
@@ -92,11 +97,18 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
         if (filter.environmentId) where.push(`environment_id = ${param(filter.environmentId)}`);
         if (filter.requestedSince) where.push(`requested_at >= ${param(filter.requestedSince)}::timestamptz`);
         if (filter.trigger) where.push(`trigger = ${param(filter.trigger)}`);
+        if (filter.exceptStates) where.push(`state <> ALL(${param(filter.exceptStates)}::text[])`);
         const fields = param([...reportFields]);
         const limit = param(Math.min(filter.limit ?? 50, MAX_RUN_LIST_LIMIT));
         const columns = RUN_COLUMNS.specs.map(([, c]) => c).join(', ');
+        const picked = Object.entries(eachFields).filter(([, keys]) => keys?.length);
+        const named = `(SELECT jsonb_object_agg(k, report->k) FROM unnest(${fields}::text[]) AS k WHERE report ? k)`;
+        const report = picked.length
+            ? // NULL when neither the named fields nor the arrays are there, as without eachFields.
+              `NULLIF(COALESCE(${named}, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(${picked.map(([array, keys]) => `'${eachName(array)}', ${pickEach(`report->'${eachName(array)}'`, keys!.map(eachName))}`).join(', ')})), '{}'::jsonb)`
+            : named;
         const res = await this.db.query(
-            `SELECT ${columns}, (SELECT jsonb_object_agg(k, report->k) FROM unnest(${fields}::text[]) AS k WHERE report ? k) AS report
+            `SELECT ${columns}, ${report} AS report
              FROM ${RUNTIME_RUNS_TABLE} WHERE ${where.join(' AND ')}
              ORDER BY requested_at DESC NULLS LAST LIMIT ${limit}`,
             values,
@@ -104,6 +116,12 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
         return res.rows.map((r) => RUN_COLUMNS.read(r));
     }
 }
+
+/** A report key written into the SQL text (pickEach): code chooses it, and anything but a plain name is refused. */
+const eachName = (name: string): string => {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) throw new Error('report key must be a plain name');
+    return name;
+};
 
 /** runtime.runtime_environment_setups, written by the runtime-worker's setup workflow; read by org and environment. */
 export class PgEnvironmentSetupReader implements RuntimeEnvironmentSetupReader {
@@ -125,24 +143,25 @@ export class PgEnvironmentSetupReader implements RuntimeEnvironmentSetupReader {
     }
 
     /**
-     * The typed columns only, and the progress time of a setup still running:
-     * the record (steps, recipe, learn) is not read, so a screen can poll this
+     * The typed columns only, the progress time of a setup still running and the
+     * request that yielded to it: the rest of the record (steps, recipe, learn) is not read, so a screen can poll this
      * while a setup runs.
      */
     async statuses(organizationId: string, environmentIds: readonly string[]): Promise<EnvironmentSetupStatus[]> {
         const ids = [...new Set(environmentIds)];
         if (!organizationId || !ids.length) return [];
         const res = await this.db.query(
-            `SELECT environment_id, state, requested_at, updated_at,
+            `SELECT environment_id, state, requested_at, updated_at, record->>'yieldedRequestedAt' AS yielded_requested_at,
                     CASE WHEN state = 'setting_up' THEN record->'progress'->>'updatedAt' END AS progress_at
              FROM ${RUNTIME_ENVIRONMENT_SETUPS_TABLE} WHERE organization_id = $1 AND environment_id = ANY($2::text[])`,
             [organizationId, ids],
         );
-        return (res.rows as Array<{ environment_id: string; state: string; requested_at: string | Date; updated_at: string | Date; progress_at: string | null }>).map((r) => ({
+        return (res.rows as Array<{ environment_id: string; state: string; requested_at: string | Date; updated_at: string | Date; yielded_requested_at: string | null; progress_at: string | null }>).map((r) => ({
             environmentId: String(r.environment_id),
             state: r.state as EnvironmentSetupStatus['state'],
             requestedAt: new Date(r.requested_at).toISOString(),
             updatedAt: new Date(r.updated_at).toISOString(),
+            ...(r.yielded_requested_at ? { yieldedRequestedAt: r.yielded_requested_at } : {}),
             ...(r.progress_at ? { progressAt: r.progress_at } : {}),
         }));
     }
@@ -258,6 +277,7 @@ export class ProjectionEnvironmentReader implements RuntimeEnvironmentReader {
             ...(ready?.key && (ready.sha || ready.recipe) ? { servingRecipe: { sha: ready.sha, recipe: ready.recipe } } : {}),
             ...(imageId ? { imageId } : {}),
             ...(expose?.length ? { expose } : {}),
+            ...(ready?.services?.length ? { services: ready.services } : {}),
         };
     }
 }

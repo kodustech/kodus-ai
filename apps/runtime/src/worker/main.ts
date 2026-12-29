@@ -9,11 +9,13 @@ import { loadWorkerConfig } from '../shared/config';
 import { assertDegradeConfigured } from '../shared/observability/degrade';
 import { RuntimeLogger } from '../shared/observability/logger';
 import { setupRuntimeOtel } from '../shared/observability/otel';
+import { resolveExecutorIdentity } from './drain/executor-identity';
 import { RuntimeWorkerModule } from './runtime-worker.module';
 
 async function bootstrap() {
     // Fails here, before anything connects, on a missing seal key or a bad setting.
-    const config = loadWorkerConfig();
+    // RUNTIME_EXECUTOR_ID=@auto reads this task's id from the ECS task metadata here, before anything connects.
+    const config = await resolveExecutorIdentity(loadWorkerConfig());
     // An evidence bucket signed with the task role: its first credentials before any Run is taken.
     if (config.evidence.s3) await credentialsReady(config.evidence.s3.credentials);
     const logger = new RuntimeLogger('runtime-worker');

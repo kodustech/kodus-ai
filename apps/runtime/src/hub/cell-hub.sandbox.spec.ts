@@ -213,13 +213,43 @@ describe('code sandbox on the hub', () => {
             void p.catch(() => undefined);
         });
 
-        it('claim.snapshot is not sent to a cell that does not name snapshots: no step, no refusal, the caller reads no snapshot', async () => {
+        it('claim.snapshot is not sent to a cell that does not name snapshots: no step, no refusal, the caller reads no snapshot (not a lost link)', async () => {
             const ctx = setup();
             const c = await ctx.connect(['sandbox'], { capabilities: gvisorCapabilities });
             const { claim } = await ctx.sandbox(c, 'sandbox:nosnap');
             const stepId = randomUUID();
-            expect(await ctx.hub.snapshot({ claimId: claim.claimId, organizationId: 'org-a', runId: null }, stepId, 'round')).toEqual({ code: 'transport_lost', stepId });
+            expect(await ctx.hub.snapshot({ claimId: claim.claimId, organizationId: 'org-a', runId: null }, stepId, 'round')).toEqual({ code: 'snapshot_unavailable', cause: 'no_feature' });
             expect(c.sock.last('claim.snapshot')).toBeUndefined();
+        });
+
+        it('a cell that refuses the snapshot, or answers without one, gives no snapshot; only a machine that did not answer is a lost step', async () => {
+            const ctx = setup();
+            const c = await ctx.connect(['sandbox', 'snapshots'], { capabilities: fcCapabilities });
+            await c.onMessage(frame('cell-a', 'heartbeat', { claims: [], freeSlots: 4 }));
+            const { claim } = await ctx.sandbox(c, 'sandbox:refused');
+            const ref = { claimId: claim.claimId, organizationId: 'org-a', runId: null };
+            const ask = async (answer: (asked: any, stepId: string) => Promise<void>) => {
+                const stepId = randomUUID();
+                const p = ctx.hub.snapshot(ref, stepId, 'round');
+                await tick();
+                await tick();
+                await answer(c.sock.last('claim.snapshot'), stepId);
+                return { out: await p, stepId };
+            };
+            for (const refusal of ['snapshot_unsupported', 'not_template_source', 'snapshot_refused']) {
+                const { out } = await ask((asked) => c.onMessage(frame('cell-a', 'nack', { code: refusal, message: 'this cell keeps no snapshot of the claim' }, { re: asked.id })));
+                expect(out).toEqual({ code: 'snapshot_unavailable', cause: 'refused', refusal });
+            }
+            const empty = await ask(async (asked, stepId) => {
+                await c.onMessage(frame('cell-a', 'ack', {}, { re: asked.id }));
+                await c.onMessage(frame('cell-a', 'step.result', { stepId, executor: 'vm', imageId: 'sandbox', vmHealth: 'ok' }, { claimId: claim.claimId }));
+            });
+            expect(empty.out).toEqual({ code: 'snapshot_unavailable', cause: 'no_snapshot' });
+            const down = await ask(async (asked, stepId) => {
+                await c.onMessage(frame('cell-a', 'ack', {}, { re: asked.id }));
+                await c.onMessage(frame('cell-a', 'step.result', { stepId, executor: 'vm', imageId: 'sandbox', vmHealth: 'unreachable' }, { claimId: claim.claimId }));
+            });
+            expect(down.out).toEqual({ code: 'transport_lost', stepId: down.stepId });
         });
 
         it('to a cell that keeps them, the fields go with sandbox.acquire, claim.snapshot answers with the snapshot and a reset names its round', async () => {

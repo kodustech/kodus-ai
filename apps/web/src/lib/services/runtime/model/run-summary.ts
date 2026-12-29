@@ -1,5 +1,5 @@
 import type { RunState, RuntimeRun, RunUncovered } from "../contracts";
-import { isFailingOutcome } from "../labels";
+import { isFailingOutcome, isUnreachableOnly } from "../labels";
 import { baseVersionLabel } from "./base-version";
 import {
     bootFailureDetailOf,
@@ -93,6 +93,21 @@ const BUDGET_STOPS: Record<
         todo: "The budget resets at 00:00 UTC; Run again after that.",
         again: true,
     },
+    fork_day: {
+        headline: "Pull requests from forks used up their model budget for the day",
+        explanation:
+            "Kody stopped before a verdict because pull requests from forks reached the daily model budget they share.",
+        todo: "The budget resets at 00:00 UTC; Run again after that.",
+        again: true,
+    },
+};
+
+/** A budget cause this page does not know yet (a newer API sends it): said neutrally. */
+const UNKNOWN_BUDGET_STOP = {
+    headline: "Kody stopped this Run because a model budget was used up",
+    explanation: "Kody stopped before a verdict because one of the model budgets was reached.",
+    todo: "Run again once the budget resets or the limit is raised.",
+    again: true,
 };
 
 /** What an errored Run says per closed cause (the API serves the same cause; `kodusSide` marks the ones that are ours). */
@@ -355,6 +370,7 @@ const summaryFor = (
                 | "budgetCause"
                 | "providerQuota"
                 | "errorCause"
+                | "check"
             >
         >,
     runPaths: Pick<
@@ -546,7 +562,10 @@ const summaryFor = (
     switch (state) {
         case "errored": {
             if (run.budgetCause) {
-                const budget = BUDGET_STOPS[run.budgetCause];
+                // A cause this page does not know (a newer API): a neutral text, never a crash.
+                const budget = Object.hasOwn(BUDGET_STOPS, run.budgetCause)
+                    ? BUDGET_STOPS[run.budgetCause]
+                    : UNKNOWN_BUDGET_STOP;
                 return {
                     headline: budget.headline,
                     explanation: [[budget.explanation]],
@@ -872,8 +891,11 @@ const summaryFor = (
         }
         case "partly_tested": {
             const tested = runPaths.testedCount;
-            const headline =
-                tested === 0
+            // The Runtime's check is neutral: only changes no request reaches are left (run-state.ts onlyUnreachableLeft).
+            const reviewAsCode = isUnreachableOnly(run);
+            const headline = reviewAsCode
+                ? "No request reaches what is left: review it as code"
+                : tested === 0
                     ? "Kody could not test any path of this PR"
                     : preExistingOnly.length
                       ? "Some paths still have existing failures"
@@ -902,6 +924,16 @@ const summaryFor = (
                 ]);
             explanation.push(...facts$);
             const next = coverTodo();
+            if (reviewAsCode)
+                return {
+                    headline,
+                    explanation,
+                    todo: {
+                        text: [
+                            "Review the files under Not tested as code: running again would not reach them.",
+                        ],
+                    },
+                };
             const todo = preExistingOnly.length
                 ? {
                       ...next,

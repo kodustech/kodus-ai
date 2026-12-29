@@ -15,7 +15,6 @@ import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { isByokConfig } from '@libs/llm/byok-config';
 import { findModelReferences } from '@libs/llm/validate-byok-config-refs';
 import { collectCustomAgentModelOverrides } from './model-overrides.util';
-import { createLogger } from '@libs/core/log/logger';
 import { BadRequestException, Injectable, Inject } from '@nestjs/common';
 
 /**
@@ -118,8 +117,6 @@ export function findRepoFolderModelReferences(
 
 @Injectable()
 export class DeleteByokConfigUseCase {
-    private readonly logger = createLogger(DeleteByokConfigUseCase.name);
-
     constructor(
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
         private readonly organizationParametersService: IOrganizationParametersService,

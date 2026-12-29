@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -50,6 +50,27 @@ describe('the detached wrapper in a real shell', () => {
         await go(command);
         const ran = readFileSync(join(root, 'ran.txt'), 'utf8').trim().split('\n');
         expect(ran).toEqual(['run']);
+    });
+
+    // The answer to the start was lost and its script had not run yet when the cancel came: it must start nothing once it does.
+    it('a start that runs after the kill starts nothing', async () => {
+        const real = shellEnv(root);
+        const stop = new AbortController();
+        let late: ExecRequest | undefined;
+        const env = {
+            async exec(claimId: string, req: ExecRequest): Promise<StepResult | EnvError> {
+                if (!req.stepId.endsWith(':start')) return real.exec(claimId, req);
+                late = req;
+                stop.abort();
+                return { stepId: req.stepId, exitCode: -1, stdout: '', stderr: '', truncated: false, durationMs: 0, transport: 'lost' };
+            },
+        };
+        const r = await go('echo run >> ran.txt', { env, signal: stop.signal });
+        expect(r).toMatchObject({ outcome: 'cancelled' });
+        expect(r).not.toHaveProperty('survived');
+        await real.exec('c', late!);
+        await sleep(400);
+        expect(existsSync(join(root, 'ran.txt'))).toBe(false);
     });
 
     it('a failing command that wrote results is finished with its status; one that wrote none is infra', async () => {

@@ -62,7 +62,7 @@ describe('the comment and the check of a multi-repository Run', () => {
 
     it('a boot that failed because of one repository names it', () => {
         const failed = report({ state: 'could_not_boot', verdictState: 'could_not_boot', bootFailure: { failsOnBase: true, kind: 'other_repo', alias: 'billing' } });
-        expect(renderReportComment(failed, links)).toContain('Fails on main too: another repository is needed in billing.');
+        expect(renderReportComment(failed, links)).toContain("Fails on this pull request's base too: another repository is needed in billing.");
         expect(RuntimeRunReportSchema.safeParse({ ...failed, bootFailure: { failsOnBase: true, kind: 'other_repo', alias: 'Bad/Alias' } }).success).toBe(false);
     });
 });

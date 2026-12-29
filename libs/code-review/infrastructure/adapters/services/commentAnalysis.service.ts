@@ -60,7 +60,7 @@ export interface KodyRulesModelSelection {
 export class CommentAnalysisService {
     private readonly logger = createLogger(CommentAnalysisService.name);
     constructor(
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         private readonly permissionValidationService: PermissionValidationService,
     ) {}
 

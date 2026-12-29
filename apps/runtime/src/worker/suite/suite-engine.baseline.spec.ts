@@ -80,13 +80,14 @@ describe('a PR run with a baseline', () => {
         expect(onMain.map((s) => s.specs)).toEqual([['new.cy.ts']]);
     });
 
-    it("the baseline of an older main commit is history: main is still re-run, since main today may differ", async () => {
+    it("the baseline of an older main commit explains only what it saw red with the PR's error: the rest is re-run on main, since main today may differ", async () => {
         const hist = history(4);
-        const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }] } } });
-        await seed(w, { sha: hist[3], specs: { 'old.cy.ts': { status: 'failed', durationMs: 1, errorSignature: SIG } } });
+        const w = world({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }] }, 'new.cy.ts': { pr: [{ fail: ERR }] } } });
+        await seed(w, { sha: hist[3], specs: { 'old.cy.ts': { status: 'failed', durationMs: 1, errorSignature: SIG }, 'new.cy.ts': { status: 'passed', durationMs: 1 } } });
         const out = await w.engine.run(prRequest({ mergeBase: hist[2] }), w.inputs({ mainHistory: hist }));
-        expect(w.cell.acquires.filter((a) => a.ref.side === 'base')).toHaveLength(1);
-        expect(classOf(out)).toEqual({ 'old.cy.ts': 'regression_unconfirmed' });
+        const onMain = w.cell.starts.filter((s) => w.cell.claims.get(s.claimId)?.side === 'base');
+        expect(onMain.map((s) => s.specs)).toEqual([['new.cy.ts']]);
+        expect(classOf(out)).toEqual({ 'old.cy.ts': 'pre_existing', 'new.cy.ts': 'regression_unconfirmed' });
     });
 
     it('with no main host, a spec that passed in the merge base is a probable regression and one that failed there is pre-existing', async () => {

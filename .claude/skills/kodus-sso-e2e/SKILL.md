@@ -1,6 +1,6 @@
 ---
 name: kodus-sso-e2e
-description: Use when the user wants to validate the Kodus SSO flow end-to-end (cookie-domain regression for self-hosted, Bug 1 force-dynamic, SAML round-trip via Keycloak), confirm the SSO test still passes after changes, or regression-check before merging code that touches `auth.controller.ts`, `derive-sso-cookie-domain.ts`, `apps/web/src/app/(auth)/sso-callback/page.tsx`, or `libs/ee/sso/`. Also triggers on phrases like "test SSO", "validate SSO", "SSO regression", "rodar teste de SSO", "verificar SSO", "SSO selfhosted vs cloud".
+description: Use when the user wants to validate the Kodus SSO flow end-to-end (cookie-domain regression for self-hosted, Bug 1 force-dynamic, SAML round-trip via Keycloak), confirm the SSO test still passes after changes, or regression-check before merging code that touches `auth.controller.ts`, `derive-sso-cookie-domain.ts`, `apps/web/src/app/(auth)/sso-callback/route.ts`, or `libs/ee/sso/`. Also triggers on phrases like "test SSO", "validate SSO", "SSO regression", "rodar teste de SSO", "verificar SSO", "SSO selfhosted vs cloud".
 ---
 
 # Kodus SSO E2E Test
@@ -18,7 +18,7 @@ and which failed, with the exact failure surface.
 - User wants confidence that both SaaS deployments (`*.kodus.io`) and
   self-hosted deployments (`*.web.acme.co`-style) still authenticate.
 - Pre-merge / pre-release sanity check on changes that touch the SSO
-  callback path, cookie domain derivation, or the `/sso-callback` page.
+  callback path, cookie domain derivation, or the `/sso-callback` route.
 - After bumping `passport-saml`, `next-auth`, `@nestjs/passport`.
 
 ## When NOT to use
@@ -42,7 +42,7 @@ needed:
   cloud/self-hosted env-injection regressions.
 - **Full**: also runs the browser SAML round-trip (Keycloak + Caddy +
   Playwright). ~5min. Catches integration regressions (TLS, cookie
-  storage in browser, /sso-callback page consuming the cookie).
+  storage in browser, /sso-callback route consuming the cookie on the server).
 
 If unsure, default to Quick. Offer Full as follow-up.
 

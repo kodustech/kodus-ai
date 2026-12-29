@@ -5,7 +5,7 @@ docker-gvisor's exported BuildKit cache, kept per environment and service as gen
 ## Owns
 - `generations.go` `Generations`: `<dir>/gen-<id>` holds one generation, the symlink `<dir>/current` names the one builds read.
 - `Acquire` (a build's read-only hold on the current generation), `Promote` (a new generation and an atomic swap of the link), `Drop` (an environment's cache goes, unless a build reads it), `Current` (what is kept, for the driver's accounting).
-- `Sweep`: removes what was retired into the trash; the bytes go here, never on a build's path.
+- A retired generation's bytes are deleted in the background right away (`WaitRemovals`), never on a build's path; `Sweep` removes what a restart left in the trash and what no link names.
 
 ## Does not own
 - Who may promote (only a seeding setup, and a bake for what a build left unpromoted): the driver (`cache.go`, `build.go`). The rule is in [`../../../../AGENTS.md`](../../../../AGENTS.md) "Untrusted input".

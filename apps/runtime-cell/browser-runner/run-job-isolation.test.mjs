@@ -5,7 +5,7 @@ import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import {runJob} from './run-job.mjs';
 import {JobError} from './steps.mjs';
-const origin='http://app.kody.internal:3000';
+const origin='http://app.localhost:3000';
 const job={evidence:'lean',steps:[{goto:'/'},{screenshot:'after-navigation'}],origin,viewport:{width:640,height:480},timeoutMs:30000};
 function fixture({redirect=false,popup=false,websocket=false,foreign=false,denyDuringClose=false,delayedFetchRejection=false,via,network,subresource=false}={}){
  const calls=[];let route,wsHandler,time=0,rejectFetch;
@@ -13,7 +13,7 @@ function fixture({redirect=false,popup=false,websocket=false,foreign=false,denyD
  const request={url:()=>via??(foreign?'http://other.kody.internal:3000/leak':origin+'/'),frame:()=>({page:()=>popup?other:page,parentFrame:()=>null}),postDataBuffer:()=>null,isNavigationRequest:()=>!subresource,resourceType:()=>subresource?'fetch':'document'};
  const response={status:()=>redirect?302:200,headers:()=>({}),body:async()=>Buffer.from('owned'),dispose:async()=>calls.push('dispose')};
  const routed={request:()=>request,continue:async()=>calls.push('unsafe.continue'),abort:async()=>calls.push('abort'),fetch:async opts=>{calls.push(['fetch',opts]);if(delayedFetchRejection)return new Promise((_,reject)=>{rejectFetch=reject});return response},fulfill:async()=>calls.push('fulfill')};
- page.goto=async()=>{calls.push('goto');if(websocket){if(wsHandler)wsHandler({url:()=>'ws://app.kody.internal:9999/',close:()=>calls.push('websocket.close')});else calls.push('unsafe.websocket');}else if(delayedFetchRejection){void route(routed);}else await route(routed);};
+ page.goto=async()=>{calls.push('goto');if(websocket){if(wsHandler)wsHandler({url:()=>'ws://app.localhost:9999/',close:()=>calls.push('websocket.close')});else calls.push('unsafe.websocket');}else if(delayedFetchRejection){void route(routed);}else await route(routed);};
  page.screenshot=async()=>{calls.push('screenshot');return Buffer.from('png')};
  context.route=async(_pattern,handler)=>{route=handler;calls.push('route')};context.routeWebSocket=async(_pattern,handler)=>{wsHandler=handler;calls.push('websocket.guard')};context.newPage=async()=>{calls.push('page');return page};context.close=async()=>{calls.push('context.close');if(delayedFetchRejection)setImmediate(()=>rejectFetch(new Error('fixture')));if(denyDuringClose)await wsHandler({close:()=>calls.push('websocket.close')});};
  const browser={newContext:async opts=>{calls.push(['context',opts]);return context},close:async()=>calls.push('browser.close')};

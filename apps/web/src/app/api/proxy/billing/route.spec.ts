@@ -24,6 +24,12 @@ jest.mock("src/core/config/auth", () => ({
     auth: () => authMock(),
 }));
 
+// What the API answers when asked whether the caller manages billing.
+const canAccessMock = jest.fn();
+jest.mock("@services/permissions/fetch", () => ({
+    canAccess: (...args: unknown[]) => canAccessMock(...args),
+}));
+
 const OWN_ORG = "11111111-1111-1111-1111-111111111111";
 const OTHER_ORG = "22222222-2222-2222-2222-222222222222";
 
@@ -64,6 +70,8 @@ describe("/api/proxy/billing/[...path]", () => {
     beforeEach(() => {
         authMock.mockReset();
         authMock.mockResolvedValue({ user: { organizationId: OWN_ORG } });
+        canAccessMock.mockReset();
+        canAccessMock.mockResolvedValue(true);
         createUrlMock.mockClear();
         fetchMock = jest
             .fn()
@@ -89,28 +97,28 @@ describe("/api/proxy/billing/[...path]", () => {
 
     it("GET: rewrites to the internal billing host + port", async () => {
         await GET(
-            mockReq("GET", { search: "?org=abc" }),
+            mockReq("GET", { search: `?organizationId=${OWN_ORG}` }),
             ctx(["license", "users"]),
         );
         const [url] = fetchMock.mock.calls[0];
         expect(url).toBe(
-            "http://billing.internal:3992/api/billing/license/users?org=abc",
+            `http://billing.internal:3992/api/billing/license/users?organizationId=${OWN_ORG}`,
         );
     });
 
     it("resolves localhost to GLOBAL_BILLING_CONTAINER_NAME", async () => {
         process.env.WEB_HOSTNAME_BILLING = "localhost";
         process.env.GLOBAL_BILLING_CONTAINER_NAME = "my-billing";
-        await GET(mockReq("GET"), ctx(["status"]));
+        await GET(mockReq("GET"), ctx(["plans"]));
         const [url] = fetchMock.mock.calls[0];
-        expect(url).toBe("http://my-billing:3992/api/billing/status");
+        expect(url).toBe("http://my-billing:3992/api/billing/plans");
     });
 
     it("passes through upstream status and body", async () => {
         fetchMock.mockResolvedValueOnce(
             new Response("upstream error", { status: 502 }),
         );
-        const res = await GET(mockReq("GET"), ctx(["x"]));
+        const res = await GET(mockReq("GET"), ctx(["plans"]));
         expect(res.status).toBe(502);
     });
 
@@ -136,8 +144,120 @@ describe("/api/proxy/billing/[...path]", () => {
 
     // A session is required and every organizationId the request names must
     // be the session's.
+    describe("role guard", () => {
+        const ownOrgBody = JSON.stringify({
+            organizationId: OWN_ORG,
+            teamId: "team-1",
+        });
+
+        it.each([
+            ["a plan change", "POST", ["migrate-to-free"]],
+            ["a trial start", "POST", ["trial"]],
+            ["a checkout", "POST", ["create-checkout-session"]],
+            ["a seat change", "POST", ["assign-license"]],
+            ["the billing portal link", "GET", ["portal", OWN_ORG, "team-1"]],
+            ["a route the app does not call", "GET", ["anything-else"]],
+        ])(
+            "refuses %s from a member who does not manage billing, without calling billing",
+            async (_label, method, path) => {
+                canAccessMock.mockResolvedValue(false);
+
+                const res =
+                    method === "POST"
+                        ? await POST(
+                              mockReq("POST", { body: ownOrgBody }),
+                              ctx(path),
+                          )
+                        : await GET(
+                              mockReq("GET", {
+                                  search: `?organizationId=${OWN_ORG}`,
+                              }),
+                              ctx(path),
+                          );
+
+                expect(res.status).toBe(403);
+                expect(canAccessMock).toHaveBeenCalledWith(
+                    "billing",
+                    "update",
+                );
+                expect(fetchMock).not.toHaveBeenCalled();
+            },
+        );
+
+        it("refuses when the permission cannot be read", async () => {
+            jest.spyOn(console, "error").mockImplementation(() => undefined);
+            canAccessMock.mockRejectedValue(new Error("down"));
+
+            const res = await POST(
+                mockReq("POST", { body: ownOrgBody }),
+                ctx(["migrate-to-free"]),
+            );
+
+            expect(res.status).toBe(403);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
+
+        it("forwards a plan change from a caller who manages billing", async () => {
+            canAccessMock.mockResolvedValue({ canAccess: true });
+
+            const res = await POST(
+                mockReq("POST", { body: ownOrgBody }),
+                ctx(["migrate-to-free"]),
+            );
+
+            expect(res.status).toBe(200);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([["plans"], ["trial-terms"]])(
+            "answers the %s catalogue to every member, without asking for a role",
+            async (route) => {
+                canAccessMock.mockResolvedValue(false);
+
+                const res = await GET(mockReq("GET"), ctx([route]));
+
+                expect(res.status).toBe(200);
+                expect(canAccessMock).not.toHaveBeenCalled();
+                expect(fetchMock).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        it("does not ask for a role when the request names another organization", async () => {
+            const res = await POST(
+                mockReq("POST", {
+                    body: JSON.stringify({ organizationId: OTHER_ORG }),
+                }),
+                ctx(["migrate-to-free"]),
+            );
+
+            expect(res.status).toBe(403);
+            expect(canAccessMock).not.toHaveBeenCalled();
+        });
+    });
+
     describe("tenant guard", () => {
         const status = (res: Response) => res.status;
+
+        it.each([
+            ["names no organization", "?teamId=team-1"],
+            ["names it under a bracketed key", "?[organizationId]=org-b"],
+            [
+                "names it twice",
+                `?organizationId=${OWN_ORG}&organizationId=${OWN_ORG}`,
+            ],
+            [
+                "adds a bracketed key to its own",
+                `?organizationId=${OWN_ORG}&x[organizationId]=org-b`,
+            ],
+        ])("refuses a read that %s, without calling billing", async (_l, search) => {
+            const res = await GET(
+                mockReq("GET", { search }),
+                ctx(["users-with-license"]),
+            );
+
+            expect(res.status).toBe(403);
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
 
         it("refuses a request with no session, without calling billing", async () => {
             authMock.mockResolvedValue(null);
@@ -261,6 +381,7 @@ describe("/api/proxy/billing/[...path]", () => {
                             "content-type":
                                 "application/x-www-form-urlencoded; charset=utf-16",
                             "content-encoding": "gzip",
+                            "content-length": "9999",
                         },
                     }),
                     ctx(["migrate-to-free"]),
@@ -271,6 +392,8 @@ describe("/api/proxy/billing/[...path]", () => {
                 expect(init.body).toBe(body);
                 expect(headers.get("content-type")).toBe("application/json");
                 expect(headers.get("content-encoding")).toBeNull();
+                // The length of what is sent is set by fetch, not copied.
+                expect(headers.get("content-length")).toBeNull();
             } finally {
                 process.env.API_BILLING_WEBHOOK_SECRET = prev;
             }

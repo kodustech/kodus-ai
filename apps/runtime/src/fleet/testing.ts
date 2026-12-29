@@ -1,10 +1,11 @@
 import { FIRST_PASS_SUITE_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
 import type { HostPool } from '@libs/runtime/fleet/pool';
+import { isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
-import { countsTowardStop, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
+import { countsTowardStop, isPlatformBakeFailure, isStoppedPlatformBake, PLATFORM_BAKE_RETRY_HOURS, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -76,7 +77,7 @@ export class InMemoryFleetStore implements FleetStore {
     async recentEnvironments(poolId: string, withinMs: number) {
         const seen = new Map<string, { organizationId: string; environmentId: string }>();
         for (const d of this.demand.values()) {
-            if (d.poolId === poolId && d.environmentId && (d.boundKey.startsWith('run:') || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
+            if (d.poolId === poolId && d.environmentId && (isRunHostKey(d.boundKey) || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
         }
         return [...seen.values()];
     }
@@ -123,13 +124,14 @@ export class InMemoryFleetStore implements FleetStore {
         const h = this.hosts.get(hostId);
         return h ? { ...h } : null;
     }
-    async moveHost(hostId: string, to: HostState, reason: HostReason, patch: { providerId?: string; lastError?: string } = {}) {
+    async moveHost(hostId: string, to: HostState, reason: HostReason, patch: { providerId?: string; lastError?: string; cellBase?: string } = {}) {
         const h = this.hosts.get(hostId);
         if (!h || h.state === 'terminated' || h.state === to) return;
         this.events.push({ hostId, from: h.state, to, reason });
         h.state = to;
         if (patch.providerId) h.providerId = patch.providerId;
         if (patch.lastError) h.lastError = patch.lastError;
+        if (patch.cellBase) h.cellBase = patch.cellBase;
     }
     async liveHosts(poolId?: string) {
         return [...this.hosts.values()].filter((h) => h.state !== 'terminated' && (!poolId || h.poolId === poolId));
@@ -152,7 +154,7 @@ export class InMemoryFleetStore implements FleetStore {
         return this.pushes.get(hostId) ?? 0;
     }
     async runWaitingForRoom(poolId: string) {
-        return [...this.demand.values()].some((d) => d.poolId === poolId && d.boundKey.startsWith('run:') && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
+        return [...this.demand.values()].some((d) => d.poolId === poolId && isRunHostKey(d.boundKey) && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
     }
     async abandonPrPushesOnHost(hostId: string, reason: string) {
         const n = this.pushes.get(hostId) ?? 0;
@@ -323,12 +325,12 @@ export class InMemoryKeptBuildHosts implements KeptBuildHostStore {
 }
 
 /** runtime_env_templates in memory, as PgTemplateStore. */
-/** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter` (a save the provider failed or a passing provider error: in the last SAVE_FAILED_BACKOFF_MINUTES), or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; never a watchdog-ended build. */
+/** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter` (a save the provider failed or a passing provider error: in the last SAVE_FAILED_BACKOFF_MINUTES), or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; a stopped failed image bake only for PLATFORM_BAKE_RETRY_HOURS; never a watchdog-ended build. */
 const backsOff = (r: { state: string; failure?: string | null; failedAt?: number; cellBase: string; failures?: number; baseRevision?: string }, failedAfter: Date, cellBase: string, baseRevision?: string | null) =>
     r.state === 'failed' &&
     r.cellBase === cellBase &&
     (!baseRevision || !r.baseRevision || r.baseRevision === baseRevision) &&
-    ((r.failures ?? 0) >= TEMPLATE_STOP_AFTER_FAILURES || (!r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
+    (((r.failures ?? 0) >= TEMPLATE_STOP_AFTER_FAILURES && !(isPlatformBakeFailure(r.failure ?? '') && (r.failedAt ?? 0) <= Date.now() - PLATFORM_BAKE_RETRY_HOURS * 3_600_000)) || (!r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
     (((r.failedAt ?? 0) > failedAfter.getTime() && !r.failure?.startsWith(SAVE_FAILED_PREFIX) && !r.failure?.startsWith(PROVIDER_TRANSIENT_FAILURE)) ||
         ((!!r.failure?.startsWith(SAVE_FAILED_PREFIX) || !!r.failure?.startsWith(PROVIDER_TRANSIENT_FAILURE)) && (r.failedAt ?? 0) > Date.now() - SAVE_FAILED_BACKOFF_MINUTES * 60_000) ||
         (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000))));
@@ -361,7 +363,7 @@ export class InMemoryTemplateStore implements TemplateStore {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
         if (!r) this.rows.push({ ...t, inputKey: t.inputKey ?? t.fingerprint, state: 'building', touchedAt: Date.now() });
         else if (r.state === 'failed' || r.state === 'replaced' || (r.state === 'ready' && r.cellBase !== t.cellBase))
-            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase && (!t.baseRevision || r.baseRevision === t.baseRevision) ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, baseRevision: t.baseRevision, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
+            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase && (!t.baseRevision || r.baseRevision === t.baseRevision) && !(r.state === 'failed' && isStoppedPlatformBake(r.failure ?? '')) ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, baseRevision: t.baseRevision, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
         else return false;
         return true;
     }
@@ -413,19 +415,25 @@ export class InMemoryTemplateStore implements TemplateStore {
     private touched(r: { failedAt?: number; touchedAt?: number }) {
         return r.failedAt ?? r.touchedAt ?? 0;
     }
+    /** The names a purged organization left (`runtime_snapshot_removals`): due at `removeAfter`, once more at `againAt`. */
+    readonly removals = new Map<string, { removeAfter: number; againAt?: number }>();
     async strandedSnapshots(limit: number) {
         const live = new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building').map((r) => r.name));
+        const purged = [...this.removals].filter(([name, q]) => q.removeAfter <= Date.now() && !live.has(name)).map(([name]) => name);
         const names = this.rows.filter((r) => (r.state === 'replaced' || r.state === 'failed') && !r.gone && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.name)).map((r) => r.name);
-        return [...new Set(names)].slice(0, limit);
+        return [...new Set([...purged, ...names])].slice(0, limit);
     }
     async nameInUse(name: string) {
         return this.rows.some((r) => r.name === name && (r.state === 'ready' || r.state === 'building'));
     }
     async markSnapshotGone(name: string) {
         for (const r of this.rows) if (r.name === name && (r.state === 'replaced' || r.state === 'failed')) r.gone = true;
+        const q = this.removals.get(name);
+        if (q?.againAt !== undefined) this.removals.set(name, { removeAfter: q.againAt });
+        else this.removals.delete(name);
     }
     async savedSnapshots() {
-        return new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name)).size;
+        return new Set([...this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name), ...this.removals.keys()]).size;
     }
     /** A stopped setup refusal of the environment on any pool, newer than `setupAt` (PgTemplateStore's SETUP_REFUSED_HOLD). */
     private setupRefused(o: string, e: string, setupAt?: Date) {

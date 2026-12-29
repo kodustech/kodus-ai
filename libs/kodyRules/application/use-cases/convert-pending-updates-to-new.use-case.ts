@@ -32,7 +32,7 @@ export class ConvertPendingUpdatesToNewUseCase {
         private readonly createOrUpdateKodyRulesUseCase: CreateOrUpdateKodyRulesUseCase,
         private readonly findRulesInOrganizationByRuleFilterKodyRulesUseCase: FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
         private readonly changeStatusKodyRulesUseCase: ChangeStatusKodyRulesUseCase,
-        private readonly centralizedConfigPrService: CentralizedConfigPrService,
+        centralizedConfigPrService: CentralizedConfigPrService,
         private readonly authorizationService: AuthorizationService,
         @Inject(REQUEST)
         private readonly request: UserRequest,
@@ -58,9 +58,8 @@ export class ConvertPendingUpdatesToNewUseCase {
 
         const repoIds = Array.from(
             new Set(
-                rulesToConvert
-                    .map((rule) => rule.repositoryId)
-                    .filter((repoId): repoId is string => !!repoId),
+                // A rule stored without a repository is a workspace rule.
+                rulesToConvert.map((rule) => rule.repositoryId || 'global'),
             ),
         );
 

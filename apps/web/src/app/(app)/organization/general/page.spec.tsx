@@ -4,6 +4,7 @@ import OrganizationSettingsPage from "./page";
 
 const mockGetParameter = jest.fn();
 const mockGetFixedEgressIp = jest.fn();
+const mockGetOrganizationName = jest.fn();
 
 jest.mock("@services/fetch", () => {
     class TypedFetchError extends Error {
@@ -25,6 +26,7 @@ jest.mock("@services/organizationParameters/fixedEgressIp", () => ({
 }));
 jest.mock("@services/organizations/fetch", () => ({
     getOrganizationId: async () => "org-1",
+    getOrganizationName: () => mockGetOrganizationName(),
 }));
 jest.mock("src/core/config/auth", () => ({
     auth: async () => ({ user: { email: "owner@acme.dev" } }),
@@ -53,6 +55,7 @@ const SETTING = {
 beforeEach(() => {
     mockGetParameter.mockResolvedValue({ configValue: undefined });
     mockGetFixedEgressIp.mockResolvedValue(SETTING);
+    mockGetOrganizationName.mockResolvedValue("Acme");
 });
 
 describe("Organization settings page with an expired session", () => {
@@ -68,6 +71,27 @@ describe("Organization settings page with an expired session", () => {
         mockGetParameter.mockRejectedValue(expired);
 
         await expect(OrganizationSettingsPage()).rejects.toBe(expired);
+    });
+
+    it("signs out when the organization name read is answered with a 401", async () => {
+        const expired = signOutRedirect();
+        mockGetOrganizationName.mockRejectedValue(expired);
+
+        await expect(OrganizationSettingsPage()).rejects.toBe(expired);
+    });
+
+    it("still renders, without a name, when the name read fails otherwise", async () => {
+        mockGetOrganizationName.mockRejectedValue(new Error("socket hang up"));
+
+        const page = await OrganizationSettingsPage();
+
+        expect(page.props.organizationName).toBeUndefined();
+    });
+
+    it("hands the stored organization name to the page", async () => {
+        const page = await OrganizationSettingsPage();
+
+        expect(page.props.organizationName).toBe("Acme");
     });
 
     it("still renders, saying the card could not load, when the read fails otherwise", async () => {

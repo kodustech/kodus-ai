@@ -26,11 +26,26 @@ import {
 import { ArrowUpRight, ServerIcon } from "lucide-react";
 import { isSelfHosted } from "src/core/utils/self-hosted";
 
+const tokens = (n: number) => n.toLocaleString("en-US");
+
+/**
+ * What an empty field means, in words: the deployment's default when an
+ * operator set one, else no limit. A value applies exactly as set.
+ */
+const tokenBudgetHint = (defaultPerDay: number | null | undefined) => {
+    if (defaultPerDay === undefined) return null;
+    return defaultPerDay === null
+        ? "Empty, there is no daily token limit."
+        : `Empty, this deployment's default of ${tokens(defaultPerDay)} tokens per day applies.`;
+};
+
 const TokenBudget = ({
     value,
+    defaultPerDay,
     canEdit,
 }: {
     value: number | null | undefined;
+    defaultPerDay: number | null | undefined;
     canEdit: boolean;
 }) => {
     // Remounted with a new `key` when the saved value changes.
@@ -38,6 +53,13 @@ const TokenBudget = ({
     const update = useUpdateRuntimeOrgSettings();
     const parsed = draft.trim() === "" ? null : Number(draft);
     const valid = parsed === null || (Number.isInteger(parsed) && parsed > 0);
+    const hint = tokenBudgetHint(defaultPerDay);
+    // What the draft needs, while it cannot be saved.
+    const invalidDraft = valid
+        ? null
+        : defaultPerDay === null
+          ? "Enter a positive whole number, or leave it empty for no limit."
+          : "Enter a positive whole number, or leave it empty for the default.";
     const dirty = (value ?? null) !== parsed;
 
     const commit = () => {
@@ -63,30 +85,46 @@ const TokenBudget = ({
     };
 
     return (
-        <form
-            className="flex flex-wrap items-center gap-3"
-            onSubmit={(event) => {
-                event.preventDefault();
-                commit();
-            }}>
-            {/* Input's wrapper grows (flex-1): a fixed-width box keeps the field short. */}
-            <div className="w-56">
-                <Input
-                    type="number"
-                    min={1}
-                    step={1}
-                    inputMode="numeric"
-                    aria-label="Tokens per day"
-                    aria-invalid={!valid}
-                    placeholder="No limit"
-                    value={draft}
-                    disabled={!canEdit || update.isPending}
-                    onChange={(event) => setDraft(event.target.value)}
-                    onBlur={commit}
-                />
-            </div>
-            <span className="text-text-tertiary text-sm">tokens per day</span>
-        </form>
+        <div className="flex flex-col gap-2">
+            <form
+                className="flex flex-wrap items-center gap-3"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    commit();
+                }}>
+                {/* Input's wrapper grows (flex-1): a fixed-width box keeps the field short. */}
+                <div className="w-56">
+                    <Input
+                        type="number"
+                        min={1}
+                        step={1}
+                        inputMode="numeric"
+                        aria-label="Tokens per day"
+                        aria-invalid={!valid}
+                        placeholder={
+                            defaultPerDay
+                                ? `${tokens(defaultPerDay)} (deployment default)`
+                                : defaultPerDay === null
+                                  ? "No limit"
+                                  : "Default"
+                        }
+                        value={draft}
+                        disabled={!canEdit || update.isPending}
+                        onChange={(event) => setDraft(event.target.value)}
+                        onBlur={commit}
+                    />
+                </div>
+                <span className="text-text-tertiary text-sm">
+                    tokens per day
+                </span>
+            </form>
+            {invalidDraft && (
+                <p className="text-danger text-sm" role="alert">
+                    {invalidDraft}
+                </p>
+            )}
+            {hint && <p className="text-text-secondary text-sm">{hint}</p>}
+        </div>
     );
 };
 
@@ -144,13 +182,16 @@ export const RuntimeOrgSettingsPage = () => {
 
                 <RuntimeSection
                     title="Token budget"
-                    description="Daily LLM limit for all Runs. When it runs out, new Runs are skipped.">
+                    description="Daily LLM limit for all Runs. A Run that reaches it stops with an error and no verdict; the budget resets at 00:00 UTC.">
                     {settings.isLoading ? (
                         <Skeleton className="h-10 w-80" />
                     ) : settings.data ? (
                         <TokenBudget
                             key={String(settings.data.tokenBudgetPerDay ?? "")}
                             value={settings.data.tokenBudgetPerDay}
+                            defaultPerDay={
+                                settings.data.tokenBudgetPerDayDefault
+                            }
                             canEdit={canEditOrg}
                         />
                     ) : (

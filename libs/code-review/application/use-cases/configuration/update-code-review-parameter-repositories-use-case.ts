@@ -239,26 +239,6 @@ export class UpdateCodeReviewParameterRepositoriesUseCase {
         }
     }
 
-    private async ensureManualChangesAllowed(
-        organizationAndTeamData: OrganizationAndTeamData,
-        source?: 'cli' | 'web' | 'sync',
-    ): Promise<void> {
-        if (source === 'sync') {
-            return;
-        }
-
-        const centralizedConfig = await this.parametersService.findByKey(
-            ParametersKey.CENTRALIZED_CONFIG,
-            organizationAndTeamData,
-        );
-
-        if (centralizedConfig?.configValue?.enabled === true) {
-            throw new ForbiddenException(
-                'Code review settings are locked while centralized configuration is enabled.',
-            );
-        }
-    }
-
     private resolveActor(actor?: {
         source?: 'cli' | 'web' | 'sync';
         organizationId?: string;

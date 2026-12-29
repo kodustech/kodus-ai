@@ -6,7 +6,7 @@ import type { Pool } from 'pg';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZES, type MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type IsolationMinimum, isolationsSatisfying } from '@libs/runtime/contracts/isolation';
-import { candidatePools, templateSetupKey, type Placement } from '@libs/runtime/placement/candidate-pools';
+import { candidatePools, templateSetupKey, type Placement, type PreviewStart } from '@libs/runtime/placement/candidate-pools';
 import { CELL_FEATURES, type CellFeature } from '@libs/runtime/protocol/messages';
 
 import type { HostPoolReader } from './host-pools';
@@ -113,6 +113,8 @@ export interface CellWant {
     shard?: number;
     /** An environment's own setup (consumer 'setup'): its key names the perRun host bound to it. */
     setupKey?: string;
+    /** A preview's claim (consumer 'preview'): its start names the perRun host bound to it. */
+    previewStart?: PreviewStart;
     environmentId?: string;
     /** The pools the claim may use, in order (libs/runtime/placement); absent: computed by the directory, or none. */
     placement?: Placement;
@@ -510,7 +512,7 @@ export class PgCellDirectory implements CellDirectory {
         const placement =
             want.placement ??
             (this.opts.pools && want.consumer
-                ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.size ? { size: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, isolation: want.isolation }) ?? undefined)
+                ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.size ? { size: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, ...(want.previewStart ? { previewStart: want.previewStart } : {}), isolation: want.isolation }) ?? undefined)
                 : undefined);
         logUpsized(this.opts.log, placement, { organizationId: orgId, consumer: want.consumer, runId: want.runId, side: want.side, suiteRunId: want.suiteRunId, shard: want.shard, environmentId: want.environmentId });
         const r = await reserveCellCapped(this.opts.inTransaction, orgId, { ...want, placement, sharedClaimCap: this.opts.sharedClaimCap ?? DEFAULT_ORG_SHARED_CLAIM_CAP });

@@ -284,6 +284,8 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             repositoryId: string;
             pullRequestNumber: number;
             mayAllowNoComments: boolean;
+            /** A run in the window recorded an approval of Kody's own (#3101). */
+            kodyApproved: boolean;
         }>
     > {
         return this.automationExecutionRepository.findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId(

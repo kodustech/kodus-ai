@@ -140,6 +140,7 @@ func Measure(files []File, coverages []*Coverage, read Source) []Result {
 // (coverage_too_large), as in Answer.
 func MeasureContext(ctx context.Context, files []File, coverages []*Coverage, read Source) []Result {
 	m := newMeasurer(ctx, files, read)
+	m.wholeSizes(coverages)
 	for _, cov := range coverages {
 		for _, s := range cov.Result {
 			if !m.relevant(s.URL, cov.SourceMapCache) {
@@ -166,6 +167,13 @@ type measurer struct {
 	broken []bool
 	texts  map[int]checkoutText
 	paint  int
+	// whole: per URL of a plain script (no source map) of a changed file,
+	// the length its whole flushes give (one with its top-level function);
+	// -1 when two disagree. A later flush of it is painted only over a
+	// checkout file of that length.
+	whole map[string]int
+	// sizing: Answer's first pass, which only fills whole.
+	sizing bool
 	// opaque: a script of a build output (.output, dist, ...) ran with no source map: a changed file may be
 	// bundled inside it, where nothing can see it. "Nothing mapped to it" is then no proof it did not run.
 	opaque bool
@@ -247,6 +255,36 @@ func (m *measurer) text(i int) checkoutText {
 	return t
 }
 
+// wholeSizes fills m.whole from every coverage of the answer.
+func (m *measurer) wholeSizes(coverages []*Coverage) {
+	m.whole = map[string]int{}
+	for _, cov := range coverages {
+		for _, s := range cov.Result {
+			if match(m.paths, s.URL) >= 0 {
+				m.noteWhole(s, cov.SourceMapCache)
+			}
+		}
+	}
+}
+
+// noteWhole records the length a whole flush of a plain script gives (one
+// with its top-level function, no longer than MaxScriptUnits); -1 when two
+// whole flushes of the URL disagree.
+func (m *measurer) noteWhole(s Script, smc map[string]SourceMap) {
+	if sm, has := smc[s.URL]; has && sm.Data != nil {
+		return
+	}
+	size, err := scriptSize(s.Functions)
+	if err != nil || size > MaxScriptUnits || !hasTopLevel(s.Functions, size) {
+		return
+	}
+	if prev, seen := m.whole[s.URL]; seen && prev != size {
+		m.whole[s.URL] = -1
+		return
+	}
+	m.whole[s.URL] = size
+}
+
 // add counts one relevant script.
 func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	if err := m.ctx.Err(); err != nil {
@@ -259,7 +297,7 @@ func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	// What the script would count for is checked against the checkout
 	// first: a script of no changed file's shape is never painted.
 	if sm, has := smc[script.URL]; has && sm.Data != nil {
-		if err := fitsTheScript(sm.LineLengths, size); err != nil {
+		if err := fitsTheScript(sm.LineLengths, size, hasTopLevel(script.Functions, size)); err != nil {
 			return err
 		}
 		segs, derr := decodeMappings(sm.Data.Mappings)
@@ -304,12 +342,18 @@ func (m *measurer) add(script Script, smc map[string]SourceMap) error {
 	// A script's top-level range spans its whole source, so a script of
 	// another length is another file with the same path (a service of
 	// another repository, a different build), never painted over this one.
+	// A later flush lists no top-level range (fitsTheScript): its widest
+	// range is only a bound, which a different file at the same path can
+	// meet too. So it is painted only beside a whole flush of the same URL
+	// whose length is the checkout file's (the process's first flush, when
+	// the compaction has not folded the two); alone, it is not counted.
 	t := m.text(i)
-	if t.err != nil || len(t.units) != size {
+	whole := hasTopLevel(script.Functions, size)
+	if t.err != nil || len(t.units) > MaxScriptUnits || (whole && len(t.units) != size) || (!whole && (len(t.units) < size || m.whole[script.URL] != len(t.units))) {
 		m.broken[i] = true
 		return nil //nolint:nilerr // a text that does not read is marked broken, not a failed answer
 	}
-	counted, err := m.paintScript(script.Functions, size)
+	counted, err := m.paintScript(script.Functions, len(t.units))
 	if err != nil {
 		return err
 	}
@@ -347,11 +391,14 @@ func (m *measurer) mapsTheCheckout(i, si int, sm SourceMap, segs []segment) bool
 }
 
 // fitsTheScript checks the line lengths Node recorded for a generated
-// script against the script V8 ran (size, its top-level range): the lines
-// and one terminator between each two (two for a CRLF) add up to it. Lines
-// that do not are coverage no V8 writes (S1-04). None recorded: nothing to
-// check.
-func fitsTheScript(lengths []int, size int) error {
+// script against the script V8 ran (size, its widest range): the lines and
+// one terminator between each two (two for a CRLF) add up to it. Lines that
+// do not are coverage no V8 writes (S1-04). A flush after the first
+// (v8.takeCoverage resets the counters) lists only the functions that ran
+// since, often without the top-level one (whole false): size is then only
+// a bound, and the lines must hold it, not add up to it. None recorded:
+// nothing to check.
+func fitsTheScript(lengths []int, size int, whole bool) error {
 	if len(lengths) == 0 {
 		return nil
 	}
@@ -362,7 +409,7 @@ func fitsTheScript(lengths []int, size int) error {
 		}
 		sum += n
 	}
-	if gaps := len(lengths) - 1; size < sum+gaps || size > sum+2*gaps {
+	if gaps := len(lengths) - 1; (whole && size < sum+gaps) || size > sum+2*gaps {
 		return fmt.Errorf("%w: %d lines of %d units in a script of %d", ErrUntrusted, len(lengths), sum, size)
 	}
 	return nil
@@ -387,9 +434,25 @@ func scriptSize(functions []Function) (int, error) {
 	return size, nil
 }
 
+// hasTopLevel: one of the functions is the script's own, the range from
+// its first unit to size (V8 lists it first in a process's first flush).
+func hasTopLevel(functions []Function, size int) bool {
+	for _, fn := range functions {
+		if len(fn.Ranges) > 0 && fn.Ranges[0].Start == 0 && fn.Ranges[0].End == size {
+			return true
+		}
+	}
+	return false
+}
+
 // ScriptSize is scriptSize for a package that merges coverage files
 // (agent/coverage): the script's length, or ErrUntrusted.
 func ScriptSize(functions []Function) (int, error) { return scriptSize(functions) }
+
+// HasTopLevel is hasTopLevel for a package that merges coverage files: a
+// script without its top-level function is a later flush, whose size is
+// only a bound.
+func HasTopLevel(functions []Function, size int) bool { return hasTopLevel(functions, size) }
 
 // paintScript says, per UTF-16 unit of a script of size units (checked by
 // scriptSize), whether its innermost range ran: wider ranges first,

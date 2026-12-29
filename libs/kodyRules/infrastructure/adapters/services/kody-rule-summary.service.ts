@@ -227,7 +227,7 @@ export class KodyRuleSummaryService {
         // Required: generation runs on the customer's BYOK key — every call
         // MUST emit the usage span so tokens reach the user-facing analytics
         // (same contract as the shard judge's runStructuredReviewCall).
-        private readonly observabilityService: ObservabilityService,
+        _observabilityService: ObservabilityService,
     ) {}
 
     isLong(ruleText: string | undefined | null): boolean {

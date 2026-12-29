@@ -42,6 +42,8 @@ umask 077
 {
     grep -E '^STRIPE_(SECRET_KEY|WEBHOOK_SECRET|PRICE_ID(_[A-Z0-9_]+)?)=' "$SOURCE"
     echo 'NODE_ENV=development'
+    # Quote only. Checkout requires a matching test Stripe credit Price.
+    echo 'CREDITS_MARKUP_PCT=10'
     echo 'API_PORT=3992'
     echo 'PG_DB_HOST=db_postgres'
     echo 'PG_DB_PORT=5432'

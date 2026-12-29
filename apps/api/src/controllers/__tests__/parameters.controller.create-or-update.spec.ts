@@ -131,3 +131,130 @@ describe('ParametersController › createOrUpdate with a server-written key', ()
         expect(createOrUpdateParametersUseCase.execute).not.toHaveBeenCalled();
     });
 });
+
+describe('ParametersController › a write that names no team', () => {
+    const request = {
+        user: { uuid: 'user-1', organization: { uuid: 'org-1' } },
+    };
+    const useCase = () => ({ execute: jest.fn().mockResolvedValue(true) });
+
+    const setup = () => {
+        const mocks = {
+            createOrUpdate: useCase(),
+            codeReview: useCase(),
+            repositories: useCase(),
+            sync: useCase(),
+            init: useCase(),
+            workspaceConfigScope: jest.fn(async (x: unknown) => x),
+        };
+        const controller = new ParametersController(
+            request as any,
+            mocks.createOrUpdate as any,
+            null as any,
+            mocks.codeReview as any,
+            mocks.repositories as any,
+            null as any,
+            null as any,
+            null as any,
+            null as any,
+            null as any,
+            null as any,
+            null as any,
+            mocks.sync as any,
+            null as any,
+            mocks.init as any,
+            null as any,
+            null as any,
+            { workspaceConfigScope: mocks.workspaceConfigScope } as any,
+        );
+        return { controller, mocks };
+    };
+
+    const NO_TEAM: Array<[string, unknown]> = [
+        ['absent', undefined],
+        ['null', null],
+        ['empty', ''],
+        ['blank', '   '],
+        ['not a string', ['team-1']],
+    ];
+
+    describe.each(NO_TEAM)('team %s', (_label, teamId) => {
+        it.each([
+            ParametersKey.CENTRALIZED_CONFIG,
+            ParametersKey.LANGUAGE_CONFIG,
+            ParametersKey.CODE_REVIEW_CONFIG,
+        ])(
+            'create-or-update of %s is refused and saves nothing',
+            async (key) => {
+                const { controller, mocks } = setup();
+
+                await expect(
+                    controller.createOrUpdate({
+                        key,
+                        configValue: { enabled: false },
+                        organizationAndTeamData: { teamId } as any,
+                    }),
+                ).rejects.toBeInstanceOf(BadRequestException);
+                expect(mocks.createOrUpdate.execute).not.toHaveBeenCalled();
+                expect(mocks.codeReview.execute).not.toHaveBeenCalled();
+            },
+        );
+
+        it('the repository recalculation is refused', async () => {
+            const { controller, mocks } = setup();
+
+            await expect(
+                controller.UpdateCodeReviewParameterRepositories({
+                    organizationAndTeamData: { teamId },
+                } as any),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            expect(mocks.repositories.execute).not.toHaveBeenCalled();
+        });
+
+        it('the centralized config sync and its first setup are refused', async () => {
+            const { controller, mocks } = setup();
+
+            await expect(
+                controller.syncCentralizedConfig({ teamId } as any),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            await expect(
+                controller.initializeCentralizedConfig({
+                    teamId,
+                    repository: { id: '1', name: 'config' },
+                    syncOption: 'manual',
+                } as any),
+            ).rejects.toBeInstanceOf(BadRequestException);
+            expect(mocks.sync.execute).not.toHaveBeenCalled();
+            expect(mocks.init.execute).not.toHaveBeenCalled();
+            expect(mocks.workspaceConfigScope).not.toHaveBeenCalled();
+        });
+    });
+
+    it('a body with no organizationAndTeamData at all is refused, not a crash', async () => {
+        const { controller, mocks } = setup();
+
+        await expect(
+            controller.createOrUpdate({
+                key: ParametersKey.CENTRALIZED_CONFIG,
+                configValue: { enabled: false },
+            } as any),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(mocks.createOrUpdate.execute).not.toHaveBeenCalled();
+    });
+
+    it('a write that names its team goes through', async () => {
+        const { controller, mocks } = setup();
+
+        await controller.createOrUpdate({
+            key: ParametersKey.LANGUAGE_CONFIG,
+            configValue: 'en-US',
+            organizationAndTeamData: { teamId: 'team-1' },
+        });
+
+        expect(mocks.createOrUpdate.execute).toHaveBeenCalledWith(
+            ParametersKey.LANGUAGE_CONFIG,
+            'en-US',
+            { organizationId: 'org-1', teamId: 'team-1' },
+        );
+    });
+});

@@ -19,6 +19,11 @@ export interface BootstrapPayload {
     hubCa: string;
     /** A kcf_ fleet token (libs/runtime/contracts/fleet-token.ts). */
     token: string;
+    /**
+     * The installation's OpenBao, for a hub whose vault relay is on: its address and CA, both public. The host reaches it through
+     * the hub only and holds no credential of it (docs/runtime/sandbox.md). A cell base from before it refuses the field.
+     */
+    vault?: { address: string; ca: string };
 }
 
 /** Where the cell reads its bootstrap and deletes it (cmd/cell register -bootstrap); /tmp is never in a saved snapshot. */

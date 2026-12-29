@@ -1,5 +1,6 @@
 import { CustomAgentRunsModule } from '@libs/code-review/modules/custom-agent-runs.module';
 import { CloneParamsResolverService } from './services/clone-params-resolver.service';
+import { IntegrationConfigCoreModule } from '@libs/integrations/modules/config-core.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { McpCoreModule } from '@libs/mcp-server/mcp-core.module';
 import { PromptsModule } from '../modules/prompts.module';
@@ -124,6 +125,8 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         forwardRef(() => AIEngineModule),
         forwardRef(() => PlatformModule),
         forwardRef(() => PlatformDataModule),
+        // CloneParamsResolverService reads the workspace's selected repositories.
+        forwardRef(() => IntegrationConfigCoreModule),
         forwardRef(() => AutomationModule),
         forwardRef(() => GithubModule),
         forwardRef(() => ForgejoModule),

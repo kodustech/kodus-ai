@@ -146,6 +146,16 @@ describe('publishing the suite check', () => {
         expect(w.sent).toEqual([]);
     });
 
+    it('a benchmark (a private CI measurement) never publishes: not when it starts, fails early, ends or is cancelled', async () => {
+        const w = await world({ running: true, results: [failing], classification });
+        const bench = cmd({ manualCi: true, benchmark: { maxShards: 2, reuseRunner: true } });
+        await w.publisher.started(bench);
+        expect(await w.publisher.testsFailed(bench, ['a.cy.ts'], new Map())).toBe(false);
+        await w.publisher.finished(bench, { status: 'ran', suiteRunId: ID, state: 'failed', replayed: false }, {});
+        await w.publisher.cancelled(bench);
+        expect(w.sent).toEqual([]);
+    });
+
     it('opens the check when the suite starts: in progress, no conclusion, the key of the running phase', async () => {
         const runs = new InMemorySuiteRuns();
         const sent: RuntimeSuitePublishRequested[] = [];

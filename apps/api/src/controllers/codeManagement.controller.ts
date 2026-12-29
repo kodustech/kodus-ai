@@ -233,9 +233,11 @@ export class CodeManagementController {
     @Post('/repositories')
     @UseGuards(PolicyGuard)
     @CheckPolicies(
+        // The same grant as the other writes of a connection's repository
+        // selection (the selection mode, removing a repository).
         checkPermissions({
             action: Action.Create,
-            resource: ResourceType.CodeReviewSettings,
+            resource: ResourceType.GitSettings,
         }),
     )
     @ApiOperation({
@@ -260,7 +262,15 @@ export class CodeManagementController {
             deferWebhooks?: boolean;
         },
     ) {
-        return this.createRepositoriesUseCase.execute(body);
+        // Field by field: the use case also takes options that only callers
+        // inside the API may set.
+        return this.createRepositoriesUseCase.execute({
+            repositories: body?.repositories,
+            teamId: body?.teamId,
+            connectionId: body?.connectionId,
+            type: body?.type,
+            deferWebhooks: body?.deferWebhooks,
+        });
     }
 
     @Post('/repositories/remove')

@@ -17,7 +17,7 @@ import { RuntimeMachineCapacity } from './runtime-machine-capacity.service';
 
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { resolveRecipeResources } from '@libs/runtime/run/recipe-resources';
-import { setupBudgetLimits } from '../domain/budget';
+import { setupCeilingOf } from '../domain/budget';
 import { effectivePoolSize } from '../domain/pool';
 import { RuntimePoolController } from './pool-controller.service';
 import {
@@ -48,13 +48,14 @@ import { RUN_TOKEN_DEFAULT_TTL_SECONDS, signSetupToken } from '../domain/run-tok
 import { RepositoryFullNameSchema } from '@libs/runtime/contracts/workspace';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { readBuildInputsDigest } from './build-inputs.reader';
+import { readComposeServices } from './compose-services.reader';
 import { readGitRecipe, resolveGitSource, RecipeSourceError } from './git-recipe';
 import { inferRecipeAtCommit } from './recipe-inference.reader';
 import { sealForRuntime } from './secret-sealer';
 
 type Resolved = Pick<RuntimeEnvironmentSetupRequested,
     | 'ref' | 'repoToken' | 'llmToken' | 'recipe' | 'blocker' | 'repositoryFullName'
-    | 'machineSize' | 'workspace' | 'buildInputsDigest'
+    | 'machineSize' | 'workspace' | 'buildInputsDigest' | 'services'
 >;
 
 const blocked = (kind: SetupRequestBlockerKind, message: string, extra: Resolved = {}): Resolved => ({
@@ -282,7 +283,10 @@ export class RuntimeSetupRequester {
         // The token last: it lives 1 h and starts counting now. It travels sealed to this setup.
         let repoToken: string;
         try {
-            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo });
+            // With the submodules the recipe lists, at this commit (submodule-tokens.ts): a path the App cannot reach blocks here.
+            // This default-branch head is the commit being set up, so it is the setup commit their repositories come from.
+            // No recipe text here (the cell reads the committed one): the issuer reads it at the commit.
+            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo, checkout: { commits: [head.sha], setup: { sha: head.sha }, ...(parsed?.ok ? { submodules: parsed.recipe.submodules ?? [] } : {}) } });
         } catch (e) {
             return blocked('token_unavailable', safeMessage(e, 'The repository download token could not be issued.'), { ...base, ref, recipe });
         }
@@ -294,12 +298,17 @@ export class RuntimeSetupRequester {
         if ('blocker' in workspace) return { ...base, ref, recipe, blocker: workspace.blocker };
         // Only a setup of one repository: a multi-repository bake keys on every repository's commit (setupRefsDigest).
         const buildInputsDigest = workspace.entries ? undefined : await readBuildInputsDigest(this.git, { ...orgTeam, ...repo, sha: head.sha }, recipe.content);
+        // Same bound: one repository, whose compose files the recipe names. Never blocks a setup.
+        const services = workspace.entries ? undefined : await readComposeServices(this.git, { ...orgTeam, ...repo, sha: head.sha }, recipe.content, (error) =>
+                  this.logger.warn({ message: 'runtime.setup.compose_services_unread', context: RuntimeSetupRequester.name, metadata: { organizationId: orgTeam.organizationId, repositoryId: repo.repositoryId, errorName: error instanceof Error ? error.name : typeof error } }),
+              );
         return {
             ...base,
             ref,
             recipe,
             ...sized,
             ...(buildInputsDigest ? { buildInputsDigest } : {}),
+            ...(services ? { services } : {}),
             repoToken: sealedRepoToken,
             ...this.llmTokenFor(env, sealFor),
             // Only an environment of several repositories carries it: a single-repository setup stays as it was.
@@ -360,7 +369,7 @@ export class RuntimeSetupRequester {
 
     /**
      * The setup token Kody's learn loop calls the LLM gateway with (ADR-057),
-     * budgeted like a Run: its ceiling is the per-Run limit. Without the run
+     * its ceiling the setup's own limit. Without the run
      * token secret the loop is off and the deterministic cards stay.
      */
     private llmTokenFor(env: ProductEnvironment, setupKey: string): Pick<Resolved, 'llmToken'> {
@@ -372,7 +381,7 @@ export class RuntimeSetupRequester {
                 organizationId: env.organizationId,
                 teamId: env.teamId,
                 repositoryId: env.repositoryId,
-                ...(this.config.llmBudget?.perRun ? { maxTokens: setupBudgetLimits(this.config.llmBudget).perRun } : {}),
+                ...setupCeilingOf(this.config.llmBudget),
                 exp: Math.floor(this.now().getTime() / 1000) + RUN_TOKEN_DEFAULT_TTL_SECONDS,
             },
             this.config.runTokenSecret,

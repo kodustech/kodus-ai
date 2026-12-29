@@ -112,9 +112,12 @@ CPUS_MAX=${CPUS_MAX:-8}
 # The build-state eviction floor (default 20 GiB, ~29% of the work dir) evicted the warm state a fresh host was booted
 # with; 8 GiB stays above the cell's own disk floor (-disk-min-free-gb 5).
 BUILD_STATE_MIN_FREE_GB=${BUILD_STATE_MIN_FREE_GB:-8}
-# BuildKit's GC keeps 20 GB of a state by default (-gvisor-build-state-keep): a monorepo's state with its node_modules
-# layer reached 22 GB, above it, so the GC may drop layers a pull request then builds again. The work dir is about 83 GB.
-BUILD_STATE_KEEP=${BUILD_STATE_KEEP:-40GB}
+# The most BuildKit's GC keeps of a state (-gvisor-build-state-keep, its maxUsedSpace; default 20 GB): a monorepo's state
+# with its node_modules layer reached 22 GB, so 20 GB would drop layers a pull request then builds again. The cap has to
+# fit the 100 GB disk beside the bake image in Docker, its tarball, the registry seed, the exported cache and a build's
+# own writes: with the state at 31 GB a setup ended with 15 GB free on the dev stack (2026-12-19), so 40 GB would run
+# it under the 10 GB disk margin. Until the cell wrote maxUsedSpace this bound was a floor and the state had no cap.
+BUILD_STATE_KEEP=${BUILD_STATE_KEEP:-25GB}
 # -browser-explore: the planner gets browser_explore on the base side (the cell reports browserExplore v1). Without it a
 # PR that changes a single-page app's screen has no way to read the page before it writes a probe, and is declined.
 # -preview: the cell dials the preview edge when the hub asks; without it a preview URL never reaches the claim.

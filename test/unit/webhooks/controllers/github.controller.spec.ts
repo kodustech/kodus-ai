@@ -42,6 +42,7 @@ describe('GithubController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITHUB',
+                signature: null,
                 event: 'pull_request',
                 payload: { action: 'opened', pull_request: { number: 1 } },
             });
@@ -126,6 +127,7 @@ describe('GithubController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITHUB',
+                signature: null,
                 event: 'issue_comment',
                 payload: {
                     action: 'created',
@@ -149,6 +151,7 @@ describe('GithubController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'GITHUB',
+                signature: null,
                 event: 'pull_request_review_comment',
                 payload: { action: 'created', comment: { body: 'test' } },
             });

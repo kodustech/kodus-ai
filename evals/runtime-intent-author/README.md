@@ -40,7 +40,7 @@ The failure shapes of the Runs with the real model (the first real-model rounds)
 | regression-quoted-message | v1d: #13 asserted `$ ==` the quoted message against `{"error":…}` | the correct PR is not flagged |
 | regression-unevaluable | v1e: #8 `$request.body.quantity` and a field asserted on a 400 | the correct PR is not flagged |
 | regression-invented-value | v1e: #28 sent `?limit=0`, which the text never gives | the correct PR is not flagged |
-| regression-shape-twin | v1e: #18 status 201 on `{item: mouse}`, planner's `{item: widget}` stayed a regression | the held status explains the planned probe |
+| regression-shape-twin | v1e: #18 status 201 on `{item: mouse}`, planner's `{item: widget}` stayed a regression | the planned probe is inconclusive (`regression.expect`): a bare status over a 2xx proves no body, and a regression answers the same shape |
 | regression-new-route-404 | v1e: #20 main's Express 404 page against the PR's JSON 404 | not a regression |
 
 `observedHolds`: a shape fixed in the gate or the checks holds on the answer the Run gave; one fixed in the prompt fails on it. `--scripted=observed` exits 1 when a case ends otherwise. The #18 and #20 descriptions are reconstructed (marked in `source`).
@@ -50,3 +50,7 @@ The failure shapes of the Runs with the real model (the first real-model rounds)
 - **bug caught:** a scored probe is an `intent_mismatch` on the bug PR's answers.
 - **correct not flagged:** no scored probe is an `intent_mismatch` on the correct PR's answers (a `described_change` is counted apart).
 - **unscored:** a probe whose request was not recorded says nothing either way; a run with no scored probe is not counted.
+
+## Measured
+
+deepseek-v4.1-flash through LiteLLM, 17 cases × 3 repetitions, 2026-12-28: the four features caught the bug and did not flag the correct pull request in 12 of 12; the regression shapes held in 38 of 39. The miss is `regression-weak-assertion`, 1 of 3: the bug was not caught. Run again the same day after a status became exact only by its own quoted sentence: 12 of 12 and 39 of 39. One run each, so the miss is not shown to be gone.

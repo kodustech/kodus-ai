@@ -34,7 +34,7 @@ import {
 export class SkillsController {
     constructor(
         @Inject(REQUEST)
-        private readonly request: UserRequest,
+        request: UserRequest,
 
         private readonly skillLoaderService: SkillLoaderService,
     ) {}

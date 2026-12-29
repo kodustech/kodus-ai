@@ -51,6 +51,38 @@ describe('McpAuthGuard', () => {
         ).resolves.toEqual({ kind: 'service', organizationId: 'org-1' });
     });
 
+    it('takes the repositories a service token was signed for', async () => {
+        const repositories = [{ id: '42', names: ['api', 'acme/api'] }];
+        await expect(
+            run({
+                authorization: `Bearer ${sign({ organizationId: 'org-1', repositories })}`,
+            }),
+        ).resolves.toEqual({
+            kind: 'service',
+            organizationId: 'org-1',
+            repositories,
+        });
+    });
+
+    it.each([
+        ['a string', '42'],
+        ['an entry without names', [{ id: '42' }]],
+        ['null', null],
+    ])(
+        'reads repositories it cannot understand (%s) as none, never as all',
+        async (_label, repositories) => {
+            await expect(
+                run({
+                    authorization: `Bearer ${sign({ organizationId: 'org-1', repositories })}`,
+                }),
+            ).resolves.toEqual({
+                kind: 'service',
+                organizationId: 'org-1',
+                repositories: [],
+            });
+        },
+    );
+
     it.each([
         ['no credential', {}],
         [

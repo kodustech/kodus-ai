@@ -43,6 +43,18 @@ ok() { [[ "$1" == 200 || "$1" == 204 ]] || { echo "failed: $2 answered $1" >&2; 
 enabled() { [[ "$1" == 200 || "$1" == 204 || "$1" == 400 ]] || { echo "failed: $2 answered $1" >&2; exit 1; }; }
 
 enabled "$(bao_call POST sys/mounts/runtime-kv '{"type":"kv","description":"Kody Runtime org secrets","options":{"version":"2"}}')" "kv mount"
+# One version per secret: a replaced value is gone at that secret's next write. A store initialized before the
+# ops-admin policy named runtime-kv/config answers 403 (that policy is set at the first start and nothing here can
+# change it): said, and the rest is still applied. Such a store keeps OpenBao's 10 versions per secret.
+# A KV v2 mount answers "invalid request" until its upgrade ends (initialize.hcl allows that failure), so a mount made
+# just above is asked again for a few seconds.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  kv_versions="$(bao_call POST runtime-kv/config '{"max_versions":1}')"
+  [[ "$kv_versions" == 400 ]] || break
+  sleep 1
+done
+if [[ "$kv_versions" == 403 ]]; then echo "note: this store's ops-admin policy cannot set runtime-kv/config; it keeps 10 versions per secret" >&2
+else ok "$kv_versions" "kv versions"; fi
 enabled "$(bao_call POST sys/auth/approle '{"type":"approle"}')" "approle auth"
 for p in kodus-runtime-api kodus-runtime-hub kodus-runtime-claim-org kodus-runtime-claim-environment; do
   ok "$(bao_call PUT "sys/policies/acl/$p" "{\"policy\": $(json_string <"$POLICIES/$p.hcl")}")" "policy $p"

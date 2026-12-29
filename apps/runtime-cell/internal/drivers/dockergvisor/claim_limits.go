@@ -64,11 +64,7 @@ func (d *Driver) groupFor(ctx context.Context, network, org string, size driver.
 		cpu = float64(d.grantedCPUs(size.CPUs))
 		d.noteCPUs(network, size)
 	}
-	pids := d.cfg.PidsLimit
-	if pids == 0 {
-		pids = 2048
-	}
-	g := d.lowered(limitGroup{key: resourceKey(d.cfg.CellID, org, network), network: network, limits: claimlimits.Limits{MemoryBytes: int64(mem) << 20, CPUQuota: int64(cpu * float64(cpuPeriod)), CPUPeriod: cpuPeriod, Pids: int64(pids)}})
+	g := d.lowered(limitGroup{key: resourceKey(d.cfg.CellID, org, network), network: network, limits: claimlimits.Limits{MemoryBytes: int64(mem) << 20, CPUQuota: int64(cpu * float64(cpuPeriod)), CPUPeriod: cpuPeriod, Pids: int64(d.pidsFor(mem))}})
 	if err = d.ensureGroup(&g); err != nil {
 		return limitGroup{}, err
 	}
@@ -182,11 +178,7 @@ func (d *Driver) groupFromHolder(ctx context.Context, ref driver.MachineRef) (li
 		if g.limits.Pids, err = read(labelLimitPids); err != nil {
 			return limitGroup{}, err
 		}
-		pids := d.cfg.PidsLimit
-		if pids == 0 {
-			pids = 2048
-		}
-		if g.limits.Pids > int64(pids) {
+		if g.limits.Pids > int64(d.pidsFor(d.maxSize.MemoryMB)) {
 			return limitGroup{}, ErrResourceEnforcement
 		}
 		g.limits.CPUPeriod = cpuPeriod

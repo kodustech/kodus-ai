@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 
 import { GitHubReaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
+import { isRuntimeCommand } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
@@ -15,6 +16,7 @@ import { kodusFilesChangedBy } from '@libs/runtime/contracts/enums';
 import { MAX_DIFF_BYTES, type RuntimeRunRequested } from '@libs/runtime/run';
 import { RunBaseBranchSchema } from '@libs/runtime/run/run-messages';
 
+import { isFileTooLarge } from '../domain/file-too-large';
 import type {
     DefaultBranchHead,
     GitIdentity,
@@ -384,6 +386,29 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         return answer === undefined ? 'unsupported_platform' : answer;
     }
 
+    async listFileCommits(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; limit: number },
+    ): Promise<Array<{ sha: string; date?: string; message: string }> | null | 'unsupported_platform'> {
+        const answer = await this.codeManagement.listFileCommits({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
+            path: input.path,
+            ref: input.sha,
+            limit: input.limit,
+        });
+        return answer === undefined ? 'unsupported_platform' : answer;
+    }
+
+    async readSubmoduleAtCommit(input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string }): Promise<{ sha: string } | null | 'unsupported_platform'> {
+        const answer = await this.codeManagement.getSubmoduleAtRef({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
+            path: input.path,
+            ref: input.sha,
+        });
+        return answer === undefined ? 'unsupported_platform' : answer;
+    }
+
     async readFileAtCommit(
         input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'> {
@@ -406,10 +431,11 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * platform call per batch when the platform has a batch read (GitHub: a
      * GraphQL query per 50 blobs instead of a REST call per file), and any
      * path the batch did not settle one by one, as readFileAtCommit. The same
-     * answers as reading each path alone; a Git API failure throws.
+     * answers as reading each path alone, except that a file too large to read
+     * is null; a Git API failure throws.
      */
     async readFilesAtCommit(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number; singleReads?: { count: number } },
     ): Promise<Map<string, string | null> | 'unsupported_platform'> {
         const out = new Map<string, string | null>();
         const missing: string[] = [];
@@ -439,9 +465,16 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             out.set(path, text);
         }
         // Not settled by the batch (or no batch read here): one call each, a few at a time.
+        if (input.singleReads) input.singleReads.count += single.length;
         for (let i = 0; i < single.length; i += CONTENT_CONCURRENCY) {
             const group = single.slice(i, i + CONTENT_CONCURRENCY);
-            const texts = await Promise.all(group.map((path) => this.readFileAtCommit({ ...input, path })));
+            const texts = await Promise.all(group.map((path) =>
+                    this.readFileAtCommit({ ...input, path }).catch((e: unknown) => {
+                        // Too large to read: that file is none, and the others of the batch stand.
+                        if (isFileTooLarge(e)) return null;
+                        throw e;
+                    }),
+                ));
             for (let j = 0; j < group.length; j++) {
                 if (texts[j] === 'unsupported_platform') return 'unsupported_platform';
                 out.set(group[j], texts[j] as string | null);
@@ -502,6 +535,26 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
             commentId,
             reaction: GitHubReaction.EYES,
         });
+    }
+
+    async isCommandByIdentity(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string; identity: GitIdentity },
+    ): Promise<boolean | undefined> {
+        const stored = await this.codeManagement.readComment({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
+            commentId: input.commentId,
+            pullRequestNumber: input.prNumber,
+        });
+        if (stored === undefined) return undefined;
+        if (!stored) return false;
+        const bare = (id: string) => id.replace(/[{}]/g, '').toLowerCase();
+        // An id names one user; a login may be a display name another user can take.
+        const sameAuthor =
+            stored.authorId && input.identity.id
+                ? bare(stored.authorId) === bare(input.identity.id)
+                : !!stored.login && !!input.identity.login && stored.login.toLowerCase() === input.identity.login.toLowerCase();
+        return sameAuthor && stored.pullRequestNumber === input.prNumber && isRuntimeCommand(stored.body);
     }
 
     async userCanWrite(input: OrgTeam & { repositoryId: string; repositoryName: string; identity: GitIdentity }) {

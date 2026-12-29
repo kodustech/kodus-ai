@@ -22,6 +22,7 @@ const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
  */
 export function priceRuntimeUsageRow(row: RuntimeUsageRowContract, pricing: ResolvedModelPricing | null): { usd: number | null; aboveBaseTierTokens: number } {
     const aboveBaseTierTokens = (row.byTier ?? []).slice(1).reduce((n, b) => n + b.total, 0);
+    if (row.kodusCost) return { usd: round6(row.kodusCost.total), aboveBaseTierTokens };
     if (!pricing?.priced || !row.model) return { usd: row.total > 0 ? null : 0, aboveBaseTierTokens };
     const buckets = row.byTier ?? [
         { input: row.input, output: row.output, total: row.total, outputReasoning: row.outputReasoning, cacheRead: row.cacheRead ?? 0, cacheWrite: row.cacheWrite ?? 0 },
@@ -75,12 +76,14 @@ export class TelemetryRuntimeLlmSpendReader implements RuntimeLlmSpendReader {
     async spendOf(query: { organizationId: string; start: Date; end: Date; runIds?: string[] }): Promise<RuntimeLlmSpendRow[] | undefined> {
         const repository = this.find<Partial<Pick<TokenUsageRepository, 'getRuntimeUsage'>>>(TOKEN_USAGE_REPOSITORY_TOKEN);
         const resolver = this.find<PricingResolver>(PricingResolver);
-        if (!repository?.getRuntimeUsage || !resolver) return undefined;
+        if (!repository?.getRuntimeUsage) return undefined;
         if (query.runIds && !query.runIds.length) return [];
-        const [rows, overrides] = await Promise.all([repository.getRuntimeUsage(query), this.overridesOf(query.organizationId)]);
+        const config = this.find<SpendLimitConfigService>(SpendLimitConfigService);
+        const routes = await config?.getLegacyRoutes?.({ organizationId: query.organizationId, teamId: '' });
+        const [rows, overrides] = await Promise.all([repository.getRuntimeUsage(routes ? { ...query, gatewayIds: routes.gatewayIds } : query), this.overridesOf(query.organizationId)]);
         const prices = new Map<string, Promise<ResolvedModelPricing | null>>();
         const priceOf = (model: string) => {
-            if (!model) return Promise.resolve(null);
+            if (!model || !resolver) return Promise.resolve(null);
             if (!prices.has(model))
                 prices.set(
                     model,
@@ -97,7 +100,7 @@ export class TelemetryRuntimeLlmSpendReader implements RuntimeLlmSpendReader {
                 );
             return prices.get(model)!;
         };
-        return Promise.all(rows.map(async (row) => toRuntimeLlmSpendRow(row, await priceOf(row.model))));
+        return Promise.all(rows.map(async (row) => toRuntimeLlmSpendRow(row, row.kodusCost ? null : await priceOf(row.model))));
     }
 
     /** The org's manual prices, as Token Usage applies them; none when they cannot be read. */

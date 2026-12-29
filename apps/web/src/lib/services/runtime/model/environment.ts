@@ -22,7 +22,9 @@ import { machineMinutesBlockerWords } from "./machine-minutes";
 export type EnvironmentStatus = { label: string; tone: Tone; detail?: string };
 
 type EnvironmentLike = Pick<RuntimeEnvironment, "state" | "setup" | "managed"> &
-    Partial<Pick<RuntimeEnvironment, "buildCache" | "template">>;
+    Partial<
+        Pick<RuntimeEnvironment, "buildCache" | "template" | "setupRequestedAt">
+    >;
 
 /** When the cell removed the build cache, as the screen says it (UTC day and minute). */
 const evictedAtWords = (at: string) => {
@@ -111,9 +113,35 @@ export const managedEnvironmentOf = <E extends EnvironmentRef>(
             !isRunOnlyEnvironment(e),
     );
 
-/** A setup is requested or running: the screens poll and the set-up action waits. */
-export const isEnvironmentBusy = (env: EnvironmentLike | undefined) =>
-    env?.state === "setup_requested" || env?.state === "setting_up";
+/** The API's SETUP_IN_FLIGHT_MAX_MS (libs/runtime/api/domain/setup-in-flight.ts); environment.spec.ts pins the copy. */
+export const SETUP_IN_FLIGHT_MAX_MS = 3 * 60 * 60 * 1_000;
+
+/**
+ * A setup is requested or running: the screens poll and the set-up action waits. As long as the API holds a new
+ * request back (its isSetupInFlight, the same rule): past SETUP_IN_FLIGHT_MAX_MS the API takes a new one, so the
+ * button does too. With no request time the API takes a new one at once (a row created `setup_requested` whose
+ * request never followed), and so does the button.
+ */
+export const isEnvironmentBusy = (
+    env:
+        | (Pick<EnvironmentLike, "state" | "setupRequestedAt"> & {
+              setup?: { requestedAt: string } | null;
+          })
+        | undefined,
+    now: number = Date.now(),
+) => {
+    if (env?.state !== "setup_requested" && env?.state !== "setting_up")
+        return false;
+    // The state is already the API's merged one: `setup_requested` is the product row's request (no record answers it
+    // yet), `setting_up` the record's own.
+    const requestedAt =
+        env.state === "setup_requested"
+            ? env.setupRequestedAt
+            : (env.setup?.requestedAt ?? env.setupRequestedAt);
+    if (!requestedAt) return false;
+    const age = now - Date.parse(requestedAt);
+    return Number.isFinite(age) && age < SETUP_IN_FLIGHT_MAX_MS;
+};
 
 /** A product row that is "active" with no setup recorded was never set up. */
 const neverSetUp = (env: EnvironmentLike) =>
@@ -283,12 +311,17 @@ const waitsForAnotherSetup = (
             e.environmentId !== env.environmentId && e.state === "setting_up",
     );
 
+/** A setup requested or running past the time the API waits for it (isEnvironmentBusy false): the badge and the next step. */
+const SETUP_DID_NOT_FINISH =
+    "The last setup did not finish, or its request was lost. Set up again.";
+
 /** `organization`: the organization's environments, when the screen has them, to tell a setup waiting its turn. */
 export const environmentStatus = (
     env: (EnvironmentLike & { environmentId?: string }) | undefined,
     organization: ReadonlyArray<
         Pick<RuntimeEnvironment, "environmentId" | "state">
     > = [],
+    now: number = Date.now(),
 ): EnvironmentStatus => {
     if (!env) return { label: "No environment", tone: "neutral" };
     if (isRunOnlyEnvironment(env))
@@ -312,17 +345,26 @@ export const environmentStatus = (
         }
         case "setup_requested":
         case "setting_up":
-            if (waitsForAnotherSetup(env, organization))
-                return {
-                    label: "Waiting",
-                    tone: "info",
-                    detail: "Waiting for another setup of this organization",
-                };
+            // The same order as environmentNextStep: a setup waiting for a machine, then one the API no longer waits for.
             if (setupWaitsForMachine(env))
                 return {
                     label: "Waiting for a machine",
                     tone: "info",
                     detail: "Nothing is booting yet: every machine that can take this setup is busy.",
+                };
+            // Past the time the API waits for it (or with no request time), a new setup is taken and offered: never
+            // "Setting up" beside an enabled Set up button and a next step that says it did not finish.
+            if (!isEnvironmentBusy(env, now))
+                return {
+                    label: "Setup did not finish",
+                    tone: "warning",
+                    detail: SETUP_DID_NOT_FINISH,
+                };
+            if (waitsForAnotherSetup(env, organization))
+                return {
+                    label: "Waiting",
+                    tone: "info",
+                    detail: "Waiting for another setup of this organization",
                 };
             return { label: "Setting up", tone: "info" };
         case "blocked": {
@@ -617,7 +659,7 @@ type NextStepEnvironment = Pick<
     RuntimeEnvironment,
     "environmentId" | "state" | "setup" | "managed"
 > &
-    Partial<Pick<RuntimeEnvironment, "repositoryId">>;
+    Partial<Pick<RuntimeEnvironment, "repositoryId" | "setupRequestedAt">>;
 
 /** A recipe Kodus inferred, Kody wrote or a developer's agent sent: it lives here until a PR adds it to the repository. */
 const generatedRecipe = (env: NextStepEnvironment) => {
@@ -692,6 +734,16 @@ export const environmentNextStep = (
             title: "Setting up",
             detail: "Kody is booting the app on a clean machine. It takes a few minutes; this page updates by itself.",
             action: link("Watch the steps", ENVIRONMENT_SECTION.setup),
+        };
+
+    // Requested or running, but past the time the API waits for it (or with no request time): a new setup is taken.
+    // Never "Ready": the request may have been lost before anything booted.
+    if (env.state === "setup_requested" || env.state === "setting_up")
+        return {
+            tone: "warning",
+            title: "The setup did not finish",
+            detail: SETUP_DID_NOT_FINISH,
+            action: { kind: "setup" },
         };
 
     if (isNotSetUp(env))

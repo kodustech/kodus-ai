@@ -3,15 +3,17 @@ import { createHash } from 'crypto';
 import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
-import { emptyJsonAnswer } from '@libs/runtime/gate/gate';
+import { emptyJsonAnswer, refusedJsonAnswer } from '@libs/runtime/gate/gate';
 import { effectiveCompare, normalizeFields, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
 import type { Probe } from '@libs/runtime/probe';
+import type { EvidenceRequest, ProbeHold } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 
 import { type Canary, CanaryLeakError, containsCanary, redactCanaries } from '../canary/canary';
 import { playGiven } from '../run/given';
 import { prepareRole, type RunRoles } from '../run/probe-roles';
 import { isSecurityViolation } from '../run/security-violation';
+import type { BrowserRehearsal } from './plan-recon-browser';
 
 // The reconnaissance pass (planner-eval.md fix 2, P2 and P8): before the
 // replay, each http probe of the plan goes once to the base machine, and what
@@ -36,6 +38,9 @@ export const RECON_LIMITS = {
     timeoutMs: 15_000,
 } as const;
 
+/** A cell opens a page only for a step that asks for the browser capture. No upload goes with it: the rehearsal keeps no screenshot. */
+const BROWSER_PLAY: EvidenceRequest = { capture: ['browser'] };
+
 const HTML = /^text\/html\b/i;
 const JSON_TYPE = /\bjson\b/i;
 
@@ -57,9 +62,20 @@ const doubtOf = (text: string): string => (text.length <= RUN_PLAN_LIMITS.reconD
 
 /**
  * What the reconnaissance read of an answer beyond what the planner is sent: base's whole body selected nothing (the gate's
- * empty-answer rule on the fields it compares), so base and the PR would compare two empty answers.
+ * empty-answer rule on the fields it compares), so base and the PR would compare two empty answers; or it refused the
+ * request in the body of a 2xx (the gate's rule too).
  */
-type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean };
+type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean; refusedOnBase?: boolean };
+
+/** A test account that did not sign in will not in the replay either: the plan has to get in another way. */
+const ACCOUNT_UNUSABLE = 'Do not name this role again in this plan: sign up and sign in with given requests, as the app does';
+
+/** One the machine did not finish: the Run signs in again before the replay, so the plan may keep the role. */
+const ACCOUNT_RETRIED = 'Kody tries this sign-in again before the replay: keep the role, or sign up and sign in with given requests';
+const accountDoubt = (f: { failure: string; retried?: true }): string => `${f.failure}. ${f.retried ? ACCOUNT_RETRIED : ACCOUNT_UNUSABLE}`;
+
+/** How an app refuses a record that is already there: a conflict, a validation, or an error it did not handle. */
+const mayAlreadyExist = (status: number | undefined): boolean => status !== undefined && ([400, 409, 422].includes(status) || status >= 500);
 
 /** The doubts one answer raises about its probe; empty when the probe reached the app and its fields can show a change. */
 export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<EntryPoint, 'id' | 'added'>[], roleNames: readonly string[] = []): string[] {
@@ -96,11 +112,19 @@ export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<En
         doubts.push(
             'base answered an empty result (no item, zero counts): base and the PR would compare two empty answers; create what the request selects with given (an item the changed condition keeps and one it drops, dated inside its window) or match seeded data',
         );
+    // A refusal the probe names is what it tests.
+    if (a.refusedOnBase && !p.assertions?.bodyIncludes)
+        doubts.push(
+            `base answered ${a.status}, but its body says the request was refused, so the changed code may not have run: read why and the code behind it, make what it asks for with given, or cannotProve; if the refusal is what you test, name its text in assertions.bodyIncludes`,
+        );
     const compare = effectiveCompare(p.probe);
     if (!json && !html && a.status !== undefined && a.status < 400 && compare.includes('json') && !p.assertions?.bodyIncludes && (a.bodyStart ?? '') !== '')
         doubts.push('the body is not JSON, so it is compared only by its digest');
     return doubts.slice(0, 5).map(doubtOf);
 }
+
+/** The answer for a probe that is not sent at all, with why; `clean` masks what its own request says. */
+export const notSentAnswer = (p: PlannedProbe, why: string, clean: (text: string) => string): ReconAnswer => ({ probeId: clean(p.probe.id).slice(0, 128), request: clean(requestOf(p)).slice(0, 1_100), doubts: [doubtOf(why)] });
 
 export interface ReconResult {
     answers: ReconAnswer[];
@@ -109,7 +133,8 @@ export interface ReconResult {
 }
 
 /**
- * Sends each http probe of the plan to the base claim once (a GET twice),
+ * Sends each http probe of the plan to the base claim once (a GET twice; with
+ * `browser`, each browser probe too),
  * cleans what came back (token patterns and the Run's canaries; a canary in
  * an answer stops the Run as on a replay) and reads its doubts.
  */
@@ -122,16 +147,20 @@ export async function reconOnBase(args: {
     canaries: Canary[];
     /** The Run's probe roles: a probe or a given request that names one goes with its header, read from the base machine. */
     roles?: RunRoles;
+    /** Plays the browser probes too (a live planning); absent, only the http ones are sent. */
+    browser?: BrowserRehearsal;
     /** The wait between tries of a given request; tests pass an instant one. */
     sleep?: (ms: number) => Promise<void>;
 }): Promise<ReconResult> {
     const answers: ReconAnswer[] = [];
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries);
+    const added = new Set(args.entryPoints.filter((e) => e.added).map((e) => e.id));
     for (const [index, p] of args.probes.entries()) {
         const spec = p.probe.spec;
-        if (spec.kind !== 'http') continue;
-        let probe: Probe = { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } };
-        const times = spec.method === 'GET' || spec.method === 'HEAD' ? 2 : 1;
+        if (spec.kind !== 'http' && !(spec.kind === 'browser' && args.browser)) continue;
+        let probe: Probe = spec.kind === 'http' ? { ...p.probe, spec: { ...spec, timeoutMs: Math.min(spec.timeoutMs ?? RECON_LIMITS.timeoutMs, RECON_LIMITS.timeoutMs) } } : p.probe;
+        const times = spec.kind === 'http' && (spec.method === 'GET' || spec.method === 'HEAD') ? 2 : 1;
+        let hold: ProbeHold | undefined;
         const bodies: Array<{ headers: Record<string, string>; body: string }> = [];
         let answer: ReadAnswer = { probeId: p.probe.id, request: clean(requestOf(p)) };
         // The data the probe needs, made first (no reset: the replay resets before every round), so it does not see the empty state or an unfilled {{name}}.
@@ -143,11 +172,21 @@ export async function reconOnBase(args: {
                 continue;
             }
             if ('failure' in g) {
-                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}`))];
+                if (g.withheld) {
+                    answers.push({ ...answer, doubts: [doubtOf(clean(accountDoubt(g)))] });
+                    continue;
+                }
+                if (g.notKept) {
+                    answers.push({ ...answer, doubts: [doubtOf(clean(`${g.failure}: a limit of the machine, not of the values sent, so other values change nothing`))] });
+                    continue;
+                }
+                // This machine is not reset between recon requests: a sign-up with an address another probe or a command already used is refused here only.
+                const doubts = [doubtOf(clean(`the given requests failed on base: ${g.failure}${mayAlreadyExist(g.status) ? '; base is not reset before this check, so a record an earlier probe or command made is still there: give each probe values of its own' : ''}`))];
                 answers.push({ ...answer, doubts });
                 continue;
             }
             probe = g.probe;
+            hold = g.hold;
         }
         // The probe's own role: its header read from the base machine; the answers are masked as they come back.
         const roleRead = await prepareRole(args.roles, { env: args.env, claimId: args.baseClaimId, probe, stepId: args.stepIdOf(index, ROLE_STEP) });
@@ -157,12 +196,33 @@ export async function reconOnBase(args: {
             continue;
         }
         if ('failure' in roleRead) {
-            answers.push({ ...answer, doubts: [doubtOf(clean(`the probe could not be sent on base: ${roleRead.failure}`))] });
+            answers.push({ ...answer, doubts: [doubtOf(clean(roleRead.withheld ? accountDoubt(roleRead) : `the probe could not be sent on base: ${roleRead.failure}`))] });
             continue;
         }
         probe = roleRead.probe;
+        if (spec.kind === 'browser') {
+            let violation: string | undefined;
+            let notPlayed: string | undefined;
+            const shown = await args.browser!.answerOf(p, probe, {
+                added: added.has(p.entryPoint),
+                clean,
+                play: async (sending, n) => {
+                    const sent = await args.env.probe(args.baseClaimId, sending, args.stepIdOf(index, n), BROWSER_PLAY, hold);
+                    const r = args.roles ? args.roles.redact(sent) : sent;
+                    if (isSecurityViolation(r)) violation = r.signature;
+                    if (containsCanary(JSON.stringify(r), args.canaries)) throw new CanaryLeakError('probe_output');
+                    if (isEnvError(r)) notPlayed = r.code === 'transport_lost' && r.browserRefusal ? `${r.code}: ${r.browserRefusal}` : r.code;
+                    else if (r.transport !== 'ok' || !r.browser) notPlayed = 'no browser result';
+                    return isEnvError(r) || r.transport !== 'ok' ? undefined : r.browser;
+                },
+            });
+            if (violation) return { answers, securityViolation: violation };
+            // No doubt, which is a word on the probe, and not silent: a machine that plays no screen would read as a plan base agrees with.
+            answers.push(notPlayed && !shown.doubts.length ? { ...shown, error: notPlayed } : shown);
+            continue;
+        }
         for (let n = 0; n < times; n++) {
-            const sent = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n));
+            const sent = await args.env.probe(args.baseClaimId, probe, args.stepIdOf(index, n), undefined, hold);
             const r = args.roles ? args.roles.redact(sent) : sent;
             if (isSecurityViolation(r)) return { answers, securityViolation: r.signature };
             if (containsCanary(JSON.stringify(r), args.canaries)) throw new CanaryLeakError('probe_output');
@@ -178,18 +238,20 @@ export async function reconOnBase(args: {
             if (n === 0) {
                 const contentType = headerOf(r.http.headers, 'content-type');
                 const includes = p.assertions?.bodyIncludes;
+                const fields = normalizeFields(probe, r);
                 answer = {
                     ...answer,
                     status: r.http.status,
                     ...(contentType ? { contentType: clean(contentType).slice(0, 200) } : {}),
                     bodyStart: clean(r.http.body.slice(0, RUN_PLAN_LIMITS.reconBodyChars * 2)).slice(0, RUN_PLAN_LIMITS.reconBodyChars),
                     ...(includes ? { bodyIncludesOnBase: r.http.body.includes(includes) } : {}),
-                    ...(emptyJsonAnswer(normalizeFields(probe, r)) ? { emptyOnBase: true } : {}),
+                    ...(emptyJsonAnswer(fields) ? { emptyOnBase: true } : {}),
+                    ...(refusedJsonAnswer(fields) ? { refusedOnBase: true } : {}),
                 };
             }
         }
         if (bodies.length === 2) answer = { ...answer, varies: comparedBody(bodies[0]) !== comparedBody(bodies[1]) };
-        const { emptyOnBase: _read, ...sent } = answer;
+        const { emptyOnBase: _empty, refusedOnBase: _refused, ...sent } = answer;
         answers.push({ ...sent, doubts: reconDoubts(p, answer, args.entryPoints, Object.keys(args.roles?.roles ?? {})) });
     }
     return { answers };

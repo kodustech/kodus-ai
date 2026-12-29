@@ -75,7 +75,9 @@ describe("UpdateTokenIntegrationModal", () => {
         fireEvent.change(screen.getByPlaceholderText("Personal Access Token"), {
             target: { value: "glpat-new" },
         });
-        fireEvent.click(screen.getByRole("button", { name: /update token/i }));
+        fireEvent.click(
+            screen.getByRole("button", { name: /update credential/i }),
+        );
 
         await waitFor(() => {
             expect(toast).toHaveBeenCalledWith(
@@ -87,13 +89,11 @@ describe("UpdateTokenIntegrationModal", () => {
         );
     });
 
-    // Azure Repos and Bitbucket are no longer offered: the payload cannot carry
-    // what their authentication needs.
     it("renders nothing for a platform it cannot rotate", () => {
         const { container } = render(
             <UpdateTokenIntegrationModal
-                platformKey={"bitbucket" as any}
-                platformName="Bitbucket"
+                platformKey={"kodus_web" as any}
+                platformName="Kodus"
                 teamId="team-1"
             />,
         );
@@ -111,7 +111,9 @@ describe("UpdateTokenIntegrationModal", () => {
         fireEvent.change(screen.getByPlaceholderText("Personal Access Token"), {
             target: { value: "glpat-new" },
         });
-        fireEvent.click(screen.getByRole("button", { name: /update token/i }));
+        fireEvent.click(
+            screen.getByRole("button", { name: /update credential/i }),
+        );
 
         await waitFor(() => {
             expect(createIntegrationMock).toHaveBeenCalledWith(
@@ -132,7 +134,9 @@ describe("UpdateTokenIntegrationModal", () => {
         fireEvent.change(screen.getByPlaceholderText("Personal Access Token"), {
             target: { value: "glpat-cloud" },
         });
-        fireEvent.click(screen.getByRole("button", { name: /update token/i }));
+        fireEvent.click(
+            screen.getByRole("button", { name: /update credential/i }),
+        );
 
         await waitFor(() => {
             expect(createIntegrationMock).toHaveBeenCalledWith(

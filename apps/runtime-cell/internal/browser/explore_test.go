@@ -37,7 +37,7 @@ func TestExplorerUsesDistinctJobAndReturnsNoProbeOrArtifacts(t *testing.T) {
 	if job["mode"] != "explore" || job["request"] == nil || job["steps"] != nil {
 		t.Fatalf("mixed replay job %s", r.job)
 	}
-	if job["origin"] != "http://app.kody.internal:3000" {
+	if job["origin"] != "http://app.localhost:3000" {
 		t.Fatalf("origin %v", job["origin"])
 	}
 }
@@ -101,7 +101,7 @@ func TestExplorerCanonicalizesHTTPDefaultPort(t *testing.T) {
 	}
 	var job map[string]any
 	_ = json.Unmarshal(r.job, &job)
-	if job["origin"] != "http://app.kody.internal" {
+	if job["origin"] != "http://app.localhost" {
 		t.Fatalf("noncanonical origin %v", job["origin"])
 	}
 }

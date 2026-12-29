@@ -3,12 +3,16 @@ package dockercli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/netguard"
 )
 
 // PullServiceImage makes ref, the image of a service the cell did not build
@@ -94,6 +98,9 @@ func ImageRepository(ref string) string {
 // pullAnonymous pulls ref with an empty docker config: no credential, no
 // credential helper.
 func (c CLI) pullAnonymous(ctx context.Context, ref string) error {
+	if err := c.registryIsPublic(ctx, ref); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "kodus-pull-config-*")
 	if err != nil {
 		return err
@@ -103,6 +110,59 @@ func (c CLI) pullAnonymous(ctx context.Context, ref string) error {
 		return fmt.Errorf("dockercli: pull %s: %w", ref, err)
 	}
 	return nil
+}
+
+// registryLookupTimeout bounds the lookup of a registry's host.
+const registryLookupTimeout = 10 * time.Second
+
+// registryIsPublic refuses a pull from a registry whose host answers at an
+// address the host's daemon must not reach for a compose file: loopback,
+// link-local (the metadata service), private and the other ranges
+// netguard.RefusedDestination names. The compose check judges the registry
+// by its name (sandbox.registryRefusal); a name with a dot can still point
+// inside. Docker Hub is the daemon's own default and is not looked up. The
+// daemon resolves the name again for the pull, so this closes a name that
+// points inside, not one that changes its answer between the two lookups.
+func (c CLI) registryIsPublic(ctx context.Context, ref string) error {
+	host := registryHost(ref)
+	if host == "" {
+		return nil
+	}
+	lookup := c.LookupRegistry
+	if lookup == nil {
+		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
+			return net.DefaultResolver.LookupIP(ctx, "ip", host)
+		}
+	}
+	lctx, cancel := context.WithTimeout(ctx, registryLookupTimeout)
+	defer cancel()
+	ips, err := lookup(lctx, host)
+	if err != nil || len(ips) == 0 {
+		return fmt.Errorf("dockercli: pull %s: the registry %s has no address", ref, host)
+	}
+	for _, ip := range ips {
+		if reason := netguard.RefusedDestination(ip, nil); reason != "" {
+			return fmt.Errorf("dockercli: pull %s: %w: %s answers at an address inside (%s); name a public registry", ref, ErrRegistryInside, host, reason)
+		}
+	}
+	return nil
+}
+
+// ErrRegistryInside is a service image whose registry answers at an address
+// on the host's own network.
+var ErrRegistryInside = errors.New("a registry on the host's own network is refused")
+
+// registryHost is the host of ref's registry, without its port, or "" for
+// Docker Hub.
+func registryHost(ref string) string {
+	domain, _, _ := strings.Cut(ImageRepository(ref), "/")
+	if domain == "docker.io" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(domain); err == nil {
+		domain = h
+	}
+	return strings.Trim(domain, "[]")
 }
 
 func (c CLI) serviceImage(ctx context.Context, ref string) (localImage, error) {

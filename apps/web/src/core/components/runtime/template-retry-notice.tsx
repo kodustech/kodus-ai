@@ -13,6 +13,17 @@ import { RotateCcwIcon } from "lucide-react";
 /** The start of a stopped build's reason when the product refused its setup before any boot (fleet SETUP_REFUSED_FAILURE). */
 const SETUP_REFUSED = "setup_refused:";
 
+/**
+ * A failed image bake after a ready setup (fleet isPlatformBakeFailure, template-store.ts): `image_bake_failed:<reason>`, or a
+ * row from before that word, `bake_failed:<the cell's reason>`. Kodus's side: Kody builds it again by itself.
+ */
+const PLATFORM_BAKE =
+    /^(retries_stopped:[0-9]+:)?(image_bake_failed|bake_failed:(error|timeout|cleanup_pending)(:|@|$))/;
+
+/** The sentence for a template Kodus could not bake: nothing for the user to change. */
+const PLATFORM_BAKE_WORDS =
+    "The problem is on Kodus's side, not in your setup: Kody tries again by itself and the team is alerted. Pull request Runs wait for it: run them again once it is ready.";
+
 /** What to change for a refused setup, by its blocker signature; a signature not listed gets the generic sentence. */
 const REFUSED_FIX: Record<string, string> = {
     "setup:token_unavailable":
@@ -61,7 +72,22 @@ export const TemplateRetryNotice = ({
     );
     const stopped = env.templateRetry;
     if (!stopped) return null;
+    const platform = PLATFORM_BAKE.test(stopped.reason ?? "");
     if (stopped.state === "failed") {
+        if (platform)
+            return (
+                <div
+                    role="status"
+                    data-testid="template-failed-notice"
+                    className="text-warning text-sm">
+                    <p>
+                        Kodus could not prepare this environment&apos;s
+                        template
+                        {stopped.reason ? ` (${stopped.reason})` : ""}.{" "}
+                        {PLATFORM_BAKE_WORDS}
+                    </p>
+                </div>
+            );
         return (
             <div
                 role="status"
@@ -89,6 +115,13 @@ export const TemplateRetryNotice = ({
                     Kody can&apos;t build this environment&apos;s template
                     {refused.message ? `: ${refused.message}` : "."} Pull
                     request Runs start without it. {refused.fix}
+                </p>
+            ) : platform ? (
+                <p className="min-w-0 flex-1">
+                    Kodus could not prepare this environment&apos;s template
+                    after {stopped.failures} tries
+                    {stopped.reason ? ` (${stopped.reason})` : ""}.{" "}
+                    {PLATFORM_BAKE_WORDS}
                 </p>
             ) : (
                 <p className="min-w-0 flex-1">

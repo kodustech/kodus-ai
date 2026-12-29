@@ -79,7 +79,7 @@ describe('connectMcpTools against the Kodus MCP server', () => {
             new CodeManagementTools(stub()),
             kodyRulesTools,
             kodyIssuesTools,
-            new McpToolAuthorizer(stub()),
+            new McpToolAuthorizer(stub(), stub()),
         );
 
         const serve = async (

@@ -32,8 +32,11 @@ const BY_CODE: Record<string, ProviderErrorKind> = {
     internal_error: 'transient',
 };
 
-/** The waits agent37 implies when it names none: a create with no room is "safe to retry", a mid-transition conflict takes tens of seconds. */
-const DEFAULT_WAIT_MS: Record<string, number> = { no_capacity: 60_000, capacity_unavailable: 60_000, try_again: 10_000, instance_saturated: 5_000 };
+/**
+ * The waits when agent37 names none. A refused create costs nothing and room comes back as other machines end, so a host asks again
+ * after 15 s: with 60 s, the hosts refused in one burst reached a Run a minute or more late (dev 2026-12-23).
+ */
+const DEFAULT_WAIT_MS: Record<string, number> = { no_capacity: 15_000, capacity_unavailable: 15_000, try_again: 10_000, instance_saturated: 5_000 };
 
 export function mapAgent37Error(status: number, body: unknown, headers: Headers): ProviderError {
     const b = (body && typeof body === 'object' ? body : {}) as Record<string, any>;

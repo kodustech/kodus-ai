@@ -34,6 +34,12 @@ export type ChangedFilesOptions = {
     onDiffSource?: (source: ChangedFilesSource) => void;
     /** The files the diff deleted; they are left out of the files returned. */
     onRemovedFiles?: (filenames: string[]) => void;
+    /**
+     * Keep compare hunks outside the PR's current diff. The implementation
+     * check reads them: a push can revert a reviewed change back to base and
+     * that hunk is no longer in the PR diff (#2838).
+     */
+    includeAllCompareHunks?: boolean;
 };
 
 export interface IPullRequestManagerService {

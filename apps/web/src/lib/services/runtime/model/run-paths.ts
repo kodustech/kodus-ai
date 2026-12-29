@@ -41,6 +41,7 @@ export type RunPath = {
     baseLabel?: string;
     /** The changed file with no route of its own that this route reaches: Kody's mapping, never measured coverage of the file. */
     via?: string;
+    alsoVia?: string[];
     outcome: RunPathOutcome;
     /** One line: "400 on main, 500 on this PR". */
     summary: string;
@@ -190,6 +191,9 @@ export function buildRunPaths(
             outsideDiff,
             baseLabel,
             ...(p.via && !outsideDiff ? { via: p.via } : {}),
+            ...(p.via && !outsideDiff && p.alsoVia?.length
+                ? { alsoVia: p.alsoVia }
+                : {}),
             outcome,
             summary,
             answers:

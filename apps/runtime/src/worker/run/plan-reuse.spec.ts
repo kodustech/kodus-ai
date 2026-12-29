@@ -17,11 +17,31 @@ describe('planReuseKey', () => {
         expect(planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /b'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' })).not.toBe(key);
     });
 
+    it('changes when the app holds a secret: a plan made without a browser does not outlive the secret, nor the other way round', () => {
+        const q = { headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' };
+        expect(planReuseKey({ ...q, holdsAppSecret: true })).not.toBe(key);
+        expect(planReuseKey({ ...q, holdsAppSecret: false })).toBe(key);
+    });
+
+    it('changes with the environment\'s test accounts the planner is told, and keeps its stored value with none', () => {
+        const base = { headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1' };
+        expect(planReuseKey({ ...base, accounts: { roles: [], logins: [] } })).toBe(key);
+        const admin = planReuseKey({ ...base, accounts: { roles: [], logins: ['admin'] } });
+        expect(admin).not.toBe(key);
+        expect(planReuseKey({ ...base, accounts: { roles: [], logins: ['admin', 'editor'] } })).not.toBe(admin);
+        expect(planReuseKey({ ...base, accounts: { roles: [['api', 'app', 'Authorization', 'Bearer']], logins: ['admin'] } })).not.toBe(admin);
+    });
     it('changes with the recipe: a role or a note added to it reaches the planner', () => {
         const withRecipe = (recipe: string) => planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1', recipe });
         expect(withRecipe('version: 1\n')).not.toBe(key);
         expect(withRecipe('version: 1\nroles:\n  admin: { header: X-Admin, service: app, env: ADMIN }\n')).not.toBe(withRecipe('version: 1\n'));
         expect(withRecipe('version: 1\n')).toBe(withRecipe('version: 1\n'));
+    });
+    it("changes with the author's words: an edited description on the same head is another question", () => {
+        const said = (description: string) => planReuseKey({ headSha: 'h', baseSha: 'b', environmentId: 'e', entryPoints: ['GET /a'], targets: [{ service: 'app', port: 3000 }], plannerVersion: 'v1', pullRequest: { title: 't', description } });
+        expect(said('one')).not.toBe(key);
+        expect(said('two')).not.toBe(said('one'));
+        expect(said('one')).toBe(said('one'));
     });
 });
 
@@ -66,23 +86,12 @@ describe('StepPastPlans', () => {
         expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'covered', plan: accepted({ cannotProve: ['x: y'] }) });
     });
 
-    it('never a plan whose probe was refused on every round: the app wanted a credential the plan did not send', async () => {
-        const steps: Record<string, Array<{ name: string; output: unknown }>> = {
-            refused: [{ name: 'agent:plan', output: accepted() }],
-            'not-served': [{ name: 'agent:plan', output: accepted() }],
-            answered: [{ name: 'agent:plan', output: accepted() }],
-        };
-        const past = new StepPastPlans(
-            {
-                list: async () => [
-                    run('refused', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }], requestedAt: '2026-11-13T02:00:00Z' }),
-                    run('not-served', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause: 'route_not_served' }], requestedAt: '2026-11-13T01:30:00Z' }),
-                    run('answered', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive' }] }),
-                ],
-            },
-            async (id) => steps[id],
-        );
-        expect(await past.find(q)).toEqual({ runId: 'answered', plan: accepted() });
+    it.each(['not_authenticated', 'route_not_served', 'probe_not_sent'] as const)('never a plan with a probe that is inconclusive as %s: it would end the same way', async (inconclusiveCause) => {
+        const list = async () => [
+            run('refused', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive', inconclusiveCause }], requestedAt: '2026-11-13T02:00:00Z' }),
+            run('answered', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'GET /a', reason: 'inconclusive' }] }),
+        ];
+        expect(await new StepPastPlans({ list }, async () => [{ name: 'agent:plan', output: accepted() }]).find(q)).toEqual({ runId: 'answered', plan: accepted() });
     });
 
     it('takes a plan that declared the uncovered entry point in cannotProve, but not one that declared only another', async () => {
@@ -96,5 +105,24 @@ describe('StepPastPlans', () => {
         ];
         expect(await new StepPastPlans({ list }, async (id) => steps[id]).find(q)).toEqual({ runId: 'declared', plan: steps.declared[0].output });
         expect(await new StepPastPlans({ list: async () => [run('other', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }] })] }, async (id) => steps[id]).find(q)).toBeUndefined();
+    });
+
+    it('takes a plan that declared the uncovered file by a folder above it', async () => {
+        const plan = accepted({ cannotProve: ['apps/mobile/owner/: this environment does not serve the owner app'] });
+        const find = (entryPoint: string) =>
+            new StepPastPlans({ list: async () => [run('r', { verdictState: 'partly_tested', uncovered: [{ entryPoint, reason: 'no_probe' }] })] }, async () => [{ name: 'agent:plan', output: plan }]).find(q);
+        expect(await find('unmapped:apps/mobile/owner/src/Home.tsx')).toEqual({ runId: 'r', plan });
+        expect(await find('unmapped:apps/mobile/waiter/src/Home.tsx')).toBeUndefined();
+    });
+
+    it('never a plan that declined an entry point for want of a login: a test account added since reaches the next plan', async () => {
+        const uncovered = [{ entryPoint: 'POST /a', reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, declinedCause: 'needs_login' as const }];
+        const steps: Record<string, Array<{ name: string; output: unknown }>> = {
+            login: [{ name: 'agent:plan', output: accepted({ probes: [], cannotProve: ['POST /a: needs a logged-in user'], declinedCauses: [{ entryPoint: 'POST /a', cause: 'needs_login' }] }) }],
+            traced: [{ name: 'agent:plan', output: accepted({ probes: [], cannotProve: ['POST /a: no route found'], declinedCauses: [{ entryPoint: 'POST /a', cause: 'could_not_trace' }] }) }],
+        };
+        const find = (id: string) => new StepPastPlans({ list: async () => [run(id, { verdictState: 'partly_tested', uncovered })] }, async (r) => steps[r]).find(q);
+        expect(await find('login')).toBeUndefined();
+        expect(await find('traced')).toEqual({ runId: 'traced', plan: steps.traced[0].output });
     });
 });

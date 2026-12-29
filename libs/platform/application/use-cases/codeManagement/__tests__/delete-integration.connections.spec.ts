@@ -12,6 +12,7 @@ jest.mock('@libs/core/log/logger', () => ({
 import { BadRequestException } from '@nestjs/common';
 
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
+import { OrganizationParametersKey } from '@libs/core/domain/enums/organization-parameters-key.enum';
 
 import { DeleteIntegrationUseCase } from '../delete-integration.use-case';
 
@@ -65,6 +66,9 @@ const build = (opts: {
     const codeManagementService = { deleteWebhook: jest.fn() };
     const mcpManagerService = { deleteConnectionByIntegrationId: jest.fn() };
     const createOrUpdateParametersUseCase = { execute: jest.fn() };
+    const organizationParametersService = {
+        removeConfigValueConnection: jest.fn(async () => undefined),
+    };
     const parametersService = {
         findByKey: jest.fn(async () =>
             opts.centralizedRepositoryId
@@ -86,27 +90,31 @@ const build = (opts: {
             primaryConnectionId: 'gl-b',
         })),
     };
+    const authIntegrationService = { delete: jest.fn() };
 
     const useCase = new (DeleteIntegrationUseCase as any)(
         codeManagementService,
         integrationService,
-        { delete: jest.fn() },
+        authIntegrationService,
         integrationConfigService,
         createOrUpdateParametersUseCase,
         { emit: jest.fn() },
         mcpManagerService,
         { user: { uuid: 'user-1', email: 'owner@example.test' } },
         connectionBilling,
+        organizationParametersService,
         parametersService,
     ) as DeleteIntegrationUseCase;
 
     return {
         useCase,
         integrationService,
+        authIntegrationService,
         codeManagementService,
         mcpManagerService,
         createOrUpdateParametersUseCase,
         connectionBilling,
+        organizationParametersService,
         parametersService,
     };
 };
@@ -403,5 +411,58 @@ describe('DeleteIntegrationUseCase — billing', () => {
         });
 
         expect(integrationService.delete).toHaveBeenCalledWith('gh-a');
+    });
+
+    it('drops the auto-license entries of the reset connection and keeps the others', async () => {
+        const { useCase, organizationParametersService, integrationService } =
+            build({
+                connections: [{ uuid: 'gh-a' }, { uuid: 'gh-b' }],
+            });
+
+        await useCase.execute({
+            organizationId: ORG,
+            teamId: TEAM,
+            connectionId: 'gh-b',
+        });
+
+        expect(
+            organizationParametersService.removeConfigValueConnection,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+            organizationParametersService.removeConfigValueConnection,
+        ).toHaveBeenCalledWith(
+            OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
+            ORG,
+            'gh-b',
+        );
+        expect(
+            organizationParametersService.removeConfigValueConnection.mock
+                .invocationCallOrder[0],
+        ).toBeLessThan(integrationService.delete.mock.invocationCallOrder[0]);
+    });
+
+    it('does not delete the connection when its auto-license entries cannot be removed', async () => {
+        const {
+            useCase,
+            organizationParametersService,
+            integrationService,
+            authIntegrationService,
+        } = build({
+            connections: [{ uuid: 'gh-a' }],
+        });
+        organizationParametersService.removeConfigValueConnection.mockRejectedValue(
+            new Error('db unavailable'),
+        );
+
+        await expect(
+            useCase.execute({
+                organizationId: ORG,
+                teamId: TEAM,
+                connectionId: 'gh-a',
+            }),
+        ).rejects.toThrow('db unavailable');
+
+        expect(integrationService.delete).not.toHaveBeenCalled();
+        expect(authIntegrationService.delete).not.toHaveBeenCalled();
     });
 });

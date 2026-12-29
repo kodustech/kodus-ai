@@ -75,10 +75,10 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
         // Optional so specs that build the stage by hand keep compiling;
         // without them no team CLI is installed.
         @Optional()
-        private readonly featureGate?: FeatureGateService,
+        _featureGate?: FeatureGateService,
         @Optional()
         @Inject(ORGANIZATION_SERVICE_TOKEN)
-        private readonly organizationService?: IOrganizationService,
+        _organizationService?: IOrganizationService,
     ) {
         super();
     }

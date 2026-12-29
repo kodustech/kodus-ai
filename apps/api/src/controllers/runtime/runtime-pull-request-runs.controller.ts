@@ -5,7 +5,7 @@ import { ArrayMaxSize, ArrayMinSize, IsArray, IsInt, IsNotEmpty, IsOptional, IsS
 
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import { AppliesConnectionScope, CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { ListPullRequestRunsUseCase } from '@libs/runtime/api/application/use-cases/pull-request-runs.use-case';
 import { RequestPullRequestRunUseCase } from '@libs/runtime/api/application/use-cases/request-pull-request-run.use-case';
@@ -67,6 +67,7 @@ export class RuntimePullRequestRunsController {
     @HttpCode(200)
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeRun }))
     @ApiOperation({
         summary: 'Runtime state of pull requests',

@@ -46,7 +46,23 @@ type Stats struct {
 	// SkippedLinks are the first maxSkippedLinks links to an absolute path
 	// the archive held, relative to dest: never created, left out.
 	SkippedLinks []string
+	// Source is where a fetch with a cache got the tree: SourceDownload,
+	// SourceCached or SourceDelta ("" for a fetch with none).
+	Source string
+	// DeltaBase and DeltaFiles are SourceDelta's: the cached commit the tree
+	// started from and how many of its paths changed.
+	DeltaBase  string
+	DeltaFiles int
+	// Fallback says why a fetch with a cache downloaded the whole tarball.
+	Fallback string
 }
+
+// Where a fetch with a cache got the tree (Stats.Source).
+const (
+	SourceDownload = "download" // the forge's whole tarball
+	SourceCached   = "cache"    // the commit's own cached tarball
+	SourceDelta    = "delta"    // a cached commit's tarball plus what differs
+)
 
 // maxSkippedLinks bounds the links to an absolute path Stats names.
 const maxSkippedLinks = 20
@@ -149,10 +165,11 @@ type writer struct {
 	lim   Limits
 	st    Stats
 	links []string
+	made  int // directories created, named by an entry or only by a path
 }
 
 func (w *writer) count(name string) error {
-	if w.st.Files+w.st.Dirs >= w.lim.MaxFiles {
+	if w.st.Files+w.made >= w.lim.MaxFiles {
 		return &RefusedError{name, "too many entries"}
 	}
 	return nil
@@ -165,7 +182,7 @@ func (w *writer) dir(name, rel string) error {
 	if err := w.count(name); err != nil {
 		return err
 	}
-	if err := mkdirAll(w.root, rel); err != nil {
+	if err := w.mkdirAll(name, rel); err != nil {
 		return err
 	}
 	w.st.Dirs++
@@ -188,7 +205,7 @@ func (w *writer) file(name, rel string, exec bool, declared int64, r io.Reader) 
 		return &RefusedError{name, "archive too large"}
 	}
 	if dir := path.Dir(rel); dir != "." {
-		if err := mkdirAll(w.root, dir); err != nil {
+		if err := w.mkdirAll(name, dir); err != nil {
 			return err
 		}
 	}
@@ -241,7 +258,7 @@ func (w *writer) symlink(name, rel, target string) error {
 		return nil
 	}
 	if dir := path.Dir(rel); dir != "." {
-		if err := mkdirAll(w.root, dir); err != nil {
+		if err := w.mkdirAll(name, dir); err != nil {
 			return err
 		}
 	}
@@ -369,22 +386,34 @@ func cleanName(name string) (string, error) {
 	return clean, nil
 }
 
-func mkdirAll(root *os.Root, rel string) error {
+// mkdirAll makes rel and the parents it implies. Every directory it
+// creates counts toward MaxFiles, whether an entry named it or only its
+// path did; one that already exists costs nothing.
+func (w *writer) mkdirAll(name, rel string) error {
+	root := w.root
 	cur := ""
 	for _, p := range strings.Split(rel, "/") {
 		cur = path.Join(cur, p)
-		err := root.Mkdir(cur, 0o755)
-		if err == nil || errors.Is(err, fs.ErrExist) {
-			fi, serr := root.Lstat(cur)
-			if serr != nil {
-				return serr
+		fi, err := root.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := w.count(name); err != nil {
+				return err
 			}
-			if !fi.IsDir() {
-				return &RefusedError{rel, "a file is in the way of a directory"}
+			if err = root.Mkdir(cur, 0o755); err == nil {
+				w.made++
+				continue
 			}
-			continue
+			if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			fi, err = root.Lstat(cur) // made by someone else meanwhile
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return &RefusedError{rel, "a file is in the way of a directory"}
+		}
 	}
 	return nil
 }

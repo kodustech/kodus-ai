@@ -199,7 +199,7 @@ export class PgSuiteFlowsStore {
   LEFT JOIN LATERAL (
     SELECT count(*) AS shards FROM runtime.runtime_suite_shards WHERE suite_run_id = r.suite_run_id
   ) sh ON true
-  WHERE r.organization_id = $1 AND r.environment_id = $2 AND ($3::text IS NULL OR r.mode = $3)
+  WHERE r.organization_id = $1 AND r.environment_id = $2 AND r.selection->'benchmark' IS NULL AND ($3::text IS NULL OR r.mode = $3)
 )`,
             [org, env, mode ?? null],
             limit,

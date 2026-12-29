@@ -14,13 +14,34 @@ import {
 
 type Source = Record<string, unknown> | undefined;
 
-function collect(sources: Source[], key: 'teamId' | 'organizationId') {
+/**
+ * `organizationAndTeamData` as an object, also when the client sent it as a
+ * JSON string (a query string value, a form field).
+ */
+function nestedTenantData(value: unknown): Source {
+    if (typeof value === 'string') {
+        try {
+            const parsed: unknown = JSON.parse(value);
+            return parsed && typeof parsed === 'object'
+                ? (parsed as Source)
+                : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+    return value && typeof value === 'object' ? (value as Source) : undefined;
+}
+
+function collect(sources: unknown[], key: 'teamId' | 'organizationId') {
     const values = new Set<unknown>();
-    for (const source of sources) {
+    // A body that is a list names a tenant in each of its items.
+    for (const source of sources.flat() as Source[]) {
         if (!source || typeof source !== 'object') continue;
         values.add(source[key]);
-        const nested = source.organizationAndTeamData as Source;
-        if (nested && typeof nested === 'object') values.add(nested[key]);
+        for (const nested of [source.organizationAndTeamData].flat()) {
+            const data = nestedTenantData(nested);
+            if (data) values.add(data[key]);
+        }
     }
     values.delete(undefined);
     values.delete(null);
@@ -30,8 +51,9 @@ function collect(sources: Source[], key: 'teamId' | 'organizationId') {
 
 /**
  * Tenant isolation for controllers whose handlers take a `teamId` or an
- * `organizationId` from the client (path, query, body, or
- * `body.organizationAndTeamData`). The role guards never look at these ids,
+ * `organizationId` from the client (path, query, body, the items of a body
+ * that is a list, or `organizationAndTeamData` in any of them, as an object or
+ * as a JSON string). The role guards never look at these ids,
  * and several downstream lookups filter by team alone (team parameters), so
  * the check runs once, before any handler:
  *  - an organizationId must be the JWT's organization → 403;
@@ -53,7 +75,7 @@ export class TenantScopeGuard implements CanActivate {
             request.user?.organization?.uuid;
         if (!request.user) return true;
 
-        const sources: Source[] = [
+        const sources: unknown[] = [
             request.params,
             request.query,
             request.body,

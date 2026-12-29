@@ -68,12 +68,19 @@ let available = false;
         });
 
         it('restarts the clock on every reply', async () => {
-            await store.append('thread-1', [{ role: 'user', content: 'hi' }]);
+            const owner = { organizationId: 'org-1' };
+            await store.append(
+                'thread-1',
+                [{ role: 'user', content: 'hi' }],
+                owner,
+            );
             const first = await model.findOne({ threadId: 'thread-1' }).lean();
             await new Promise((resolve) => setTimeout(resolve, 20));
-            await store.append('thread-1', [
-                { role: 'assistant', content: 'hello' },
-            ]);
+            await store.append(
+                'thread-1',
+                [{ role: 'assistant', content: 'hello' }],
+                owner,
+            );
             const second = await model.findOne({ threadId: 'thread-1' }).lean();
 
             // A Date the TTL monitor can read, moved forward by the reply.
@@ -81,7 +88,7 @@ let available = false;
             expect((second as any).updatedAt.getTime()).toBeGreaterThan(
                 (first as any).updatedAt.getTime(),
             );
-            expect(await store.load('thread-1')).toEqual([
+            expect(await store.load('thread-1', owner)).toEqual([
                 { role: 'user', content: 'hi' },
                 { role: 'assistant', content: 'hello' },
             ]);

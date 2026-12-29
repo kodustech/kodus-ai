@@ -47,6 +47,10 @@ type UpRequest struct {
 	// (claim.progress). It is called from the step's goroutine and must
 	// return quickly. Nil: nobody listens.
 	Output func(line string)
+	// Redact masks the claim's known values in a text a failed boot carries. A driver applies it before it cuts the text
+	// to a bound, since half of a value matches nothing afterwards. Called when the boot fails, never kept: a claim
+	// learns values while it boots. Nil: the token patterns only.
+	Redact func(text string) string
 	// SharedImages are the environment's images another cell of the org
 	// baked (claim.acquire sharedImages). A driver that shares bakes pulls
 	// one by digest for a build whose fingerprint matches and that it holds

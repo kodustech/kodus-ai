@@ -1,4 +1,4 @@
-import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullSize, queuePlan, queueEntries, splitAtCap } from './queue';
+import { afterLostClaim, batchCapMs, batchSize, leaseExpired, QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_MAX_ATTEMPTS, QUEUE_MIN_PULL_MS, pullDueMs, pullSize, queuePlan, queueEntries, splitAtCap } from './queue';
 
 const file = (path: string, sizeBytes = 100) => ({ path, sizeBytes });
 
@@ -105,6 +105,21 @@ describe('the spec cap of a pull', () => {
     });
 });
 
+describe('pullDueMs', () => {
+    it("lets an idle shard run a pull too after the runner's start and half its stored time", () => {
+        expect(pullDueMs([16_000], 10_000)).toBe(18_000);
+        expect(pullDueMs([60_000, 20_000], 10_000)).toBe(50_000);
+    });
+
+    it('allows a start nobody measured 15 s', () => {
+        expect(pullDueMs([10_000])).toBe(20_000);
+    });
+
+    it('has no due time for a spec nothing is stored for', () => {
+        expect(pullDueMs([16_000, undefined])).toBeUndefined();
+    });
+});
+
 describe('pullSize', () => {
     it("splits a shard's share in two pulls while a later pull's start is unmeasured or cheap", () => {
         // 13 min of specs over 5 shards (dev 2026-12-11, suite d1dbe86a): 160 s each, taken in pulls of 80 s, so a sibling that ends
@@ -135,4 +150,26 @@ it('fits hosts to the ordered pulls and recomputes the split when the share grow
 
 it.each([NaN, Infinity, -Infinity])('uses a single host for invalid demand %s', (wanted) => {
     expect(queuePlan([{ estMs: 60_000 }, { estMs: 60_000 }], wanted, 120_000).shards).toBe(1);
+});
+
+describe('the recipe batch (suite.batch) over the engine sizes', () => {
+    const entries = Array.from({ length: 12 }, () => ({ estMs: 60_000 }));
+    it('changes nothing when the recipe names no batch', () => {
+        expect(queuePlan(entries, 8, 720_000, undefined, undefined)).toEqual(queuePlan(entries, 8, 720_000));
+        expect(queuePlan(entries, 8, 720_000, undefined, {})).toEqual(queuePlan(entries, 8, 720_000));
+    });
+    it('one spec per command feeds every asked host', () => {
+        expect(queuePlan(entries, 8, 720_000, undefined, { maxSpecs: 1 })).toEqual({ shards: 8, pull: { targetMs: 180_000, maxSpecs: 1, unknownMs: 0 } });
+    });
+    it('a larger target fills fewer hosts, since the plan counts the batches it can hand out', () => {
+        expect(queuePlan(entries, 8, 720_000, undefined, { targetMs: 240_000 })).toEqual({ shards: 3, pull: { targetMs: 240_000, maxSpecs: 8 } });
+    });
+    it('replaces only what it names', () => {
+        expect(queuePlan(entries, 8, 720_000, undefined, { maxSpecs: 2 }).pull).toEqual({ targetMs: 60_000, maxSpecs: 2, unknownMs: 0 });
+    });
+    it('a named count holds with nothing measured; without one an unmeasured spec still goes alone', () => {
+        const unknown = [{}, {}, {}, {}];
+        expect(batchSize(unknown, { targetMs: 180_000, maxSpecs: 3, unknownMs: 0 })).toBe(3);
+        expect(batchSize(unknown, { targetMs: 180_000, maxSpecs: 3 })).toBe(1);
+    });
 });

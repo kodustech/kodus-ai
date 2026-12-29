@@ -31,12 +31,10 @@ describe('AuthController.ssoCallback — SSO handoff cookie Domain', () => {
         originalEnv = { ...process.env };
 
         ssoLoginUseCase = {
-            execute: jest
-                .fn()
-                .mockResolvedValue({
-                    accessToken: 'access-token-test',
-                    refreshToken: 'refresh-token-test',
-                }),
+            execute: jest.fn().mockResolvedValue({
+                accessToken: 'access-token-test',
+                refreshToken: 'refresh-token-test',
+            }),
         };
 
         ssoTestSessionService = {
@@ -220,13 +218,13 @@ describe('AuthController.ssoCallback — SSO handoff cookie Domain', () => {
             expect(payload.refreshToken).toBe('refresh-token-test');
         });
 
-        it('keeps httpOnly=false (frontend reads cookie via JS)', async () => {
+        it('marks the handoff cookie httpOnly (only the app server reads it)', async () => {
             const r = await callSsoCallback({
                 apiHost: 'api.kodus.io',
                 frontendUrl: 'https://app.kodus.io',
                 nodeEnv: 'production',
             });
-            expect(r.cookieOptions.httpOnly).toBe(false);
+            expect(r.cookieOptions.httpOnly).toBe(true);
         });
 
         it('keeps a short maxAge (15s) on the handoff cookie', async () => {

@@ -98,3 +98,36 @@ describe('webhooks body parsing (HTTP, Nest 12 Express)', () => {
         expect(res.body.statusCode).toBe(413);
     });
 });
+
+describe('webhooks body parsing keeps the received bytes of a form body', () => {
+    let app: NestExpressApplication;
+
+    beforeAll(async () => {
+        const moduleRef = await Test.createTestingModule({
+            imports: [ConfigModule.forRoot({ ignoreEnvFile: true })],
+            controllers: [ProbeController],
+        }).compile();
+        app = moduleRef.createNestApplication<NestExpressApplication>();
+        configureWebhookBodyParsing(app);
+        await app.init();
+    });
+
+    afterAll(async () => {
+        await app?.close();
+    });
+
+    it('holds the exact bytes of a urlencoded body on req.rawBody', async () => {
+        const raw = 'payload=%7B%22x%22%3A1%7D&b=%20%2B+z';
+
+        const res = await request(app.getHttpServer())
+            .post('/probe')
+            .set('content-type', 'application/x-www-form-urlencoded')
+            .send(raw);
+
+        expect(res.status).toBe(200);
+        expect(res.body.rawSha256).toBe(
+            createHash('sha256').update(raw).digest('hex'),
+        );
+        expect(res.body.body).toEqual({ payload: '{"x":1}', b: ' + z' });
+    });
+});

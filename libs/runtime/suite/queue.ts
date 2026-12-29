@@ -1,4 +1,5 @@
 import { estimateDurations, type SpecStats, type SuiteSpecFile } from './balance';
+import { type SuiteBatchOverride, withBatchOverride } from './runners';
 
 // The dynamic spec queue's pure rules (docs/runtime/e2e-suites.md section 6, "Dynamic queue"): what goes into a suite run's
 // queue and in which order, how much a shard takes at once, and what happens to a claim that is not finished in time. The
@@ -43,17 +44,19 @@ export function queueEntries(i: { specs: readonly SuiteSpecFile[]; stats: SpecSt
 
 /**
  * How many of the next entries one pull takes: from the head of the queue until their estimates add up to `targetMs` (the first is
- * always taken, so a long spec goes alone), at most `maxSpecs`. An entry with no estimate counts as the whole target. The store
- * applies the same rule in SQL; this is its reference.
+ * always taken, so a long spec goes alone), at most `maxSpecs`. An entry with no estimate counts as `unknownMs`, by default the whole
+ * target (a run with nothing measured pulls one spec at a time); a recipe that names `suite.batch.specs` counts it as 0, so its count
+ * holds from the first run. The store applies the same rule in SQL; this is its reference.
  */
-export function batchSize(next: ReadonlyArray<{ estMs?: number }>, o: { targetMs?: number; maxSpecs?: number } = {}): number {
+export function batchSize(next: ReadonlyArray<{ estMs?: number }>, o: { targetMs?: number; maxSpecs?: number; unknownMs?: number } = {}): number {
     const target = o.targetMs ?? QUEUE_BATCH_TARGET_MS;
     const max = o.maxSpecs ?? QUEUE_BATCH_MAX_SPECS;
+    const unknown = o.unknownMs ?? target;
     let before = 0;
     let n = 0;
     for (const e of next) {
         if (n >= max || (n > 0 && before >= target)) break;
-        before += e.estMs ?? target;
+        before += e.estMs ?? unknown;
         n++;
     }
     return n;
@@ -79,6 +82,36 @@ export function pullSize(i: { totalMs: number | undefined; shards: number; specC
     const split = share >= 2 * QUEUE_MIN_PULL_MS && (i.pullStartMs === undefined || i.pullStartMs * 4 <= share);
     if (!split) return { targetMs: Math.max(QUEUE_BATCH_TARGET_MS, share), maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / n)) };
     return { targetMs: Math.max(QUEUE_MIN_PULL_MS, Math.ceil(share / 2)), maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / (2 * n))) };
+}
+
+/** The least estimated work a pull takes at the end of the queue, about what a runner's start costs: below it the starts outweigh the balance. */
+export const QUEUE_TAIL_PULL_MS = 15_000;
+
+/**
+ * The work a pull may take when `restMs` of it is still queued for `shards` shards: at most its fair part of what is left, so the last
+ * specs are shared instead of handed to whichever shard asks first. With a fixed 60 s, one shard took the last six specs of a run and
+ * ran 85 s after its siblings had found the queue empty (dev 2026-12-22). The store applies the same rule in SQL; this is its reference.
+ */
+export function tailTargetMs(targetMs: number, restMs: number, shards: number): number {
+    return Math.min(targetMs, Math.max(QUEUE_TAIL_PULL_MS, Math.ceil(restMs / Math.max(1, shards))));
+}
+
+/** How many hosts that ran out of specs stay to run the last pulls a second time, the one kept for lost work included. */
+export const QUEUE_TAIL_HELPERS = 3;
+
+/**
+ * How long a pull may run before an idle shard runs it too: the runner's start (`startMs`, measured: `SHARD_START_KEY` for a
+ * shard's first pull, `PULL_START_KEY` for a later one; `QUEUE_TAIL_PULL_MS` when it never was) and half its specs' stored times. Undefined with a spec nothing is stored for.
+ * Half, because each spec takes the first result: a second run costs only the idle host's minutes, while one starved host holds the whole
+ * run. At twice the times plus 90 s, the help came after the damage, and 15 of 109 runs ended 45 to 280 s after their other hosts (dev 2026-12-23).
+ */
+export function pullDueMs(estimates: ReadonlyArray<number | undefined>, startMs: number = QUEUE_TAIL_PULL_MS): number | undefined {
+    let sum = 0;
+    for (const ms of estimates) {
+        if (ms === undefined) return undefined;
+        sum += ms;
+    }
+    return startMs + Math.ceil(sum / 2);
 }
 
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */
@@ -111,10 +144,12 @@ export function splitAtCap(batchInOrder: readonly string[], reported: ReadonlySe
 
 // A smaller plan can change whether a share splits. Try the largest plan first,
 // counting the same ordered batches the store would hand to its first hosts.
-export function queuePlan(entries: readonly Pick<QueueEntry, 'estMs'>[], wanted: number, totalMs: number | undefined, pullStartMs?: number) {
+// The recipe's `suite.batch` (`batch`) replaces the sizes it names in every plan tried, so the
+// shard count is the one its batches can feed.
+export function queuePlan(entries: readonly Pick<QueueEntry, 'estMs'>[], wanted: number, totalMs: number | undefined, pullStartMs?: number, batch?: SuiteBatchOverride) {
     const limit = Number.isFinite(wanted) ? Math.min(entries.length, Math.floor(wanted)) : 1;
     for (let shards = Math.max(1, limit); ; shards--) {
-        const pull = pullSize({ totalMs, shards, specCount: entries.length, ...(pullStartMs !== undefined ? { pullStartMs } : {}) });
+        const pull = withBatchOverride(pullSize({ totalMs, shards, specCount: entries.length, ...(pullStartMs !== undefined ? { pullStartMs } : {}) }), batch);
         let offset = 0;
         let batches = 0;
         while (offset < entries.length && batches < shards) {

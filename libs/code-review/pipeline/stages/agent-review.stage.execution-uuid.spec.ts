@@ -29,7 +29,7 @@ const makeStage = (automationExecutionService: any) => {
     const reviewOrchestrator = { execute: jest.fn() };
     const stage = new AgentReviewStage(
         automationExecutionService,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -101,7 +101,13 @@ describe('AgentReviewStage — executionUuid never falls back to correlationId',
                 agentName: 'generalist',
                 agentCategory: 'bug',
             });
-            return { suggestions: [], agentResults: [], failures: [], incomplete: [], warnings: [] };
+            return {
+                suggestions: [],
+                agentResults: [],
+                failures: [],
+                incomplete: [],
+                warnings: [],
+            };
         });
 
         await (stage as any).executeStage(ctx);
@@ -144,7 +150,13 @@ describe('AgentReviewStage — executionUuid never falls back to correlationId',
                 agentName: 'generalist',
                 agentCategory: 'bug',
             });
-            return { suggestions: [], agentResults: [], failures: [], incomplete: [], warnings: [] };
+            return {
+                suggestions: [],
+                agentResults: [],
+                failures: [],
+                incomplete: [],
+                warnings: [],
+            };
         });
 
         await (stage as any).executeStage(ctx);
@@ -152,6 +164,8 @@ describe('AgentReviewStage — executionUuid never falls back to correlationId',
 
         expect(updateCodeReview).toHaveBeenCalledTimes(1);
         const [filter] = updateCodeReview.mock.calls[0];
-        expect(filter).toEqual({ uuid: '11111111-2222-3333-4444-555555555555' });
+        expect(filter).toEqual({
+            uuid: '11111111-2222-3333-4444-555555555555',
+        });
     });
 });

@@ -642,7 +642,7 @@ describe('the runner start of a shard', () => {
 });
 
 describe('a claim that leaves the target no room', () => {
-    it('takes every host it may: fewer shards would only make the run slower', async () => {
+    it('gives each shard half the target of specs: another host would repeat the whole build', async () => {
         const specs = Array.from({ length: 12 }, (_, i) => `s${i}.cy.ts`);
         const w = world({ specs: Object.fromEntries(specs.map((s) => [s, { ms: 30_000 }])) }, { maxShards: 8 });
         for (const s of specs) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: s, status: 'passed', durationMs: MIN }]);
@@ -650,7 +650,8 @@ describe('a claim that leaves the target no room', () => {
         await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: 8 * MIN }]);
         await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 2 * MIN }]);
         await w.engine.run(request(), w.inputs(specs));
-        expect(w.demand.requested[0]).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+        // 12 min of specs at 5 min a shard: three hosts, not the eight the recipe allows.
+        expect(w.demand.requested[0]).toEqual([0, 1, 2]);
     });
 });
 

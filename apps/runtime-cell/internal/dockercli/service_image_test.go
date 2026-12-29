@@ -3,6 +3,7 @@ package dockercli
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +126,7 @@ func TestAnImageAlreadyHereIsUsedOnlyAsARegistryServedIt(t *testing.T) {
 	own := "ghcr.io/example/holder@" + ownDigest
 	f.present[own] = `50000000 ["ghcr.io/example/holder@` + ownDigest + `"]`
 	f.calls = nil
+	c.LookupRegistry = answers(map[string]string{"ghcr.io": "140.82.112.33"})
 	if err := c.PullServiceImage(ctx, own, 1<<30, true); err == nil || len(f.calls) < 2 || !strings.Contains(f.calls[1], " pull -q -- "+own) {
 		t.Fatalf("one of the cell's own images, which no registry serves anonymously: %v %v", err, f.calls)
 	}
@@ -177,5 +179,88 @@ func TestNetworksLabelledReadsNamesLabelsAndCreation(t *testing.T) {
 	}
 	if len(nets) != 2 || nets[0].Name != "kodus-claim-1" || nets[0].Labels["kodus.claim"] != "claim-1" || nets[0].Created.Hour() != 11 {
 		t.Fatalf("networks %+v", nets)
+	}
+}
+
+// answers is a resolver for CLI.LookupRegistry: each host's addresses,
+// comma-separated; a host it does not know has none.
+func answers(hosts map[string]string) func(context.Context, string) ([]net.IP, error) {
+	return func(_ context.Context, host string) ([]net.IP, error) {
+		var out []net.IP
+		for _, a := range strings.Split(hosts[host], ",") {
+			if ip := net.ParseIP(a); ip != nil {
+				out = append(out, ip)
+			}
+		}
+		if len(out) == 0 {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+		return out, nil
+	}
+}
+
+// A compose file's registry is judged by its name before this point: a name
+// with a dot passed, wherever it pointed, and the host's daemon went there.
+// A registry that answers at an address inside (loopback, the metadata
+// service, a private network) is now refused before any pull; one address
+// inside among several is enough. Docker Hub is not looked up.
+func TestAServiceImageIsNotPulledFromARegistryThatAnswersInside(t *testing.T) {
+	ctx := context.Background()
+	for name, addrs := range map[string]string{
+		"loopback":           "127.0.0.1",
+		"metadata":           "169.254.169.254",
+		"private":            "10.0.0.5",
+		"one of several":     "93.184.216.34,192.168.1.10",
+		"ipv6 loopback":      "::1",
+		"mapped private":     "::ffff:172.16.0.9",
+		"the cloud platform": "168.63.129.16",
+		"no address":         "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeImages(t)
+			ref := "registry.example.com:5000/team/app:1"
+			f.pullable[ref] = `1000 ["registry.example.com:5000/team/app@` + pgDigest + `"]`
+			c := CLI{Run: f.run, LookupRegistry: answers(map[string]string{"registry.example.com": addrs})}
+			err := c.PullServiceImage(ctx, ref, 1<<30, false)
+			if err == nil {
+				t.Fatal("pulled")
+			}
+			if addrs != "" && !errors.Is(err, ErrRegistryInside) {
+				t.Fatalf("refused as %v", err)
+			}
+			for _, call := range f.calls {
+				if strings.Contains(call, " pull ") {
+					t.Fatalf("the daemon was asked to pull: %v", f.calls)
+				}
+			}
+			// The refusal says why, never where the name points.
+			for _, a := range strings.Split(addrs, ",") {
+				if a != "" && strings.Contains(err.Error(), a) {
+					t.Fatalf("the refusal names the address: %v", err)
+				}
+			}
+		})
+	}
+	// A public registry is pulled from, by the host named without its port.
+	f := newFakeImages(t)
+	ref := "registry.example.com:5000/team/app:1"
+	f.pullable[ref] = `1000 ["registry.example.com:5000/team/app@` + pgDigest + `"]`
+	var asked []string
+	c := CLI{Run: f.run, LookupRegistry: func(ctx context.Context, host string) ([]net.IP, error) {
+		asked = append(asked, host)
+		return answers(map[string]string{"registry.example.com": "93.184.216.34,2606:2800:220:1:248:1893:25c8:1946"})(ctx, host)
+	}}
+	if err := c.PullServiceImage(ctx, ref, 1<<30, false); err != nil {
+		t.Fatalf("a public registry: %v", err)
+	}
+	// Docker Hub, in each spelling, is the daemon's default: no lookup.
+	for _, hub := range []string{"postgres:16", "docker.io/library/redis:7", "index.docker.io/library/nginx:1"} {
+		f.pullable[hub] = `1000 ["` + ImageRepository(hub) + `@` + pgDigest + `"]`
+		if err := c.PullServiceImage(ctx, hub, 1<<30, false); err != nil {
+			t.Fatalf("%s: %v", hub, err)
+		}
+	}
+	if len(asked) != 1 || asked[0] != "registry.example.com" {
+		t.Fatalf("looked up %v, want the one registry by its host", asked)
 	}
 }

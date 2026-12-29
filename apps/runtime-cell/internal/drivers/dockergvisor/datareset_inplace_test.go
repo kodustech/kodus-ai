@@ -100,7 +100,9 @@ func TestPlanInPlaceChoosesWhatItCovers(t *testing.T) {
 // The SQL that makes a golden copy refuses new connections, ends the open
 // ones, templates the database with its owner and opens it again; the one
 // that resets fails before dropping anything when the golden copy is missing,
-// and makes the database again from the template with the golden's owner.
+// and makes the database again from the template with the golden's owner. Both
+// carry the grants and settings of the database itself, which a template copy
+// loses.
 func TestThePostgresScriptsAreSafeAboutConnectionsAndMissingCopies(t *testing.T) {
 	order := func(sql string, parts ...string) {
 		t.Helper()
@@ -113,8 +115,8 @@ func TestThePostgresScriptsAreSafeAboutConnectionsAndMissingCopies(t *testing.T)
 			at = i
 		}
 	}
-	order(pgGoldenSQL, "ALLOW_CONNECTIONS false", "pg_terminate_backend", `CREATE DATABASE :"g" TEMPLATE :"db"`, "ALLOW_CONNECTIONS true")
-	order(pgResetSQL, "1 / count(*)", "ALLOW_CONNECTIONS false", "pg_terminate_backend", `DROP DATABASE :"db"`, `CREATE DATABASE :"db" TEMPLATE :"g" OWNER :"owner"`)
+	order(pgGoldenSQL, "ALLOW_CONNECTIONS false", "pg_terminate_backend", `CREATE DATABASE :"g" TEMPLATE :"db"`, `\set from :db`, `\set to :g`, "SET datacl", "INSERT INTO pg_db_role_setting", "ALLOW_CONNECTIONS true")
+	order(pgResetSQL, "1 / count(*)", "ALLOW_CONNECTIONS false", "pg_terminate_backend", `DROP DATABASE :"db"`, `CREATE DATABASE :"db" TEMPLATE :"g" OWNER :"owner"`, `\set from :g`, `\set to :db`, "SET datacl", "INSERT INTO pg_db_role_setting")
 }
 
 // inPlaceMachine is dataMachine with the in-place mode on and emulators.
@@ -227,6 +229,51 @@ func TestAFailedSwapFallsBackToTheVolumeRestoreAndIsRemembered(t *testing.T) {
 	docker.inputs = nil
 	if again, err := d.ResetData(context.Background(), ref); err != nil || again.Mode != driver.ResetModeData || len(docker.inputsWith(`DROP DATABASE :"db"`)) != 0 {
 		t.Fatalf("second reset %+v, %v", again, err)
+	}
+}
+
+// Postgres refuses to close or drop the database a session is in. An app
+// whose database is `postgres` (the image's default) had no golden copy, and
+// so no in-place reset, because the scripts ran from that same database.
+func TestTheScriptsNeverRunFromTheDatabaseTheyReplace(t *testing.T) {
+	for _, tc := range []struct{ data, db, from string }{
+		{"", "postgres", "template1"},
+		{", in_place: { postgres: [{ service: db, databases: [shop] }] }", "shop", "postgres"},
+	} {
+		t.Run(tc.db, func(t *testing.T) {
+			d, docker, ref := inPlaceMachine(t, tc.data)
+			failReset := false
+			docker.inputFor = func(in memInput) error {
+				if !slices.Contains(in.argv, "db="+tc.db) {
+					return nil
+				}
+				if from := in.argv[slices.Index(in.argv, "-d")+1]; from != tc.from {
+					return errors.New("cannot disallow connections for current database, from " + from)
+				}
+				if failReset && strings.Contains(in.stdin, "DROP DATABASE :\"db\"") {
+					return errors.New("stopped half way")
+				}
+				return nil
+			}
+			if err := d.takeDataCopy(context.Background(), ref); err != nil {
+				t.Fatal(err)
+			}
+			if !d.peek(ref.MachineID).inPlaceReady {
+				t.Fatal("not ready for in-place")
+			}
+			if got, err := d.ResetData(context.Background(), ref); err != nil || got.Mode != driver.ResetModeInPlace {
+				t.Fatalf("reset %+v, %v", got, err)
+			}
+			// Half way the database refuses connections: only a session in
+			// another one can open it again.
+			docker.inputs, failReset = nil, true
+			if got, err := d.ResetData(context.Background(), ref); err != nil || got.Mode != driver.ResetModeData {
+				t.Fatalf("reset %+v, %v", got, err)
+			}
+			if open := docker.inputsWith("ALLOW_CONNECTIONS true;"); len(open) != 1 || !slices.Contains(open[0].argv, tc.from) {
+				t.Fatalf("reopened with %+v", open)
+			}
+		})
 	}
 }
 

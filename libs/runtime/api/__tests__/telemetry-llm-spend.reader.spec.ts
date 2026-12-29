@@ -33,6 +33,20 @@ const row = (patch: Partial<RuntimeUsageRowContract> = {}): RuntimeUsageRowContr
 });
 
 describe('Runtime LLM spend from the usage spans', () => {
+    it('uses the serving debit before catalog and manual rates', () => {
+        const usage = row({
+            kodusCost: {
+                input: 0.5,
+                output: 0.5,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 1,
+            },
+        });
+        expect(toRuntimeLlmSpendRow(usage, tiered).usd).toBe(1);
+        expect(toRuntimeLlmSpendRow(usage, null).usd).toBe(1);
+    });
+
     it("prices a call whose prompt is above the model's threshold at that tier, not at the base rate", () => {
         const spent = toRuntimeLlmSpendRow(row(), tiered);
         // 100K × 3 + 1K × 15 (base) + 300K × 6 + 2K × 22.5 (above 200K), per million.

@@ -159,7 +159,7 @@ describe('Langfuse span export wiring (Sentry 11 + Langfuse 6 + AI SDK 7)', () =
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { trace } = require('@opentelemetry/api');
         expect(trace.getTracerProvider().getDelegate().constructor.name).toBe(
-            'NodeTracerProvider',
+            'TracerProvider',
         );
     });
 

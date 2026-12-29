@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import type { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
+import { AppliesConnectionScope, CheckPolicies, PolicyGuard } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { KeepRuntimeCheckUseCase, ListRuntimeKeptChecksUseCase, RemoveRuntimeKeptCheckUseCase } from '@libs/runtime/api/application/use-cases/kept-checks.use-cases';
 
@@ -31,6 +31,7 @@ export class RuntimeKeptChecksController {
     @Get()
     @ApiBearerAuth('jwt')
     @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
     @CheckPolicies(checkPermissions({ action: Action.Read, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({ summary: 'List kept checks', description: 'The active kept checks of an environment, stale ones first, each with its last outcome, and the regressions they blocked.' })
     list(@Req() req: UserRequest, @Query() query: ListRuntimeKeptChecksQueryDto) {

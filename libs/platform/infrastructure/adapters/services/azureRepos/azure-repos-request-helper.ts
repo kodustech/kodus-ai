@@ -31,6 +31,7 @@ import {
     AzurePRStatus,
     AzureRepoPullRequest,
 } from '@libs/platform/domain/azure/entities/azureRepoPullRequest.type';
+import { assertAzureOrganizationName } from './azure-organization-name';
 import { AzureReposProject } from '@libs/platform/domain/azure/entities/azureReposProject.type';
 import { AzureReposRepository } from '@libs/platform/domain/azure/entities/azureReposRepository.type';
 
@@ -518,6 +519,8 @@ export class AzureReposRequestHelper {
         token: string;
         useGraphApi?: boolean;
     }): Promise<AxiosInstance> {
+        assertAzureOrganizationName(orgName);
+
         const baseURL = useGraphApi
             ? `https://vssps.dev.azure.com/${orgName}`
             : `https://dev.azure.com/${orgName}`;
@@ -856,6 +859,8 @@ export class AzureReposRequestHelper {
         repositoryId: string;
         prId: number;
         comment: string;
+        /** Open the thread closed: a note that asks nothing of the author. */
+        resolved?: boolean;
     }): Promise<any> {
         const instance = await this.azureRequest(params);
 
@@ -866,7 +871,7 @@ export class AzureReposRequestHelper {
                     commentType: AzureRepoCommentType.TEXT,
                 },
             ],
-            status: 'active',
+            status: params.resolved ? 'closed' : 'active',
         };
 
         const { data } = await instance.post(

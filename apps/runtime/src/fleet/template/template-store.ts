@@ -1,5 +1,7 @@
 import type { Pool } from 'pg';
 
+import { BAKE_FAILURE_REASONS } from '@libs/runtime/protocol/messages';
+
 import type { TemplateResolver } from '../per-run-host';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
@@ -44,6 +46,32 @@ export const SETUP_REFUSED_FAILURE = 'setup_refused' as const;
 export const RETRIES_STOPPED_PREFIX = 'retries_stopped' as const;
 const NOT_COUNTED = [SAVE_FAILED_PREFIX, PROVIDER_TRANSIENT_FAILURE, PROVIDER_BLOCKED_FAILURE, WATCHDOG_FAILURE_PREFIX];
 export const countsTowardStop = (reason: string) => !NOT_COUNTED.some((p) => reason.startsWith(p));
+/**
+ * The start of the failure of a build whose setup was ready and accepted for baking, and whose cell then ended the image bake
+ * with no image (it refused cell.seal with `bake_failed_<reason>`, the cell's ImageBakeFailedBody reasons): a failure on Kodus's
+ * side, not the environment's. Stored as `image_bake_failed:<reason>[: <detail>]`. Rows written before this word existed carry
+ * the same failure as `bake_failed:<reason>[: <detail>]`, with one of those reasons; a blocked setup's cause is a blocker
+ * `<signature>: <message>`, and no blocker signature is one of them, so both read apart.
+ */
+export const IMAGE_BAKE_FAILURE = 'image_bake_failed' as const;
+/**
+ * A failed image bake still counts toward TEMPLATE_STOP_AFTER_FAILURES (each try pays a host), but once stopped it is tried
+ * again by itself this many hours after its last failure: the fault is Kodus's, so nothing the environment does would release it.
+ */
+export const PLATFORM_BAKE_RETRY_HOURS = 6;
+/** The failure of a failed image bake, behind its `retries_stopped:<n>:` and before `@template`, in both the TS predicate and the SQL. */
+const PLATFORM_BAKE_PATTERN = `(${IMAGE_BAKE_FAILURE}|bake_failed:(${BAKE_FAILURE_REASONS.join('|')})(:|@|$))`;
+const PLATFORM_BAKE = new RegExp(`^(${RETRIES_STOPPED_PREFIX}:[0-9]+:)?${PLATFORM_BAKE_PATTERN}`);
+/** Whether a stored failure is a failed image bake (Kodus's side), with or without the stop in front: never the environment's own. */
+export const isPlatformBakeFailure = (failure: string) => PLATFORM_BAKE.test(failure);
+/**
+ * A failed image bake that stopped the retries: the only stopped failure a build begins again from by itself (BACKS_OFF releases it
+ * after PLATFORM_BAKE_RETRY_HOURS). That build starts a fresh count, as an explicit retry does: otherwise a failure the stop does
+ * not count (a save, a passing provider error) would leave the row at the stop count with no `retries_stopped` in front, a hold
+ * no retry button and no admin retry can release.
+ */
+const STOPPED_PLATFORM_BAKE = new RegExp(`^${RETRIES_STOPPED_PREFIX}:[0-9]+:${PLATFORM_BAKE_PATTERN}`);
+export const isStoppedPlatformBake = (failure: string) => STOPPED_PLATFORM_BAKE.test(failure);
 /** A stored failure without the `retries_stopped:<n>:` its stop put in front: the build's own failure. */
 export const ownFailureOf = (failure: string) => failure.replace(new RegExp(`^${RETRIES_STOPPED_PREFIX}:\\d+:`), '');
 /** A failure that stops the retries at its first occurrence: nothing another try changes. */
@@ -54,8 +82,8 @@ export const stopsAtOnce = (reason: string) => reason.startsWith(SETUP_REFUSED_F
  */
 const SETUP_REFUSED_HOLD = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND state = 'failed' AND consecutive_failures > 0
     AND failure LIKE '${RETRIES_STOPPED_PREFIX}:%:${SETUP_REFUSED_FAILURE}%' AND ($3::timestamptz IS NULL OR updated_at > $3) LIMIT 1`;
-/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one, and neither does one on a former revision of the same base ($7, the base's revision now; null: unknown, the row backs off): the base rebuilt under its name may fix what failed. */
-const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND ($7::text IS NULL OR base_revision IS NULL OR base_revision = $7) AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
+/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. A stopped failed image bake (isPlatformBakeFailure) holds only PLATFORM_BAKE_RETRY_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one, and neither does one on a former revision of the same base ($7, the base's revision now; null: unknown, the row backs off): the base rebuilt under its name may fix what failed. */
+const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND ($7::text IS NULL OR base_revision IS NULL OR base_revision = $7) AND ((consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} AND NOT (coalesce(failure, '') ~ '${PLATFORM_BAKE.source}' AND updated_at <= now() - interval '${PLATFORM_BAKE_RETRY_HOURS} hours')) OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
 
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet
@@ -161,14 +189,19 @@ export interface TemplateStore {
     /**
      * The saved snapshots no template serves and none was seen deleted: a replaced template's whose delete failed, or one a
      * failed build may have saved. Only rows untouched for an hour, and never a name a ready or building row of any pool names
-     * (a template's name has no pool in it), so a build that takes a row over is never cut under it. At most `limit`.
+     * (a template's name has no pool in it), so a build that takes a row over is never cut under it. Also the names a purged
+     * organization left (`runtime_snapshot_removals`, written by the purge before it deleted the template rows), once due and
+     * under the same rule. At most `limit`.
      */
     strandedSnapshots(limit: number): Promise<string[]>;
     /** Whether a ready or building row of any pool names the snapshot: a template name carries no pool, so a retired one may still serve elsewhere. */
     nameInUse(name: string): Promise<boolean>;
-    /** Records that the snapshot is gone at the provider, on every replaced or failed row that names it. */
+    /**
+     * Records that the snapshot is gone at the provider, on every replaced or failed row that names it, and ends a purged
+     * organization's removal of that name (kept for one more removal when a build of it was in flight at the purge).
+     */
     markSnapshotGone(name: string): Promise<void>;
-    /** How many distinct snapshots the templates hold at the provider: served, being built, or not yet seen deleted. */
+    /** How many distinct snapshots the templates hold at the provider: served, being built, not yet seen deleted, or left by a purge. */
     savedSnapshots(): Promise<number>;
     /**
      * Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after
@@ -209,7 +242,8 @@ export class PgTemplateStore implements TemplateStore {
             `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, setup_host_id, cell_base, input_key, base_revision) VALUES ($1, $2, $3, $4, $5, 'building', $6, $7, $8, $9)
              ON CONFLICT (org_id, environment_id, pool_id, fingerprint) DO UPDATE SET state = 'building', failure = NULL, snapshot_gone_at = NULL, setup_key = NULL, setup_requested_at = NULL, setup_host_id = EXCLUDED.setup_host_id,
                  snapshot_name = EXCLUDED.snapshot_name, cell_base = EXCLUDED.cell_base, input_key = EXCLUDED.input_key, base_revision = EXCLUDED.base_revision,
-                 consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base OR (EXCLUDED.base_revision IS NOT NULL AND runtime_env_templates.base_revision IS DISTINCT FROM EXCLUDED.base_revision) THEN 0 ELSE runtime_env_templates.consecutive_failures END,
+                 consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base OR (EXCLUDED.base_revision IS NOT NULL AND runtime_env_templates.base_revision IS DISTINCT FROM EXCLUDED.base_revision)
+                     OR (runtime_env_templates.state = 'failed' AND coalesce(runtime_env_templates.failure, '') ~ '${STOPPED_PLATFORM_BAKE.source}') THEN 0 ELSE runtime_env_templates.consecutive_failures END,
                  retired_snapshot = CASE WHEN runtime_env_templates.state = 'ready' AND runtime_env_templates.snapshot_name <> EXCLUDED.snapshot_name THEN runtime_env_templates.snapshot_name ELSE runtime_env_templates.retired_snapshot END,
                  updated_at = now()
              WHERE runtime_env_templates.state IN ('failed', 'replaced')
@@ -309,10 +343,16 @@ export class PgTemplateStore implements TemplateStore {
     }
 
     async strandedSnapshots(limit: number) {
+        // A purged organization's names first: nothing but their queue row finds them.
         const r = await this.db.query(
-            `SELECT DISTINCT t.snapshot_name FROM runtime.runtime_env_templates t
-              WHERE t.state IN ('replaced', 'failed') AND t.snapshot_gone_at IS NULL AND t.updated_at < now() - interval '1 hour'
-                AND NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates o WHERE o.snapshot_name = t.snapshot_name AND o.state IN ('ready', 'building'))
+            `SELECT s.snapshot_name FROM (
+                SELECT q.snapshot_name, 0 AS rank FROM runtime.runtime_snapshot_removals q WHERE q.remove_after <= now()
+                UNION
+                SELECT t.snapshot_name, 1 AS rank FROM runtime.runtime_env_templates t
+                 WHERE t.state IN ('replaced', 'failed') AND t.snapshot_gone_at IS NULL AND t.updated_at < now() - interval '1 hour'
+             ) s
+              WHERE NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates o WHERE o.snapshot_name = s.snapshot_name AND o.state IN ('ready', 'building'))
+              GROUP BY s.snapshot_name ORDER BY min(s.rank), s.snapshot_name
               LIMIT $1`,
             [limit],
         );
@@ -326,11 +366,21 @@ export class PgTemplateStore implements TemplateStore {
 
     async markSnapshotGone(name: string) {
         await this.db.query(`UPDATE runtime.runtime_env_templates SET snapshot_gone_at = now() WHERE snapshot_name = $1 AND state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL`, [name]);
+        // One statement, one snapshot: a row with again_at is moved to its second removal, any other is done.
+        await this.db.query(
+            `WITH again AS (UPDATE runtime.runtime_snapshot_removals SET remove_after = again_at, again_at = NULL WHERE snapshot_name = $1 AND again_at IS NOT NULL RETURNING 1)
+             DELETE FROM runtime.runtime_snapshot_removals WHERE snapshot_name = $1 AND again_at IS NULL AND NOT EXISTS (SELECT 1 FROM again)`,
+            [name],
+        );
     }
 
     async savedSnapshots() {
         const r = await this.db.query(
-            `SELECT count(DISTINCT snapshot_name)::int AS n FROM runtime.runtime_env_templates WHERE state IN ('ready', 'building') OR (state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL)`,
+            `SELECT count(DISTINCT s.snapshot_name)::int AS n FROM (
+                SELECT snapshot_name FROM runtime.runtime_env_templates WHERE state IN ('ready', 'building') OR (state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL)
+                UNION ALL
+                SELECT snapshot_name FROM runtime.runtime_snapshot_removals
+             ) s`,
         );
         return Number(r.rows[0]?.n ?? 0);
     }

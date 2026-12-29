@@ -1,5 +1,5 @@
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
-import type { PlanReportProbe, RunPlanReport } from '@libs/runtime/run';
+import { type PlanReportProbe, REPORT_ALSO_VIA_MAX, type RunPlanReport } from '@libs/runtime/run';
 
 import type { AgentPlan } from '../agent/runtime-agent';
 import type { Canary } from '../canary/canary';
@@ -30,6 +30,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
             id: clean(p.probe.id, ID_CHARS),
             entryPoint: clean(p.entryPoint, ROUTE_CHARS),
             ...(p.via ? { via: clean(p.via, ROUTE_CHARS) } : {}),
+            ...(p.alsoVia?.length ? { alsoVia: p.alsoVia.slice(0, REPORT_ALSO_VIA_MAX).map((f) => clean(f, ROUTE_CHARS)) } : {}),
             kind: spec.kind,
             ...(spec.kind === 'http' ? { request: clean(`${spec.method} ${spec.path}`, ROUTE_CHARS) } : {}),
             givenCount: given.length,
@@ -47,7 +48,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
         probes,
         cannotProve: lines(plan.cannotProve),
         rejected: lines(plan.rejected.map((r) => r.reason)),
-        ...(plan.recon ? { recon: { probes: plan.recon.probes, doubts: plan.recon.doubts, revised: plan.recon.revised } } : {}),
+        ...(plan.recon ? { recon: { probes: plan.recon.probes, doubts: plan.recon.doubts, revised: plan.recon.revised, ...(plan.recon.unplayed ? { unplayed: plan.recon.unplayed } : {}) } } : {}),
         ...(plan.candidates && Object.keys(plan.candidates).length
             ? {
                   candidates: Object.fromEntries(
@@ -69,7 +70,7 @@ export function planReportOf(plan: AgentPlan, canaries: Canary[] = []): RunPlanR
     return fitBudget(report);
 }
 
-/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the candidates, then the given texts, then probes last (counted). */
+/** Shrinks the block until it fits: the cannotProve and rejected lines first (shorter, then fewer), then the candidates, then the given texts and the further files of each probe, then probes last (counted). */
 function fitBudget(r: RunPlanReport): RunPlanReport {
     const fits = () => bytes(r) <= PLAN_REPORT_MAX_BYTES;
     if (fits()) return r;
@@ -82,6 +83,16 @@ function fitBudget(r: RunPlanReport): RunPlanReport {
     delete r.candidates;
     if (fits()) return r;
     r.probes = r.probes.map(({ given: _g, ...p }) => p);
+    // The longest list of further files loses its last one, until the block fits.
+    while (!fits()) {
+        const most = Math.max(0, ...r.probes.map((p) => p.alsoVia?.length ?? 0));
+        if (!most) break;
+        const at = r.probes.findIndex((p) => p.alsoVia?.length === most);
+        r.probes = r.probes.map(({ alsoVia, ...p }, i) => {
+            const kept = i === at ? alsoVia?.slice(0, -1) : alsoVia;
+            return { ...p, ...(kept?.length ? { alsoVia: kept } : {}) };
+        });
+    }
     let omitted = r.probesOmitted ?? 0;
     while (!fits() && r.probes.length) {
         r.probes = r.probes.slice(0, -1);

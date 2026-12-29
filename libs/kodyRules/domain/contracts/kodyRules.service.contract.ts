@@ -168,6 +168,12 @@ export interface IKodyRulesService extends IKodyRulesRepository {
         organizationAndTeamData: OrganizationAndTeamData,
         memory: IKodyRuleMemory,
         userInfo?: UserInfo,
+        /**
+         * The stored memories a generated one is compared with, and so may be
+         * merged into or answered by; every memory of the organization when
+         * absent.
+         */
+        comparable?: (stored: Partial<IKodyRule>) => boolean,
     ): Promise<CreateOrUpdateMemoryResult | null>;
 
     findMemories(

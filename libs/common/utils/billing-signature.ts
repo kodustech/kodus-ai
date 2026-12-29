@@ -81,6 +81,26 @@ export function billingSignaturePayload(args: {
 }
 
 /**
+ * The hex HMAC of a request, the body taken as the bytes given: a Buffer is
+ * signed as received, never as a decoded copy (bytes that are not valid UTF-8
+ * decode to the same text as other bytes). The body is the payload's last
+ * field, so it is fed after the rest.
+ */
+export function billingSignatureDigest(args: {
+    secret: string;
+    method: string;
+    path: string;
+    query?: string | Record<string, unknown>;
+    timestamp: string;
+    rawBody?: string | Buffer;
+}): string {
+    return createHmac('sha256', args.secret)
+        .update(billingSignaturePayload({ ...args, rawBody: '' }))
+        .update(args.rawBody ?? '')
+        .digest('hex');
+}
+
+/**
  * The headers billing expects, or `{}` when no secret is configured (the
  * routes then answer 500 on billing's side, which is the intended fail-closed
  * behavior — never a silent unsigned call that looks authorized).
@@ -93,24 +113,22 @@ export function billingSignatureHeaders(args: {
     rawBody?: string;
     now?: number;
 }): Record<string, string> {
-    if (!args.secret) return {};
+    // Trimmed: the billing service trims the secret it verifies with.
+    const secret = args.secret?.trim();
+    if (!secret) return {};
     const method = args.method.toUpperCase();
     const timestamp = String(args.now ?? Date.now());
     // Whatever bytes go on the wire, for EVERY method. A request with no body
     // signs the empty string; a DELETE that DOES carry one has it covered,
     // which the old GET/DELETE special case silently skipped.
-    const rawBody = args.rawBody ?? '';
-    const signature = createHmac('sha256', args.secret)
-        .update(
-            billingSignaturePayload({
-                method,
-                path: args.path,
-                query: args.query,
-                timestamp,
-                rawBody,
-            }),
-        )
-        .digest('hex');
+    const signature = billingSignatureDigest({
+        secret,
+        method,
+        path: args.path,
+        query: args.query,
+        timestamp,
+        rawBody: args.rawBody ?? '',
+    });
     return {
         [BILLING_SIGNATURE_HEADER]: signature,
         [BILLING_TIMESTAMP_HEADER]: timestamp,

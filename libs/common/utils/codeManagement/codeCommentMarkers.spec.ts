@@ -18,8 +18,7 @@ import {
     isHeavyReviewCommand,
     isKodyMentionNonReview,
     requestedReviewModeOf,
-    withoutLeadingQuote,
-} from './codeCommentMarkers';
+    withoutLeadingQuote, runtimeCommandEnvironments, runtimeCommandOptions, runtimeEnvironmentNameKey } from './codeCommentMarkers';
 
 describe('isReviewCommand', () => {
     it('matches review/start-review at the start, with whitespace, any case and trailing text', () => {
@@ -691,5 +690,28 @@ describe('--ultra', () => {
             parseReviewDirective('@kody review --ultra --force the auth flow'),
         ).toBe('the auth flow');
         expect(isForceReviewCommand('@kody review --ultra --force')).toBe(true);
+    });
+});
+
+describe('runtimeCommandEnvironments (`@kody proof <environment>`)', () => {
+    it('reads the environments named on the command line, lower case, flags left out', () => {
+        expect(runtimeCommandEnvironments('@kody proof legacy')).toEqual(['legacy']);
+        expect(runtimeCommandEnvironments('@kody proof Legacy, mobile-apps --all')).toEqual(['legacy', 'mobile-apps']);
+        expect(runtimeCommandEnvironments('@kody runtime self-hosted')).toEqual(['self-hosted']);
+        expect(runtimeCommandOptions('@kody proof --all backend')).toEqual({ flows: true, environments: ['backend'] });
+    });
+
+    it('names nothing for the plain command, a sentence, or text on the next lines', () => {
+        expect(runtimeCommandEnvironments('@kody proof')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof --all')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof\nplease check the checkout')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof please check the checkout flow on the dashboard and the mobile app now')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody proof what about "this"?')).toBeUndefined();
+        expect(runtimeCommandEnvironments('@kody review legacy')).toBeUndefined();
+        expect(runtimeCommandOptions('@kody proof')).toEqual({});
+    });
+
+    it('writes an environment name the way a comment does', () => {
+        expect(runtimeEnvironmentNameKey(' Mobile  apps ')).toBe('mobile-apps');
     });
 });

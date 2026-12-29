@@ -25,6 +25,15 @@ import {
     type DedupTiebreak,
     type FindingDedupDeps,
 } from '@libs/code-review/infrastructure/agents/engine/finding-dedup';
+import {
+    calculateCommentEndLine,
+    calculateCommentStartLine,
+    normalizeLines,
+} from '@libs/common/utils/comment-builder.utils';
+import {
+    resolveAddedLineAnchor,
+    touchesRemovedLine,
+} from '@libs/common/utils/resolve-added-line-anchor';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
 import {
     fullSuggestionTitle,
@@ -430,6 +439,8 @@ export interface ReviewPassShared {
 
 interface CallGraphBuild {
     callGraph: string;
+    /** Nodes/edges of the changed files, read from graph.json for ranking. */
+    callGraphJson?: { nodes: any[]; edges: any[] };
     failed: boolean;
 }
 
@@ -523,11 +534,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         @Inject(REPOSITORY_SERVICE_TOKEN)
         private readonly repositoryService: IRepositoryService,
         private readonly reviewOrchestrator: ReviewOrchestratorService,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         private readonly graphContext: GraphContextService,
-        private readonly featureGate: FeatureGateService,
+        featureGate: FeatureGateService,
         @Inject(ORGANIZATION_SERVICE_TOKEN)
-        private readonly organizationService: IOrganizationService,
+        organizationService: IOrganizationService,
         private readonly codeManagementService: CodeManagementService,
         // Optional: specs construct the stage manually; when absent the
         // review simply runs on the full rule texts.
@@ -1329,6 +1340,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     ? (pass.shared.callGraph ??= this.buildCallGraph(context))
                     : this.buildCallGraph(context));
                 callGraph = built.callGraph;
+                if (built.callGraphJson) {
+                    context = this.updateContext(context, (draft) => {
+                        draft.callGraphJson = built.callGraphJson;
+                    });
+                }
                 // Without a checkout the graph cannot build; that loss is
                 // already SANDBOX_UNAVAILABLE.
                 if (built.failed && hasCheckout) {
@@ -2361,6 +2377,67 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
     }
 
     /**
+     * GitLab discards a finding whose comment span holds no added line, and a
+     * removal-only hunk has none, so a finding about the lines a change
+     * removed was lost without a trace. Those findings are delivered as an MR
+     * comment citing file:line instead (#2941). A finding on unchanged code
+     * with no removal next to it is still discarded.
+     */
+    private findingsRoutedByRemoval(
+        context: CodeReviewPipelineContext,
+        findings: Partial<CodeSuggestion>[],
+        changedFilesByName: Map<string, FileChange>,
+        prNumber: number,
+    ): Set<Partial<CodeSuggestion>> {
+        const routed = new Set<Partial<CodeSuggestion>>();
+        if (context.platformType !== PlatformType.GITLAB) {
+            return routed;
+        }
+
+        for (const s of findings) {
+            const patch = s.relevantFile
+                ? changedFilesByName.get(s.relevantFile)?.patch
+                : undefined;
+            if (!patch || !(s.relevantLinesStart > 0)) continue;
+
+            // Same reduced span CreateFileCommentsStage resolves, so both
+            // stages agree on what would be discarded.
+            const spanStart = calculateCommentStartLine(s);
+            const spanEnd = calculateCommentEndLine(s);
+            if (typeof spanEnd !== 'number') continue;
+            if (
+                resolveAddedLineAnchor(patch, s.relevantFile, {
+                    startLine: spanStart,
+                    line: spanEnd,
+                })
+            ) {
+                continue;
+            }
+
+            const { start, end } = normalizeLines(s);
+            if (typeof start !== 'number' || typeof end !== 'number') continue;
+            if (!touchesRemovedLine(patch, { start, end })) continue;
+
+            routed.add(s);
+            this.logger.log({
+                message: `[AGENT] Finding for ${s.relevantFile}: comment span ${spanStart ?? spanEnd}-${spanEnd} holds no added line and lines ${start}-${end} touch removed lines — delivering it as a PR-level comment (GitLab)`,
+                context: this.stageName,
+                metadata: {
+                    organizationId:
+                        context.organizationAndTeamData?.organizationId,
+                    teamId: context.organizationAndTeamData?.teamId,
+                    prNumber,
+                    relevantFile: s.relevantFile,
+                    commentSpan: [spanStart ?? spanEnd, spanEnd],
+                    findingLines: [start, end],
+                },
+            });
+        }
+
+        return routed;
+    }
+
+    /**
      * Posts the review's findings: a PR-level comment for what has no line in
      * the diff, a line comment for the rest, and every discarded finding kept
      * for the record. The last step of a review pass, and of an Ultra review
@@ -2452,6 +2529,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 .map((f) => f.filename),
         );
         const isPrLevelSuggestion = (s: Partial<CodeSuggestion>): boolean =>
+            removalRouted.has(s) ||
             (!!s.relevantFile &&
                 (withoutHunks.has(s.relevantFile) ||
                     (isAnalyzerSuggestion(s) &&
@@ -2465,6 +2543,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         // gathering their findings instead of inline comments (#2172).
         const singleComments = collectSingleComments(deduped, customAgentsById);
         deduped = singleComments.inline;
+        const removalRouted = this.findingsRoutedByRemoval(
+            context,
+            deduped,
+            changedFilesByName,
+            prNumber,
+        );
         const customAgentSummaries = summarizeCustomAgentRuns(
             customAgentRuns,
             [...deduped, ...singleComments.grouped],
@@ -4236,10 +4320,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             if (!context.sandboxHandle?.run) {
                 return { callGraph: '', failed: false };
             }
-            const repo = await this.repositoryService.findByExternalId(
-                context.platformType,
-                String(context.repository?.id || ''),
-            );
+            const repo = await this.repositoryService.findForConnection({
+                platform: context.platformType,
+                externalId: String(context.repository?.id || ''),
+                teamId: context.organizationAndTeamData?.teamId,
+                integrationId: context.organizationAndTeamData?.integrationId,
+            });
             const baseBranch =
                 context.sandboxHandle?.baseBranch ||
                 context.pullRequest?.base?.ref ||
@@ -4257,7 +4343,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                           changedFiles,
                           baseBranch,
                       );
-            return { callGraph, failed: false };
+            // Ranking reads the graph.json the context build left in the
+            // sandbox. Mocks of an older service omit this method.
+            const callGraphJson = await this.graphContext.readGraphJson?.(
+                context.sandboxHandle,
+            );
+            return {
+                callGraph,
+                ...(callGraphJson ? { callGraphJson } : {}),
+                failed: false,
+            };
         } catch (err) {
             this.logger.warn({
                 message: `[AGENT] Call graph failed for PR#${context.pullRequest?.number}, proceeding without it`,

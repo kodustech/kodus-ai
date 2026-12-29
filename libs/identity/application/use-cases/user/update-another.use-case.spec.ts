@@ -1,6 +1,9 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { BadRequestException } from '@nestjs/common';
+
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { USER_SERVICE_TOKEN } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { NotificationService } from '@libs/notifications/application/notification.service';
@@ -197,5 +200,81 @@ describe('UpdateAnotherUserUseCase — org.role_changed emit', () => {
         expect(
             connectionAccess.grantOrganizationConnections,
         ).not.toHaveBeenCalled();
+    });
+
+    describe('last active owner', () => {
+        const OWNER = {
+            ...TARGET_USER,
+            role: Role.OWNER,
+            status: STATUS.ACTIVE,
+        };
+
+        beforeEach(() => {
+            usersService.findOne.mockImplementation(async ({ uuid }: any) =>
+                uuid === ACTING_USER.uuid ? ACTING_USER : OWNER,
+            );
+        });
+
+        it('refuses to demote the only active owner', async () => {
+            usersService.find.mockResolvedValue([OWNER]);
+
+            await expect(
+                useCase.execute(
+                    OWNER.uuid,
+                    OWNER.uuid,
+                    { role: Role.CONTRIBUTOR } as any,
+                    ORG.uuid,
+                ),
+            ).rejects.toBeInstanceOf(BadRequestException);
+
+            expect(usersService.find).toHaveBeenCalledWith(
+                { organization: { uuid: ORG.uuid }, role: Role.OWNER },
+                [STATUS.ACTIVE],
+            );
+            expect(usersService.update).not.toHaveBeenCalled();
+        });
+
+        it('refuses to deactivate the only active owner', async () => {
+            usersService.find.mockResolvedValue([OWNER]);
+
+            await expect(
+                useCase.execute(
+                    ACTING_USER.uuid,
+                    OWNER.uuid,
+                    { status: STATUS.INACTIVE } as any,
+                    ORG.uuid,
+                ),
+            ).rejects.toBeInstanceOf(BadRequestException);
+
+            expect(usersService.update).not.toHaveBeenCalled();
+        });
+
+        it('demotes an owner while another active owner remains', async () => {
+            usersService.find.mockResolvedValue([
+                OWNER,
+                { ...OWNER, uuid: 'owner-2' },
+            ]);
+
+            await useCase.execute(
+                ACTING_USER.uuid,
+                OWNER.uuid,
+                { role: Role.CONTRIBUTOR } as any,
+                ORG.uuid,
+            );
+
+            expect(usersService.update).toHaveBeenCalled();
+        });
+
+        it('does not count owners when the owner keeps role and status', async () => {
+            await useCase.execute(
+                ACTING_USER.uuid,
+                OWNER.uuid,
+                { role: Role.OWNER, status: STATUS.ACTIVE } as any,
+                ORG.uuid,
+            );
+
+            expect(usersService.find).not.toHaveBeenCalled();
+            expect(usersService.update).toHaveBeenCalled();
+        });
     });
 });

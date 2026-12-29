@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
+import { environment } from '@libs/ee/configs/environment';
 
 import {
     INVITATION_TTL_MS,
@@ -11,11 +12,26 @@ import { AcceptUserInvitationUseCase } from './accept-user-invitation.use-case';
 
 describe('AcceptUserInvitationUseCase', () => {
     const cryptoKey = process.env.API_CRYPTO_KEY;
+    const resendKey = process.env.RESEND_API_KEY;
+    const emailProvider = process.env.API_NOTIFICATION_EMAIL_PROVIDER;
+    const cloudMode = environment.API_CLOUD_MODE;
     beforeAll(() => {
         process.env.API_CRYPTO_KEY = 'cd'.repeat(32);
     });
+    beforeEach(() => {
+        // An install that can send email unless a test says otherwise.
+        (environment as any).API_CLOUD_MODE = false;
+        delete process.env.API_NOTIFICATION_EMAIL_PROVIDER;
+        process.env.RESEND_API_KEY = 're_test';
+    });
     afterAll(() => {
         process.env.API_CRYPTO_KEY = cryptoKey;
+        (environment as any).API_CLOUD_MODE = cloudMode;
+        if (resendKey === undefined) delete process.env.RESEND_API_KEY;
+        else process.env.RESEND_API_KEY = resendKey;
+        if (emailProvider === undefined)
+            delete process.env.API_NOTIFICATION_EMAIL_PROVIDER;
+        else process.env.API_NOTIFICATION_EMAIL_PROVIDER = emailProvider;
     });
 
     const users: Record<
@@ -48,7 +64,7 @@ describe('AcceptUserInvitationUseCase', () => {
                 ? user
                 : null;
         }),
-        update: jest.fn(async (filter: { uuid: string }) => ({
+        update: jest.fn(async (filter: { uuid: string }, _data?: unknown) => ({
             uuid: filter.uuid,
             email: `${filter.uuid}@acme.dev`,
         })),
@@ -70,7 +86,7 @@ describe('AcceptUserInvitationUseCase', () => {
 
     /** The link an invitation email carries for `uuid`. */
     const tokenFor = (uuid: string, email = `${uuid}@acme.dev`) =>
-        sealInvitation({ userId: uuid, email });
+        sealInvitation({ userId: uuid, email, mailed: true });
 
     const accept = (uuid: string, token = tokenFor(uuid)) =>
         useCase.execute({
@@ -132,6 +148,67 @@ describe('AcceptUserInvitationUseCase', () => {
             expect.objectContaining({ status: STATUS.ACTIVE }),
         );
         expect(createProfile.execute).toHaveBeenCalled();
+    });
+
+    it('counts the address as proven when the token came in the invitation email', async () => {
+        await accept('invited');
+        expect(usersService.update).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ emailVerifiedAt: expect.any(Date) }),
+        );
+    });
+
+    it("does not count the address as proven from the admin's copied link", async () => {
+        // The admin can copy a link for any address in their own
+        // organization and accept it themselves.
+        await accept(
+            'invited',
+            sealInvitation({ userId: 'invited', email: 'invited@acme.dev' }),
+        );
+        expect(usersService.update).toHaveBeenCalledWith(
+            { uuid: 'invited', status: STATUS.PENDING },
+            expect.objectContaining({ status: STATUS.ACTIVE }),
+        );
+        expect(usersService.update.mock.calls[0][1]).not.toHaveProperty(
+            'emailVerifiedAt',
+        );
+    });
+
+    it('counts the address as proven from a copied link on an install that cannot send email', async () => {
+        delete process.env.RESEND_API_KEY;
+        await accept(
+            'invited',
+            sealInvitation({ userId: 'invited', email: 'invited@acme.dev' }),
+        );
+        expect(usersService.update.mock.calls[0][1]).toEqual(
+            expect.objectContaining({ emailVerifiedAt: expect.any(Date) }),
+        );
+    });
+
+    it('does not count the address as proven from a copied link in cloud mode, even without an email key', async () => {
+        delete process.env.RESEND_API_KEY;
+        (environment as any).API_CLOUD_MODE = true;
+        await accept(
+            'invited',
+            sealInvitation({ userId: 'invited', email: 'invited@acme.dev' }),
+        );
+        expect(usersService.update.mock.calls[0][1]).not.toHaveProperty(
+            'emailVerifiedAt',
+        );
+    });
+
+    it('answers with who was activated and nothing else of the account', async () => {
+        usersService.update.mockResolvedValueOnce({
+            uuid: 'invited',
+            email: 'invited@acme.dev',
+            password: 'stored-hash',
+            _password: 'stored-hash',
+            organization: { uuid: 'org-1' },
+        } as any);
+
+        const answer = await accept('invited');
+
+        expect(answer).toEqual({ uuid: 'invited', email: 'invited@acme.dev' });
     });
 
     it('answers "User could not be found" when the invitation is not open', async () => {

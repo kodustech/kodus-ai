@@ -1,6 +1,7 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { PullRequestsService } from './pullRequests.service';
+import type { SaveDataStructureOptions } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 
 /**
  * Regression test for issue #1045 / Bug C — race condition recovery.
@@ -27,6 +28,8 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
         create: jest.Mock;
         findByNumberAndRepositoryId: jest.Mock;
         findByNumberAndRepositoryName: jest.Mock;
+        updateIfLifecycleUnchanged: jest.Mock;
+        findLifecycle: jest.Mock;
     };
     let codeManagement: any;
 
@@ -61,6 +64,8 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
             create: jest.fn(),
             findByNumberAndRepositoryId: jest.fn(),
             findByNumberAndRepositoryName: jest.fn(),
+            updateIfLifecycleUnchanged: jest.fn(),
+            findLifecycle: jest.fn(),
         };
         codeManagement = {};
 
@@ -135,6 +140,36 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
         expect(result).toBe(fakeExistingPR);
     });
 
+    it('stores a pull request over the document limit without its diffs, and one under it with them', async () => {
+        const created: any = { uuid: 'created-uuid' };
+        pullRequestsRepository.create.mockResolvedValue(created);
+        const withPatches = (bigPatch: string) =>
+            jest
+                .spyOn(service as any, 'addFilesToStructure')
+                .mockImplementation(async (s: any) => ({
+                    ...s,
+                    files: [
+                        { id: 'f1', path: 'a.ts', patch: bigPatch, patchTruncated: false },
+                        { id: 'f2', path: 'b.ts', patch: '@@ b', patchTruncated: true },
+                    ],
+                }));
+
+        withPatches('+'.repeat(16 * 1024 * 1024));
+        await expect(callHandleInitial()).resolves.toBe(created);
+        expect(pullRequestsRepository.create.mock.calls[0][0].files).toEqual([
+            { id: 'f1', path: 'a.ts' },
+            { id: 'f2', path: 'b.ts' },
+        ]);
+
+        withPatches('@@ a');
+        await callHandleInitial();
+        expect(pullRequestsRepository.create.mock.calls[1][0].files).toEqual([
+            { id: 'f1', path: 'a.ts', patch: '@@ a', patchTruncated: false },
+            { id: 'f2', path: 'b.ts', patch: '@@ b', patchTruncated: true },
+        ]);
+        expect(pullRequestsRepository.create).toHaveBeenCalledTimes(2);
+    });
+
     it('looks up by repository.id (NOT repository.name) — the column matching the unique index (anti-regression for #1045/2)', async () => {
         pullRequestsRepository.create.mockRejectedValue(makeE11000());
         pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue(
@@ -152,6 +187,47 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
         expect(
             pullRequestsRepository.findByNumberAndRepositoryId,
         ).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies its own state to the row that won the insert', async () => {
+        pullRequestsRepository.create.mockRejectedValue(makeE11000());
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            ...fakeExistingPR,
+            status: 'open',
+            merged: false,
+        });
+        const merged = { ...fakeExistingPR, status: 'closed', merged: true };
+        pullRequestsRepository.updateIfLifecycleUnchanged.mockResolvedValue(
+            merged,
+        );
+
+        const result = await (service as any).handleInitialPullRequest(
+            {
+                number: 42,
+                state: 'closed',
+                merged: true,
+                closed_at: '2026-12-09T13:00:00Z',
+            },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+        );
+
+        expect(result).toBe(merged);
+        expect(
+            pullRequestsRepository.updateIfLifecycleUnchanged,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({ uuid: 'existing-pr-uuid' }),
+            { status: 'open', merged: false, closedAt: undefined },
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+        );
     });
 
     it('re-throws the original error when the fallback lookup also misses (non-recoverable case)', async () => {
@@ -243,6 +319,17 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
             'handleInitialPullRequest',
         ).mockResolvedValue(null);
         jest.spyOn(service as any, 'update').mockResolvedValue(null);
+        // A state write is an update guarded by the stored state: these tests
+        // read what was written from `update`, so it is handed over to it.
+        jest.spyOn(
+            service as any,
+            'updateIfLifecycleUnchanged',
+        ).mockImplementation(
+            async (entity: any, _expected: any, patch: any) => {
+                await (service as any).update(entity, patch);
+                return { uuid: entity.uuid };
+            },
+        );
     });
 
     function callSave(repository: any) {
@@ -304,21 +391,370 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         expect(written).toHaveProperty('updatedAt');
     });
 
-    it('still writes the state a webhook carries, so a reopen or close lands', async () => {
+    const saveState = (state: string) =>
+        (service as any).aggregateAndSaveDataStructure(
+            { number: 2, state, user: { username: 'someone' } },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+        );
+
+    it('writes the close a webhook carries over a stored open PR', async () => {
         pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
-            uuid: 'reopened',
-            status: 'closed',
+            uuid: 'open',
+            status: 'open',
         });
         jest.spyOn(
             service as any,
             'handleExistingPullRequest',
         ).mockResolvedValue(null);
 
-        await callSave(stubRepository);
+        await saveState('closed');
 
         const written = (service as any).update.mock.calls[0][1];
-        expect(written).toHaveProperty('status');
+        expect(written).toMatchObject({ status: 'closed' });
         expect(written).toHaveProperty('closedAt');
+    });
+
+    // Webhook jobs run in parallel: a synchronize sent before the merge can
+    // be saved after it, still carrying `open`.
+    it('leaves a stored merge alone on an open event, without asking the provider', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'merged',
+            status: 'closed',
+            merged: true,
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        const getPullRequest = jest.fn();
+        (service as any).codeManagement = { getPullRequest };
+
+        await saveState('open');
+
+        expect(getPullRequest).not.toHaveBeenCalled();
+        const written = (service as any).update.mock.calls[0][1];
+        expect(written).not.toHaveProperty('status');
+        expect(written).not.toHaveProperty('merged');
+        expect(written).not.toHaveProperty('closedAt');
+    });
+
+    it('leaves a stored close alone on an open event the provider does not confirm', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'declined',
+            status: 'closed',
+            merged: false,
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        const getPullRequest = jest.fn().mockResolvedValue({ state: 'closed' });
+        (service as any).codeManagement = { getPullRequest };
+
+        await saveState('open');
+
+        expect(getPullRequest).toHaveBeenCalledTimes(1);
+        const written = (service as any).update.mock.calls[0][1];
+        expect(written).not.toHaveProperty('status');
+        expect(written).not.toHaveProperty('merged');
+        expect(written).not.toHaveProperty('closedAt');
+    });
+
+    it('writes open over a stored close when the provider says the PR is open', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'reactivated',
+            status: 'closed',
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        const getPullRequest = jest.fn().mockResolvedValue({ state: 'open' });
+        (service as any).codeManagement = { getPullRequest };
+
+        await saveState('open');
+
+        expect(getPullRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ prNumber: 2, stateOnly: true }),
+            PlatformType.GITHUB,
+        );
+        expect((service as any).update.mock.calls[0][1]).toMatchObject({
+            status: 'open',
+            merged: false,
+        });
+    });
+
+    const saveOver = async (
+        stored: Record<string, unknown>,
+        incoming: Record<string, unknown>,
+        platform: PlatformType,
+    ) => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'stored',
+            ...stored,
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        (service as any).codeManagement = { getPullRequest: jest.fn() };
+        await (service as any).aggregateAndSaveDataStructure(
+            { number: 2, user: { username: 'someone' }, ...incoming },
+            stubRepository,
+            [],
+            [],
+            [],
+            platform,
+            stubOrg,
+        );
+        return (service as any).update.mock.calls[0][1];
+    };
+
+    it('stores an Azure completion as merged', async () => {
+        const written = await saveOver(
+            { status: 'open', merged: false },
+            { status: 'completed', closedDate: '2026-12-09T13:00:00Z' },
+            PlatformType.AZURE_REPOS,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps a stored merge when an Azure completion arrives after it', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            { status: 'completed', closedDate: '' },
+            PlatformType.AZURE_REPOS,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps the close date of a merged GitLab MR on a later update', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            {
+                state: 'merged',
+                action: 'update',
+                updated_at: '2026-12-15T08:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('takes the merge date when a PR closed before is merged later', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-11-02T10:00:00Z',
+            },
+            {
+                state: 'closed',
+                merged: true,
+                closed_at: '2026-12-09T13:00:00Z',
+                merged_at: '2026-12-09T13:00:00Z',
+            },
+            PlatformType.GITHUB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps the close date of a closed GitLab MR on a later label', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            {
+                state: 'closed',
+                action: 'update',
+                updated_at: '2026-12-15T08:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('takes the date of a GitLab label on a merged MR over an older close', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-11-02T10:00:00Z',
+            },
+            {
+                state: 'merged',
+                action: 'update',
+                updated_at: '2026-12-09T13:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('takes the date of a GitLab close after an earlier one', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-11-02T10:00:00Z',
+            },
+            {
+                state: 'closed',
+                action: 'close',
+                updated_at: '2026-12-09T13:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('stores the close date of a Bitbucket Data Center merge', async () => {
+        const written = await saveOver(
+            { status: 'open', merged: false },
+            {
+                state: 'MERGED',
+                closedDate: Date.parse('2026-12-09T13:00:00Z'),
+                updatedDate: Date.parse('2026-12-09T13:00:01Z'),
+            },
+            PlatformType.BITBUCKET,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00.000Z',
+        });
+    });
+
+    it('decides again from the stored state when another event changed it first', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'stored',
+            status: 'closed',
+            merged: false,
+            closedAt: '2026-12-01T00:00:00Z',
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        const guarded = jest
+            .spyOn(service as any, 'updateIfLifecycleUnchanged')
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ uuid: 'stored' });
+        // Merged while this event waited.
+        jest.spyOn(service as any, 'findLifecycle').mockResolvedValue({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+
+        await (service as any).aggregateAndSaveDataStructure(
+            {
+                number: 2,
+                user: { username: 'someone' },
+                state: 'closed',
+                merged: false,
+                closed_at: null,
+            },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+        );
+
+        expect(guarded).toHaveBeenCalledTimes(2);
+        const [, expected, patch] = guarded.mock.calls[1] as any[];
+        expect(expected).toMatchObject({ merged: true });
+        expect(patch).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps a GitHub merge when a later event carries `merged: false`', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            { state: 'closed', merged: false, closed_at: null },
+            PlatformType.GITHUB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('does not rewrite the state of a PR already stored open', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'open',
+            status: 'open',
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+
+        await saveState('open');
+
+        expect((service as any).update.mock.calls[0][1]).not.toHaveProperty(
+            'status',
+        );
     });
 
     it('looks the existing PR up by repository.id and stops there when it matches', async () => {
@@ -576,6 +1012,8 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
             findByNumberAndRepositoryId: jest.fn().mockResolvedValue(storedPR),
             findByNumberAndRepositoryName: jest.fn().mockResolvedValue(null),
             update: jest.fn().mockResolvedValue(storedPR),
+            // A close is written guarded by the stored state.
+            updateIfLifecycleUnchanged: jest.fn().mockResolvedValue(storedPR),
             appendPrLevelSuggestions: jest.fn(),
         };
         service = new PullRequestsService(
@@ -613,8 +1051,12 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
         await save({ filesUnchanged: true });
 
         expect(handleExisting).not.toHaveBeenCalled();
-        expect(pullRequestsRepository.update).toHaveBeenCalledTimes(1);
-        const [, written] = pullRequestsRepository.update.mock.calls[0];
+        expect(pullRequestsRepository.update).not.toHaveBeenCalled();
+        expect(
+            pullRequestsRepository.updateIfLifecycleUnchanged,
+        ).toHaveBeenCalledTimes(1);
+        const [, , written] =
+            pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls[0];
         expect(written).not.toHaveProperty('commits');
         expect(written).toHaveProperty('status');
     });
@@ -635,8 +1077,162 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
 
         await save();
 
-        const [, written] = pullRequestsRepository.update.mock.calls[0];
+        const [, , written] =
+            pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls[0];
         expect(written).toHaveProperty('commits', []);
+    });
+});
+
+// The code host refused the credential, so the files and commits were not
+// read: the record says so until an event reads them.
+describe('PullRequestsService — a pull request saved without its files', () => {
+    const stubRepository = { id: 'repo-1', name: 'repo' };
+    const stubOrg = { organizationId: 'org-1', teamId: 'team-1' };
+    let stored: Record<string, unknown> | null;
+    let service: PullRequestsService;
+    let pullRequestsRepository: any;
+
+    beforeEach(() => {
+        stored = {
+            uuid: 'pr-uuid-1',
+            organizationId: 'org-1',
+            repository: { id: 'repo-1', name: 'repo' },
+        };
+        pullRequestsRepository = {
+            findByNumberAndRepositoryId: jest.fn(async () => stored),
+            findByNumberAndRepositoryName: jest.fn().mockResolvedValue(null),
+            create: jest.fn(async (pr: unknown) => pr),
+            update: jest.fn(async () => stored),
+            updateIfLifecycleUnchanged: jest.fn(async () => stored),
+            appendPrLevelSuggestions: jest.fn(),
+        };
+        service = new PullRequestsService(
+            pullRequestsRepository as any,
+            {} as any,
+        );
+        jest.spyOn(
+            service as any,
+            'prefetchUsersForExtraction',
+        ).mockResolvedValue(undefined);
+        jest.spyOn(service as any, 'extractUser').mockResolvedValue(null);
+        jest.spyOn(service as any, 'extractUsers').mockResolvedValue([]);
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(stored);
+        jest.spyOn(
+            service as any,
+            'initializeCodeReviewStructure',
+        ).mockResolvedValue({ number: 2, files: [], commits: [] });
+    });
+
+    const save = (options?: SaveDataStructureOptions) =>
+        service.aggregateAndSaveDataStructure(
+            { number: 2, state: 'open', user: { username: 'someone' } },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+            [],
+            undefined,
+            options,
+        );
+    const written = () => {
+        const calls = [
+            ...pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls.map(
+                (call: unknown[]) => call[2],
+            ),
+            ...pullRequestsRepository.update.mock.calls.map(
+                (call: unknown[]) => call[1],
+            ),
+        ];
+        expect(calls).toHaveLength(1);
+        return calls[0];
+    };
+
+    it('marks a new pull request whose files could not be read', async () => {
+        stored = null;
+
+        await save({ filesUnchanged: true, filesPending: true });
+
+        expect(pullRequestsRepository.create.mock.calls[0][0]).toMatchObject({
+            filesPending: true,
+        });
+    });
+
+    it('leaves a new pull request with its files unmarked', async () => {
+        stored = null;
+
+        await save();
+
+        expect(
+            pullRequestsRepository.create.mock.calls[0][0],
+        ).not.toHaveProperty('filesPending');
+    });
+
+    it('marks a stored pull request whose files could not be read', async () => {
+        await save({ filesUnchanged: true, filesPending: true });
+
+        expect(written()).toHaveProperty('filesPending', true);
+    });
+
+    it('clears the mark once an event writes the files', async () => {
+        stored!.filesPending = true;
+
+        await save();
+
+        expect(written()).toHaveProperty('filesPending', false);
+    });
+
+    it("clears the mark on the review's save too", async () => {
+        stored!.filesPending = true;
+
+        await save({ keepStoredState: true });
+
+        expect(written()).toHaveProperty('filesPending', false);
+    });
+
+    it('keeps the mark through an event that read no files', async () => {
+        stored!.filesPending = true;
+
+        await save({ filesUnchanged: true });
+
+        expect(written()).not.toHaveProperty('filesPending');
+    });
+
+    it('writes nothing about it on a pull request that was never marked', async () => {
+        await save();
+
+        expect(written()).not.toHaveProperty('filesPending');
+    });
+
+    describe('hasPendingFiles', () => {
+        it('reads only the mark of the pull request, found by repository id', async () => {
+            stored!.filesPending = true;
+
+            await expect(
+                service.hasPendingFiles(2, stubRepository, stubOrg),
+            ).resolves.toBe(true);
+            expect(
+                pullRequestsRepository.findByNumberAndRepositoryId,
+            ).toHaveBeenCalledWith(2, 'repo-1', stubOrg, {
+                'filesPending': 1,
+                'repository.id': 1,
+            });
+        });
+
+        it('is false for a pull request without the mark, or not stored', async () => {
+            await expect(
+                service.hasPendingFiles(2, stubRepository, stubOrg),
+            ).resolves.toBe(false);
+
+            stored = null;
+            await expect(
+                service.hasPendingFiles(2, stubRepository, stubOrg),
+            ).resolves.toBe(false);
+        });
     });
 });
 
@@ -713,7 +1309,12 @@ describe('PullRequestsService — when a stored file counts as unchanged', () =>
         ['the review mode', { reviewMode: 'light' }, undefined],
         [
             'the model used',
-            { codeReviewModelUsed: { generateSuggestions: 'other', safeguard: 'safe' } },
+            {
+                codeReviewModelUsed: {
+                    generateSuggestions: 'other',
+                    safeguard: 'safe',
+                },
+            },
             undefined,
         ],
     ])('is changed when %s differs', (_label, fieldChange, patchChange) => {

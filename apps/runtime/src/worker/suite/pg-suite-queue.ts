@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 
-import { QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, type QueueEntry } from '@libs/runtime/suite';
+import { QUEUE_BATCH_MAX_SPECS, QUEUE_BATCH_TARGET_MS, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, QUEUE_TAIL_PULL_MS, type QueueEntry } from '@libs/runtime/suite';
 
 /**
  * runtime.runtime_suite_queue (docs/runtime/e2e-suites.md section 6, dynamic queue): the specs of one suite run that no shard has
@@ -40,6 +40,10 @@ export interface ClaimRequest {
     /** The estimated work one pull takes (`QUEUE_BATCH_TARGET_MS`); the head spec is always taken. */
     targetMs?: number;
     maxSpecs?: number;
+    /** What a spec with no estimate weighs against `targetMs` (`batchSize`); absent: the whole target. */
+    unknownMs?: number;
+    /** The shards that share the queue: near its end a pull takes at most its part of what is left (`tailTargetMs`); absent: always `targetMs`. */
+    sharedBy?: number;
 }
 
 /** Pulls that came back empty only because a sibling's pull held the same rows are repeated this many times before the queue is taken to be empty. */
@@ -80,15 +84,20 @@ export class PgSuiteQueue {
                       FOR UPDATE SKIP LOCKED),
                  cand AS (
                    SELECT spec, priority, weight,
-                          COALESCE(sum(COALESCE(est_ms, $6::bigint)) OVER (ORDER BY priority, weight DESC, spec ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before_ms
+                          COALESCE(sum(COALESCE(est_ms, $8::bigint)) OVER (ORDER BY priority, weight DESC, spec ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before_ms
                      FROM head),
-                 pick AS (SELECT spec FROM cand WHERE before_ms < $6::bigint)
+                 goal AS (
+                   SELECT CASE WHEN $9::int IS NULL THEN $6::bigint
+                               ELSE LEAST($6::bigint, GREATEST(${QUEUE_TAIL_PULL_MS}, ceil(COALESCE(sum(COALESCE(est_ms, $8::bigint)), 0) / GREATEST($9::int, 1)))) END AS ms
+                     FROM runtime.runtime_suite_queue
+                    WHERE organization_id = $1 AND suite_run_id = $2 AND state = 'queued'),
+                 pick AS (SELECT cand.spec FROM cand, goal WHERE before_ms < goal.ms)
                  UPDATE runtime.runtime_suite_queue q
                     SET state = 'claimed', claimed_by = $3, claimed_at = $4::timestamptz, attempts = q.attempts + 1,
                         lease_expires_at = $4::timestamptz + ($5::double precision * interval '1 millisecond')
                   WHERE q.organization_id = $1 AND q.suite_run_id = $2 AND q.state = 'queued' AND q.spec IN (SELECT spec FROM pick)
                   RETURNING q.spec, q.priority, q.weight`,
-                [c.organizationId, c.suiteRunId, c.shard, c.now, lease, c.targetMs ?? QUEUE_BATCH_TARGET_MS, c.maxSpecs ?? QUEUE_BATCH_MAX_SPECS],
+                [c.organizationId, c.suiteRunId, c.shard, c.now, lease, c.targetMs ?? QUEUE_BATCH_TARGET_MS, c.maxSpecs ?? QUEUE_BATCH_MAX_SPECS, c.unknownMs ?? c.targetMs ?? QUEUE_BATCH_TARGET_MS, c.sharedBy ?? null],
             );
             if (r.rows.length > 0) {
                 return (r.rows as Array<{ spec: string; priority: number; weight: string | number }>)

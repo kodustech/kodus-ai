@@ -14,6 +14,14 @@ describe('the suite commands', () => {
         expect(RuntimeSuiteRequestedSchema.safeParse({ ...manual, mode: 'shadow' }).success).toBe(false);
     });
 
+    it('takes a benchmark only on a manual CI request with no publish target', () => {
+        const bench = { ...pr, manualCi: true, benchmark: { maxShards: 4, reuseRunner: true } };
+        expect(RuntimeSuiteRequestedSchema.parse(bench)).toEqual(bench);
+        for (const bad of [{ ...bench, manualCi: undefined }, { ...bench, targetId: 'run-1' }, { ...bench, mode: 'run', parentRunAttempt: 1 }, { ...bench, benchmark: { maxShards: 0, reuseRunner: true } }, { ...bench, benchmark: { maxShards: 25, reuseRunner: true } }, { ...bench, benchmark: { maxShards: 2, reuseRunner: true, publish: true } }]) {
+            expect(RuntimeSuiteRequestedSchema.safeParse(bad).success).toBe(false);
+        }
+    });
+
     it('a PR suite request round-trips through the outbox with its own name and the Run lane', () => {
         const msg = runtimeCommandOutboxMessage(RuntimeCommandName.SuiteRequested, pr, 'm-1');
         const body = msg.payload as { eventName?: string; payload?: Record<string, unknown> } & Record<string, unknown>;

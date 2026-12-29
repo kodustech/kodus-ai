@@ -3,8 +3,11 @@ import { durationBetween, formatDurationMs } from "../format";
 import {
     isCheckFinal,
     isTerminalRunState,
+    isUnreachableOnly,
+    runOutcomeLabel,
+    runOutcomeTone,
     runStateLabel,
-    runStateTone,
+    verdictChipLabel,
     type Tone,
 } from "../labels";
 
@@ -27,12 +30,15 @@ export type RunListRow = {
 
 const SEPARATOR = /^\s*(?:·|:|-|\u2014)\s*/;
 
-const checkDetail = (run: RuntimeRunSummary, label: string) => {
+const checkDetail = (run: RuntimeRunSummary, labels: readonly string[]) => {
     if (!run.check || !isCheckFinal(run.state)) return undefined;
     const title = run.check.title.trim();
     if (!title) return undefined;
-    if (title.toLowerCase() === label.toLowerCase()) return undefined;
-    if (title.toLowerCase().startsWith(label.toLowerCase())) {
+    // "Review as code" is the label: the detail is why ("No request reaches these changes").
+    if (isUnreachableOnly(run)) return title.replace(" · review them as code", "");
+    for (const label of labels) {
+        if (title.toLowerCase() === label.toLowerCase()) return undefined;
+        if (!title.toLowerCase().startsWith(label.toLowerCase())) continue;
         const rest = title.slice(label.length);
         if (SEPARATOR.test(rest))
             return rest.replace(SEPARATOR, "") || undefined;
@@ -43,7 +49,12 @@ const checkDetail = (run: RuntimeRunSummary, label: string) => {
 };
 
 export const runListRow = (run: RuntimeRunSummary): RunListRow => {
-    const label = runStateLabel(run.state);
+    // The Run page's and the PR list's words: "Nothing tested" for a partly tested Run that compared no path,
+    // "Review as code" where its check says no request reaches what is left.
+    const label =
+        run.tested === undefined
+            ? runOutcomeLabel(run)
+            : verdictChipLabel(run.state, run.tested, run.check);
     const duration = isTerminalRunState(run.state)
         ? {
               text: formatDurationMs(
@@ -63,8 +74,9 @@ export const runListRow = (run: RuntimeRunSummary): RunListRow => {
           };
     return {
         prTitle: run.prTitle?.trim() || undefined,
-        verdict: { label, tone: runStateTone(run.state) },
-        detail: checkDetail(run, label),
+        verdict: { label, tone: runOutcomeTone(run) },
+        // A check titled before the words changed still starts with the state's own label.
+        detail: checkDetail(run, [label, runStateLabel(run.state)]),
         attempt: run.attempt > 1 ? `attempt ${run.attempt}` : undefined,
         duration,
     };

@@ -214,7 +214,9 @@ export const RunCoverageList = ({
                                     {OUTSIDE_DIFF_MARKER}
                                 </span>
                             )}
-                            {row.via && <ViaNote via={row.via} />}
+                            {row.via && (
+                                <ViaNote via={row.via} alsoVia={row.alsoVia} />
+                            )}
                             <StatusChip tone={row.tone}>{row.label}</StatusChip>
                             <span className="text-text-secondary min-w-0 flex-1 text-sm">
                                 <RichTextView text={row.detail} />

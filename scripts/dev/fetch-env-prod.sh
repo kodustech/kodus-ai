@@ -52,6 +52,11 @@ KEYS=(
     "/prod/kodus-orchestrator/GLOBAL_GITLAB_REDIRECT_URL"
     "/prod/kodus-orchestrator/API_GITLAB_TOKEN_URL"
 
+    # Login OAuth apps: the API uses the same ones as the web.
+    "/prod/kodus-web/WEB_OAUTH_GITHUB_CLIENT_ID"
+    "/prod/kodus-web/WEB_OAUTH_GITHUB_CLIENT_SECRET"
+    "/prod/kodus-web/WEB_OAUTH_GITLAB_CLIENT_ID"
+
     "/prod/kodus-orchestrator/API_GITLAB_CODE_MANAGEMENT_WEBHOOK"
     "/prod/kodus-orchestrator/API_GITHUB_CODE_MANAGEMENT_WEBHOOK"
 

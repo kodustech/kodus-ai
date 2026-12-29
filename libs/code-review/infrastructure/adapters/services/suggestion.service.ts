@@ -36,6 +36,7 @@ import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/pri
 import {
     ISuggestion,
     ISuggestionByPR,
+    SuggestionWrite,
     UpdateSuggestionOptions,
 } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import {
@@ -486,182 +487,391 @@ export class SuggestionService implements ISuggestionService {
                     value,
                 ]),
             ) as Partial<ISuggestion>;
+        const unmeasuredFields = (
+            reason: ImplementationCheckRecord['reason'],
+        ) =>
+            recordFields({
+                checkedAt,
+                version: IMPLEMENTATION_CHECK_VERSION,
+                outcome: 'unmeasured',
+                reason,
+            });
         const LOCATIONS_FIELD = 'implementationCheck.implementedLocations';
         const groupVerdicts: typeof verdicts = [];
         const groupUnmeasured: typeof unmeasured = [];
         const writes = pLimit(IMPLEMENTATION_CHECK_WRITE_CONCURRENCY);
+        const decideGroup = (
+            group: (typeof groupChecks)[number],
+            storedLocations: string[],
+        ) => {
+            const known = new Set([
+                ...group.fixedBefore,
+                ...group.fixedNow,
+                ...storedLocations,
+            ]);
+            return groupImplementationStatus({
+                locations: group.locations,
+                fixed: new Set(
+                    group.locations
+                        .map((location) => location.key)
+                        .filter((key) => known.has(key)),
+                ),
+                partial: group.partial,
+                undecided: group.undecided,
+            });
+        };
+        const raiseOf = (id: string, status: ImplementationStatus) =>
+            raisesImplementationStatus(
+                byId.get(id)?.implementationStatus,
+                status,
+            )
+                ? {
+                      raise: {
+                          status,
+                          notIn: statusesAtOrAbove(status),
+                          updatedAt: checkedAt,
+                      },
+                  }
+                : {};
 
-        await Promise.all([
-            ...groupChecks.map((group) =>
-                writes(async () => {
-                    try {
-                        // Adds what this check found fixed to what is stored and
-                        // reads it all back, in one write.
-                        const stored =
-                            await this.pullRequestService.updateSuggestion(
-                                group.id,
-                                {},
-                                organizationAndTeamData,
-                                {
-                                    pullRequestId,
-                                    addToSet: {
-                                        [LOCATIONS_FIELD]: group.fixedNow,
-                                    },
-                                    // Only what the group is decided from comes back.
-                                    projection: [
-                                        'files.suggestions.id',
-                                        `files.suggestions.${LOCATIONS_FIELD}`,
-                                    ],
-                                },
-                            );
-                        const storedLocations =
-                            stored?.files
-                                ?.flatMap((file) => file.suggestions ?? [])
-                                .find((s) => s.id === group.id)
-                                ?.implementationCheck?.implementedLocations ??
-                            [];
-                        const known = new Set([
-                            ...group.fixedBefore,
-                            ...group.fixedNow,
-                            ...storedLocations,
-                        ]);
-                        const status = groupImplementationStatus({
-                            locations: group.locations,
-                            fixed: new Set(
-                                group.locations
-                                    .map((location) => location.key)
-                                    .filter((key) => known.has(key)),
-                            ),
-                            partial: group.partial,
-                            undecided: group.undecided,
-                        });
-                        if (!status) {
-                            groupUnmeasured.push({
-                                id: group.id,
-                                reason: group.reason,
-                            });
-                            await write(
-                                group.id,
-                                recordFields({
-                                    checkedAt,
-                                    version: IMPLEMENTATION_CHECK_VERSION,
-                                    outcome: 'unmeasured',
-                                    reason: group.reason,
-                                }),
-                            );
-                            return;
-                        }
-                        groupVerdicts.push({ id: group.id, status });
-                        const record = recordFields({
+        // The whole check in at most two updates of the PR document: one adds
+        // the locations found fixed and reads back what is stored, one writes
+        // every record. One write per suggestion rewrote a large document
+        // hundreds of times, and parallel writes to it conflicted and retried.
+        const writeInOneUpdate = async () => {
+            const storedLocations = new Map<string, string[]>();
+            if (groupChecks.length) {
+                const stored =
+                    await this.pullRequestService.updateSuggestionsOfPullRequest(
+                        groupChecks.map((group) => ({
+                            id: group.id,
+                            addToSet: { [LOCATIONS_FIELD]: group.fixedNow },
+                        })),
+                        organizationAndTeamData,
+                        {
+                            pullRequestId,
+                            projection: [
+                                'files.suggestions.id',
+                                `files.suggestions.${LOCATIONS_FIELD}`,
+                            ],
+                        },
+                    );
+                for (const s of stored?.files?.flatMap(
+                    (file) => file.suggestions ?? [],
+                ) ?? []) {
+                    if (s?.id) {
+                        storedLocations.set(
+                            s.id,
+                            s.implementationCheck?.implementedLocations ?? [],
+                        );
+                    }
+                }
+            }
+
+            const batch: SuggestionWrite[] = [];
+            const decided: typeof verdicts = [];
+            const undecided: typeof unmeasured = [];
+            for (const group of groupChecks) {
+                const locations = storedLocations.get(group.id) ?? [];
+                const status = decideGroup(group, locations);
+                // Locations only grow: if another check added some since they
+                // were read, the record is its to write, not this stale one.
+                const locationsSize = locations.length;
+                if (!status) {
+                    undecided.push({ id: group.id, reason: group.reason });
+                    batch.push({
+                        id: group.id,
+                        locationsSize,
+                        set: recordFields({
+                            checkedAt,
+                            version: IMPLEMENTATION_CHECK_VERSION,
+                            outcome: 'unmeasured',
+                            reason: group.reason,
+                        }),
+                    });
+                    continue;
+                }
+                decided.push({ id: group.id, status });
+                batch.push({
+                    id: group.id,
+                    locationsSize,
+                    set: recordFields({
+                        checkedAt,
+                        version: IMPLEMENTATION_CHECK_VERSION,
+                        outcome: 'decided',
+                        verdict: status,
+                    }),
+                    unset: ['implementationCheck.reason'],
+                    ...raiseOf(group.id, status),
+                });
+            }
+            for (const { id, status } of verdicts) {
+                batch.push({
+                    id,
+                    set: {
+                        implementationCheck: {
                             checkedAt,
                             version: IMPLEMENTATION_CHECK_VERSION,
                             outcome: 'decided',
                             verdict: status,
-                        });
-                        const unset = ['implementationCheck.reason'];
+                        },
+                    },
+                    ...raiseOf(id, status),
+                });
+            }
+            // Only the fields this outcome owns: the stored verdict stays
+            // whatever it is now, even if another check wrote it meanwhile.
+            for (const { id, reason } of unmeasured) {
+                batch.push({ id, set: unmeasuredFields(reason) });
+            }
+
+            const raising = batch.filter(
+                (
+                    write,
+                ): write is SuggestionWrite &
+                    Required<Pick<SuggestionWrite, 'raise'>> => !!write.raise,
+            );
+            const written =
+                await this.pullRequestService.updateSuggestionsOfPullRequest(
+                    batch,
+                    organizationAndTeamData,
+                    {
+                        pullRequestId,
+                        // Whether a raise applied is read from what it wrote.
+                        projection: raising.length
+                            ? [
+                                  'files.suggestions.id',
+                                  'files.suggestions.implementationStatus',
+                                  'files.suggestions.updatedAt',
+                              ]
+                            : [],
+                    },
+                );
+            const after = new Map(
+                (
+                    written?.files?.flatMap((file) => file.suggestions ?? []) ??
+                    []
+                )
+                    .filter((s) => s?.id)
+                    .map((s) => [s.id, s]),
+            );
+            for (const { id, raise } of raising) {
+                const stored = after.get(id);
+                if (
+                    stored?.implementationStatus === raise.status &&
+                    stored?.updatedAt &&
+                    new Date(stored.updatedAt).getTime() ===
+                        new Date(raise.updatedAt).getTime()
+                ) {
+                    persisted.push({ id, implementationStatus: raise.status });
+                }
+            }
+            groupVerdicts.push(...decided);
+            groupUnmeasured.push(...undecided);
+        };
+
+        const writeOneByOne = () =>
+            Promise.all([
+                ...groupChecks.map((group) =>
+                    writes(async () => {
+                        try {
+                            // Adds what this check found fixed to what is stored and
+                            // reads it all back, in one write.
+                            const stored =
+                                await this.pullRequestService.updateSuggestion(
+                                    group.id,
+                                    {},
+                                    organizationAndTeamData,
+                                    {
+                                        pullRequestId,
+                                        addToSet: {
+                                            [LOCATIONS_FIELD]: group.fixedNow,
+                                        },
+                                        // Only what the group is decided from comes back.
+                                        projection: [
+                                            'files.suggestions.id',
+                                            `files.suggestions.${LOCATIONS_FIELD}`,
+                                        ],
+                                    },
+                                );
+                            const storedLocations =
+                                stored?.files
+                                    ?.flatMap((file) => file.suggestions ?? [])
+                                    .find((s) => s.id === group.id)
+                                    ?.implementationCheck
+                                    ?.implementedLocations ?? [];
+                            const status = decideGroup(group, storedLocations);
+                            // As in the single update: written only while no
+                            // other check added locations since they were read.
+                            const implementedLocationsSize =
+                                storedLocations.length;
+                            if (!status) {
+                                groupUnmeasured.push({
+                                    id: group.id,
+                                    reason: group.reason,
+                                });
+                                await write(
+                                    group.id,
+                                    recordFields({
+                                        checkedAt,
+                                        version: IMPLEMENTATION_CHECK_VERSION,
+                                        outcome: 'unmeasured',
+                                        reason: group.reason,
+                                    }),
+                                    { implementedLocationsSize },
+                                );
+                                return;
+                            }
+                            groupVerdicts.push({ id: group.id, status });
+                            const record = recordFields({
+                                checkedAt,
+                                version: IMPLEMENTATION_CHECK_VERSION,
+                                outcome: 'decided',
+                                verdict: status,
+                            });
+                            const unset = ['implementationCheck.reason'];
+                            if (
+                                raisesImplementationStatus(
+                                    byId.get(group.id)?.implementationStatus,
+                                    status,
+                                ) &&
+                                (await write(
+                                    group.id,
+                                    {
+                                        ...record,
+                                        implementationStatus: status,
+                                        updatedAt: checkedAt,
+                                    },
+                                    {
+                                        implementationStatusNotIn:
+                                            statusesAtOrAbove(status),
+                                        unset,
+                                        implementedLocationsSize,
+                                    },
+                                ))
+                            ) {
+                                persisted.push({
+                                    id: group.id,
+                                    implementationStatus: status,
+                                });
+                                return;
+                            }
+                            await write(group.id, record, {
+                                unset,
+                                implementedLocationsSize,
+                            });
+                        } catch (error) {
+                            // Only a record the store cannot extend (stored as
+                            // null or a non-object) is left behind, so the other
+                            // suggestions are still written and resolved. Any
+                            // other failure may pass on a retry: it fails the
+                            // check, as it did before groups were checked.
+                            if (
+                                (error as { code?: number })?.code !==
+                                MONGO_PATH_NOT_VIABLE
+                            ) {
+                                throw error;
+                            }
+                            this.logger.error({
+                                message: `Implementation check could not record a grouped suggestion of PR#${prNumber}`,
+                                context: SuggestionService.name,
+                                error,
+                                metadata: {
+                                    organizationAndTeamData,
+                                    prNumber,
+                                    suggestionId: group.id,
+                                },
+                            });
+                        }
+                    }),
+                ),
+                ...verdicts.map(({ id, status }) =>
+                    writes(async () => {
+                        const record: ImplementationCheckRecord = {
+                            checkedAt,
+                            version: IMPLEMENTATION_CHECK_VERSION,
+                            outcome: 'decided',
+                            verdict: status,
+                        };
                         if (
                             raisesImplementationStatus(
-                                byId.get(group.id)?.implementationStatus,
+                                byId.get(id)?.implementationStatus,
                                 status,
-                            ) &&
-                            (await write(
-                                group.id,
+                            )
+                        ) {
+                            const raised = await write(
+                                id,
                                 {
-                                    ...record,
                                     implementationStatus: status,
+                                    implementationCheck: record,
                                     updatedAt: checkedAt,
                                 },
                                 {
                                     implementationStatusNotIn:
                                         statusesAtOrAbove(status),
-                                    unset,
                                 },
-                            ))
-                        ) {
-                            persisted.push({
-                                id: group.id,
-                                implementationStatus: status,
-                            });
-                            return;
+                            );
+                            if (raised) {
+                                persisted.push({
+                                    id,
+                                    implementationStatus: status,
+                                });
+                                return;
+                            }
                         }
-                        await write(group.id, record, { unset });
-                    } catch (error) {
-                        // Only a record the store cannot extend (stored as
-                        // null or a non-object) is left behind, so the other
-                        // suggestions are still written and resolved. Any
-                        // other failure may pass on a retry: it fails the
-                        // check, as it did before groups were checked.
-                        if (
-                            (error as { code?: number })?.code !==
-                            MONGO_PATH_NOT_VIABLE
-                        ) {
-                            throw error;
-                        }
-                        this.logger.error({
-                            message: `Implementation check could not record a grouped suggestion of PR#${prNumber}`,
-                            context: SuggestionService.name,
-                            error,
-                            metadata: {
-                                organizationAndTeamData,
-                                prNumber,
-                                suggestionId: group.id,
-                            },
-                        });
-                    }
-                }),
-            ),
-            ...verdicts.map(({ id, status }) =>
-                writes(async () => {
-                    const record: ImplementationCheckRecord = {
-                        checkedAt,
-                        version: IMPLEMENTATION_CHECK_VERSION,
-                        outcome: 'decided',
-                        verdict: status,
-                    };
-                    if (
-                        raisesImplementationStatus(
-                            byId.get(id)?.implementationStatus,
-                            status,
-                        )
-                    ) {
-                        const raised = await write(
-                            id,
-                            {
-                                implementationStatus: status,
-                                implementationCheck: record,
-                                updatedAt: checkedAt,
-                            },
-                            {
-                                implementationStatusNotIn:
-                                    statusesAtOrAbove(status),
-                            },
-                        );
-                        if (raised) {
-                            persisted.push({
+                        await write(id, { implementationCheck: record });
+                    }),
+                ),
+                ...unmeasured.map(({ id, reason }) =>
+                    writes(async () => {
+                        try {
+                            await write(id, unmeasuredFields(reason));
+                        } catch (error) {
+                            if (
+                                (error as { code?: number })?.code !==
+                                MONGO_PATH_NOT_VIABLE
+                            ) {
+                                throw error;
+                            }
+                            // A record stored as null holds no verdict to
+                            // keep: it is replaced whole, but only while it is
+                            // still null, so one another check wrote stays.
+                            const replaced = await write(
                                 id,
-                                implementationStatus: status,
-                            });
-                            return;
+                                {
+                                    implementationCheck: {
+                                        checkedAt,
+                                        version: IMPLEMENTATION_CHECK_VERSION,
+                                        outcome: 'unmeasured',
+                                        reason,
+                                    },
+                                },
+                                { implementationCheckIsNull: true },
+                            );
+                            // Another check wrote a record in between: this
+                            // outcome goes on top of it, field by field.
+                            if (!replaced) {
+                                await write(id, unmeasuredFields(reason));
+                            }
                         }
-                    }
-                    await write(id, { implementationCheck: record });
-                }),
-            ),
-            ...unmeasured.map(({ id, reason }) =>
-                writes(() => {
-                    const last = byId.get(id)?.implementationCheck?.verdict;
-                    return write(id, {
-                        implementationCheck: {
-                            checkedAt,
-                            version: IMPLEMENTATION_CHECK_VERSION,
-                            outcome: 'unmeasured',
-                            reason,
-                            ...(last ? { verdict: last } : {}),
-                        },
-                    });
-                }),
-            ),
-        ]);
+                    }),
+                ),
+            ]);
+
+        try {
+            await writeInOneUpdate();
+        } catch (error) {
+            // A record stored as null cannot take a field: the single update
+            // fails whole, so each suggestion is written alone, and the one
+            // that cannot be is left behind as before.
+            if ((error as { code?: number })?.code !== MONGO_PATH_NOT_VIABLE) {
+                throw error;
+            }
+            persisted.length = 0;
+            groupVerdicts.length = 0;
+            groupUnmeasured.length = 0;
+            await writeOneByOne();
+        }
         verdicts.push(...groupVerdicts);
         unmeasured.push(...groupUnmeasured);
 

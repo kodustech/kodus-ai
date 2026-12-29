@@ -148,6 +148,10 @@ func (a *Agent) upRequest(c *claims.Claim, workload driver.MachineRef, file []by
 		AppEnvironment: appEnv, ExcludeRunner: runner,
 		Ref: workload, Compose: file, ProjectDir: dir, WorkspaceRoot: a.workspaceRoot(c),
 		CellTrust: a.cellTrustFor(c, a.cfg.CellTrust), Canaries: canaries, BuildSecrets: secretEnv(c), Coverage: a.coverageOf(c), Output: output,
+		Redact: func(text string) string {
+			clean, _ := a.claimRedactor(c).String(text) // built when it is called: the app's own values are read during the boot
+			return clean
+		},
 		SharedImages: sharedImagesOf(c.Acquire),
 	})
 }

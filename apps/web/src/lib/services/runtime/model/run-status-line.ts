@@ -2,6 +2,7 @@ import type { RunPublication, RuntimeRun } from "../contracts";
 import { formatDurationMs, shortSha } from "../format";
 import { runStateLabel } from "../labels";
 import { baseVersionLabel } from "./base-version";
+import { queueWaitSentence } from "./capacity-wait";
 import { publicationLine, type PublicationKind } from "./publication";
 
 // The Run page's one status line and its one warning: short, from the record.
@@ -13,7 +14,8 @@ export const runStatusLine = (
     run: Pick<
         RuntimeRun,
         "state" | "headSha" | "baseSha" | "baseBranch" | "reason"
-    >,
+    > &
+        Partial<Pick<RuntimeRun, "queueWait">>,
     regressions: number,
     totalMs?: number,
 ): string => {
@@ -22,6 +24,10 @@ export const runStatusLine = (
         parts.push(`✕ ${plural(Math.max(regressions, 1), "regression")}`);
     else if (run.state === "no_regressions") parts.push("✓ No regressions");
     else parts.push(runStateLabel(run.state));
+    // A queued Run says which limit holds it, as the worker's queue line named it.
+    const queueWait =
+        run.state === "queued" ? queueWaitSentence(run.queueWait) : undefined;
+    if (queueWait) parts.push(queueWait);
     if (
         run.reason &&
         run.state !== "regression" &&

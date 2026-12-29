@@ -3,10 +3,10 @@
 The Run's intent phase: for each finding the gate produced, whether the change looks unintended or uncertain, and the repository test a model `intended` points at. It runs in the runtime-worker, inside the Run workflow after the replay (`worker/run/run-orchestrator.ts`), as durable steps. It can only downgrade a finding's intent; it never changes a verdict, removes a finding or leads to success.
 
 ## Owns
-- The classifier: `intent-classifier.ts` `IntentClassifier.classify` (one `runtime.intent` turn through the `LlmGateway`, apart from the agent and without its exploration), the answer held to its contract by `decide` (never `intended`: a model `intended` with a backing test is `uncertain` naming the test), and `downgrade` (unintended → uncertain → intended, never back).
-- Which test a model `intended` may name: `intentEvidence` (a test that existed on base, not added or changed by the PR, ran and passed on both sides, and exercises the finding's entry point). It never clears a finding: the PR's machine runs it and the PR's code decides its exit code, and a pre-existing test passing on both sides is also what a regression the tests do not cover looks like (s1-security-crosscut S1-02). Only the diff (`libs/runtime/gate` `decideIntendedChange`) makes a finding `intended`.
+- The classifier: `intent-classifier.ts` `IntentClassifier.classify` (one `runtime.intent` turn through the `LlmGateway`, apart from the agent and without its exploration), the answer held to its contract by `decide` (`intended` only with a sentence of the PR author's text that `authorQuoteOf` finds there, `intendedBy: text`; with only a backing test it is `uncertain` naming the test), and `downgrade` (unintended → uncertain → intended, never back).
+- Which test a model `intended` may name: `intentEvidence` (a test that existed on base, not added or changed by the PR, ran and passed on both sides, and exercises the finding's entry point). It never clears a finding: the PR's machine runs it and the PR's code decides its exit code, and a pre-existing test passing on both sides is also what a regression the tests do not cover looks like (s1-security-crosscut S1-02). Only the diff (`libs/runtime/gate` `decideIntendedChange`) or the author's quoted sentence makes a finding `intended`, and neither makes a Run green: it ends partly tested and a person confirms.
 - Classifying a Run's findings: `classifyIntents`, `INTENT_CONCURRENCY` (4) at a time, one step per finding (`intent:<i>:<probeId>`), started in index order. A finding the diff already explains arrives intended (`libs/runtime/gate` `decideIntendedChange`) and spends no turn.
-- The intent author's turn: `intent-author.ts` `IntentAuthor.author`, one `runtime.intent_author` call through the `LlmGateway` with the prompt and checks of `libs/runtime/planner/intent-author.ts`. It asks for `INTENT_AUTHOR_LIMITS.maxOutputTokens` and asks once more when the answer is not the JSON asked for (both turns counted). No description and no linked task: no call (`no_stated_intent`); an LLM error or a spent budget: `unavailable`, the Run compares with the base only; only `rethrow` stops the Run.
+- The intent author's turn: `intent-author.ts` `IntentAuthor.author`, one `runtime.intent_author` call through the `LlmGateway` with the prompt and checks of `libs/runtime/planner/intent-author.ts`. It asks for `INTENT_AUTHOR_LIMITS.maxOutputTokens` and asks once more when the answer is not the JSON asked for (both turns counted). Probes the checks refused for their shape are asked again once (`repair`: asked, repaired, dropped), all inside the caller's one step and counted in the usage; no repair turn once the Run is stopped or has less than `INTENT_REPAIR_TIMEOUT_MS` plus `INTENT_REPAIR_RESERVE_MS` left (`IntentAuthorBounds`); the turn carries the Run's abort signal and a deadline (`LlmRequest` `signal`, `deadline`), and a failed or aborted one keeps the first answer's probes. No description and no linked task: no call (`no_stated_intent`); an LLM error or a spent budget: `unavailable`, the Run compares with the base only; only `rethrow` stops the Run.
 - Running the tests the planner named: `test-runs.ts` `runPlannedTests` (a command outside the planned-test shape, `libs/runtime/contracts` `plannedTestCommandProblem`, never runs; reset to the side's pinned image or round snapshot, exec with `TEST_TIMEOUT_MS`, exit 0 = pass; one cast grant per side and step, read back for canaries).
 
 ## Does not own
@@ -17,7 +17,7 @@ The Run's intent phase: for each finding the gate produced, whether the change l
 ## Rules and limits
 - Tests are internal evidence: they never decide a verdict, they only feed this classifier.
 - An LLM error, a spent budget or an answer outside the three intents leaves the finding `uncertain`; only what the caller marks with `rethrow` (the canary detector) stops the Run.
-- `pr_destabilizes_machine` is never intended.
+- `pr_destabilizes_machine`, a 5xx and an error on a new endpoint are never intended. A fork's or a bot's text is never read (`intentSourcesOf`), nor Kody's summary.
 - Only the outcome and the cast's ref are checkpointed; a test's output never leaves its step. A canary in a cast is redacted in the store and halts the Run.
 - Step ids are the workflow's contract ([apps/runtime/AGENTS.md](../../../AGENTS.md) "Workflow code (DBOS)").
 
@@ -36,14 +36,17 @@ Files (3, tests apart): `intent-author.ts`, `intent-classifier.ts`, `test-runs.t
 
 Imports these Runtime modules:
 
+- [`apps/runtime/src/shared`](../../shared/AGENTS.md)
 - [`apps/runtime/src/worker/agent`](../agent/AGENTS.md)
 - [`apps/runtime/src/worker/canary`](../canary/AGENTS.md)
 - [`apps/runtime/src/worker/env`](../env/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../run/AGENTS.md)
 - [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)
 - [`libs/runtime/environment`](../../../../../libs/runtime/environment/AGENTS.md)
+- [`libs/runtime/gate`](../../../../../libs/runtime/gate/AGENTS.md)
 - [`libs/runtime/planner`](../../../../../libs/runtime/planner/AGENTS.md)
 - [`libs/runtime/probe`](../../../../../libs/runtime/probe/AGENTS.md)
+- [`libs/runtime/redaction`](../../../../../libs/runtime/redaction/AGENTS.md)
 - [`libs/runtime/run`](../../../../../libs/runtime/run/AGENTS.md)
 
 Imported by:

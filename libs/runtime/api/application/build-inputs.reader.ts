@@ -16,7 +16,7 @@ const BATCH_SIZE = 50;
  * rebuild, never serve a template that skipped a dependency change.
  */
 export async function readBuildInputsDigest(
-    git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'readFilesAtCommit' | 'listFilesAtCommit' | 'listFileSizesAtCommit'>,
+    git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'readFilesAtCommit' | 'listFilesAtCommit' | 'listFileSizesAtCommit' | 'readSubmoduleAtCommit'>,
     target: Target,
     recipeContent: string | null,
 ): Promise<string | undefined> {
@@ -29,6 +29,13 @@ export async function readBuildInputsDigest(
         const paths = buildInputPathsOf(listing, parsed?.ok ? parsed.recipe.composeFiles : []);
         if (paths.length === 0 || paths.length > BUILD_INPUTS_MAX_FILES) return undefined;
         const entries: Array<{ path: string; digest: string }> = [];
+        // A submodule's files are not in the listing (a gitlink is no blob): its pinned commit stands for them, so a change
+        // of pin alone is a new key. Unreadable: no digest, the template keys on the commit.
+        for (const path of parsed?.ok ? (parsed.recipe.submodules ?? []) : []) {
+            const pin = git.readSubmoduleAtCommit ? await git.readSubmoduleAtCommit({ ...target, path }) : 'unsupported_platform';
+            if (!pin || pin === 'unsupported_platform') return undefined;
+            entries.push({ path: `submodule:${path}`, digest: `gitlink:${pin.sha}` });
+        }
         // Keep the original six-file memory ceiling even for a tree full of large lockfiles.
         // Unknown sizes reserve a full slot. Batch small manifests into a single provider query.
         const sizes = new Map(sized?.map(({ path, size }) => [path, size]));

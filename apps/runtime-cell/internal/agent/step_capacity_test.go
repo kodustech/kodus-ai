@@ -131,15 +131,18 @@ func TestCancelledClaimStepHoldsCapacityUntilItsWorkReturns(t *testing.T) {
 	h.a.Wait()
 }
 
-// waitingResultSender holds every delivery until ack. A slow host can time
-// the first delivery out and retry it, so started closes once.
+// waitingResultSender holds every delivery until ack. started closes on the
+// step's result, not on what the claim still had to tell when the sender came
+// in; a slow host can time that delivery out and retry it, so it closes once.
 type waitingResultSender struct {
 	started, ack chan struct{}
 	once         *sync.Once
 }
 
-func (s waitingResultSender) Request(ctx context.Context, _ protocol.Header, _ any) error {
-	s.once.Do(func() { close(s.started) })
+func (s waitingResultSender) Request(ctx context.Context, _ protocol.Header, body any) error {
+	if _, ok := body.(*protocol.StepResultBody); ok {
+		s.once.Do(func() { close(s.started) })
+	}
 	select {
 	case <-s.ack:
 		return nil

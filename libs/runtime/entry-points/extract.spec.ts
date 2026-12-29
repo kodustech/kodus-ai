@@ -4,6 +4,19 @@ import { changedLines, DIFF_TRUNCATED_MARKER_PATH, extractEntryPoints, routesSer
 const ids = (files: Parameters<typeof extractEntryPoints>[0]) =>
     extractEntryPoints(files).map((e) => `${e.kind}|${e.id}`);
 
+describe('documentation and tests never become an unmapped entry point (run-state.ts onlyUnreachableLeft relies on it)', () => {
+    it.each(['README.md', 'docs/README.md', 'CHANGELOG.md', 'LICENSE', '.github/ISSUE_TEMPLATE/bug.md', 'src/orders/orders.spec.ts', 'test/__tests__/cart.js', 'apps/api/test/orders.test.ts', 'src/agent/evals/pause.eval.ts', 'src/agent/evals/recordings/pause.json'])(
+        '%s gives no entry point',
+        (path) => {
+            expect(extractEntryPoints([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toEqual([]);
+        },
+    );
+});
+
+it.each(['src/agent/evals/score.ts', 'src/recordings/list.json', 'src/eval.ts'])('%s is the app\'s own file and stays an entry point', (path) => {
+    expect(ids([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toEqual([`unmapped|unmapped:${path}`]);
+});
+
 describe('changedLines', () => {
     it('reads added lines from a unified diff', () => {
         expect(changedLines('@@ -10,2 +10,3 @@\n a\n+b\n c')).toEqual([11]);
@@ -25,6 +38,113 @@ describe('extractEntryPoints', () => {
         ].join('\n');
         const patch = '@@ -6,2 +6,2 @@\n     create() {\n-        return 1;\n+        return 2;';
         expect(ids([{ path: 'src/orders/orders.controller.ts', content, patch }])).toEqual(['http_route|POST /orders']);
+    });
+
+    it('maps a NestJS handler whose controller prefix is a constant of the same file', () => {
+        const content = [
+            "export const THINGS_PATH = '/things/events';",
+            '',
+            '@Public()',
+            '@Controller(THINGS_PATH)',
+            'export class ThingsController {',
+            "    @Post('/created')",
+            '    created(@Body() body: Body) {',
+            '        return 1;',
+            '    }',
+            '',
+            "    @Post('/changed')",
+            '    async changed(@Body() body: Body) {',
+            '        await this.useCase.execute(body);',
+            "        return 'ok';",
+            '    }',
+            '}',
+        ].join('\n');
+        const patch = '@@ -12,0 +13,1 @@\n+        await this.useCase.execute(body);';
+        expect(ids([{ path: 'src/things.controller.ts', content, patch }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
+    it('reads a constant prefix whose name has a $ as that name only', () => {
+        const content = ["export const $PATH = '/things/events';", "export const xPATH = '/other';", '@Controller($PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -7,1 +7,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
+    it.each([
+        ["export const THINGS_PATH = 'api' + VERSION;"],
+        ["// const THINGS_PATH = '/old';"],
+    ])('keeps a NestJS controller unmapped when its constant prefix is not a plain string: %s', (decl) => {
+        const content = [decl, '@Controller(THINGS_PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -6,1 +6,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it.each([
+        ["@Controller('things/events',)"],
+        ["@Controller(THINGS_PATH,)"],
+        ["@Controller({ path: 'things/events', version: '1' })"],
+        ["@Controller({ version: '1', path: \"/things/events\", })"],
+    ])('reads the prefix of %s', (decorator) => {
+        const content = ["export const THINGS_PATH = 'things/events';", decorator, 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -6,1 +6,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
+    it.each([
+        ["@Controller({ path: PATHS.things })"],
+        ["@Controller({ path: ['a', 'b'] })"],
+        ["@Controller({ path: `v${VERSION}` })"],
+        ["@Controller({ ...options })"],
+    ])('keeps a NestJS controller unmapped when its options object gives no plain path: %s', (decorator) => {
+        const content = [decorator, 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -5,1 +5,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it.each([
+        [['/* const THINGS_PATH = \'/old\'; */']],
+        [['/*', "const THINGS_PATH = '/old';", '*/']],
+        [['function paths() {', "const THINGS_PATH = '/local';", '  return THINGS_PATH;', '}']],
+        [['export function paths() {', "    const THINGS_PATH = '/local';", '    return THINGS_PATH;', '}']],
+    ])('reads a controller constant only at module scope, outside comments: %j', (decl) => {
+        const content = [...decl, '@Controller(THINGS_PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        const at = decl.length + 5;
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: `@@ -${at},1 +${at},1 @@\n-        return 1;\n+        return 2;` }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it('a wildcard route never opens a comment that hides the constant or the routes after it', () => {
+        const content = [
+            "const OLD = 'files/*';",
+            "export const THINGS_PATH = 'things';",
+            '// @Controller(\'old\')',
+            '@Controller(THINGS_PATH)',
+            'export class ThingsController {',
+            "    @Get('files/*')",
+            '    files() {',
+            '        return 1;',
+            '    }',
+            "    @Post('/changed')",
+            '    changed() {',
+            '        return 2;',
+            '    }',
+            '}',
+        ].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -12,1 +12,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/changed']);
+    });
+
+    it('keeps a NestJS controller unmapped when its prefix is a template with a substitution', () => {
+        const content = ['@Controller(`/v${VERSION}/things`)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -5,1 +5,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it('keeps a NestJS controller unmapped when its prefix is a constant it imports', () => {
+        const content = [
+            "import { THINGS_PATH } from './paths';",
+            '@Controller(THINGS_PATH)',
+            'export class ThingsController {',
+            "    @Post('/changed')",
+            '    changed() {',
+            '        return 2;',
+            '    }',
+            '}',
+        ].join('\n');
+        const patch = '@@ -6,1 +6,1 @@\n-        return 1;\n+        return 2;';
+        expect(ids([{ path: 'src/things.controller.ts', content, patch }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
     });
 
     it('maps an Express route call', () => {
@@ -442,5 +562,63 @@ describe('extractEntryPoints: only what the diff reaches (planner-eval.md P5, P6
             '] satisfies RouteConfig;',
         ].join('\n');
         expect(routesServedBy({ path: 'app/routes.ts', content }).sort()).toEqual(['ALL /', 'ALL /about', 'ALL /concerts', 'ALL /concerts/:city', 'ALL /login'].sort());
+    });
+});
+
+describe('Nuxt (Nitro) server routes: the file is the route', () => {
+    const content = 'export default defineEventHandler(async (event) => {\n    return { page: getQuery(event).page };\n});\n';
+    const added = (path: string, text = content) =>
+        extractEntryPoints([{ path, content: text, patch: `@@ -0,0 +1,3 @@\n${text.trimEnd().split('\n').map((l) => `+${l}`).join('\n')}` }]);
+
+    it.each([
+        ['apps/admin/server/api/agents/experiments.get.ts', 'GET /api/agents/experiments'],
+        ['server/api/tokens/[jti]/revoke.post.ts', 'POST /api/tokens/:jti/revoke'],
+        ['server/api/agents/[id]/index.put.ts', 'PUT /api/agents/:id'],
+        ['server/api/schedules/[...slug].delete.ts', 'DELETE /api/schedules/*slug'],
+        ['server/api/(admin)/deliveries.csv.get.ts', 'GET /api/deliveries.csv'],
+        ['server/routes/feed.ts', 'ALL /feed'],
+        ['server/api/[...].ts', 'ALL /api/*'],
+        ['server/routes/index.get.ts', 'GET /'],
+        ['server/api/debug.get.dev.ts', 'GET /api/debug'],
+    ])('%s serves %s, new with its file', (path, id) => {
+        const [method, route] = id.split(' ');
+        expect(added(path)).toEqual([{ id, kind: 'http_route', match: { file: path, method, route }, added: true }]);
+        expect(routesServedBy({ path, content })).toEqual([id]);
+    });
+
+    it('reads the project\'s own wrapper of an event handler', () => {
+        expect(added('server/api/me.get.ts', 'export default defineAdminHandler<{ body: Body }>({ role: "admin" }, async () => 1);\n')[0].id).toBe('GET /api/me');
+    });
+
+    it('is not new when the diff only changes the file', () => {
+        const patch = "@@ -1,3 +1,3 @@\n export default defineEventHandler(async (event) => {\n-    return {};\n+    return { page: getQuery(event).page };\n });";
+        expect(extractEntryPoints([{ path: 'server/api/orders.get.ts', content, patch }])).toEqual([
+            { id: 'GET /api/orders', kind: 'http_route', match: { file: 'server/api/orders.get.ts', method: 'GET', route: '/api/orders' } },
+        ]);
+    });
+
+    it('is not new when the file only moved to another path of the same route', () => {
+        const rows = (sign: string) => content.trimEnd().split('\n').map((l) => `${sign}${l}`).join('\n');
+        const moved = extractEntryPoints([
+            { path: 'server/api/orders.get.ts', patch: `@@ -1,3 +0,0 @@\n${rows('-')}` },
+            { path: 'server/api/orders/index.get.ts', content, patch: `@@ -0,0 +1,3 @@\n${rows('+')}` },
+        ]);
+        expect(moved.filter((e) => e.kind === 'http_route')).toEqual([
+            { id: 'GET /api/orders', kind: 'http_route', match: { file: 'server/api/orders/index.get.ts', method: 'GET', route: '/api/orders' } },
+        ]);
+    });
+
+    it.each([
+        ['a line comment', '// export default defineEventHandler(list)\nexport const page = 1;\n'],
+        ['a block comment', '/*\nexport default defineEventHandler(list)\n*/\nexport const page = 1;\n'],
+        ['a template string', 'export const sample = `\nexport default defineEventHandler(list)\n`;\n'],
+    ])('%s that names a handler is no route', (_, text) => {
+        expect(added('server/api/helpers.ts', text).map((e) => e.id)).toEqual(['unmapped:server/api/helpers.ts']);
+    });
+
+    it('leaves a module of a server/api folder that is no event handler to the other readers', () => {
+        const express = "const router = Router();\nrouter.get('/users', list);\nexport default router;\n";
+        expect(added('server/api/users.ts', express).map((e) => e.id)).toEqual(['GET /users']);
+        expect(added('server/api/helpers.ts', 'export const page = (n: number) => n + 1;\n').map((e) => e.id)).toEqual(['unmapped:server/api/helpers.ts']);
     });
 });

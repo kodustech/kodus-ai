@@ -8,7 +8,7 @@ import { isRoutingRefusal } from "@libs/llm/routing-refusal";
  * insufficient balance or a suspended/expired account" for every failure, and a
  * customer with credit and an active key, rate limited on a free model, went
  * looking at billing (#1871). When the category is unknown the banner names no
- * cause at all: the provider's own answer is under "Show details".
+ * cause. Details show the error summary and HTTP status when available.
  */
 export function byokFailureCopy(
     provider: string,
@@ -16,7 +16,7 @@ export function byokFailureCopy(
     detail: {
         /** The backend classifier's verdict, decided on the full error text. */
         routingRefusal?: boolean;
-        /** The provider's own sentence (`sampleError` on the notification). */
+        /** Older notifications may include a provider message in sampleError. */
         providerMessage?: string;
     } = {},
 ): { title: string; body: string } {
@@ -62,12 +62,12 @@ export function byokFailureCopy(
         case "REQUEST_REJECTED":
             return {
                 title: `${provider} is refusing requests for the configured model`,
-                body: `${provider} refused the requests as sent for this model, often a parameter it does not accept on that endpoint. Its answer is in the details below. ${tail}`,
+                body: `${provider} rejected the request. Check that the endpoint supports the selected model and its configured parameters. ${tail}`,
             };
         default:
             return {
                 title: `Reviews on your ${provider} model are failing`,
-                body: `${provider} returned errors on recent requests. Its latest answer is in the details below. ${tail}`,
+                body: `${provider} returned errors on recent requests. See the error summary below. ${tail}`,
             };
     }
 }

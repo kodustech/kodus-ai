@@ -37,6 +37,23 @@ describe('an admission refused because the fleet gave the host up', () => {
     });
 });
 
+// The Run page reads one story for a template the Run waited for: the environment's setup failed (template_failed, the user's
+// move), or Kodus could not make its image (template_unavailable, Kodus's move, retried automatically). Never "run it again".
+describe('an admission refused because the template the Run waited for is not there', () => {
+    it.each([
+        ['template_failed', 'setup_failed', HOST_FAILURE_WORDS.template_failed.fix],
+        ['template_unavailable', 'host_template_unavailable', HOST_FAILURE_WORDS.template_unavailable.fix],
+    ] as const)('%s ends the Run could_not_boot with the diagnosis of its own words', async (failure, cause, fix) => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        const { deps, projection, published } = inMemoryRunDeps({ env: blockedEnv(env, hostFailedBlocked(`host:${failure}`)!) });
+        const req = shopRunRequest();
+        await projection.upsert(req.runId, { attempt: req.attempt, organizationId: req.organizationId, state: 'queued', requestedAt: req.requestedAt });
+        expect((await runRuntimeRun(req, deps, { noCapacityWait: true })).state).toBe('could_not_boot');
+        const report = (published as Array<{ kind?: string; progress?: unknown; report?: { diagnosis?: { cause: string; fix: string } } }>).filter((p) => p.kind === 'comment' && !p.progress).at(-1)?.report;
+        expect(report?.diagnosis).toMatchObject({ cause, fix });
+    });
+});
+
 // A Run whose environment asked a machine size no host pool serves was refused `size_unavailable` (not retryable) and
 // ended errored "Runtime admission: size_unavailable; Run again", though running again is refused the same way.
 describe('an admission refused because no host of the machine size serves the org', () => {

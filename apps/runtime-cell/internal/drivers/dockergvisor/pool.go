@@ -59,6 +59,9 @@ func (d *Driver) PoolCreate(ctx context.Context, spec driver.PoolSpec) (driver.P
 	if err != nil {
 		return undo(err)
 	}
+	d.mu.Lock()
+	d.machineLocked(ref.MachineID).poolData = keys
+	d.mu.Unlock()
 	d.log().Info("pool.created", "machine", ref.MachineID, "env", spec.EnvironmentID, "volumes", restored)
 	return driver.PoolMachine{Network: net, Workload: ref, OrgID: spec.OrgID, EnvironmentID: spec.EnvironmentID, ImageID: spec.ImageID, ClaimSize: spec.ClaimSize, HardExpiresAt: spec.HardExpiresAt}, nil
 }

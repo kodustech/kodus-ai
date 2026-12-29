@@ -1,9 +1,14 @@
 import { Injectable, Inject, BadRequestException } from '@nestjs/common';
+import { type OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { ModuleRef } from '@nestjs/core';
 import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integration-service.decorator';
 import { dataCenterConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
 import { IntegrationConfigKey, PlatformType } from '@libs/core/domain/enums';
 import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     IIntegrationService,
@@ -514,6 +519,20 @@ export class BitbucketService implements Omit<
         return impl.userCanWrite?.(params);
     }
 
+    /**
+     * Read on the connection's own implementation: Cloud and Data Center
+     * store comments apart, so a failed lookup of the stored auth throws
+     * rather than reading a Data Center comment on Cloud.
+     */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.readComment?.(params);
+    }
+
     // Kody Runtime source and reads: each forwards to the connection's
     // implementation (codeManagement.service.ts checks the method here).
 
@@ -842,6 +861,17 @@ export class BitbucketService implements Omit<
             params.organizationAndTeamData,
         );
         return impl.getReviewStatusByPullRequest(params);
+    }
+
+    async getOwnApprovalState(params: any): Promise<OwnApprovalState | null> {
+        // A connection that cannot be read is not guessed to be Cloud: the
+        // state stays unknown.
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        ).catch(() => undefined);
+        // Data Center's Auto Unapprove leaves no trace that tells it from a
+        // person withdrawing the approval: it has no reader.
+        return (await impl?.getOwnApprovalState?.(params)) ?? null;
     }
 
     async checkIfPullRequestShouldBeApproved(params: any) {

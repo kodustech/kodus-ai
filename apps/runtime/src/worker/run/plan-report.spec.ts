@@ -96,6 +96,18 @@ describe('planReportOf', () => {
         expect(r.cannotProve.length).toBeLessThan(10);
     });
 
+    it('near the cap it leaves out the further files of a probe before it drops any probe', () => {
+        const alsoVia = Array.from({ length: 20 }, (_, i) => `src/${'x'.repeat(180)}${i}.ts`);
+        const r = planReportOf(plan({ probes: Array.from({ length: 6 }, (_, i) => httpProbe(`p${i}`, { via: 'src/a.ts', alsoVia }) as any) }));
+        expect(Buffer.byteLength(JSON.stringify(r))).toBeLessThanOrEqual(PLAN_REPORT_MAX_BYTES);
+        expect(r.probes).toHaveLength(6);
+        expect(r.probesOmitted).toBeUndefined();
+        const left = r.probes.map((p) => p.alsoVia?.length ?? 0);
+        expect(Math.min(...left)).toBeGreaterThan(0);
+        expect(Math.max(...left) - Math.min(...left)).toBeLessThanOrEqual(1);
+        expect(planReportOf(plan({ probes: [httpProbe('a', { via: 'src/a.ts', alsoVia }) as any] })).probes[0].alsoVia).toHaveLength(20);
+    });
+
     it('keeps the candidates the planner was shown, cut to 8 per file, and drops them before any probe when over budget', () => {
         const list = Array.from({ length: 12 }, (_, k) => ({ route: `GET /r${k}`, calls: 'no' as const }));
         const r = planReportOf(plan({ probes: [httpProbe('a') as any], candidates: { 'src/a.ts': [{ route: 'POST /order', calls: 'yes' }, ...list] } }));

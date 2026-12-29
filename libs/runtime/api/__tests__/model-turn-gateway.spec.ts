@@ -339,6 +339,24 @@ describe('fixed Runtime model-turn gateway', () => {
             expect.objectContaining({ pending: true }),
         ]);
     });
+    it.each([
+        ['every attempt was refused (503)', [503, 503], false],
+        ['one attempt failed some other way', [503, 500], true],
+        ['an attempt left no status', [503, undefined], true],
+    ])('a turn that failed keeps its attempts counted unless the provider refused them all: %s', async (_name, statuses, counted) => {
+        const h = await setup();
+        h.provider.complete.mockImplementationOnce(async (input: any) => {
+            const errors: unknown[] = [];
+            for (const statusCode of statuses) {
+                const lease = await input.modelCallBudget.before({ prompt: input.request.prompt, maxOutputTokens: 10 });
+                await lease.finish({ outcome: 'failed' });
+                errors.push(Object.assign(new Error('call failed'), statusCode ? { statusCode } : {}));
+            }
+            throw Object.assign(new Error('Failed after 2 attempts'), { errors });
+        });
+        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ response: expect.objectContaining({ code: 'llm_unavailable' }) });
+        expect((await h.usage.totalForRun(h.r.runId)) > 0).toBe(counted);
+    });
     it('a provider that refuses before any model attempt (no slot, a refused plan) leaves nothing counted', async () => {
         const h = await setup();
         h.provider.complete.mockRejectedValueOnce(
@@ -395,7 +413,7 @@ describe('fixed Runtime model-turn gateway', () => {
         const e = await fork.uc.execute(fork.input).catch((err: unknown) => err);
         expect(e).toBeInstanceOf(HttpException);
         expect(e.getStatus()).toBe(429);
-        expect(e.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', details: { scope: 'org_day', limit: 10_000 } });
+        expect(e.getResponse()).toMatchObject({ code: 'llm_budget_exceeded', details: { scope: 'fork_day', limit: 10_000 } });
         expect(fork.provider.complete).not.toHaveBeenCalled();
         expect(usage.rows.filter((row) => row.runId === fork.r.runId)).toEqual([]);
 
@@ -514,5 +532,76 @@ it('returns current scoped budget after parallel raw repair leases settle in eit
         reported: true,
         inputTokens: { total: 60 },
         outputTokens: { total: 10 },
+    });
+});
+
+describe('a key the model writes at the end of a value of a tool call', () => {
+    const key = ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_');
+    const answered = async (input: unknown) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input }] } } as any;
+        });
+        return h.uc.execute(h.input);
+    };
+
+    it('leaves the product masked, alone, at the end or in the middle', async () => {
+        for (const command of [`export K=${key}`, key, `K=${key} run`]) {
+            const out = JSON.stringify(await answered(JSON.stringify({ commands: [command] })));
+            expect(out).not.toContain(key);
+            expect(out).toContain('[redacted:');
+        }
+    });
+
+    it.each([
+        ['a signed text', 'RestrictedAnswerError', { type: 'text', text: `use "${key}" here`, providerMetadata: { google: { thoughtSignature: 's' } } }],
+        ['a signed reasoning', 'RestrictedAnswerError', { type: 'reasoning', text: `use "${key}" here`, providerMetadata: { anthropic: { signature: 's' } } }],
+        ['a field name', 'RestrictedAnswerError', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: JSON.stringify({ [key]: 1 }) }],
+        ['an unfinished call of a turn that was not cut', 'ModelTurnValidationError', { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input: `{"commands":["K=\\"${key}\\"` }],
+    ])('refuses the turn when it stands in %s', async (_where, failure, part) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [part] } } as any;
+        });
+        await expect(h.uc.execute(h.input)).rejects.toMatchObject({ status: 502, failure });
+    });
+
+    it.each([
+        ['raw', `{"commands":["K=\\"${key}`],
+        ['as the SDK hands it over', JSON.stringify(`{"commands":["K=${key}`)],
+    ])('a turn cut while it wrote a call comes back cut and without the call: %s', async (_how, input) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            const content = [{ type: 'reasoning', text: 'thinking' }, { type: 'tool-call', toolCallId: 'c1', toolName: 'submit_plan', input }];
+            return { ...r, generation: { ...r.generation, finishReason: { unified: 'length', raw: 'length' }, content } } as any;
+        });
+        const { generation: cut } = await h.uc.execute(h.input);
+        expect(cut).toMatchObject({ finishReason: { unified: 'length' }, content: [{ type: 'reasoning', text: 'thinking' }] });
+        expect(cut.content).toHaveLength(1);
+    });
+
+    // Behavior (2026-12-28): a planner quoted a token it had read while it thought; the turn was refused, asked again and
+    // thought the same, 95 s each time, until the planning was out of time.
+    it.each(['text', 'reasoning'])('is masked in a %s nobody signed, and the turn stands', async (type) => {
+        const h = await setup();
+        const complete = h.provider.complete.getMockImplementation()!;
+        h.provider.complete.mockImplementation(async (i: any) => {
+            const r = await complete(i);
+            return { ...r, generation: { ...r.generation, content: [{ type, text: `the header is ${key} there` }] } } as any;
+        });
+        const [part] = (await h.uc.execute(h.input)).generation.content as any[];
+        expect(part.text).toBe('the header is [redacted:stripe-access-token] there');
+    });
+
+    it('leaves a clean call exactly as the model wrote it, and refuses a key in one that is not JSON', async () => {
+        const clean = '{ "commands": ["ls"] }';
+        expect((await answered(clean)).generation.content[0].input).toBe(clean);
+        await expect(answered(`run ${key} now`)).rejects.toBeInstanceOf(HttpException);
     });
 });

@@ -45,14 +45,14 @@ export class RuntimeSettingsController {
 
     @Get('preview')
     @CheckPolicies(checkRole({ role: Role.OWNER }))
-    @ApiOperation({ summary: 'Get preview settings', description: "Previews on or off, pull requests from forks, the idle stop, one start's ceiling and the monthly cap; whether this deployment serves previews, and this month's preview time. Owner only." })
+    @ApiOperation({ summary: 'Get preview settings', description: "Previews on or off, pull requests from forks, the idle stop, one start's ceiling, the monthly cap and whether a preview stays available while its pull request is open; whether this deployment serves previews, and this month's preview time. Owner only." })
     getPreviewSettings(@Req() req: UserRequest) {
         return this.previewSettings.get({ user: req.user });
     }
 
     @Put('preview')
     @CheckPolicies(checkRole({ role: Role.OWNER }))
-    @ApiOperation({ summary: 'Update preview settings', description: 'Every field at once: { enabled, forks, idleMinutes, ceilingMinutes, monthlyMachineMinutes }. Owner only.' })
+    @ApiOperation({ summary: 'Update preview settings', description: 'Every field at once: { enabled, forks, idleMinutes, ceilingMinutes, monthlyMachineMinutes, whilePullRequestOpen }. Owner only.' })
     updatePreviewSettings(@Req() req: UserRequest, @Body() body: Record<string, unknown>) {
         return this.previewSettings.update({ user: req.user, body });
     }
