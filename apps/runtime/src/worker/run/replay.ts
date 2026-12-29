@@ -1,4 +1,4 @@
-import { decideProbe, GateDecision, type GateOptions, GateStep, StabilityPolicy, type StatedIntentCheck } from '@libs/runtime/gate';
+import { decideProbe, GateDecision, type GateOptions, GateStep, StabilityPolicy, type StatedIntentCheck, stoppedOnTheWayAt } from '@libs/runtime/gate';
 import { EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
@@ -469,6 +469,11 @@ class ProbeReplay {
         return this.pending.base === 0 && this.pending.pr === 0;
     }
 
+    /** No round of it was started or played ahead. */
+    get untouched(): boolean {
+        return this.rounds.base === 0 && this.rounds.pr === 0;
+    }
+
     /** Starts one round's durable step. No await before step(): the step is numbered when this is called, so the caller decides the order. */
     launch(side: 'base' | 'pr'): Promise<Launched> {
         throwIfStopped(this.args.cancellation);
@@ -584,6 +589,39 @@ class ProbeReplay {
 }
 
 /**
+ * The first steps of browser probes that both sides stopped at on every round. Every round starts from the same reset
+ * state, so a later probe that opens with those same steps stops there too: it is settled without a round. A plan often
+ * sends several checks through one door (open the page, wait for the list), and each one that finds it shut costs three
+ * full browser rounds.
+ */
+class ShutDoors {
+    private readonly reasons = new Map<string, string>();
+
+    private keyOf(args: ReplayArgs, steps: number): string | undefined {
+        const { spec } = args.probe;
+        return spec.kind === 'browser' ? JSON.stringify([{ ...spec, steps: spec.steps.slice(0, steps) }, args.given]) : undefined;
+    }
+
+    learn(args: ReplayArgs, r: ReplayResult): void {
+        const at = stoppedOnTheWayAt(r.decision, r.steps);
+        const key = at === undefined ? undefined : this.keyOf(args, at);
+        if (key) this.reasons.set(key, r.decision.reason);
+    }
+
+    /** The decision of a probe that opens with steps known to stop, or undefined: it plays. */
+    settle(args: ReplayArgs): ReplayResult | undefined {
+        if (this.reasons.size === 0 || args.probe.spec.kind !== 'browser') return undefined;
+        for (let n = 1; n <= args.probe.spec.steps.length; n++) {
+            const reason = this.reasons.get(this.keyOf(args, n)!);
+            if (reason) return { decision: { kind: 'verdict', verdict: 'inconclusive', reason: `${reason}; ${SAME_FIRST_STEPS}`, differingFields: [], maskedFields: [] }, steps: [] };
+        }
+        return undefined;
+    }
+}
+/** Closes the reason of a probe settled by an earlier one's rounds. */
+export const SAME_FIRST_STEPS = 'an earlier check of this Run opened with the same steps and stopped there, so this one was not played';
+
+/**
  * How many probes past the first undecided one may play rounds: a side the first one does not need starts the next
  * probe's rounds instead of waiting idle (with no round snapshot every reset is a full compose restart, about a minute).
  */
@@ -610,6 +648,7 @@ export const REPLAY_PROBES_AHEAD = 1;
 export async function* replaySequence(probes: readonly ReplayArgs[], opts: { prior?: readonly GateStep[] } = {}): AsyncGenerator<ReplayResult, void, undefined> {
     const prior: GateStep[] = [...(opts.prior ?? [])];
     const open: ProbeReplay[] = [];
+    const doors = new ShutDoors();
     let next = 0;
     for (const p of probes) throwIfStopped(p.cancellation);
 
@@ -644,9 +683,12 @@ export async function* replaySequence(probes: readonly ReplayArgs[], opts: { pri
         while (open.length > 0) {
             const head = open[0];
             if (head.fault) throw (securityHalt() ?? head.fault).error;
-            if (!head.batchDone) break;
-            const result = await head.decide(prior);
+            // Decided by what earlier probes recorded, so a resumed workflow settles the same probes.
+            const known = head.untouched ? doors.settle(head.args) : undefined;
+            if (!known && !head.batchDone) break;
+            const result = known ?? (await head.decide(prior));
             if (!result) break;
+            doors.learn(head.args, result);
             open.shift();
             // The replay stops here: a leak or a violation a probe ahead already recorded still halts the Run.
             const security = result.unreachable ? securityHalt() : undefined;

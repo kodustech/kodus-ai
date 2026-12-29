@@ -174,12 +174,18 @@ const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
 /** The status of a reason that starts with {@link HANDLER_NOT_REACHED} (`401`, `403`, `404` or `405`), else undefined. */
 export const handlerNotReachedStatus = (reason: string): string | undefined =>
     reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
-/** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 /** Reason of a screen whose text is equal and whose pictures were never compared: what the picture alone shows may have changed. */
 export const SCREENSHOT_NOT_COMPARED = 'the text and steps are the same, but the screenshots of the two sides could not be compared, so a change only the picture shows would be missed';
+/** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 /** The start of the reason of a browser probe every round stopped at the same step for an element that never came. */
 export const BROWSER_STOPPED_ON_THE_WAY = 'the browser could not go on, on either side: what a step needs was not on the page, or something was over it';
+const browserStoppedReason = (step: number) => `${BROWSER_STOPPED_ON_THE_WAY} (step ${step})`;
+/** The step (1-based) both sides stopped at on every round, when that is what the probe was left undecided for. */
+export function stoppedOnTheWayAt(d: GateDecision, steps: readonly GateStep[]): number | undefined {
+    const at = stoppedAtStep(steps[0]?.fields.steps);
+    return at !== undefined && d.kind === 'verdict' && d.reason === browserStoppedReason(at) ? at : undefined;
+}
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 /**
  * The start of the reason of a probe both sides answered with an empty JSON result on every round (report.ts can read it
@@ -630,7 +636,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         // An element absent on both sides is a wrong selector, a slow screen or data the page lacks: never that main already fails.
         const stopped = stoppedAtStep(base[0].fields.steps);
         if (stopped !== undefined && rounds.every((s) => stoppedAtStep(s.fields.steps) === stopped)) {
-            return verdict('inconclusive', `${BROWSER_STOPPED_ON_THE_WAY} (step ${stopped})`, { maskedFields: masked });
+            return verdict('inconclusive', browserStoppedReason(stopped), { maskedFields: masked });
         }
         if (rounds.some((s) => typeof s.expectedHolds !== 'boolean')) {
             return verdict('inconclusive', 'the expected behavior could not be evaluated on every round', { maskedFields: masked });

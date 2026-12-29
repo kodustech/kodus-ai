@@ -157,7 +157,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         }
         // A probe sent the base's drawn identity on a Run whose sides do not share one: its result never enters the history.
         const skewed = !!ready.identityMismatch && usesRunIdentity(planned.probe);
-        if (key && !skewed) {
+        // One settled by an earlier probe's rounds played none of its own: nothing to learn about its stability.
+        if (key && !skewed && steps.length > 0) {
             outcomes.push({
                 probeKey: key,
                 probeIndex: index,
