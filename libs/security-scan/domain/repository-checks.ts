@@ -950,7 +950,8 @@ export type LiveCheck = 'read' | 'not read' | 'none';
 
 /**
  * The two commands that turn versioning on for one bucket, or none when the
- * name is not a plain bucket name. Shared by the account read and by the
+ * name is not a plain bucket name. The second replaces every lifecycle rule
+ * a bucket has, so it runs only when the bucket answers it has none. Shared by the account read and by the
  * screen, which builds one per bucket of a grouped line.
  */
 export function bucketVersioningCommands(
@@ -959,7 +960,7 @@ export function bucketVersioningCommands(
     if (!/^[a-z0-9][a-z0-9.-]{2,62}$/.test(bucket)) return undefined;
     return {
         command: `aws s3api put-bucket-versioning --bucket ${bucket} --versioning-configuration Status=Enabled`,
-        then: `aws s3api put-bucket-lifecycle-configuration --bucket ${bucket} --lifecycle-configuration '{"Rules":[{"ID":"expire-noncurrent","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":90},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'`,
+        then: `aws s3api get-bucket-lifecycle-configuration --bucket ${bucket} 2>&1 | grep -q NoSuchLifecycleConfiguration && aws s3api put-bucket-lifecycle-configuration --bucket ${bucket} --lifecycle-configuration '{"Rules":[{"ID":"expire-noncurrent","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":90},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'`,
     };
 }
 

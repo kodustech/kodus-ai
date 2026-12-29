@@ -214,6 +214,8 @@ export async function gcpGovernance(
             disabled?: boolean;
             direction?: string;
             sourceRanges?: string[];
+            sourceTags?: string[];
+            sourceServiceAccounts?: string[];
             allowed?: { IPProtocol?: string; ports?: string[] }[];
         }>(firewallsUrl(project, 500), 'items').catch((error) => {
             // No Compute Engine in the project: no firewall to read.
@@ -222,7 +224,13 @@ export async function gcpGovernance(
         });
         for (const rule of rules) {
             if (rule.disabled || rule.direction === 'EGRESS') continue;
+            // A rule that names no source at all is open to every address.
+            const anySource =
+                !rule.sourceRanges?.length &&
+                !rule.sourceTags?.length &&
+                !rule.sourceServiceAccounts?.length;
             if (
+                !anySource &&
                 !(rule.sourceRanges ?? []).some(
                     (r) => r === '0.0.0.0/0' || r === '::/0',
                 )

@@ -126,6 +126,13 @@ it("says partly when the newest check failed, a private package was left out, or
     ]);
 });
 
+it("says partly when an action could not be checked during the scan", () => {
+    show({ advisoriesChecked: true, uncheckedActions: 1 });
+    expect(lines()[1]).toMatch(
+        /Partly checked.*1 GitHub Action could not be checked/,
+    );
+});
+
 it("does not call the list whole when the scan ended early or read no package file", () => {
     const first = show({}, {}, { status: "stopped_by_budget" });
     expect(lines()).toEqual(["Package listPartly checked1 package."]);

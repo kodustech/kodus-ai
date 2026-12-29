@@ -1,4 +1,5 @@
 import { STSClient } from '@aws-sdk/client-sts';
+import { bucketVersioningCommands } from '../domain/repository-checks';
 import {
     S3Client,
     ListBucketsCommand,
@@ -648,10 +649,9 @@ export async function checkBucket(
             'A deleted or overwritten object cannot be recovered.',
             'hygiene',
             {
-                text: 'Turn on versioning, then add a rule that expires old versions so storage does not grow without limit. Run aws s3api get-bucket-lifecycle-configuration first: the second command replaces the whole lifecycle configuration, so merge any rules you already have. Skip buckets that only hold rebuildable data (caches, build artifacts).',
+                text: 'Turn on versioning, then add a rule that expires old versions so storage does not grow without limit. The second command does nothing when get-bucket-lifecycle-configuration finds rules: add this one to them by hand. Skip buckets that only hold rebuildable data (caches, build artifacts).',
                 url: consoleUrl('properties'),
-                command: `aws s3api put-bucket-versioning --bucket ${Bucket} --versioning-configuration Status=Enabled`,
-                then: `aws s3api put-bucket-lifecycle-configuration --bucket ${Bucket} --lifecycle-configuration '{"Rules":[{"ID":"expire-noncurrent","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":90},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'`,
+                ...bucketVersioningCommands(Bucket),
             },
         );
     if (logging.ok && !logging.value.LoggingEnabled)

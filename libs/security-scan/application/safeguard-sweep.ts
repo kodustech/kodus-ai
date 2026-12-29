@@ -43,7 +43,9 @@ export type SafeguardSweep = {
 
 const search = (pattern: string, flags: string, max: number, id: string) =>
     // A clone holds what is tracked, so an ignore rule or a dot hides nothing.
-    `( rg --no-messages --hidden --no-ignore --sort path --max-filesize 1M --max-columns 2000 --with-filename -n --no-heading -i ${flags} ` +
+    // `--no-unicode`: the words are ASCII, and Unicode case folding took one
+    // search of a large repository from half a second to half a minute.
+    `( rg --no-messages --no-unicode --hidden --no-ignore --sort path --max-filesize 1M --max-columns 2000 --with-filename -n --no-heading -i ${flags} ` +
     NOT_CODE.map((g) => '--glob ' + shSingleQuote(g)).join(' ') +
     ` -e ${shSingleQuote(pattern)} -- . ; echo "${END}${id}:$?" ) | head -n ${max}`;
 
@@ -126,10 +128,10 @@ export async function sweepSafeguards(
             statements.at(-1)!.text += ' ' + row.text;
     }
     return {
-        risks: [...missingSafeguards(rows), ...grantRisks(statements)].slice(
-            0,
-            MAX_RISKS,
-        ),
+        risks: [
+            ...missingSafeguards(rows),
+            ...grantRisks(live(statements)),
+        ].slice(0, MAX_RISKS),
         ...(rows.limit?.length ? { attemptLimit: true as const } : {}),
         ...(incomplete ? { incomplete: true as const } : {}),
     };

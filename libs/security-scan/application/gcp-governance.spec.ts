@@ -90,6 +90,17 @@ const granted: Record<string, Handler> = {
                     allowed: [{ IPProtocol: 'tcp', ports: ['443'] }],
                 },
                 {
+                    name: 'by-tag',
+                    direction: 'INGRESS',
+                    sourceTags: ['bastion'],
+                    allowed: [{ IPProtocol: 'tcp', ports: ['22'] }],
+                },
+                {
+                    name: 'no-source',
+                    direction: 'INGRESS',
+                    allowed: [{ IPProtocol: 'tcp', ports: ['22'] }],
+                },
+                {
                     name: 'internal-all',
                     direction: 'INGRESS',
                     sourceRanges: ['10.0.0.0/8'],
@@ -166,6 +177,11 @@ describe('Google Cloud governance', () => {
                 'critical',
                 'Firewall opens SSH or RDP to the internet',
                 'allow-ssh',
+            ],
+            [
+                'critical',
+                'Firewall opens SSH or RDP to the internet',
+                'no-source',
             ],
             [
                 'high',

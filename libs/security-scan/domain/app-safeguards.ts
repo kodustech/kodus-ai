@@ -45,16 +45,19 @@ export type SafeguardSearch = keyof typeof SAFEGUARD_SEARCHES;
 /** Rows per search; undefined when it did not run to the end. */
 export type SafeguardRows = Partial<Record<SafeguardSearch, SearchRow[]>>;
 
+/** The start of a statement, so prose about a grant is not read as one. */
+const PRIVILEGE = String.raw`(?:GRANT|REVOKE)\s+(?:GRANT\s+OPTION\s+FOR\s+)?(?:ALL|SELECT|INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|MAINTAIN|CREATE|DROP|ALTER|INDEX|EXECUTE|USAGE)\b`;
+
 /**
  * A statement that gives or takes a database privilege, over several lines
  * too. A comment that holds one is matched first, as a comment, so what it
  * says is never read as a statement.
  */
 export const GRANT_SEARCH =
-    String.raw`(?m:^|;)[ \t]*(?:--(?:[ \t]|(?:GRANT|REVOKE)\b)|//|#|\*[ \t])[^\n]*\b(?:GRANT|REVOKE)\b` +
-    String.raw`|--(?:GRANT|REVOKE)\b` +
-    String.raw`|/\*(?:[^*]|\*+[^*/])*\b(?:GRANT|REVOKE)\b(?:[^*]|\*+[^*/])*\*+/` +
-    String.raw`|\b(?:GRANT|REVOKE)\s+[\w\s,()]{2,200}?\s+ON\s+[\w\s.*"\x60,]{1,200}?\s+(?:TO|FROM)\s+["'\x60]?[\w-]{1,63}`;
+    String.raw`(?m:^|;)[ \t]*(?:--(?:[ \t]|(?:GRANT|REVOKE)\b)|//|#|\*[ \t])[^\n]*\b${PRIVILEGE}` +
+    String.raw`|--${PRIVILEGE}` +
+    String.raw`|/\*(?:[^*]|\*+[^*/])*\b${PRIVILEGE}(?:[^*]|\*+[^*/])*\*+/` +
+    String.raw`|\b${PRIVILEGE}[\w\s,()]{0,200}?\s+ON\s+[\w\s.*"\x60,]{1,200}?\s+(?:TO|FROM)\s+["'\x60]?[\w-]{1,63}`;
 
 const GRANT =
     /^(GRANT|REVOKE)\s+([\w\s,()]{2,200}?)\s+ON\s+([\w\s.*"`,]{1,200}?)\s+(?:TO|FROM)\s+["'`]?([\w-]{1,63})/i;
@@ -124,7 +127,7 @@ export function grantRisks(
 }
 
 /** The application's own code, not its tests or its samples. */
-export const live = (rows: SearchRow[]) =>
+export const live = <T extends SearchRow>(rows: T[]) =>
     rows.filter((r) => !isDevPlace(r.path));
 
 /**

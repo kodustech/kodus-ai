@@ -1431,7 +1431,8 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
             path,
             line: at(new RegExp('"' + escape(network) + '"')),
             facts: [
-                network,
+                // The command's name: its arguments can hold a token.
+                network.replace(/^(Bash\(\w+).+$/, '$1 …)'),
                 readsSecrets
                     ? 'secret files allowed'
                     : 'no deny rule for .env files',

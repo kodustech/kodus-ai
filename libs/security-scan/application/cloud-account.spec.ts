@@ -563,7 +563,7 @@ it('keeps the sign-in cause on both fields, and lists the modules refused in a p
 
 it('pairs the versioning command with a lifecycle rule and keeps a public bucket as exposure', async () => {
     mockAws({
-        'S3Client.ListBuckets': () => ({ Buckets: [{ Name: 'b1' }] }),
+        'S3Client.ListBuckets': () => ({ Buckets: [{ Name: 'bucket-one' }] }),
         'S3Client.GetBucketPolicyStatus': () => ({
             PolicyStatus: { IsPublic: true },
         }),
@@ -571,7 +571,7 @@ it('pairs the versioning command with a lifecycle rule and keeps a public bucket
         'S3Client.GetBucketVersioning': () => ({ Status: undefined }),
         'S3Client.GetBucketLogging': () => ({ LoggingEnabled: {} }),
     });
-    const report = await readAccount(aws({}, ['b1']));
+    const report = await readAccount(aws({}, ['bucket-one']));
     const byTitle = Object.fromEntries(
         report.findings.map((f) => [f.title, f]),
     );
@@ -580,7 +580,10 @@ it('pairs the versioning command with a lifecycle rule and keeps a public bucket
     ).toBeDefined();
     const fix = byTitle['Versioning is off'].fix;
     expect(fix?.command).toContain('put-bucket-versioning');
-    expect(fix?.then).toContain('put-bucket-lifecycle-configuration');
+    // It replaces every rule of the bucket: only when there is none.
+    expect(fix?.then).toMatch(
+        /^aws s3api get-bucket-lifecycle-configuration .*grep -q NoSuchLifecycleConfiguration && aws s3api put-bucket-lifecycle-configuration/,
+    );
     expect(fix?.then).toContain('NoncurrentVersionExpiration');
     expect(fix?.text).toContain('get-bucket-lifecycle-configuration');
 });

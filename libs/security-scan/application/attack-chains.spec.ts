@@ -167,12 +167,12 @@ it('picks the specialists of the stacks the scan saw', () => {
 });
 
 describe('testing the proposed chains', () => {
-    const chain = (title: string) => ({
+    const chain = (title: string): any => ({
         title,
         story: 's',
         impact: 'i',
         breakingFix: 'f',
-        evidence: [],
+        evidence: [{ id: title }],
     });
     const none = { keep: true, judged: false, rationale: 'no verdict' };
     const holds = {
@@ -199,6 +199,34 @@ describe('testing the proposed chains', () => {
         expect(result.kept.map((c) => c.title)).toEqual(['second', 'unrated']);
         expect(result.unchecked).toEqual(['never']);
         expect(verify).toHaveBeenCalledTimes(7);
+    });
+
+    it('does not test again what a kept chain already tells', async () => {
+        const of = (title: string, ...ids: string[]) =>
+            ({
+                ...chain(title),
+                evidence: ids.map((id) => ({ id })),
+            }) as any;
+        const verify = jest.fn(async (c: any) =>
+            c.title === 'refuted' ? broken : holds,
+        );
+        const { kept } = await testChains(
+            [
+                of('refuted', 'F1', 'C0'),
+                of('whole', 'F0', 'P0'),
+                of('repeats', 'P0', 'F0'),
+                of('adds the sign-in', 'F0', 'P1'),
+                of('not told by a refuted one', 'F1', 'C0'),
+            ],
+            verify,
+            () => false,
+        );
+        expect(kept.map((c) => c.title)).toEqual([
+            'whole',
+            'adds the sign-in',
+            'not told by a refuted one',
+        ]);
+        expect(verify).toHaveBeenCalledTimes(4);
     });
 
     it('tells the chains the limit left no room to test', async () => {

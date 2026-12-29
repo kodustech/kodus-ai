@@ -308,6 +308,19 @@ it('flags agent settings that widen the agent beyond the project (OWASP agent pl
         ['agent-destructive-allowed', 'medium'],
         ['agent-exfiltration-path', 'high'],
     ]);
+    // An allowed command can hold a token: only its name is kept.
+    expect(
+        JSON.stringify(
+            agentRisks(
+                '.claude/settings.json',
+                JSON.stringify({
+                    permissions: {
+                        allow: ['Bash(curl -H "X-Key: not-a-real-one" *)'],
+                    },
+                }),
+            ),
+        ),
+    ).not.toContain('not-a-real-one');
     // Network with .env denied and narrow edits: nothing to say.
     expect(
         rules(

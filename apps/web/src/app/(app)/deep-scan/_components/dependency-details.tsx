@@ -218,8 +218,8 @@ function vulnerabilityLine(
     const checked = listed.filter((s) => s.advisoriesChecked);
     if (listed.length && checked.length === listed.length)
         return {
-            status: left ? "Partly checked" : "Checked",
-            text: `Compared with OSV.dev during the scan.${notSent}`,
+            status: left || actions ? "Partly checked" : "Checked",
+            text: `Compared with OSV.dev during the scan.${notSent}${actionsLeft}`,
         };
     if (!total)
         return {

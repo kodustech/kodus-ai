@@ -143,6 +143,26 @@ run('sweepSafeguards', () => {
         ]);
     });
 
+    it('takes no prose about a grant for one', async () => {
+        const found = await sweepSafeguards(
+            sandboxOf({
+                'src/a.ts':
+                    '// grant access on behalf of the user to update_reader\nconst t = "revoke update on file to reader";',
+            }),
+        );
+        expect(found).toEqual({ risks: [] });
+    });
+
+    it('takes no grant of a test for one of the application', async () => {
+        const found = await sweepSafeguards(
+            sandboxOf({
+                'src/__tests__/db.spec.ts':
+                    "await db.query('GRANT UPDATE ON runs TO reader');",
+            }),
+        );
+        expect(rules(found)).toEqual([]);
+    });
+
     it('reads tracked files an ignore rule or a dot would hide', async () => {
         const found = await sweepSafeguards(
             sandboxOf({
@@ -259,4 +279,17 @@ it('drops the sign-in row when a repository read with it has the limit', () => {
         'safeguard:signin-no-attempt-limit',
     ]);
     expect(repositoryChecks([app, gateway])).toEqual([]);
+});
+
+it('searches without Unicode folding, which outlasts the time of a large repository', async () => {
+    const commands: string[] = [];
+    await sweepSafeguards({
+        repoDir: '/repo',
+        run: async (command: string) => {
+            commands.push(command);
+            return { stdout: '', stderr: '', exitCode: 0 } as any;
+        },
+    });
+    expect(commands).toHaveLength(7);
+    expect(commands.filter((c) => !c.includes(' --no-unicode '))).toEqual([]);
 });

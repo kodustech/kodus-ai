@@ -386,6 +386,15 @@ export async function testChains(
     const answered = (v?: ChainVerdict) =>
         !!v?.judged && (!v.keep || !!v.severity);
     for (const chain of proposed) {
+        // A kept chain that cites all of this one's observations tells it.
+        if (
+            kept.some((k) =>
+                chain.evidence.every((e) =>
+                    k.evidence.some((o) => o.id === e.id),
+                ),
+            )
+        )
+            continue;
         let verdict: ChainVerdict | undefined;
         for (let n = 0; n < 2 && !answered(verdict) && !exhausted(); n++)
             verdict = await verify(chain);
