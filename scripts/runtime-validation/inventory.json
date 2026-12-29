@@ -707,6 +707,7 @@
             "libs/runtime/contracts/probe-given-placeholders.spec.ts",
             "libs/runtime/contracts/probe-given.spec.ts",
             "libs/runtime/contracts/repo-token-bundle.spec.ts",
+            "libs/runtime/contracts/probe-issue.spec.ts",
             "libs/runtime/contracts/run-plan.spec.ts",
             "libs/runtime/contracts/setup-attempts.spec.ts",
             "libs/runtime/contracts/setup-recipe-build-files.spec.ts",

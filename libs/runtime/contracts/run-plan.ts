@@ -9,6 +9,7 @@ import type { AgentClaim } from '@libs/runtime/gate/gate';
 import { clipChars } from '@libs/runtime/redaction';
 import { CompareFieldSchema, decidesVerdict, type Probe, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { type IntentAssertion, type ProbeAssertions, ProbeAssertionsSchema, type StatedIntent } from './probe-assertions';
+import { probeIssues } from './probe-issue';
 import { type Given, GivenSchema, givenProblem, withSnakeCaptures } from './probe-given';
 
 // POST /internal/runtime/plan (ADR-069): the Run's test planner, an agent on
@@ -476,8 +477,8 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         }
         const parsed = ProbeSchema.safeParse({ ...rawProbe, origin: 'agent' });
         if (!parsed.success) {
-            const issue = parsed.error.issues[0];
-            rejected.push({ reason: issue ? `${issue.path.join('.') || 'probe'}: ${issue.message}` : 'invalid probe' });
+            const id = ProbeSchema.shape.id.safeParse(rawProbe.id);
+            rejected.push({ reason: `${id.success ? `probe ${id.data}: ` : ''}${probeIssues(parsed.error)}` });
             continue;
         }
         const asserted = ProbeAssertionsSchema.optional().safeParse(rawAssertions);
