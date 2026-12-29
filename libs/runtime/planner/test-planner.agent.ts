@@ -10,6 +10,7 @@ import { BudgetPolicy } from '@libs/agent-harness/infrastructure/policies/budget
 import { ForceFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-finalize.policy';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 import {
+    ERRORED_ON_BASE,
     lineNames,
     UNMAPPED_PREFIX,
     type CheckedPlan,
@@ -347,6 +348,8 @@ interface PlannerState {
     browserExplore?: { request: BrowserExploreRequest; notes?: string };
     explore?: { commands: string[]; notes?: string };
     refusals: number;
+    /** Probes whose server error on base the planner was told of. */
+    errored?: Set<string>;
     /** Times the second reader (plan-challenger.ts) was asked (PLAN_CHALLENGE_LIMITS.asks). */
     challenged?: number;
     /** The plan that passed every check before the second reader's questions: it stands when the try after them does not. */
@@ -978,7 +981,10 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                 };
                 if (!problems.length && live && state.rehearsals < TEST_PLANNER_LIMITS.liveRehearsals && checked.probes.some((p) => p.probe.spec.kind === 'http' || (p.probe.spec.kind === 'browser' && live.rehearsesBrowser))) {
                     state.rehearsals++;
-                    answers = await live.rehearse(checked.probes);
+                    const told = (state.errored ??= new Set());
+                    // The planner read that base errors and kept its probe: a change that fixes the error is tested by it (the gate still refuses the same error on both sides).
+                    answers = (await live.rehearse(checked.probes)).map((a) => (told.has(a.probeId) ? { ...a, doubts: a.doubts.filter((d) => !d.startsWith(ERRORED_ON_BASE)) } : a));
+                    for (const a of answers) if (a.doubts.some((d) => d.startsWith(ERRORED_ON_BASE))) told.add(a.probeId);
                     played = true;
                     state.proven = provenBy(checked, answers, state.proven ?? [], !!state.challenged);
                     const doubted = answers.filter((a) => a.doubts.length);

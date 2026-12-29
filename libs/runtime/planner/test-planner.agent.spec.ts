@@ -12,6 +12,8 @@ import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanResponseSchema, type RunPl
 import type { RepoReader } from './repo-reader';
 import { searchCode } from './code-search';
 import { planWithoutModel } from './plan-without-model';
+import { ERRORED_ON_BASE } from '@libs/runtime/contracts/run-plan';
+
 import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-notes';
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
@@ -1383,6 +1385,18 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             expect(output.includes('Check each against the code')).toBe(!finalizing);
             // The plan it had stands if the last try is refused.
             expect(state.sound?.probes).toHaveLength(1);
+        });
+        // Seen on a real PR: it turned a 500 into a 400, and the probe of that very answer was sent back until the planner gave the file up.
+        it('sends a probe base errors on back once: kept as it is, the plan stands', async () => {
+            const doubt = `${ERRORED_ON_BASE} (500) before it showed any behavior`;
+            const other = 'base answered an empty result';
+            const said = async (second: string[]) => {
+                const rehearse = jest.fn().mockResolvedValueOnce([{ probeId: 'orders', request: 'GET /orders', status: 500, doubts: [doubt] }]).mockResolvedValue([{ probeId: 'orders', request: 'GET /orders', status: 500, doubts: second }]);
+                const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse } }, request, plannerState()), 'submit_plan');
+                return [(await submit.execute(plan)).output, (await submit.execute(plan)).output].map((o) => o.slice(0, 12));
+            };
+            expect(await said([doubt])).toEqual(['Not accepted', 'Accepted.']);
+            expect(await said([doubt, other])).toEqual(['Not accepted', 'Not accepted']);
         });
         // Seen on a planted bug: the probe the planner wrote for the reader's question still could not show the change, and nobody looked again.
         it('asks the second reader about the fixed plan too, and only a probe that would stay green sends it back', async () => {

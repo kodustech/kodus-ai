@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
+import { ERRORED_ON_BASE, type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import { acknowledgedOnly, emptyJsonAnswer, refusedJsonAnswer } from '@libs/runtime/gate/gate';
@@ -101,10 +101,10 @@ export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<En
     // The app errored on the request itself: base and the PR would answer the same 5xx and the changed code is never compared
     // (the gate leaves it inconclusive). The planner reads the body base answered and fixes the payload, unless it predicted the error.
     if (a.status !== undefined && a.status >= 500 && p.assertions?.status !== a.status)
-        doubts.push(`base answered ${a.status}: the request errored before it showed any behavior; read the body it answered and the handler, fix the payload (body fields, ids the given steps create, the probe's "role") and keep your expected status`);
+        doubts.push(`${ERRORED_ON_BASE} (${a.status}) before it showed any behavior: read the body it answered and the handler, fix the payload (fields, ids the given steps create, "role") and keep your expected status; if this error is what the pull request changes, submit the probe as it is`);
     // Predicted or not, the same 5xx on both sides compares nothing (the gate leaves it inconclusive too).
     if (a.status !== undefined && a.status >= 500 && p.assertions?.status === a.status)
-        doubts.push(`base answered the ${a.status} you expect: both sides will, whatever the changed code does; make what the request needs with given, take another route to the same code, or cannotProve`);
+        doubts.push(`base answered the ${a.status} you expect: both sides will, whatever the changed code does; if the pull request changes this error, expect the status it gives; else make what the request needs with given, take another route, or cannotProve`);
     const html = !!a.contentType && HTML.test(a.contentType);
     const json = !!a.contentType && JSON_TYPE.test(a.contentType);
     if (html) doubts.push('base answered an HTML page: if this is an API route, the request reached the web app instead (a missing mount prefix); if it is a page, it is compared by its visible text and the shape of its markup');

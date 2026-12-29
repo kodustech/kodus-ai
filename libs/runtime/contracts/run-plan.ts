@@ -711,6 +711,8 @@ export const ReconAnswerSchema = z.strictObject({
     error: z.string().max(200).optional(),
     doubts: z.array(z.string().min(1).max(RUN_PLAN_LIMITS.reconDoubtChars)).max(5),
 });
+/** The start of the doubt on a probe base answered with a server error it did not expect: raised once, as the error may be what the pull request changes. */
+export const ERRORED_ON_BASE = 'the request errored on base';
 export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
 
 /**
