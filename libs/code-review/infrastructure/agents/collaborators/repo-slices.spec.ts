@@ -964,6 +964,143 @@ describe('extractModifiedFunctionNames', () => {
                 ]),
             ).toEqual(['formatPrice', 'parsePrice']);
         });
+
+        it('keeps a method whose def sits in the hunk before the change', () => {
+            // Ruby: git's hunk header names `module Sidekiq`, the method's
+            // `def` is the last line of the previous hunk. `label` is an
+            // untouched method whose line comes before `record_time`.
+            expect(
+                orderOf('lib/sidekiq/metrics/shared.rb', [
+                    '@@ -66,10 +66,11 @@ module Sidekiq',
+                    '       def label(idx)',
+                    '         @label = idx',
+                    '       end',
+                    ' ',
+                    '       def initialize(klass)',
+                    '         @klass = klass',
+                    '-        @buckets = Array.new(BUCKET_INTERVALS.size) { Counter.new }',
+                    '+        @lock = Mutex.new',
+                    '+        @buckets = Array.new(BUCKET_INTERVALS.size, 0)',
+                    '       end',
+                    ' ',
+                    '       def record_time(ms)',
+                    '@@ -81,7 +82,7 @@ module Sidekiq',
+                    '           break idx if ms < BUCKET_INTERVALS[idx]',
+                    '         end',
+                    ' ',
+                    '-        @buckets[index_to_use].increment',
+                    '+        @lock.synchronize { @buckets[index_to_use] += 1 }',
+                    '       end',
+                    ' ',
+                    '       def fetch(conn, now = Time.now)',
+                ]),
+            ).toEqual(['initialize', 'record_time', 'label', 'fetch']);
+        });
+
+        it('keeps a method whose def sits in the hunk before its second changed body block', () => {
+            // Python: the second hunk's header says `class Blueprint(Scaffold)`.
+            // app_template_global's def is in a hunk of its own, and the body
+            // edit below it belongs to that method, not to the class.
+            expect(
+                orderOf('src/flask/sansio/blueprints.py', [
+                    '@@ -476,8 +486,8 @@ class Blueprint(Scaffold):',
+                    ' ',
+                    '     @setupmethod',
+                    '     def app_template_test(',
+                    '-        self, name: str | None = None',
+                    '-    ) -> t.Callable[[T_template_test], T_template_test]:',
+                    '+        self, name: t.Callable[..., t.Any] | str | None = None',
+                    '+    ) -> t.Callable[[T_template_test], T_template_test] | T_template_filter:',
+                    '         """Register a template test, available in any template rendered by the',
+                    '         application. Equivalent to :meth:`.Flask.template_test`.',
+                    ' ',
+                    '@@ -487,6 +497,16 @@ class Blueprint(Scaffold):',
+                    '                      function name will be used.',
+                    '         """',
+                    ' ',
+                    '+        if callable(name):',
+                    '+            # If name is callable, it is the function to register.',
+                    '+            # This is a shortcut for the common case of',
+                    '+            # @bp.add_template_test',
+                    '+            # def func():',
+                    '+',
+                    '+            func = name',
+                    '+            self.add_app_template_test(func)',
+                    '+            return func',
+                    '+',
+                    '         def decorator(f: T_template_test) -> T_template_test:',
+                    '             self.add_app_template_test(f, name=name)',
+                    '             return f',
+                    '@@ -514,8 +534,8 @@ class Blueprint(Scaffold):',
+                    ' ',
+                    '     @setupmethod',
+                    '     def app_template_global(',
+                    '-        self, name: str | None = None',
+                    '-    ) -> t.Callable[[T_template_global], T_template_global]:',
+                    '+        self, name: t.Callable[..., t.Any] | str | None = None',
+                    '+    ) -> t.Callable[[T_template_global], T_template_global] | T_template_filter:',
+                    '         """Register a template global, available in any template rendered by the',
+                    '         application. Equivalent to :meth:`.Flask.template_global`.',
+                    ' ',
+                    '@@ -524,6 +544,15 @@ class Blueprint(Scaffold):',
+                    '         :param name: the optional name of the global, otherwise the',
+                    '                      function name will be used.',
+                    '         """',
+                    '+        if callable(name):',
+                    '+            # If name is callable, it is the function to register.',
+                    '+            # This is a shortcut for the common case of',
+                    '+            # @bp.add_template_global',
+                    '+            # def func():',
+                    '+',
+                    '+            func = name',
+                    '+            self.add_app_template_global(func)',
+                    '+            return func',
+                    ' ',
+                    '         def decorator(f: T_template_global) -> T_template_global:',
+                    '             self.add_app_template_global(f, name=name)',
+                ]),
+            ).toEqual([
+                'app_template_test',
+                'app_template_global',
+                'Blueprint',
+                'decorator',
+            ]);
+        });
+
+        it('keeps the function a hunk header names over a def carried from the previous hunk', () => {
+            // GitHub-style header names the function around the hunk; that is
+            // more precise than a def carried from the hunk above.
+            expect(
+                orderOf('src/app.py', [
+                    '@@ -1,5 +1,5 @@ class Service:',
+                    '     def first(self):',
+                    '-        return 1',
+                    '+        return 2',
+                    ' ',
+                    '     def second(self):',
+                    '@@ -30,3 +30,3 @@ def second(self):',
+                    '         value = compute()',
+                    '-        return value',
+                    '+        return value + 1',
+                ]),
+            ).toEqual(['first', 'second', 'Service']);
+        });
+
+        it('drops a closing bracket carried from the previous hunk', () => {
+            // The `}` ended the earlier function; it must not shield the
+            // later hunk from its header's function.
+            expect(
+                orderOf('src/price.ts', [
+                    '@@ -1,3 +1,4 @@',
+                    ' export function parsePrice(raw: string) {',
+                    '   return 1;',
+                    ' }',
+                    '@@ -20,2 +21,3 @@ export function formatPrice(value: number) {',
+                    '   const rounded = round(value);',
+                    '+  return rounded.toFixed(2);',
+                ]),
+            ).toEqual(['formatPrice', 'parsePrice']);
+        });
     });
 });
 
