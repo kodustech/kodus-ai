@@ -8,6 +8,7 @@ import {
     randomForSecret,
     sink,
     sqlConcat,
+    sqlLine,
     SQL_SHAPE,
     timingCompare,
 } from './shared';
@@ -77,6 +78,7 @@ export const CSHARP_SURFACE: LanguageSurface = {
                 // which parameterize the holes, out.
                 String.raw`(?:=|[^d]\(|,)\s*(?:\$@?|@\$)"[^"]*${SQL_SHAPE}[^"]*\{`,
                 String.raw`\bstring\.Format\(\s*@?"[^"]*${SQL_SHAPE}`,
+                sqlLine(String.raw`\{\w`),
             ),
         ),
         sink(

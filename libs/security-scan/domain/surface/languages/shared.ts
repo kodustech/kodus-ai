@@ -68,6 +68,23 @@ export function sqlConcat(op = String.raw`\+`): string {
     );
 }
 
+/**
+ * A line of a query written over several lines, with a value or a name put in
+ * by `interp`: ripgrep reads line by line, so the verb and the interpolation
+ * are rarely on the same one. Two shapes only, because a parameterized
+ * template (sql`… = ${x}`) reads the same as an unsafe one:
+ * - a value between single quotes, which no placeholder ever is;
+ * - a column, a table or a whole condition right after its keyword, which no
+ *   database takes as a parameter.
+ * One-word keywords count in capitals only: "from ${name}" is also English.
+ */
+export function sqlLine(interp: string): string {
+    return any(
+        String.raw`\b(?:WHERE|where|AND|and|OR|or|ON|on|HAVING|having|SET|set)\s+[\w.\x60"\[\]()]+\s*(?:=|!=|<>|<=?|>=?|\b(?:NOT\s+|not\s+)?(?:IN|in|LIKE|like|ILIKE|ilike)\b)\s*\(?\s*'[^'\s]{0,20}(?:${interp})`,
+        String.raw`\b(?:SELECT|SELECT\s+DISTINCT|FROM|JOIN|WHERE|AND|HAVING|INSERT\s+INTO|(?:ORDER|GROUP)\s+BY|(?:order|group)\s+by|insert\s+into)\s+(?:[\w.]+\()?["\\\[\x60]{0,2}(?:${interp})`,
+    );
+}
+
 /** Names whose literal value is a credential. Bare "token" is left out: `tokenType = "Bearer"`. */
 const HARDCODED_NAME = String.raw`(?:[Pp]ass(?:word|wd)|PASS(?:WORD|WD)|[Ss]ecret|SECRET|[Aa]pi_?[Kk]ey|API_?KEY|[Aa]ccess_?[Tt]oken|ACCESS_?TOKEN|[Aa]uth_?[Tt]oken|AUTH_?TOKEN|[Pp]rivate_?[Kk]ey|PRIVATE_?KEY|[Cc]lient_?[Ss]ecret|CLIENT_?SECRET)`;
 

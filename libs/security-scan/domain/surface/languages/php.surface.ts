@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -66,7 +67,11 @@ export const PHP_SURFACE: LanguageSurface = {
             'php.sql.string-built',
             'injection',
             'CWE-89',
-            any(sqlConcat(String.raw`\.\s*\$`), sqlInString('"', INTERP)),
+            any(
+                sqlConcat(String.raw`\.\s*\$`),
+                sqlInString('"', INTERP),
+                sqlLine(INTERP),
+            ),
         ),
         sink(
             'php.sql.raw-call',

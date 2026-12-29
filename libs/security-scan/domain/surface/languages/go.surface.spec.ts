@@ -312,4 +312,26 @@ describeSurfaceCases(GO_SURFACE, 'internal/api/handler.go', [
         match: false,
         code: '\trows, err := db.QueryContext(ctx, "SELECT 1")',
     },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'go.sql.string-built',
+        code: "    WHERE store = '%s'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'go.sql.string-built',
+        code: '    ORDER BY %s',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = $1',
+    },
 ]);

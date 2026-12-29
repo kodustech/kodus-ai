@@ -8,6 +8,7 @@ import {
     randomForSecret,
     sink,
     sqlConcat,
+    sqlLine,
     SQL_SHAPE,
     timingCompare,
 } from './shared';
@@ -63,6 +64,7 @@ export const GO_SURFACE: LanguageSurface = {
                 sqlConcat(),
                 String.raw`fmt\.Sprintf\(\s*"[^"]*${SQL_SHAPE}[^"]*%[sv]`,
                 String.raw`fmt\.Sprintf\(\s*\x60[^\x60]*${SQL_SHAPE}[^\x60]*%[sv]`,
+                sqlLine('%[sv]'),
             ),
         ),
         sink(

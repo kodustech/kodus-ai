@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     SQL_SHAPE,
     timingCompare,
 } from './shared';
@@ -88,6 +89,19 @@ export const PYTHON_SURFACE: LanguageSurface = {
                 sqlInString("'", String.raw`%s[^']*'\s*%`),
                 String.raw`["'][^"']*${SQL_SHAPE}[^"']*\{\w*\}[^"']*["']\.format\(`,
             ),
+        ),
+        sink(
+            'py.sql.line-built',
+            'injection',
+            'CWE-89',
+            sqlLine(String.raw`\{\w|%s'`),
+        ),
+        sink(
+            'py.sql.text-from-variable',
+            'injection',
+            'CWE-89',
+            // The query was put together elsewhere: read where.
+            String.raw`\.(?:execute|executemany|query|read_sql|read_sql_query|read_gbq)\(\s*(?:sql|SQL|\w+_(?:sql|query)|["'] ?["']\.join\()\s*[,)\w]`,
         ),
         sink(
             'py.sql.raw-call',

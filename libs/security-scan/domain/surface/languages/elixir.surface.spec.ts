@@ -272,5 +272,27 @@ describeSurfaceCases(
             match: false,
             code: '    secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),',
         },
+
+        // a query written over several lines, read line by line
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'ex.sql.string-built',
+            code: "    WHERE store = '#{store}'",
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'ex.sql.string-built',
+            code: '    ORDER BY #{sort}',
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: false,
+            code: '    WHERE id = $1',
+        },
     ],
 );

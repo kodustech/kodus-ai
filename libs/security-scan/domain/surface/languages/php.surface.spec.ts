@@ -304,5 +304,27 @@ describeSurfaceCases(
             match: false,
             code: '$token = bin2hex(random_bytes(32));',
         },
+
+        // a query written over several lines, read line by line
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'php.sql.string-built',
+            code: "    WHERE store = '$store'",
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'php.sql.string-built',
+            code: '    ORDER BY {$sort}',
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: false,
+            code: '    WHERE id = :id',
+        },
     ],
 );

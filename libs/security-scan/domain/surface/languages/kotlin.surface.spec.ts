@@ -252,4 +252,26 @@ describeSurfaceCases(KOTLIN_SURFACE, 'src/main/kotlin/com/acme/Routes.kt', [
         match: false,
         code: '    val apiKey = System.getenv("API_KEY")',
     },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'kt.sql.string-built',
+        code: "    WHERE store = '${store}'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'kt.sql.string-built',
+        code: '    ORDER BY $sort',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = ?',
+    },
 ]);

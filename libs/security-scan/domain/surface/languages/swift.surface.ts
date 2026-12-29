@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -59,7 +60,7 @@ export const SWIFT_SURFACE: LanguageSurface = {
             'swift.sql.string-built',
             'injection',
             'CWE-89',
-            any(sqlConcat(), sqlInString('"', INTERP)),
+            any(sqlConcat(), sqlInString('"', INTERP), sqlLine(INTERP)),
         ),
         sink(
             'swift.sql.raw-call',

@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -74,7 +75,7 @@ export const RUBY_SURFACE: LanguageSurface = {
             'rb.sql.string-built',
             'injection',
             'CWE-89',
-            any(sqlConcat(), sqlInString('"', INTERP)),
+            any(sqlConcat(), sqlInString('"', INTERP), sqlLine(INTERP)),
         ),
         sink(
             'rb.sql.activerecord',

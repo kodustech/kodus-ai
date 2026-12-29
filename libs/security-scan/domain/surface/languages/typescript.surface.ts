@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -107,6 +108,19 @@ export const TYPESCRIPT_SURFACE: LanguageSurface = {
                 sqlConcat(),
                 String.raw`(?:^|[(=,:+?]|return)\s*${sqlInString('\\x60', String.raw`\$\{`)}`,
             ),
+        ),
+        sink(
+            'ts.sql.line-built',
+            'injection',
+            'CWE-89',
+            sqlLine(String.raw`\$\{`),
+        ),
+        sink(
+            'ts.sql.text-from-variable',
+            'injection',
+            'CWE-89',
+            // The query was put together elsewhere: read where.
+            String.raw`\.(?:query|execute|raw|unsafe|createQueryJob|prepare)\(\s*(?:\{\s*(?:query|sql|text)\s*:\s*)?(?:sql|SQL|[a-zA-Z]\w*(?:Sql|SQL|Query)|\w+\.join\()\s*[,)}'"\x60]|\b(?:query|sql|text)\s*:\s*(?:sql|[a-z]\w*(?:Sql|SQL))\s*,?\s*$`,
         ),
         sink(
             'ts.sql.raw-call',

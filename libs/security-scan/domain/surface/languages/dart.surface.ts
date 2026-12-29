@@ -8,6 +8,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -59,6 +60,7 @@ export const DART_SURFACE: LanguageSurface = {
                 sqlConcat(),
                 sqlInString('"', INTERP),
                 sqlInString("'", INTERP),
+                sqlLine(INTERP),
             ),
         ),
         sink(

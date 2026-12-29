@@ -9,6 +9,7 @@ import {
     randomForSecret,
     sink,
     sqlConcat,
+    sqlLine,
     SQL_SHAPE,
     timingCompare,
 } from './shared';
@@ -68,6 +69,7 @@ export const SCALA_SURFACE: LanguageSurface = {
                 String.raw`\b[sf]"[^"]*${SQL_SHAPE}[^"]*\$\{?[a-zA-Z_]`,
                 // `#$x` splices raw text into slick/doobie SQL.
                 String.raw`\bsql"[^"]*#\$\{?[a-zA-Z_]`,
+                sqlLine(String.raw`#?\$\{?[a-zA-Z_]`),
             ),
         ),
         sink(

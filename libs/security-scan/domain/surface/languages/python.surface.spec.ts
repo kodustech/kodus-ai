@@ -477,4 +477,66 @@ describeSurfaceCases(PYTHON_SURFACE, 'app/views.py', [
         match: false,
         code: 'message = client.messages.create(to=to, from_=sender, body=body)',
     },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'py.sql.line-built',
+        code: "    WHERE store = '{store}'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'py.sql.line-built',
+        code: '    ORDER BY {sort}',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'py.sql.line-built',
+        code: "    WHERE store = '%s'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = %s',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    ORDER BY created_at',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'py.sql.text-from-variable',
+        code: 'rows = client.query(sql)',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'py.sql.text-from-variable',
+        code: 'cur.execute(report_sql, params)',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'py.sql.text-from-variable',
+        code: "cur.execute(' '.join(parts))",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: "cur.execute('SELECT 1 FROM t')",
+    },
 ]);
