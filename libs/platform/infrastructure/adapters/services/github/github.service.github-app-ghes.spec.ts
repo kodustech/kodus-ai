@@ -62,6 +62,22 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
         });
     });
 
+    it.each(['https://github.com', 'github.com/', 'https://www.GitHub.com'])(
+        'treats API_GITHUB_APP_HOST=%s as unset',
+        (host) => {
+            const svc = createService({ ...appEnv, API_GITHUB_APP_HOST: host });
+
+            expect(
+                svc.createOctokitInstance().request.endpoint.DEFAULTS.baseUrl,
+            ).toBe('https://api.github.com');
+            expect(svc.sourceApiOf({ authMode: AuthMode.OAUTH })).toEqual({
+                apiBase: 'https://api.github.com',
+                apiHost: 'api.github.com',
+                ghes: false,
+            });
+        },
+    );
+
     describe('user authorization of an installation link', () => {
         const ghesEnv = {
             ...appEnv,
@@ -217,7 +233,7 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             return { svc, authIntegrations };
         }
 
-        const link = (svc: any) =>
+        const link = (svc: any, over: Record<string, unknown> = {}) =>
             svc.authenticateWithCodeOauth({
                 code: INSTALLATION,
                 authMode: AuthMode.OAUTH,
@@ -229,6 +245,7 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
                     organizationId: organizationAndTeamData.organizationId,
                 }),
                 organizationAndTeamData,
+                ...over,
             });
 
         const requests = () =>
@@ -289,6 +306,44 @@ describe('GithubService — GitHub App on GitHub Enterprise Server', () => {
             await expect(link(svc)).rejects.toThrow(
                 'This GitHub installation is already connected to another Kodus organization.',
             );
+        });
+
+        /** A connection of the workspace holding the same installation id. */
+        const holding = (host?: string) => ({
+            uuid: 'existing',
+            authIntegration: {
+                uuid: 'existing-auth',
+                authDetails: {
+                    authMode: AuthMode.OAUTH,
+                    installationId: Number(INSTALLATION),
+                    ...(host && { host }),
+                },
+            },
+        });
+
+        it('adds a connection beside one with the same id on another server', async () => {
+            const { svc, authIntegrations } = linkableService();
+            svc.integrationService.find.mockResolvedValue([holding()]);
+            svc.updateAuthIntegration = jest.fn();
+
+            const result = await link(svc, { newConnection: true });
+
+            expect(svc.updateAuthIntegration).not.toHaveBeenCalled();
+            expect(authIntegrations).toHaveLength(1);
+            expect(result.integrationId).not.toBe('existing');
+        });
+
+        it('reconnects the connection holding the installation on the App host', async () => {
+            const { svc, authIntegrations } = linkableService();
+            svc.integrationService.find.mockResolvedValue([
+                holding('https://ghe.example.com'),
+            ]);
+            svc.updateAuthIntegration = jest.fn();
+
+            const result = await link(svc, { newConnection: true });
+
+            expect(authIntegrations).toEqual([]);
+            expect(result.integrationId).toBe('existing');
         });
 
         it('keeps the App host on the connection it saves', async () => {

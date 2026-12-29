@@ -382,7 +382,8 @@ export class GithubService
     /**
      * The connection a connect call rewrites. The one named; else the one
      * already holding this App installation (a reconfigure, whatever the
-     * caller asked); else none when the caller adds a new one, or the
+     * caller asked; the same id linked on another server is another
+     * installation); else none when the caller adds a new one, or the
      * workspace's only GitHub connection. With several and none of them
      * matching, it refuses instead of rewriting one of them.
      */
@@ -413,7 +414,10 @@ export class GithubService
                     String(
                         connection?.authIntegration?.authDetails
                             ?.installationId,
-                    ) === String(installationId),
+                    ) === String(installationId) &&
+                    !this.appInstallationLinkedElsewhere(
+                        connection.authIntegration.authDetails,
+                    ),
             );
             if (holding) return holding;
         }
@@ -453,12 +457,16 @@ export class GithubService
      * Host of the GitHub Enterprise Server the GitHub App is registered on
      * (`API_GITHUB_APP_HOST`, e.g. `https://ghe.example.com`). The App is one
      * per deployment, like its id and private key, so its host is deployment
-     * config too. Unset means github.com.
+     * config too. Unset means github.com, and so does github.com itself: its
+     * API is api.github.com, not github.com/api/v3.
      */
     private getGithubAppHost(): string | undefined {
-        return this.normalizeGithubHost(
+        const host = this.normalizeGithubHost(
             this.configService?.get<string>('API_GITHUB_APP_HOST'),
         );
+        return host && /^https?:\/\/(www\.)?github\.com$/i.test(host)
+            ? undefined
+            : host;
     }
 
     /**
