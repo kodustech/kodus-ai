@@ -94,6 +94,31 @@ describe('issues command actions', () => {
         expect(service.fixPrompt).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['no finished scan', [], /No finished deep scan/],
+        [
+            'a scan that read only a part',
+            [{ issues: [], partial: true }],
+            /did not read everything/,
+        ],
+        [
+            'a whole scan with nothing found',
+            [{ issues: [] }],
+            /no check of the latest deep scan found a problem/,
+        ],
+    ])('says why there is no checks prompt: %s', async (_, repos, reason) => {
+        service.checks.mockResolvedValue(repos);
+        await expect(
+            issuesChecksAction({ promptOnly: true }),
+        ).rejects.toMatchObject({ exitCode: 1 });
+        expect(stdout).toBe('');
+        const printed = vi
+            .mocked(console.error)
+            .mock.calls.map((c) => c.join(' '))
+            .join('\n');
+        expect(printed).toMatch(reason);
+    });
+
     it('prints the prompt of the given ids with show', async () => {
         service.fixPrompt.mockResolvedValue({
             prompt: 'Fix this issue',

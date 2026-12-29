@@ -166,6 +166,9 @@ export async function issuesShowAction(
     }
 }
 
+const NO_FINISHED_SCAN =
+    'No finished deep scan of this repository that you can read. Run one with Infrastructure selected in the Kodus app.';
+
 function printChecks(repo: RepositoryChecks): void {
     cliInfo(
         chalk.bold(plain(repo.repository.fullName)) +
@@ -212,24 +215,26 @@ export async function issuesChecksAction(
             return;
         }
         if (options.promptOnly) {
+            // No scan, or one that read only a part, never reads as clean.
+            if (!repos.length) {
+                throw new CommandError('INVALID_INPUT', NO_FINISHED_SCAN);
+            }
             const withPrompt = repos.filter((r) => r.prompt);
             if (withPrompt.length !== 1) {
                 throw new CommandError(
                     'INVALID_INPUT',
                     withPrompt.length
                         ? 'Several repositories have checks: pick one with --repo <owner/name>.'
-                        : 'Nothing to fix: no check of the latest deep scan found a problem.',
+                        : repos.some((r) => r.partial)
+                          ? 'Nothing to fix in the files the latest deep scan read, but it did not read everything.'
+                          : 'Nothing to fix: no check of the latest deep scan found a problem.',
                 );
             }
             process.stdout.write(`${withPrompt[0].prompt}\n`);
             return;
         }
         if (!repos.length) {
-            cliInfo(
-                chalk.yellow(
-                    'No finished deep scan of this repository that you can read. Run one with Infrastructure selected in the Kodus app.',
-                ),
-            );
+            cliInfo(chalk.yellow(NO_FINISHED_SCAN));
             return;
         }
         repos.forEach(printChecks);
