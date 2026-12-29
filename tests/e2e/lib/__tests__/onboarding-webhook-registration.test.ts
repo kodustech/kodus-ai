@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import onboardingWebhookRegistration, {
-    probeWebhookUrl,
+    webhookRefusal,
 } from '../../scenarios/onboarding-webhook-registration.js';
+import { isEphemeralHookUrl } from '../../providers/bitbucket.js';
 import type {
     Provider,
     RunContext,
@@ -224,44 +225,46 @@ test('onboarding-webhook-registration: FAILS when matching hook exists but is in
     }
 });
 
-test('probeWebhookUrl: waits while the URL does not resolve and removes the probe hook', async () => {
-    let calls = 0;
+test('webhookRefusal: an accepted URL gives no refusal and leaves no hook behind', async () => {
     const deleted: string[] = [];
-    const result = await probeWebhookUrl(
+    const refusal = await webhookRefusal(
         {
-            createWebhook: async () => {
-                calls += 1;
-                if (calls < 3) {
-                    throw new Error('HTTP 400 URL resolution failed');
-                }
-                return { id: 'probe' };
-            },
+            createWebhook: async () => ({ id: 'probe' }),
             deleteWebhook: async (id: string) => {
                 deleted.push(id);
             },
         },
         'https://abc.trycloudflare.com/bitbucket/webhook',
-        { intervalMs: 0 },
     );
-    assert.equal(result.accepted, true);
-    assert.equal(result.attempts, 3);
+    assert.equal(refusal, undefined);
     assert.deepEqual(deleted, ['probe']);
 });
 
-test('probeWebhookUrl: returns any other refusal at once, with the provider answer', async () => {
-    let calls = 0;
-    const result = await probeWebhookUrl(
+test('webhookRefusal: returns the provider answer', async () => {
+    const refusal = await webhookRefusal(
         {
             createWebhook: async () => {
-                calls += 1;
-                throw new Error('HTTP 403 missing scope');
+                throw new Error('HTTP 400 URL resolution failed');
             },
             deleteWebhook: async () => {},
         },
         'https://abc.trycloudflare.com/bitbucket/webhook',
-        { intervalMs: 0 },
     );
-    assert.equal(calls, 1);
-    assert.equal(result.accepted, false);
-    assert.match(result.refusal ?? '', /403 missing scope/);
+    assert.match(refusal ?? '', /URL resolution failed/);
+});
+
+test('isEphemeralHookUrl: matches test VMs only', () => {
+    for (const url of [
+        'https://abc.trycloudflare.com/bitbucket/webhook',
+        'http://ec2-203-0-113-7.us-east-2.compute.amazonaws.com:3332/bitbucket/webhook',
+        'http://ec2-203-0-113-7.compute-1.amazonaws.com:3332/bitbucket/webhook',
+    ]) {
+        assert.equal(isEphemeralHookUrl(url), true, url);
+    }
+    for (const url of [
+        'https://qa.example.com/bitbucket/webhook',
+        'https://my-alb.us-east-2.elb.amazonaws.com/bitbucket/webhook',
+    ]) {
+        assert.equal(isEphemeralHookUrl(url), false, url);
+    }
 });

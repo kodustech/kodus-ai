@@ -32,6 +32,13 @@ interface BitbucketComment {
     inline?: { path?: string } | null;
 }
 
+/** True for a webhook aimed at a test VM that dies with its run. */
+export function isEphemeralHookUrl(url: string): boolean {
+    return /trycloudflare\.com|\/\/ec2-[\d-]+\.[a-z0-9.-]*amazonaws\.com|localhost|127\.0\.0\.1/.test(
+        url,
+    );
+}
+
 export class BitbucketProvider extends BaseProvider {
     readonly name: ProviderName = "bitbucket";
     readonly integrationType = "BITBUCKET";
@@ -350,10 +357,7 @@ export class BitbucketProvider extends BaseProvider {
             );
             ensureOk(hooksResp, "bitbucket:cleanupStale:listHooks");
             const stale = (hooksResp.body.values ?? []).filter(
-                (h) =>
-                    /trycloudflare\.com|localhost|127\.0\.0\.1/.test(
-                        h.url ?? "",
-                    ),
+                (h) => isEphemeralHookUrl(h.url ?? ""),
             );
             let hooksDeleted = 0;
             for (const h of stale) {
