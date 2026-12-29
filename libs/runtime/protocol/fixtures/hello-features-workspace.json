@@ -76,7 +76,8 @@
         "submodules",
         "loginSessions",
         "heldValues",
-        "browserStepPage"
+        "browserStepPage",
+        "claimSource"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

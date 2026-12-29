@@ -77,6 +77,9 @@ type Recipe struct {
 	// Roles, and sends the cell a browser probe that carries the values; the
 	// cell reads the block and ignores it.
 	Login yaml.Node `yaml:"login"`
+	// Notes is what the recipe tells the test planner about the environment.
+	// The worker reads it; the cell ignores it, like Roles.
+	Notes yaml.Node `yaml:"notes"`
 	// Expose is Runo's: how a developer's VM is reached from outside
 	// (mode, domain, hostname). Nothing in a cell is reachable from
 	// outside, so the cell reads it and does nothing with it; the ports the

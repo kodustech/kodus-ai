@@ -131,6 +131,8 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		return a.claimSnapshot(tctx, claimID, b)
 	case *protocol.ClaimExercisedBody:
 		return a.claimExercised(tctx, claimID, b)
+	case *protocol.ClaimSourceBody:
+		return a.claimSource(tctx, claimID, b)
 	case *protocol.MachineResetBody:
 		// A sandbox claim resets only to its own round snapshot.
 		if b.Snapshot.Kind != protocol.SnapshotKindMemory {

@@ -2,6 +2,7 @@ import { fitComment, fixedPart, REPORT_COMMENT_MAX_CHARS, type CommentItem, type
 import {
     checkConclusionFor,
     DEPENDENCY_CHANGE_PHRASE,
+    onlyIntendedLeft,
     onlyUnreachableLeft,
     type CheckOutcome,
     deniedHostsCause,
@@ -680,6 +681,24 @@ function unreachableOnlyOf(report: RuntimeRunReport): boolean {
     return onlyUnreachableLeft(verdict, report.uncovered, () => true);
 }
 
+/** The report of a Run that left only changes a person confirms: the worker's decision (`intendedOnly`, with holds the report does not carry), and what the report carries read again. */
+function intendedOnlyOf(report: RuntimeRunReport): boolean {
+    if (!report.intendedOnly || report.state !== 'partly_tested' || !report.verdictState) return false;
+    if (report.blockedOutbound.length || report.prEgressDenied || report.keptChecks?.notRun.length || report.dependencyChangeUntested || report.timeoutCause || exercisedShortfallOf(report)) return false;
+    const verdict = { verdictState: report.verdictState, findings: report.paths.filter(isFailing) as any[], intendedFindings: report.paths.filter(isIntended) as any[], intentMismatches: intentMismatchesOf(report) as any[], forcedNeutral: [] };
+    return report.verdictState === 'partly_tested' && onlyIntendedLeft({ ...verdict, verdictState: report.verdictState }, report.uncovered.length);
+}
+
+/** The changed files the repository's other environments test: the reader learns where, and that this check says nothing of them. */
+function otherEnvironmentsLine(report: RuntimeRunReport): string | undefined {
+    const by = report.filesOfOtherEnvironments;
+    if (!by?.length) return undefined;
+    const n = by.reduce((sum, e) => sum + e.files, 0);
+    const shown = by.slice(0, 5).map((e) => `${code(e.environment)}${by.length > 1 ? ` (${e.files})` : ''}`);
+    const more = by.length - shown.length;
+    return `**Not tested here**: ${plural(n, 'changed file')} ${n === 1 ? 'belongs' : 'belong'} to ${by.length === 1 ? 'the environment' : 'the environments'} ${shown.join(', ')}${more > 0 ? ` and ${plural(more, 'more environment')}` : ''}. This check says nothing about ${n === 1 ? 'it' : 'them'}.`;
+}
+
 /** The sentence of a Run held only by changes no request reaches: what they are and what to do instead. */
 function unreachableOnlySentence(report: RuntimeRunReport): string {
     const n = report.uncovered.length;
@@ -720,9 +739,10 @@ function checkOfView(report: RuntimeRunReport): CheckOutcome {
             ? 'Skipped'
             : undefined;
     const unreachableOnly = unreachableOnlyOf(report);
+    const intendedOnly = intendedOnlyOf(report);
     return checkConclusionFor(
         report.state,
-        verdict && 'findings' in verdict ? { ...verdict, ...(nothingToTest ? { nothingToTest: true as const } : {}), ...(actionRequired.length ? { actionRequired } : {}), ...(unreachableOnly ? { unreachableOnly: true as const } : {}) } : (verdict as any),
+        verdict && 'findings' in verdict ? { ...verdict, ...(nothingToTest ? { nothingToTest: true as const } : {}), ...(actionRequired.length ? { actionRequired } : {}), ...(unreachableOnly ? { unreachableOnly: true as const } : {}), ...(intendedOnly ? { intendedOnly: true as const } : {}) } : (verdict as any),
         reason,
         {
             securityViolation: !!report.securityViolation,
@@ -746,6 +766,10 @@ export function actionRequiredLine(report: RuntimeRunReport, check: Pick<CheckOu
     if (report.prEgressDenied && report.state !== 'regression') {
         const hosts = report.prEgressDenied.hosts.map((h) => code(h)).join(', ');
         return `This check waits for you: the network policy denied this PR's machine ${hosts}, which main booted without, so this is a host to allow, not a regression. Allow it for the environment from the blocker on the ${link('Run page', links.run)}, then ${again}. A fork's code never gets approved hosts: a maintainer reviews a fork by hand.`;
+    }
+    if (intendedOnlyOf(report)) {
+        const one = report.paths.filter(isIntended).length === 1;
+        return `This check waits for you: every check ran, and ${one ? 'one answer changed in a way' : 'some answers changed in ways'} this pull request seems to intend. Confirm ${one ? 'it is' : 'they are'} what you want; nothing needs to run again.`;
     }
     const left = `This check waits for you: Kody could not decide everything this pull request changes. Read what is left on the ${link('Run page', links.run)}`;
     // Another Run would end the same: nothing here can be fixed.
@@ -1384,6 +1408,7 @@ function partlyTestedCheckLine(report: RuntimeRunReport): string {
         return 'Nothing in this pull request that Kody can call: no route, job or command.';
     }
     if (unreachableOnlyOf(report)) return unreachableOnlySentence(report);
+    if (intendedOnlyOf(report)) return `Every check ran on both versions. ${plural(report.paths.filter(isIntended).length, 'answer')} changed in a way this pull request seems to intend: confirm the change.`;
     const groups = groupedUncovered(report);
     const blocked = report.uncovered.filter((u) => u.reason === 'blocker').length;
     const causes = [
@@ -1769,6 +1794,8 @@ export function renderReportComment(
     if (why.length) lines.push('', unreachableOnlyOf(report) ? '**Review as code**' : '**Why partly tested**', '', ...why.map((w) => `- ${w}`));
     const action = actionRequiredLine(report, check, links);
     if (action) lines.push('', action);
+    const elsewhere = otherEnvironmentsLine(report);
+    if (elsewhere) lines.push('', elsewhere);
     const recipe = recipeChangedLine(report);
     if (recipe) lines.push('', `**Recipe changed**: ${recipe}`);
     const cold = coldBuildLine(report, links);

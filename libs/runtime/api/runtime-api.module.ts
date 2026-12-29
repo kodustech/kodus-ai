@@ -74,6 +74,7 @@ import { GetRuntimeRunUseCase } from './application/use-cases/get-run.use-case';
 import { SimulateRuntimeRunUseCase } from './application/use-cases/simulate.use-case';
 import { OrganizationModule } from '@libs/organization/modules/organization.module';
 import { RuntimePullRequestTriggerUseCase } from './application/use-cases/pull-request-trigger.use-case';
+import { RuntimeOtherEnvironmentsFiles } from './application/other-environments-files.service';
 import { RuntimeRunRequestBuilder } from './application/run-request-builder.service';
 import { RuntimePullRequestDescriptions } from './application/pr-author-description.service';
 import { LinkedTasksAdapter } from './infrastructure/linked-tasks.adapter';
@@ -691,6 +692,7 @@ const useCases = [
         },
         { provide: RUNTIME_PLATFORM_RESOLVER, useExisting: CodeManagementService },
         RuntimeRunEnqueuer,
+        RuntimeOtherEnvironmentsFiles,
         RuntimeRunRequestBuilder,
         RuntimePullRequestDescriptions,
         RuntimeEnvironmentMembers,

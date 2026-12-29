@@ -164,20 +164,22 @@ export const conditionHolds = (c: RuleCondition, pr: PullRequestFacts) => {
 /** A repository's mode from its settings row; rows written before the mode existed: in the pilot means on request; no row is off. */
 export const repositoryModeOf = (s: { mode?: RuntimeMode; pilot?: boolean } | undefined): RuntimeMode => s?.mode ?? (s?.pilot ? 'on_request' : 'off');
 
-/**
- * Runs asked by hand on one pull request (and environment) in any 24 hours:
- * `@kody runtime` comments, Run again and "Run on this PR" share the count
- * (application/asked-runs.ts). Each one boots machines and spends model
- * budget, and anyone allowed to ask can ask again and again. A
- * `@kody proof --all` (the e2e suite) is never refused by it. The default;
- * the deployment sets its own with API_RUNTIME_ASKED_RUNS_PER_PR_DAY.
- */
-export const COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY = 100;
+/** The daily count that was in force before an unset value meant no limit: what a malformed value gets. */
+const MALFORMED_ASKED_RUNS_PER_DAY = 100;
 
-/** API_RUNTIME_ASKED_RUNS_PER_PR_DAY (1..10000, default COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY); out of range or not a number is the default. */
-export function askedRunsPerDayOf(raw: string | undefined): number {
-    const n = raw === undefined || raw === '' ? NaN : Number(raw);
-    return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY;
+/**
+ * API_RUNTIME_ASKED_RUNS_PER_PR_DAY (1..10000): the Runs asked by hand on one pull request (and environment) in any 24
+ * hours, `@kody runtime` comments, Run again and "Run on this PR" together (application/asked-runs.ts). Unset, blank or 0:
+ * no limit. Any other value meant a limit: 100 applies and one error says so. A `@kody proof --all` (the e2e suite) is
+ * never refused by it.
+ */
+export function askedRunsPerDayOf(raw: string | undefined, logError: (message: string) => void): number | undefined {
+    if (!raw?.trim()) return undefined;
+    const n = Number(raw);
+    if (n === 0) return undefined;
+    if (Number.isInteger(n) && n >= 1 && n <= 10_000) return n;
+    logError(`API_RUNTIME_ASKED_RUNS_PER_PR_DAY is not a whole number from 0 to 10000 (got ${JSON.stringify(raw)}): ${MALFORMED_ASKED_RUNS_PER_DAY} Runs a day apply. Set a whole number, or 0 or nothing for no limit.`);
+    return MALFORMED_ASKED_RUNS_PER_DAY;
 }
 
 export type RunDecision =

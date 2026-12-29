@@ -13,7 +13,7 @@ describe('what a refused probe is told', () => {
         ['one value where a step takes two', { ...BROWSER, steps: [{ goto: '/' }, { fill: '#a' }] }, 'probe home: spec.steps.1.fill: must be a list of two, ["selector", "text"]'],
         ['a step no browser takes', { ...BROWSER, steps: [{ goto: '/' }, { hover: '#a' }] }, 'probe home: spec.steps.1: one action a step, one of goto, click, fill, select, press, waitFor, expectText, getAttribute, screenshot'],
         ['two actions in one step', { ...BROWSER, steps: [{ goto: '/', click: '#a' }] }, 'probe home: spec.steps.0: one action a step, one of goto, click, fill, select, press, waitFor, expectText, getAttribute, screenshot'],
-        ['a step with the wrong value', { ...BROWSER, steps: [{ goto: '/' }, { waitFor: 500 }] }, 'probe home: spec.steps.1.waitFor: Invalid input: expected string, received number'],
+        ['a step with the wrong value', { ...BROWSER, steps: [{ goto: '/' }, { click: 500 }] }, 'probe home: spec.steps.1.click: Invalid input: expected string, received number'],
         ['a kind that is none', { ...BROWSER, kind: 'page' }, 'probe home: spec: kind must be http, sql or browser'],
         ['a field it does not have', { ...BROWSER, waitUntil: 'load' }, 'probe home: spec: Unrecognized key: "waitUntil"'],
         ['two things wrong at once', { ...BROWSER, waitUntil: 'load', timeoutMs: 'long' }, 'probe home: spec.timeoutMs: Invalid input: expected number, received string; spec: Unrecognized key: "waitUntil"'],

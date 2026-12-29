@@ -53,7 +53,7 @@ function planner(answers: RunPlanResponse[]) {
 
 /** What base answers to a probe sent before the replay (the reconnaissance pass): a JSON 200 by default. */
 type Answer = { status: number; contentType?: string; body: string };
-function env(stdout = 'bin\nconf\npublic', answer: (path: string) => Answer = () => ({ status: 200, contentType: 'application/json', body: '{"ok":true}' })) {
+function env(stdout = 'bin\nconf\npublic', answer: (path: string) => Answer = () => ({ status: 200, contentType: 'application/json', body: '{"pong":1}' })) {
     const execs: { claimId: string; stepId: string; command: string }[] = [];
     const probes: { claimId: string; stepId: string; path: string }[] = [];
     return {

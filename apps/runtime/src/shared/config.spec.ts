@@ -217,19 +217,19 @@ describe('runtime config', () => {
         expect(loadWorkerConfig({ ...base, RUNTIME_RUN_RETENTION_DAYS: '3650' }).runRetentionDays).toBe(3650);
         for (const bad of ['29', '0', '3651', '1.5', 'year']) expect(() => loadWorkerConfig({ ...base, RUNTIME_RUN_RETENTION_DAYS: bad })).toThrow(/RUNTIME_RUN_RETENTION_DAYS/);
     });
-    it("runs 4 setups of one organization at once unless set, between 1 and 32", () => {
+    it("holds one organization's setups to what the app runs at once unless set, between 1 and 64", () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
-        expect(loadWorkerConfig(base).setupPerOrg).toBe(4);
+        expect(loadWorkerConfig(base)).toMatchObject({ setupPerOrg: 16, setupConcurrency: 16 });
         expect(loadWorkerConfig({ ...base, RUNTIME_SETUP_PER_ORG: '32' }).setupPerOrg).toBe(32);
-        for (const bad of ['0', '33', '1.5'])
+        for (const bad of ['0', '65', '1.5'])
             expect(() => loadWorkerConfig({ ...base, RUNTIME_SETUP_PER_ORG: bad })).toThrow(/RUNTIME_SETUP_PER_ORG/);
     });
 
-    it('runs 8 suites of one organization at once, 16 across the app and spreads one over 20 hosts unless set', () => {
+    it('holds one organization to what the app runs at once, Runs and suites alike, and a suite to the 24 hosts its recipe may ask, unless set', () => {
         const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
-        expect(loadWorkerConfig(base)).toMatchObject({ suitePerOrg: 8, suiteConcurrency: 16, suiteMaxHosts: 20, partitionConcurrency: 32, globalConcurrency: 128 });
+        expect(loadWorkerConfig(base)).toMatchObject({ suitePerOrg: 16, suiteConcurrency: 16, suiteMaxHosts: 24, partitionConcurrency: 128, globalConcurrency: 128 });
         expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_PER_ORG: '2', RUNTIME_SUITE_CONCURRENCY: '4', RUNTIME_SUITE_MAX_HOSTS: '64' })).toMatchObject({ suitePerOrg: 2, suiteConcurrency: 4, suiteMaxHosts: 64 });
-        for (const [name, bad] of [['RUNTIME_SUITE_PER_ORG', '33'], ['RUNTIME_SUITE_CONCURRENCY', '0'], ['RUNTIME_SUITE_MAX_HOSTS', '65']]) expect(() => loadWorkerConfig({ ...base, [name]: bad })).toThrow(new RegExp(name));
+        for (const [name, bad] of [['RUNTIME_SUITE_PER_ORG', '65'], ['RUNTIME_SUITE_CONCURRENCY', '0'], ['RUNTIME_SUITE_MAX_HOSTS', '65']]) expect(() => loadWorkerConfig({ ...base, [name]: bad })).toThrow(new RegExp(name));
     });
 
     it('requires an explicit worker release in production and uses development only outside production', () => {
@@ -340,8 +340,8 @@ describe('runtime config', () => {
         for (const bad of ['lb.internal', '10.0.0.0/33', '10.0.0.1/8/2']) expect(() => loadRuntimeConfig({ RUNTIME_HUB_PROXY_PROTOCOL_FROM: bad })).toThrow('RUNTIME_HUB_PROXY_PROTOCOL_FROM');
     });
 
-    it('gives each org 10000 machine minutes a day unless RUNTIME_MACHINE_MINUTES_PER_ORG_DAY says otherwise, 0 meaning unlimited', () => {
-        expect(loadRuntimeConfig({}).machineMinutesPerOrgDay).toBe(10_000);
+    it('gives an org no daily limit of machine minutes unless RUNTIME_MACHINE_MINUTES_PER_ORG_DAY sets one', () => {
+        expect(loadRuntimeConfig({}).machineMinutesPerOrgDay).toBe(0);
         expect(loadRuntimeConfig({ RUNTIME_MACHINE_MINUTES_PER_ORG_DAY: '0' }).machineMinutesPerOrgDay).toBe(0);
         expect(loadRuntimeConfig({ RUNTIME_MACHINE_MINUTES_PER_ORG_DAY: '600' }).machineMinutesPerOrgDay).toBe(600);
         expect(() => loadRuntimeConfig({ RUNTIME_MACHINE_MINUTES_PER_ORG_DAY: '-1' })).toThrow(/RUNTIME_MACHINE_MINUTES_PER_ORG_DAY/);
@@ -490,12 +490,12 @@ describe('runtime config', () => {
         ).toThrow();
     });
 
-    it("caps an org's live claims on shared cells, 64 unless set, never 0", () => {
+    it("caps an org's live claims on shared cells only when set, never at 0", () => {
         expect(
             loadWorkerConfig({
                 RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX,
             }).orgSharedClaimCap,
-        ).toBe(64);
+        ).toBe(1_000_000);
         expect(
             loadWorkerConfig({
                 RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX,

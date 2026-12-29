@@ -139,11 +139,11 @@ export class RuntimePlannerSourceUseCase {
                                   await this.git.listFilesAtCommit!(input);
                               if (
                                   paths !== 'unsupported_platform' &&
-                                  (paths.length > 20_000 ||
+                                  (paths.length > PLANNER_SOURCE_LIMITS.treePaths ||
                                       Buffer.byteLength(
                                           JSON.stringify(paths),
                                           'utf8',
-                                      ) > 1_000_000)
+                                      ) > 10_000_000)
                               )
                                   throw new BadGatewayException(
                                       'Repository tree is too large',

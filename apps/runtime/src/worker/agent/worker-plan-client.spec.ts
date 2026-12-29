@@ -29,7 +29,7 @@ import { canaryKeyFrom, HmacCanaryVault } from '@libs/runtime/canary';
 import { sealingKeyFrom } from '@libs/runtime/run';
 import type { RuntimeGitPort } from '@libs/runtime/api/domain/ports';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
-import { SECOND_ASK, THOUGHT_SO_FAR, WorkerRunPlanClient } from './worker-plan-client';
+import { SECOND_ASK, TEXT_SECOND_ASK, THOUGHT_SO_FAR, WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
 import { configureDegrade } from '../../shared/observability/degrade';
@@ -71,12 +71,15 @@ function script(
     ],
     /** A turn that comes before `turns[at]` and calls no tool, `times` in a row (once by default). */
     lost?: { at: number; turn: any; times?: number },
+    /** The second reader's first turn, when it is not an answer, and every turn it was asked. */
+    reader?: { lost: any; asked: any[] },
 ) {
     const calls: any[] = [];
     let given = 0;
     const model = new MockLanguageModelV3({
         doGenerate: async (options) => {
             // The second reader of a live plan (plan-challenger.ts) has no tool: it goes through the same gateway and finds no gap here.
+            if (!options.tools?.length && reader && reader.asked.push(options) === 1) return reader.lost;
             if (!options.tools?.length)
                 return {
                     content: [{ type: 'text', text: '{"gaps":[]}' }],
@@ -1117,6 +1120,20 @@ describe('a planner that works on the running base machine', () => {
         expect(out.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
     });
 
+    // Behavior (seen on 4 of 6 real plans): the plan's second reader thought up to the output limit and answered nothing, so no plan was questioned.
+    it('asks the second reader for its answer when all it did was think, starting from what it thought', async () => {
+        const h = await fixture();
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 0, reasoning: 10 } };
+        const lost = { content: [{ type: 'reasoning', text: 'the probe never reads the price' }], finishReason: { unified: 'length', raw: 'length' }, usage, warnings: [] };
+        const reads: any[] = [];
+        script([{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-7@example.com') }], undefined, { lost, asked: reads });
+        const logged: Record<string, unknown>[] = [];
+        await agentOf(h, machine('ok'), { info: (f) => logged.push(f) }).plan(agentInput(h));
+        expect(reads.map((c: any) => c.maxOutputTokens)).toEqual([10_000, 32_000]);
+        expect(reads[1].prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: `${TEXT_SECOND_ASK}\n\n${THOUGHT_SO_FAR}\nthe probe never reads the price` }] });
+        expect(logged.filter((l) => l.msg === 'run.plan.asked_again')).toHaveLength(1);
+    });
+
     // Behavior (seen on a real PR): after 18 steps the last turn was cut, the second ask thought from scratch and was cut too, and the
     // whole plan was lost: "Nothing tested". It goes on from the end of what it thought, and is asked twice before it gives up.
     it('hands a cut turn the end of its own thinking, and asks twice before the plan is lost', async () => {
@@ -1178,6 +1195,82 @@ describe('a planner that works on the running base machine', () => {
         await agentOf(h, machine('ok')).plan(agentInput(h) as any);
         expect(read.mock.calls.length).toBeGreaterThan(50);
         expect(read.mock.calls.length).toBeLessThan(120);
+    });
+
+    describe('with the repository on the base machine (claimSource)', () => {
+        const repo: Record<string, string> = Object.fromEntries(Array.from({ length: 45_000 }, (_, i) => [`far/away/m${i}.ts`, 'export const x = 1;']));
+        repo['src/routes.ts'] = 'app.get("/orders", handler)';
+        repo['zz/other/caller.ts'] = 'const token = createOrder(user);';
+        const withSource = (asked: string[], source?: (r: any) => unknown) => ({
+            ...machine('ok'),
+            source: async (claimId: string, _stepId: string, r: any) => {
+                asked.push(`${claimId} ${r.op}`);
+                if (source) return source(r);
+                const names = Object.keys(repo);
+                if (r.op === 'tree') return { paths: names.slice(r.offset, r.offset + 10_000), ...(r.offset + 10_000 < names.length ? { next: r.offset + 10_000 } : {}) };
+                if (r.op === 'grep') return { paths: names.filter((n) => repo[n].includes(r.text)), scanned: names.length };
+                return { files: r.paths.map((path: string) => ({ path, ...(repo[path] !== undefined ? { text: repo[path] } : {}) })) };
+            },
+        });
+        const turns = (email: string) => [{ tool: 'search_code', input: { text: 'createOrder' } }, { tool: 'submit_plan', input: signedIn(email) }];
+        const opsAsked = (h: Awaited<ReturnType<typeof fixture>>) => h.fetchCalls.filter((c) => c.url.endsWith('/planner-source')).map((c) => JSON.parse(c.init.body)).map((b) => `${b.op}${b.side ? `:${b.side}` : ''}`);
+        const v1 = { baseCapabilities: { claimSource: 'v1' as const } };
+
+        it('searches every file there, and asks the product for no base file', async () => {
+            const h = await fixture();
+            const calls = script(turns('proof-20@example.com'));
+            const asked: string[] = [];
+            const out = await agentOf(h, withSource(asked)).plan({ ...agentInput(h), ...v1 } as any);
+            expect(out.probes).toHaveLength(1);
+            expect(asked).toContain('base grep');
+            const results = calls[1].prompt.filter((m: any) => m.role === 'tool').flatMap((m: any) => m.content.map((c: any) => c.output.value));
+            expect(results).toEqual(['zz/other/caller.ts:1: const token = createOrder(user);\n[searched all 45002 files, built and vendored directories and files over 1 MiB apart]']);
+            expect(opsAsked(h).filter((op) => ['tree', 'files', 'read:base', 'list:base', 'exists:base'].includes(op))).toEqual([]);
+        });
+
+        it('reads the platform when the machine does not answer, or shows a decoy of the Run', async () => {
+            for (const answer of [async () => undefined, async () => ({ code: 'cell_unavailable', cellId: 'c' }), async () => Promise.reject(new Error('hub down'))]) {
+                const h = await fixture();
+                script(turns('proof-21@example.com'));
+                accounts.clear();
+                expect((await agentOf(h, withSource([], answer)).plan({ ...agentInput(h), ...v1 } as any)).probes).toHaveLength(1);
+                expect(opsAsked(h)).toContain('tree');
+            }
+            const h = await fixture();
+            const calls = script(turns('proof-22@example.com'));
+            accounts.clear();
+            const decoy = h.vault.forRun(h.call)[0].value;
+            await agentOf(h, withSource([], (r) => (r.op === 'files' ? { files: r.paths.map((path: string) => ({ path, text: decoy })) } : { paths: ['src/routes.ts'], scanned: 1 }))).plan({ ...agentInput(h), ...v1 } as any);
+            expect(JSON.stringify(calls)).not.toContain(decoy);
+            expect(opsAsked(h)).toContain('files');
+        });
+
+        it('does not hold a stopped planning for a read the machine has not answered', async () => {
+            const h = await fixture();
+            script(turns('proof-23@example.com'));
+            accounts.clear();
+            const stop = new AbortController();
+            const planning = agentOf(h, withSource([], () => (setTimeout(() => stop.abort(new Error('the Run stopped')), 5), new Promise(() => undefined)))).plan({ ...agentInput(h), ...v1, signal: stop.signal } as any);
+            await expect(planning).rejects.toThrow('the Run stopped');
+        });
+
+        it('is not asked when its cell cannot, or its app holds a secret', async () => {
+            for (const extra of [{}, { ...v1, holdsAppSecret: true }]) {
+                const h = await fixture();
+                script(turns('proof-23@example.com'));
+                accounts.clear();
+                const asked: string[] = [];
+                await agentOf(h, withSource(asked)).plan({ ...agentInput(h), ...extra } as any);
+                expect(asked).toEqual([]);
+            }
+        });
+
+        it('ends the planning on a security stop', async () => {
+            const h = await fixture();
+            script(turns('proof-24@example.com'));
+            const out = await agentOf(h, withSource([], async () => ({ code: 'security_violation', signature: 'escape' }))).plan({ ...agentInput(h), ...v1 } as any);
+            expect(out).toMatchObject({ probes: [], securityViolation: { side: 'base', signature: 'escape' } });
+        });
     });
 
     describe('a planning that runs out of its own time', () => {

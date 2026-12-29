@@ -232,8 +232,8 @@ Cause, read in the code: the plan asserts main's text; the PR side fails the ste
 Fix, deterministic (`libs/runtime/gate/intended-change.ts`, wired in `run-orchestrator.ts` `replayProbes`): a
 `behavior_change` finding whose every differing field is a literal that one changed block of the diff removes (main's
 value), with its counterpart added in the same block (the PR's value), is the PR's intended change: the finding is
-kept, `intent: 'intended'`, with both literals and the added line in `intendedChange`, so the check is "Partly tested ·
-1 intended change" (never success, `run-state.ts`; `action_required` since the owner decision of 2026-11-18, or neutral where the org chose that fallback). An expectText value is
+kept, `intent: 'intended'`, with both literals and the added line in `intendedChange`, so the check is "Tested ·
+1 change to confirm" (never success, `run-state.ts`; `action_required` since the owner decision of 2026-11-18, or neutral where the org chose that fallback). An expectText value is
 explained line by line (then by the words that differ inside a line), a JSON value or status as a whole token, a JSON
 key renamed with its values unchanged by its name. A literal the diff does not change, a PR value it does not add, a
 body digest or a count keeps the finding a regression. A change that made one side skip an asserting step after it is

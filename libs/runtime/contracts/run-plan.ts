@@ -438,6 +438,37 @@ function withInnerLabels(item: any): any {
     return { ...(entryPoint !== undefined ? { entryPoint } : {}), ...(via !== undefined ? { via } : {}), ...item, probe };
 }
 
+/** An address as Playwright writes it, on the machine itself: its path, or undefined when it names another host. */
+function ownPath(url: unknown): string | undefined {
+    if (typeof url !== 'string') return undefined;
+    if (/^\/(?!\/)/.test(url)) return url;
+    const m = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/.*)?$/i.exec(url);
+    return m ? (m[1] ?? '/') : undefined;
+}
+
+/**
+ * The steps of a browser probe written the way Playwright's own API is: a pause (`{"waitFor": 3000}`) and the page's
+ * address beside the steps (`"url"`). A pause means nothing in the replay, which waits for selectors, so it goes; the
+ * address is the first `goto`. Refusing them lost a plan whose three probes were right, three submissions in a row.
+ * A pause that is the only thing between an action and a screenshot stays, and is refused: without it the picture is
+ * taken at once, before what the action set off is drawn.
+ */
+function playableSteps(spec: any): { steps: unknown; usesUrl: boolean } {
+    if (!Array.isArray(spec.steps)) return { steps: spec.steps, usesUrl: false };
+    const isPause = (s: any) => !!s && typeof s === 'object' && Object.keys(s).length === 1 && (typeof s.waitFor === 'number' || /^\d+$/.test(s.waitFor ?? ''));
+    const readsPage = (s: any) => !!s && typeof s === 'object' && ('waitFor' in s || 'expectText' in s || 'getAttribute' in s);
+    const steps = spec.steps.filter((s: any, i: number) => {
+        if (!isPause(s)) return true;
+        const next = spec.steps.slice(i + 1).find((n: any) => !isPause(n));
+        const before = spec.steps.slice(0, i).findLast((b: any) => !isPause(b));
+        return next?.screenshot !== undefined && !readsPage(before);
+        // As a number it is no selector, in either spelling, so the schema refuses it.
+    }).map((s: any) => (isPause(s) ? { waitFor: Number(s.waitFor) } : s));
+    const path = ownPath(spec.url);
+    if (path === undefined) return { steps, usesUrl: false };
+    return { steps: steps.some((s: any) => typeof s?.goto === 'string') ? steps : [{ goto: path }, ...steps], usesUrl: true };
+}
+
 /**
  * A probe's spec with what the planner left out where there is only one thing it can mean: no time limit or window size
  * takes the one its own prompt shows, and an expectText that is only the text reads the element that shows it (never the
@@ -448,8 +479,10 @@ function withPlainDefaults(spec: any): any {
     if (!spec || typeof spec !== 'object' || !['http', 'sql', 'browser'].includes(spec.kind)) return spec;
     const timed = { ...spec, timeoutMs: spec.timeoutMs ?? (spec.kind === 'browser' ? 60_000 : 30_000) };
     if (spec.kind !== 'browser') return timed;
-    const steps = Array.isArray(spec.steps) ? spec.steps.map((s: any) => (typeof s?.expectText === 'string' && /^(?!.*>>)[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : spec.steps;
-    return { ...timed, viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
+    const written = playableSteps(spec);
+    const steps = Array.isArray(written.steps) ? written.steps.map((s: any) => (typeof s?.expectText === 'string' && /^(?!.*>>)[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : written.steps;
+    const { url: _url, ...rest } = timed;
+    return { ...(written.usesUrl ? rest : timed), viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
 }
 
 /**
@@ -547,7 +580,9 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         }
         if (spec.kind === 'http') {
             const candidates = typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) ? scope.reach?.[item.via] : undefined;
-            if (candidates?.some((c) => c.calls === 'yes') && !candidates.some((c) => c.calls !== 'no' && requestReaches(c, spec.method, spec.path))) {
+            // A probe that reads what a given request wrote tests the route of the write too.
+            const sent = [spec, ...(given ?? [])];
+            if (candidates?.some((c) => c.calls === 'yes') && !candidates.some((c) => c.calls !== 'no' && sent.some((r) => requestReaches(c, r.method, r.path)))) {
                 const yes = candidates
                     .filter((c) => c.calls === 'yes')
                     .slice(0, 5)
@@ -686,6 +721,8 @@ export const ReconAnswerSchema = z.strictObject({
     error: z.string().max(200).optional(),
     doubts: z.array(z.string().min(1).max(RUN_PLAN_LIMITS.reconDoubtChars)).max(5),
 });
+/** The start of the doubt on a probe base answered with a server error it did not expect: raised once, as the error may be what the pull request changes. */
+export const ERRORED_ON_BASE = 'the request errored on base';
 export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
 
 /**

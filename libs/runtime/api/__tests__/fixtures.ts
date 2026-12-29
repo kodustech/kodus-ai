@@ -87,7 +87,11 @@ export async function storeWith(...runs: RuntimeRunProjection[]) {
     return store;
 }
 
+/** A deployment that sets API_RUNTIME_ASKED_RUNS_PER_PR_DAY; unset, there is no count. */
+export const ASKED_RUNS_LIMIT = 100;
+
 export const config = (patch: Partial<RuntimeApiConfig> = {}): RuntimeApiConfig => ({
+    askedRunsPerPrDay: ASKED_RUNS_LIMIT,
     revisionCommands: true,
     runTokenSecret: SECRET,
     evidenceSigningSecret: SECRET,

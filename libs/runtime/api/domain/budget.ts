@@ -19,7 +19,7 @@ export interface RuntimeLlmBudgetLimits {
     /**
      * The ceiling of one setup (Kody's learn loop, the recipe author), in
      * place of perRun: writing a recipe reads far more of a repository than a
-     * Run's test plan does. Absent, a setup takes perRun.
+     * Run's test plan does. Absent, a setup takes perRun, or has no limit with none.
      */
     perSetup?: number;
     /** What the org's fork Runs may spend together in a day (fork-policy.ts forkDayLimit); absent, a quarter of perOrgPerDay, or no limit with no org day. */

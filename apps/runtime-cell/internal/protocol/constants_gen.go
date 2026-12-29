@@ -66,6 +66,7 @@ const (
 	FeatureLoginSessions         = "loginSessions"
 	FeatureHeldValues            = "heldValues"
 	FeatureBrowserStepPage       = "browserStepPage"
+	FeatureClaimSource           = "claimSource"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -131,6 +132,7 @@ var CellFeatures = []string{
 	FeatureLoginSessions,
 	FeatureHeldValues,
 	FeatureBrowserStepPage,
+	FeatureClaimSource,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -179,6 +181,7 @@ var ClaimScopedTypeNames = []string{
 	"claim.release",
 	"claim.renew",
 	"claim.snapshot",
+	"claim.source",
 	"egress.policy",
 	"exec",
 	"exec.cancel",
@@ -280,6 +283,21 @@ const MaxExercisedFiles = 200
 
 // MaxExercisedLinesPerFile is EXERCISED_LINES_LIMITS.linesPerFile (libs/runtime/protocol/messages.ts): the most changed lines one file of a claim.exercised names.
 const MaxExercisedLinesPerFile = 2000
+
+// MaxClaimSourceAnswerBytes is CLAIM_SOURCE_LIMITS.answerBytes (libs/runtime/protocol/messages.ts): the most JSON bytes one claim.source answer carries.
+const MaxClaimSourceAnswerBytes = 655360
+
+// MaxClaimSourceTreePage is CLAIM_SOURCE_LIMITS.treePage (libs/runtime/protocol/messages.ts): the most paths one page of a claim.source tree carries.
+const MaxClaimSourceTreePage = 10000
+
+// MaxClaimSourceTreePaths is CLAIM_SOURCE_LIMITS.treePaths (libs/runtime/protocol/messages.ts): the most paths a claim.source tree is paged through.
+const MaxClaimSourceTreePaths = 500000
+
+// MaxClaimSourceMatches is CLAIM_SOURCE_LIMITS.matches (libs/runtime/protocol/messages.ts): the most files one claim.source grep names.
+const MaxClaimSourceMatches = 2000
+
+// ClaimSourceGrepMs is CLAIM_SOURCE_LIMITS.grepMs (libs/runtime/protocol/messages.ts): how long one claim.source grep reads files, in ms.
+const ClaimSourceGrepMs = 30000
 
 // MaxClaimSecrets is MAX_CLAIM_SECRETS (libs/runtime/protocol/messages.ts): the most org secrets one claim carries.
 const MaxClaimSecrets = 100

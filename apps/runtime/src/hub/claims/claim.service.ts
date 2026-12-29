@@ -1483,6 +1483,7 @@ function claimCapabilities(features: readonly string[] | undefined, mints: boole
     const credentials = mints && !!features?.includes('environmentBindings');
     const capabilities = {
         ...(features?.includes('browserExplore') ? { browserExplore: 'v1' as const } : {}),
+        ...(features?.includes('claimSource') ? { claimSource: 'v1' as const } : {}),
         ...(credentials ? { environmentBindings: 'v1' as const } : {}),
         ...(credentials && features?.includes('loginSessions') ? { loginSessions: 'v1' as const } : {}),
     };

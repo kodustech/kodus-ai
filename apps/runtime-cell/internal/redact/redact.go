@@ -160,6 +160,13 @@ func New(known ...Known) *Redactor {
 // String redacts s and returns the text and how many values it replaced.
 func (r *Redactor) String(s string) (string, int) { return r.redact(s, true) }
 
+// SourceText is String for a file of the repository, leaving out the Known.Token values (an account's local part): a
+// word such as "admin" is the repository's own there, and masking it would change the code the reader looks for.
+func (r *Redactor) SourceText(s string) string {
+	out, _ := r.redact(s, false)
+	return out
+}
+
 // HitsBesideTokens counts what String would replace in s, leaving out the Known.Token values (an account's local part):
 // a selector that names "admin" in a data-testid, an id or a class points at the app's own element, never at the
 // account, while an email or a secret in it still counts.

@@ -213,17 +213,17 @@ file. A cell that does not name `authoredFilesFill` is sent the recipe without t
 Whoever wrote it, the worker runs the same checks before booting: parse, reserved resources, and that every
 `services.needs` is a repository of the environment (`environment-setup.service.ts:381-400`). The cell checks again.
 
-**Notes for the planner.** The recipe says how the app boots, not how it is reached once it does. The planner's input
-carries only each service and port, so a repository whose services answer under a prefix (a Firebase function under
-`/<project>/<region>/<function>/...`) or behind a login the seed creates writes it in `.kodus/runtime-notes.md`: plain
-text, at most 3,000 characters in a prompt (`libs/runtime/planner/environment-notes.ts`). The planner reads it from
-the repository at the Run's base commit through the `RepoReader` it already has, so a PR cannot rewrite what it is
-tested with, and no recipe field, protocol message or Go change carries it. It reaches every planner round as data
-under the same redaction as any file the model reads (secret-named values masked). It is not a build file: `kodus env
-recipe submit` leaves it out of the files it sends (`apps/cli/src/features/env-recipe/recipe-files.ts`), and the
-developer's guide (`recipe-authoring-guide.ts`) and the `kodus-runtime-setup` skill tell a coding agent to write it. A
-recipe already carries free text in `notes` (at most 1,000 characters, the author's own account of what it did); that
-field is the author's output, never an input of the planner.
+**Notes for the planner.** The recipe says how the app boots, not how it is reached once it does: the path prefix its
+services answer under (a Firebase function under `/<project>/<region>/<function>/...`), the login and the data the seed
+creates, how a stand-in of an outside service is told what to answer. That goes in the recipe's top-level `notes` (plain
+text, at most 3,000 characters, `RECIPE_NOTES_MAX_CHARS`): the worker hands it to the live planner
+(`LivePlanner.recipeNotes`) and the cell ignores it, but a cell older than the field refuses the recipe, so the cells are
+updated first. A recipe without it may keep the notes in `.kodus/runtime-notes.md`, read at the Run's base commit
+(`libs/runtime/planner/environment-notes.ts`); a recipe kept in Kodus, or one of several environments of a repository,
+has only the field. Either way it reaches every planner round as data, under the same redaction as any file the model
+reads, and a PR cannot rewrite what it is tested with. The file is not a build file: `kodus env recipe submit` leaves it
+out (`apps/cli/src/features/env-recipe/recipe-files.ts`). The recipe author's own `notes` output (its account of what it
+did, at most 1,000 characters) is something else, never an input of the planner.
 
 ### Kody's author
 

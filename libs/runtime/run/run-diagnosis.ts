@@ -5,7 +5,7 @@ import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
 import { DIAGNOSIS_HOST_FAILURES, HOST_FAILURE_WORDS, hostFailureOfText, UNKNOWN_HOST_FAILURE_WORDS } from './host-failure-words';
 import type { RunBuildCache } from './run-projection';
 import type { RunState } from './run-state';
-import { comparedNothing, isUnreachableOnlyCheck, NOTHING_TESTED_LABEL, REVIEW_AS_CODE_LABEL } from './tested-entry-points';
+import { comparedNothing, isToConfirmCheck, isUnreachableOnlyCheck, NOTHING_TESTED_LABEL, REVIEW_AS_CODE_LABEL, TO_CONFIRM_LABEL } from './tested-entry-points';
 
 // The Run's diagnosis: what ran, the verdict, WHY it ended that way, HOW to fix it, and how long each phase took,
 // derived from what the projection already records (no new measurement). One writer (the publish step), read by the
@@ -199,6 +199,9 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             // Only changes no request reaches are left: the check is neutral and asks for a code review, not a rerun.
             if (isUnreachableOnlyCheck(i.state, i.check))
                 return { verdict: REVIEW_AS_CODE_LABEL, cause: 'partly_tested', causeText: 'no request reaches the changes left untested, so no check could run them on either version', fix: "Review those changes as code: the Run's uncovered list names each one. Running again changes nothing." };
+            // Everything was tested: what is left is a person's word on the changes, not a check.
+            if (isToConfirmCheck(i.state, i.check))
+                return { verdict: TO_CONFIRM_LABEL, cause: 'tested', causeText: 'every check ran on both versions, and what differs reads as a change this pull request means to make', fix: 'Confirm each change is the one you want; nothing needs to run again.' };
             const nothing = comparedNothing(i.state, i.testedEntryPoints);
             const partly = nothing ? NOTHING_TESTED_LABEL : 'Partly tested';
             const walled = i.uncovered?.find((u) => u.inconclusiveCause === 'not_authenticated');

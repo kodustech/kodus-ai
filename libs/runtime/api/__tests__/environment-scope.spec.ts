@@ -1,4 +1,4 @@
-import { decideScope, InvalidEnvironmentScopeError, parseEnvironmentScope, scopeOf } from '../domain/environment-scope';
+import { decideScope, filesOfOtherEnvironments, InvalidEnvironmentScopeError, parseEnvironmentScope, scopeOf } from '../domain/environment-scope';
 
 const diff = (files: Array<{ path: string; patch?: string; previousPath?: string }>, truncated = false, removedFiles?: string[]) => ({
     files,
@@ -76,5 +76,31 @@ describe('parseEnvironmentScope', () => {
             },
         });
         expect(() => scopeOf(stored)).toThrow(TypeError);
+    });
+});
+
+describe('filesOfOtherEnvironments', () => {
+    const waiter = { paths: ['apps/waiter/**', 'packages/shared/**'], ignore: ['**/*.md'], diffMentions: ['TABLE_MODE'] };
+    const owner = { name: 'owner', scope: { paths: ['apps/owner/**', 'packages/shared/**'], ignore: ['**/*.md'] } };
+
+    it('a file outside the scope and inside another one is that environment\'s', () => {
+        expect(filesOfOtherEnvironments(waiter, [owner], [{ path: 'apps/waiter/a.ts' }, { path: 'apps/owner/b.ts' }])).toEqual([{ path: 'apps/owner/b.ts', environment: 'owner' }]);
+    });
+
+    it('a file both name, one no environment names and one the other ignores stay this one\'s', () => {
+        expect(filesOfOtherEnvironments(waiter, [owner], [{ path: 'packages/shared/x.ts' }, { path: 'infra/deploy.ts' }, { path: 'apps/owner/notes.md' }])).toEqual([]);
+    });
+
+    it('a changed line naming a word of the scope makes the file this one\'s, wherever it is', () => {
+        expect(filesOfOtherEnvironments(waiter, [owner], [{ path: 'apps/owner/b.ts', patch: '@@ -1 +1 @@\n+if (TABLE_MODE) go();' }])).toEqual([]);
+    });
+
+    it('a file moved out of the scope stays this one\'s: its old path was here', () => {
+        expect(filesOfOtherEnvironments(waiter, [owner], [{ path: 'apps/owner/b.ts', previousPath: 'apps/waiter/b.ts' }])).toEqual([]);
+    });
+
+    it('an environment without a scope is for the whole repository: it leaves nothing, and holds what the others do not', () => {
+        expect(filesOfOtherEnvironments(null, [owner], [{ path: 'apps/owner/b.ts' }])).toEqual([]);
+        expect(filesOfOtherEnvironments(waiter, [{ name: 'main', scope: null }], [{ path: 'infra/deploy.ts' }])).toEqual([{ path: 'infra/deploy.ts', environment: 'main' }]);
     });
 });

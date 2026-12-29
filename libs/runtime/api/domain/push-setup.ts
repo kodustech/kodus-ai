@@ -7,13 +7,17 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run/environment-setup
 export const RUNTIME_PUSH_SETUP_LEDGER = Symbol.for('RuntimeApi.PushSetupLedger');
 export const RUNTIME_PUSH_SETUP_CONFIG = Symbol.for('RuntimeApi.PushSetupConfig');
 
-/** Setups a default-branch push may start per environment per UTC day, when API_RUNTIME_PUSH_SETUP_DAILY_LIMIT does not say. */
-export const DEFAULT_PUSH_SETUP_DAILY_LIMIT = 12;
+/**
+ * Setups a default-branch push may start per environment per UTC day, when API_RUNTIME_PUSH_SETUP_DAILY_LIMIT does not
+ * say: no limit (a number no day reaches). An environment sets up once at a time and takes the newest commit next, so
+ * pushes in a row still share a setup.
+ */
+export const DEFAULT_PUSH_SETUP_DAILY_LIMIT = 1_000_000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The least time between two setups a push starts: the day's allowance spread over the day (12 a day: one every 2 hours).
+ * The least time between two setups a push starts: the day's allowance spread over the day (12 a day: one every 2 hours; with no limit, none).
  * A repository that pushes to main all day spent the allowance by mid-morning, and its template then fell behind main
  * until the next UTC day; spaced, it is at most this far behind. Null when the push trigger is off.
  */

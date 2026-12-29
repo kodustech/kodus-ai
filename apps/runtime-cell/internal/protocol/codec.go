@@ -252,6 +252,8 @@ func refine(body any) error {
 			return err
 		}
 		return refineSandboxToolLayers(b)
+	case *ClaimSourceBody:
+		return checkClaimSource(b.Source)
 	case *StepResultBody:
 		return checkStepResult(b)
 	case *EgressPolicyBody:
@@ -395,14 +397,28 @@ func refineSandboxToolLayers(b *SandboxAcquireBody) error {
 	return nil
 }
 
+// checkClaimSource: what each operation of claim.source needs (ClaimSourceRequestSchema's superRefine).
+func checkClaimSource(r ClaimSourceBodySource) error {
+	switch {
+	case r.Op == ClaimSourceBodySourceOpFiles && (len(r.Paths) == 0 || r.MaxBytes == nil):
+		return fmt.Errorf("source: files names paths and maxBytes")
+	case r.Op == ClaimSourceBodySourceOpGrep && r.Text == nil:
+		return fmt.Errorf("source: grep names a text")
+	}
+	return nil
+}
+
 // checkStepResult: a probe result comes from the observer, an exec result
 // from the VM, never both.
 func checkStepResult(b *StepResultBody) error {
-	if b.Session != nil {
+	if b.Session != nil && b.Source == nil {
 		if b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Exercised != nil || b.Executor != ExecutorObserver {
 			return fmt.Errorf("session: a session result is an exclusive observer result")
 		}
 		return refineSessionResult(*b.Session)
+	}
+	if b.Source != nil && (b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Exercised != nil || b.Session != nil || b.BrowserRefusal != nil || b.Executor != ExecutorVM) {
+		return fmt.Errorf("source: a source result is an exclusive vm result")
 	}
 	if b.Exercised != nil && (b.Exec != nil || b.Probe != nil || b.BrowserExploration != nil || b.Sandbox != nil || b.Snapshot != nil || b.Executor != ExecutorVM) {
 		return fmt.Errorf("exercised: an exercised result is an exclusive vm result")
