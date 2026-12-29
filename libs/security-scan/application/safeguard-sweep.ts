@@ -4,6 +4,7 @@ import { isDeepScanDeniedPath } from '../domain/data-manifest';
 import {
     GRANT_SEARCH,
     grantRisks,
+    live,
     missingSafeguards,
     SAFEGUARD_SEARCHES,
     type SafeguardRisk,
@@ -18,6 +19,8 @@ const MAX_RISKS = 50;
 const END = 'kodus-search-end:';
 /** Text about the code, and lists of packages: neither protects anything. */
 const NOT_CODE = [
+    '!**/.git/**',
+    '!**/.env*',
     '!**/node_modules/**',
     '!**/vendor/**',
     '!**/dist/**',
@@ -39,7 +42,8 @@ export type SafeguardSweep = {
 };
 
 const search = (pattern: string, flags: string, max: number, id: string) =>
-    `( rg --no-messages --sort path --max-filesize 1M --max-columns 2000 --with-filename -n --no-heading -i ${flags} ` +
+    // A clone holds what is tracked, so an ignore rule or a dot hides nothing.
+    `( rg --no-messages --hidden --no-ignore --sort path --max-filesize 1M --max-columns 2000 --with-filename -n --no-heading -i ${flags} ` +
     NOT_CODE.map((g) => '--glob ' + shSingleQuote(g)).join(' ') +
     ` -e ${shSingleQuote(pattern)} -- . ; echo "${END}${id}:$?" ) | head -n ${max}`;
 
@@ -81,31 +85,42 @@ export async function sweepSafeguards(
     const rowsOf = (lines: string[] | undefined, max: number) => {
         const last = lines?.at(-1);
         const code = last?.startsWith(END) ? last.split(':').pop() : undefined;
-        // Cut by `head`: there are matches, enough of them.
+        // Cut by `head`: what came is good, what did not is not known.
         const full = !!lines && lines.length >= max;
         if (!lines || (!full && code !== '0' && code !== '1')) {
             incomplete = true;
             return undefined;
         }
-        return lines
+        const read = lines
             .filter((l) => !l.startsWith(END))
             .map((l) => /^(?:\.\/)?(.{1,300}?):(\d{1,7}):(.*)$/.exec(l))
             .filter((m): m is RegExpExecArray => !!m)
             .map((m) => ({ path: m[1], line: Number(m[2]), text: m[3] }))
             .filter((r) => !isDeepScanDeniedPath(r.path));
+        return { read, full };
     };
     const rows: SafeguardRows = {};
     ids.forEach((id, i) => {
-        const read = rowsOf(found[i], MAX_ROWS);
-        if (read)
-            rows[id] = read.map(({ path, line }): SearchRow => ({
-                path,
-                line,
-            }));
+        const result = rowsOf(found[i], MAX_ROWS);
+        if (!result) return;
+        const places = live(
+            result.read.map(({ path, line }): SearchRow => ({ path, line })),
+        );
+        // One live place answers the search; none in a cut list answers nothing.
+        if (places.length || !result.full) rows[id] = places;
+        else incomplete = true;
     });
     // A statement over several lines comes back as one row per line.
     const statements: (SearchRow & { text: string })[] = [];
-    for (const row of rowsOf(grants, MAX_GRANT_LINES) ?? []) {
+    const granted = rowsOf(grants, MAX_GRANT_LINES);
+    if (granted?.full) incomplete = true;
+    let commented = false;
+    for (const row of granted?.read ?? []) {
+        commented ||= row.text.startsWith('/*');
+        if (commented) {
+            commented = !row.text.includes('*/');
+            continue;
+        }
         if (/^\s*(?:GRANT|REVOKE)\b/i.test(row.text)) statements.push(row);
         else if (statements.at(-1)?.path === row.path)
             statements.at(-1)!.text += ' ' + row.text;

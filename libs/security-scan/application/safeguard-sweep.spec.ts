@@ -115,6 +115,53 @@ run('sweepSafeguards', () => {
         expect(JSON.stringify(found)).not.toContain('not-a-real-one');
     });
 
+    it('reads no grant from a comment, and keeps the writes a partial revoke leaves', async () => {
+        const found = await sweepSafeguards(
+            sandboxOf({
+                'db/roles.sql': [
+                    '-- GRANT INSERT ON ALL TABLES IN SCHEMA public TO a_reader;',
+                    '--GRANT INSERT ON ALL TABLES IN SCHEMA public TO b_reader;',
+                    'SELECT 1; -- GRANT INSERT ON orders TO c_reader;',
+                    '/* before:',
+                    'GRANT INSERT ON orders TO d_reader;',
+                    '*/',
+                    'GRANT INSERT, UPDATE ON orders TO e_reader;',
+                    'REVOKE INSERT ON orders FROM e_reader;',
+                    'GRANT INSERT ON orders TO f_reader;',
+                    'REVOKE ALL ON orders FROM f_reader;',
+                    'GRANT INSERT ON orders TO g_reader;',
+                    'REVOKE GRANT OPTION FOR INSERT ON orders FROM g_reader;',
+                ].join('\n'),
+                'db/setup.sh':
+                    'psql \\\n  --command "GRANT INSERT ON orders TO h_reader"\n',
+            }),
+        );
+        expect(rules(found)).toEqual([
+            'db-reader-can-write:e_reader',
+            'db-reader-can-write:g_reader',
+            'db-reader-can-write:h_reader',
+        ]);
+    });
+
+    it('reads tracked files an ignore rule or a dot would hide', async () => {
+        const found = await sweepSafeguards(
+            sandboxOf({
+                '.ignore': 'infra/\n',
+                'src/auth.ts': LOGIN,
+                '.platform/nginx.conf': 'limit_req zone=login burst=5;',
+                'infra/roles.sql': 'GRANT INSERT ON orders TO a_reader;',
+            }),
+        );
+        expect(rules(found)).toEqual(['db-reader-can-write:a_reader']);
+    });
+
+    it('does not let the limit of a test speak for a repository read with it', async () => {
+        const found = await sweepSafeguards(
+            sandboxOf({ 'src/__tests__/a.spec.ts': 'it("has a rate limit")' }),
+        );
+        expect(found.attemptLimit).toBeUndefined();
+    });
+
     it('says chats are stored unmasked only where a model is called and nothing masks', async () => {
         const chat = {
             'src/chat.ts':
@@ -167,6 +214,27 @@ it('never says a protection is missing when the search did not finish', async ()
         },
     });
     expect(found).toEqual({ risks: [], incomplete: true });
+});
+
+it('says a list cut at its maximum was not read to the end', async () => {
+    const cut = (row: string, max: number) => Array(max).fill(row).join('\n');
+    const found = await sweepSafeguards({
+        repoDir: '/repo',
+        run: async (command: string) =>
+            ({
+                stdout: command.includes('bcrypt')
+                    ? 'src/auth.ts:2:\nkodus-search-end:password:0'
+                    : command.includes('rate_based')
+                      ? cut('src/__tests__/a.spec.ts:1:', 200)
+                      : command.includes('REVOKE')
+                        ? cut('db/a.sql:1:GRANT INSERT ON o TO reader', 2000)
+                        : 'kodus-search-end:x:1',
+                stderr: '',
+                exitCode: 0,
+            }) as any,
+    });
+    expect(found.incomplete).toBe(true);
+    expect(rules(found)).toEqual(['db-reader-can-write:reader']);
 });
 
 it('drops the sign-in row when a repository read with it has the limit', () => {

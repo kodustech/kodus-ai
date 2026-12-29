@@ -47,17 +47,34 @@ function codeLines(lines: string[]): string[] {
             return '';
         }
         let code = '';
-        let quoted = false;
+        /** What is open: a string, or an expression inside one. */
+        const open: ('"' | '{')[] = [];
         for (let i = 0; i < line.length; i++) {
             const two = line.slice(i, i + 2);
             if (comment) {
                 if (two !== '*/') continue;
                 comment = false;
                 i++;
-            } else if (quoted) {
-                code += line[i];
-                if (line[i] === '\\') code += line[++i] ?? '';
-                else if (line[i] === '"') quoted = false;
+            } else if (open.length) {
+                // Only the outer string's own text is kept.
+                const outer = open.length === 1;
+                if (open.at(-1) === '{') {
+                    if (line[i] === '}') open.pop();
+                    else if (line[i] === '"' || line[i] === '{')
+                        open.push(line[i] as '"' | '{');
+                    continue;
+                }
+                if (outer) code += line[i];
+                if (line[i] === '\\') {
+                    i++;
+                    if (outer) code += line[i] ?? '';
+                } else if (line[i] === '"') open.pop();
+                // `$${` is the text `${`, not an expression.
+                else if (/^(?:\$\$|%%)\{/.test(line.slice(i, i + 3))) i += 2;
+                else if (two === '${' || two === '%{') {
+                    open.push('{');
+                    i++;
+                }
             } else if (two === '/*') {
                 comment = true;
                 i++;
@@ -67,7 +84,7 @@ function codeLines(lines: string[]): string[] {
                 if (two === '<<')
                     heredoc = /^<<-?([\w-]+)\s*$/.exec(line.slice(i))?.[1];
                 if (heredoc !== undefined) break;
-                quoted = line[i] === '"';
+                if (line[i] === '"') open.push('"');
                 code += line[i];
             }
         }

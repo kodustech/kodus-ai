@@ -245,12 +245,15 @@ describe('afterTheHole', () => {
         afterTheHole(chainEvidence(report, [f], 'r1'), [f]);
 
     it('asks what a confirmed hole into the database opens, with the grant of a linked repository', () => {
-        expect(after(finding('CWE-89', 'high'))?.evidence).toEqual([
-            expect.objectContaining({ id: 'F0', place: 'src/query.ts:9' }),
-            expect.objectContaining({
-                kind: 'access',
-                place: 'org/infra/db/roles.sql:2',
-            }),
+        expect(
+            after(finding('CWE-89', 'high'))?.evidence.map((e) => [
+                e.id,
+                e.kind,
+                e.place,
+            ]),
+        ).toEqual([
+            ['F0', 'code', 'src/query.ts:9'],
+            ['P0', 'access', 'org/infra/db/roles.sql:2'],
         ]);
     });
 

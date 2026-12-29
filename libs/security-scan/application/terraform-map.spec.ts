@@ -130,6 +130,7 @@ it('reads no brace or name inside a comment, a heredoc or a string as code', () 
         '  /* closes } here',
         '  name = "commented" */',
         '  description = "see #1 // }"',
+        '  path = "/${lookup(var.paths, "}")}/$${x/"',
         '  assume_role_policy = <<-EOF',
         '    }',
         '    name = "in-heredoc"',
@@ -144,7 +145,7 @@ it('reads no brace or name inside a comment, a heredoc or a string as code', () 
         {
             repository: 'infra',
             file: 'a.tf',
-            line: 9,
+            line: 10,
             address: 'aws_iam_role.app',
             name: 'app',
         },

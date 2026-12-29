@@ -45,12 +45,24 @@ export type SafeguardSearch = keyof typeof SAFEGUARD_SEARCHES;
 /** Rows per search; undefined when it did not run to the end. */
 export type SafeguardRows = Partial<Record<SafeguardSearch, SearchRow[]>>;
 
-/** A statement that gives or takes a database privilege, over several lines too. */
-export const GRANT_SEARCH = String.raw`\b(?:GRANT|REVOKE)\s+[\w\s,()]{2,200}?\s+ON\s+[\w\s.*"\x60,]{1,200}?\s+(?:TO|FROM)\s+["'\x60]?[\w-]{1,63}`;
+/**
+ * A statement that gives or takes a database privilege, over several lines
+ * too. A comment that holds one is matched first, as a comment, so what it
+ * says is never read as a statement.
+ */
+export const GRANT_SEARCH =
+    String.raw`(?m:^|;)[ \t]*(?:--(?:[ \t]|(?:GRANT|REVOKE)\b)|//|#|\*[ \t])[^\n]*\b(?:GRANT|REVOKE)\b` +
+    String.raw`|--(?:GRANT|REVOKE)\b` +
+    String.raw`|/\*(?:[^*]|\*+[^*/])*\b(?:GRANT|REVOKE)\b(?:[^*]|\*+[^*/])*\*+/` +
+    String.raw`|\b(?:GRANT|REVOKE)\s+[\w\s,()]{2,200}?\s+ON\s+[\w\s.*"\x60,]{1,200}?\s+(?:TO|FROM)\s+["'\x60]?[\w-]{1,63}`;
 
 const GRANT =
     /^(GRANT|REVOKE)\s+([\w\s,()]{2,200}?)\s+ON\s+([\w\s.*"`,]{1,200}?)\s+(?:TO|FROM)\s+["'`]?([\w-]{1,63})/i;
-const WRITES = /\b(?:INSERT|UPDATE|DELETE|TRUNCATE|ALL)\b/i;
+const WRITES = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'];
+const writesIn = (privileges: string) =>
+    /\bALL\b/i.test(privileges)
+        ? WRITES
+        : WRITES.filter((w) => new RegExp(`\\b${w}\\b`, 'i').test(privileges));
 /** Every table of a schema, now or from now on, or of a MySQL database. */
 const EVERYTHING = /^(?:ALL\s+TABLES\b|TABLES$|[\w"`]*\*?\.\*$|\*\.\*$)/i;
 /** A role whose name says it reads. */
@@ -66,15 +78,20 @@ export function grantRisks(
     statements: (SearchRow & { text: string })[],
 ): SafeguardRisk[] {
     const open = new Map<string, SafeguardRisk>();
+    const held = new Map<string, Set<string>>();
     for (const { path, line, text } of statements) {
         const m = GRANT.exec(text.replace(/\s+/g, ' ').trim());
         if (!m) continue;
         const [, verb, privileges, on, role] = m;
-        if (!WRITES.test(privileges)) continue;
+        const writes = writesIn(privileges);
+        // Taking back the right to pass a privilege on leaves the privilege.
+        if (!writes.length || /\bOPTION\s+FOR\b/i.test(privileges)) continue;
         const target = on.replace(/["`]/g, '').toLowerCase();
         const key = [path, role.toLowerCase(), target].join('\0');
         if (/revoke/i.test(verb)) {
-            open.delete(key);
+            const left = held.get(key);
+            writes.forEach((w) => left?.delete(w));
+            if (!left?.size) open.delete(key);
             continue;
         }
         // Sequences, functions and schemas hold no rows to change.
@@ -83,6 +100,7 @@ export function grantRisks(
         const everything = EVERYTHING.test(on.trim());
         const reader = READER.test(role);
         if (!everything && !reader) continue;
+        held.set(key, new Set([...(held.get(key) ?? []), ...writes]));
         open.set(key, {
             rule: reader ? 'db-reader-can-write' : 'db-write-everything',
             severity: reader ? 'medium' : 'low',
@@ -106,7 +124,8 @@ export function grantRisks(
 }
 
 /** The application's own code, not its tests or its samples. */
-const live = (rows: SearchRow[]) => rows.filter((r) => !isDevPlace(r.path));
+export const live = (rows: SearchRow[]) =>
+    rows.filter((r) => !isDevPlace(r.path));
 
 /**
  * One row per missing protection, at the place that needs it. A search that
