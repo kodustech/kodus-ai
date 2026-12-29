@@ -144,9 +144,13 @@ const quotedIn = (sentence: string, text: string): boolean =>
 
 const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
+/** A line that is only an amount, a time or a code (`R$ 7,70`, `12:30`, `BA001`): a part of a row, never a row. */
+const FIGURE_LINE = /^[^\p{L}]*\p{Lu}{0,4}[^\p{L}]*\d[^\p{L}]*$/u;
+
 /**
- * Whether the list draws each row on several lines (a heading, a name, a price): most lines hold none of the words, each of
- * those is on main word for word, and some line does hold one. "Every line" then asks it of lines that are no row.
+ * Whether the list draws each row on several lines (a heading, a name, a price): most lines hold none of the words, one of
+ * those is only a figure, each is on main word for word, and some line does hold a word. "Every line" then asks it of
+ * lines that are no row. A list of plain names has no such line, and a name without the words still fails.
  */
 function rowsTakeSeveralLines(words: readonly string[], pr: string, base: readonly string[]): boolean {
     if (!base.length || base.some(clipped)) return false;
@@ -154,7 +158,8 @@ function rowsTakeSeveralLines(words: readonly string[], pr: string, base: readon
     const has = (l: string) => words.some((w) => l.toLowerCase().includes(w.toLowerCase()));
     const lines = linesOf(pr);
     const holding = lines.filter(has);
-    return holding.length > 0 && holding.length * 2 < lines.length && lines.every((l) => has(l) || onMain.has(l));
+    const others = lines.filter((l) => !has(l));
+    return holding.length > 0 && holding.length < others.length && others.some((l) => FIGURE_LINE.test(l)) && others.every((l) => onMain.has(l));
 }
 
 /**

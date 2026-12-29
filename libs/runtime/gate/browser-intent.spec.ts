@@ -233,6 +233,7 @@ describe('browser intent checks', () => {
             ['no line holds them', list('Takeaway'), list('Delivery')],
             ['a line the PR changed lacks them', list('Takeaway'), `${list('At the counter')}\nBA002\nAna · Delivery`],
             ['one of two rows lacks them', 'Gil\nAna', 'Gil · Table 7\nAna'],
+            ['two of three rows of one line lack them', 'Gil\nAna\nEva 2nd', 'Gil · Table 7\nAna\nEva 2nd'],
         ])('still fails when %s', (_, base, pr) => expect(read(base, pr)).toEqual({ failures: 1, inconclusive: 0 }));
     });
 });
