@@ -43,6 +43,34 @@ describe('a field main varies on every round (an id, a date)', () => {
     });
 });
 
+describe('a key only one side answers, inside a field whose values vary', () => {
+    // Seen live: a list with new ids each round is one masked field, and the key a PR added to every item was "same result".
+    const list = (side: 'base' | 'pr', round: number, items: string) => step(side, round, { status: '200', 'json.data': items });
+    const base = (more = '') => [1, 2].map((r) => list('base', r, `[{"id":"b${r}","label":"x"${more}}]`));
+    const both = (items: string) => [1, 2].map((r) => list('pr', r, items.replace('$', `p${r}`)));
+
+    it('is a difference once it repeats, added or dropped', () => {
+        const added = both('[{"id":"$","label":"x","lastSend":null}]');
+        expect(decide([...base(), added[0]])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        expect(decide([...base(), ...added])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['json.data'], maskedFields: [], reason: 'only one side answers with data[].lastSend, on every round' });
+        expect(decide([...base(',"stock":{"left":1}'), ...both('[{"id":"$","label":"x","stock":{}}]')])).toMatchObject({ verdict: 'finding', reason: expect.stringContaining('data[].stock.left') });
+    });
+
+    it.each([
+        ['an empty list', base(), '[]'],
+        ['a null in place of the object', base(',"stock":{"left":1}'), '[{"id":"$","label":"x","stock":null}]'],
+        ['a map keyed by an id', base(',"by":{"a1b2c3d4":1}'), '[{"id":"$","label":"x","by":{"e5f6a7b8":1}}]'],
+        ['other values of the same keys', base(), '[{"id":"$","label":"y"},{"id":"z","label":"w"}]'],
+    ])('says nothing of %s', (_, main, items) => {
+        expect(decide([...main, ...both(items)])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('says nothing of a key that comes and goes', () => {
+        const [one, two] = both('[{"id":"$","label":"x","lastSend":null}]');
+        expect(decide([...base(), one, { ...two, fields: { ...two.fields, 'json.data': '[{"id":"p2","label":"x"}]' } }])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+});
+
 describe('an answer the cell cut', () => {
     const cut = (side: 'base' | 'pr', round: number, whole: string, over: Record<string, string> = {}) =>
         step(side, round, { status: '200', json: 'not_json', 'body.sha256': 'kept', 'body.cut.sha256': whole, ...over });

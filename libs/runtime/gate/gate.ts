@@ -251,6 +251,47 @@ function shapeOf(field: string | undefined): string | undefined {
     return parsed.ok ? JSON.stringify(of(parsed.value)) : undefined;
 }
 
+/** A name an API gives a key, never an id or a date used as one: a map keyed by those differs between two machines and changes nothing. */
+const KEY_NAME = /^[A-Za-z_$][A-Za-z_$-]{0,63}\d{0,2}$/;
+
+/** The keys each object of a JSON text carries, by the object's place in it (`[]` for any item of a list); undefined for text that is no JSON. */
+function keysByPlace(field: string | undefined): Map<string, Set<string>> | undefined {
+    const parsed = parsedJson(field);
+    if (!parsed.ok) return undefined;
+    const places = new Map<string, Set<string>>();
+    const walk = (v: unknown, place: string): void => {
+        if (Array.isArray(v)) return v.forEach((x) => walk(x, `${place}[]`));
+        if (v === null || typeof v !== 'object') return;
+        const keys = places.get(place) ?? new Set<string>();
+        places.set(place, keys);
+        for (const [k, x] of Object.entries(v)) {
+            keys.add(k);
+            walk(x, place ? `${place}.${k}` : k);
+        }
+    };
+    walk(parsed.value, '');
+    return places;
+}
+
+/**
+ * The keys only one side's answers carry in a field whose values vary: an id or a date in a list masks the whole list, and the
+ * key a PR adds to each item (or drops) went unseen with it. A key counts when every round of one side has it in an object
+ * that every round of the other has without it: an empty list, a null in place of the object or a key that comes and goes
+ * says nothing.
+ */
+function keysOfOneSide(field: string, base: readonly GateStep[], pr: readonly GateStep[]): string[] {
+    const read = (side: readonly GateStep[]) => side.map((s) => keysByPlace(s.fields[field]));
+    const [onMain, onPr] = [read(base), read(pr)];
+    if ([...onMain, ...onPr].some((r) => r === undefined)) return [];
+    const only = (has: typeof onMain, lacks: typeof onMain) =>
+        [...(has[0] ?? [])].flatMap(([place, keys]) =>
+            [...keys]
+                .filter((k) => KEY_NAME.test(k) && has.every((r) => r!.get(place)?.has(k)) && lacks.every((r) => r!.has(place) && !r!.get(place)!.has(k)))
+                .map((k) => (place ? `${place}.${k}` : k)),
+        );
+    return [...new Set([...only(onPr, onMain), ...only(onMain, onPr)])];
+}
+
 /** Whether main failed this request with a 5xx on every round and the PR never did: main was already broken here, so the PR regressed nothing. */
 export function clearsServerError(steps: readonly GateStep[]): boolean {
     const statuses = (side: ProbeSide) => steps.filter((s) => s.executor === 'observer' && s.side === side).map((s) => Number(s.fields.status));
@@ -569,6 +610,16 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         const onPr = holds(pr);
         if (onBase === 'varies' || onPr === 'varies') {
             return verdict('inconclusive', 'the expected behavior holds in some rounds and not in others', { maskedFields: masked });
+        }
+        const keyed = masked.map((f) => ({ field: f, keys: keysOfOneSide(f, base, pr) })).filter((k) => k.keys.length > 0);
+        if (keyed.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers with other keys than the base; repeat it before deciding' };
+        if (keyed.length) {
+            const named = keyed.flatMap(({ field, keys }) => keys.map((k) => `${field.replace(/^json\./, '')}${k.startsWith('[') ? '' : '.'}${k}`));
+            return verdict('finding', `only one side answers with ${named.slice(0, 5).join(', ')}, on every round`, {
+                findingKind: 'behavior_change',
+                differingFields: keyed.map((k) => k.field),
+                maskedFields: masked.filter((f) => !keyed.some((k) => k.field === f)),
+            });
         }
         if (onBase !== onPr) {
             // The values of a field main varies (an id, a date) are masked, its shape is not: main lists a record on every round
