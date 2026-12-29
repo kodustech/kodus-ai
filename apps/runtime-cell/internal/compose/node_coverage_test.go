@@ -75,6 +75,7 @@ func TestIsNodeImageConfig(t *testing.T) {
 		"shell form exec yarn":           {ImageConfig{Cmd: []string{"sh", "-c", "exec yarn start"}}, true},
 		"npx":                            {ImageConfig{Cmd: []string{"npx", "next", "start"}}, true},
 		"tsx":                            {ImageConfig{Cmd: []string{"tsx", "src/index.ts"}}, true},
+		"a cypress image's own name":     {ImageConfig{Env: []string{"CYPRESS_FACTORY_DEFAULT_NODE_VERSION=22.13.0"}, Entrypoint: []string{"/start.sh"}}, true},
 		"python":                         {ImageConfig{Env: []string{"PYTHON_VERSION=3.12"}, Cmd: []string{"python", "app.py"}}, false},
 		"an entrypoint script then node": {ImageConfig{Entrypoint: []string{"/entrypoint.sh"}, Cmd: []string{"node", "x.js"}}, false},
 		"empty NODE_VERSION":             {ImageConfig{Env: []string{"NODE_VERSION="}}, false},

@@ -438,6 +438,27 @@ function withInnerLabels(item: any): any {
     return { ...(entryPoint !== undefined ? { entryPoint } : {}), ...(via !== undefined ? { via } : {}), ...item, probe };
 }
 
+/** An address as Playwright writes it, on the machine itself: its path, or undefined when it names another host. */
+function ownPath(url: unknown): string | undefined {
+    if (typeof url !== 'string') return undefined;
+    if (/^\/(?!\/)/.test(url)) return url;
+    const m = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/.*)?$/i.exec(url);
+    return m ? (m[1] ?? '/') : undefined;
+}
+
+/**
+ * The steps of a browser probe written the way Playwright's own API is: a pause (`{"waitFor": 3000}`) and the page's
+ * address beside the steps (`"url"`). A pause means nothing in the replay, which waits for selectors, so it goes; the
+ * address is the first `goto`. Refusing them lost a plan whose three probes were right, three submissions in a row.
+ */
+function playableSteps(spec: any): { steps: unknown; usesUrl: boolean } {
+    if (!Array.isArray(spec.steps)) return { steps: spec.steps, usesUrl: false };
+    const steps = spec.steps.filter((s: any) => !(s && typeof s === 'object' && Object.keys(s).length === 1 && (typeof s.waitFor === 'number' || /^\d+$/.test(s.waitFor ?? ''))));
+    const path = ownPath(spec.url);
+    if (path === undefined) return { steps, usesUrl: false };
+    return { steps: steps.some((s: any) => typeof s?.goto === 'string') ? steps : [{ goto: path }, ...steps], usesUrl: true };
+}
+
 /**
  * A probe's spec with what the planner left out where there is only one thing it can mean: no time limit or window size
  * takes the one its own prompt shows, and an expectText that is only the text reads the element that shows it (never the
@@ -448,8 +469,10 @@ function withPlainDefaults(spec: any): any {
     if (!spec || typeof spec !== 'object' || !['http', 'sql', 'browser'].includes(spec.kind)) return spec;
     const timed = { ...spec, timeoutMs: spec.timeoutMs ?? (spec.kind === 'browser' ? 60_000 : 30_000) };
     if (spec.kind !== 'browser') return timed;
-    const steps = Array.isArray(spec.steps) ? spec.steps.map((s: any) => (typeof s?.expectText === 'string' && /^(?!.*>>)[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : spec.steps;
-    return { ...timed, viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
+    const written = playableSteps(spec);
+    const steps = Array.isArray(written.steps) ? written.steps.map((s: any) => (typeof s?.expectText === 'string' && /^(?!.*>>)[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : written.steps;
+    const { url: _url, ...rest } = timed;
+    return { ...(written.usesUrl ? rest : timed), viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
 }
 
 /**

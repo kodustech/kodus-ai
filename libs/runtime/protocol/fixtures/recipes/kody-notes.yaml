@@ -1,0 +1,8 @@
+version: 1
+services:
+  compose:
+    files: [docker-compose.yml]
+notes: |
+  The API is served under /v1. POST /__stubs makes the payment provider answer what a test needs:
+  [{ "on": "POST pay.example.test/charges", "status": 402, "body": {} }]
+  The seed creates store "s-1" with product "p-1" (price 1000).

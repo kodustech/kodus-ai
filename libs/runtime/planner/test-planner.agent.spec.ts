@@ -814,6 +814,17 @@ describe('environment notes', () => {
         expect(base.reads).toContain('.kodus/runtime-notes.md');
     });
 
+    // Behavior: a recipe kept in Kodus carries its own notes, and they win over the repository's one file for all its environments.
+    it("hands the planner the recipe's notes instead of the file, bounded and redacted the same way", async () => {
+        const prompts = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
+        const live = { exec: async () => [], rehearse: async () => [], recipeNotes: `POST /__stubs tells the model provider what to answer. ${FAKE_SECRET}` };
+        const runner = new AiSdkAgentRunner();
+        await planTests({ runner, base: readerOf({ ...BASE, '.kodus/runtime-notes.md': NOTES }), head: readerOf(BASE), live } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: request() });
+        expect(prompts[0]).toContain('POST /__stubs tells the model provider what to answer.');
+        expect(prompts[0]).not.toContain('/demo-project/us-central1/');
+        expect(prompts[0]).not.toContain(FAKE_SECRET);
+    });
+
     // Behavior: a repository with no notes file is planned exactly as before.
     it('sends the same prompt as before when the repository has no notes file', async () => {
         const prompts = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
@@ -1372,6 +1383,19 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             expect(output.includes('Check each against the code')).toBe(!finalizing);
             // The plan it had stands if the last try is refused.
             expect(state.sound?.probes).toHaveLength(1);
+        });
+        // Seen on a planted bug: the probe the planner wrote for the reader's question still could not show the change, and nobody looked again.
+        it('asks the second reader about the fixed plan too, and only a probe that would stay green sends it back', async () => {
+            const gap = { risk: 'r', scenario: 's' };
+            const outputs = async (second: object[]) => {
+                const challenge = jest.fn().mockResolvedValueOnce([gap]).mockResolvedValueOnce(second).mockResolvedValue([{ ...gap, probeId: 'orders' }]) as any;
+                const submit = toolOf(testPlannerTools({ ...deps, live: live(), challenge }, request, plannerState()), 'submit_plan');
+                const said: string[] = [];
+                for (let i = 0; i < 3 && said.at(-1) !== 'Accepted.'; i++) said.push((await submit.execute(plan)).output.slice(0, 13));
+                return said;
+            };
+            expect(await outputs([{ ...gap, probeId: 'orders' }])).toEqual(['Not final yet', 'Not final yet', 'Accepted.']);
+            expect(await outputs([gap])).toEqual(['Not final yet', 'Accepted.']);
         });
         describe('the plan base answered well, after the second reader asks for more', () => {
             const orders = plan.probes[0];

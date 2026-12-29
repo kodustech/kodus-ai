@@ -234,6 +234,9 @@ export const DEFAULT_SUITE_ARTIFACT_DIRS: Readonly<Record<string, readonly strin
 export const FALLBACK_SUITE_ARTIFACT_DIRS: Readonly<Record<string, readonly string[]>> = {
     cypress: ['cypress/screenshots'],
 };
+/** Characters of `notes`: they ride in the planner's prompt, on every step of the plan. */
+export const RECIPE_NOTES_MAX_CHARS = 3_000;
+
 /** The probe roles (docs/runtime/probe-roles.md): the credential a route needs, which the worker reads from the environment at run time. */
 export const ROLE_LIMITS = { roles: 8 } as const;
 export const ROLE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -453,6 +456,11 @@ export const RecipeSchema = z.strictObject({
     suite: RecipeSuiteSchema.optional(),
     roles: RecipeRolesSchema.optional(),
     login: RecipeLoginSchema.optional(),
+    notes: z
+        .string()
+        .max(RECIPE_NOTES_MAX_CHARS)
+        .optional()
+        .describe('What the code does not show about this environment, for the agent that writes the tests of a pull request: the path prefix each service is served under, the data the seed creates, how a stand-in of an outside service is told what to answer. Plain text; the cell ignores it.'),
     expose: z.unknown().optional().describe("Runo's: how its VM is reached from outside; a cell ignores it."),
     submodules: z
         .array(z.string().min(1).max(512))
@@ -492,6 +500,8 @@ export interface Recipe {
     fakes?: RecipeFake[];
     /** The e2e suite the worker runs (the cell ignores it); absent when the recipe declares none. */
     suite?: RecipeSuite;
+    /** What the test planner is told about the environment (planner/environment-notes.ts); the cell ignores it. */
+    notes?: string;
     /** The probe roles the worker resolves (the cell ignores them); absent when the recipe declares none. */
     roles?: Record<string, RecipeRole>;
     /** The test-user login the worker signs browser probes in with (the cell ignores it); absent when the recipe declares none. */
@@ -1052,6 +1062,7 @@ export function parseRecipe(text: string): RecipeParseResult {
         ...(d.roles && Object.keys(d.roles).length
             ? { roles: Object.fromEntries(Object.entries(d.roles).map(([n, r]) => [n, { header: r.header, ...(r.scheme !== undefined ? { scheme: r.scheme } : {}), service: r.service, env: r.env }])) }
             : {}),
+        ...(d.notes?.trim() ? { notes: d.notes.trim() } : {}),
         ...(d.login
             ? {
                   login: {

@@ -29,7 +29,7 @@ import { canaryKeyFrom, HmacCanaryVault } from '@libs/runtime/canary';
 import { sealingKeyFrom } from '@libs/runtime/run';
 import type { RuntimeGitPort } from '@libs/runtime/api/domain/ports';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
-import { SECOND_ASK, THOUGHT_SO_FAR, WorkerRunPlanClient } from './worker-plan-client';
+import { SECOND_ASK, TEXT_SECOND_ASK, THOUGHT_SO_FAR, WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
 import { configureDegrade } from '../../shared/observability/degrade';
@@ -71,12 +71,15 @@ function script(
     ],
     /** A turn that comes before `turns[at]` and calls no tool, `times` in a row (once by default). */
     lost?: { at: number; turn: any; times?: number },
+    /** The second reader's first turn, when it is not an answer, and every turn it was asked. */
+    reader?: { lost: any; asked: any[] },
 ) {
     const calls: any[] = [];
     let given = 0;
     const model = new MockLanguageModelV3({
         doGenerate: async (options) => {
             // The second reader of a live plan (plan-challenger.ts) has no tool: it goes through the same gateway and finds no gap here.
+            if (!options.tools?.length && reader && reader.asked.push(options) === 1) return reader.lost;
             if (!options.tools?.length)
                 return {
                     content: [{ type: 'text', text: '{"gaps":[]}' }],
@@ -1115,6 +1118,20 @@ describe('a planner that works on the running base machine', () => {
         expect(again.prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${lost.content[0].text}` }] });
         // The lost turn was paid for too: three turns of the plan and the second reader's.
         expect(out.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
+    });
+
+    // Behavior (seen on 4 of 6 real plans): the plan's second reader thought up to the output limit and answered nothing, so no plan was questioned.
+    it('asks the second reader for its answer when all it did was think, starting from what it thought', async () => {
+        const h = await fixture();
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 0, reasoning: 10 } };
+        const lost = { content: [{ type: 'reasoning', text: 'the probe never reads the price' }], finishReason: { unified: 'length', raw: 'length' }, usage, warnings: [] };
+        const reads: any[] = [];
+        script([{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-7@example.com') }], undefined, { lost, asked: reads });
+        const logged: Record<string, unknown>[] = [];
+        await agentOf(h, machine('ok'), { info: (f) => logged.push(f) }).plan(agentInput(h));
+        expect(reads.map((c: any) => c.maxOutputTokens)).toEqual([10_000, 32_000]);
+        expect(reads[1].prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: `${TEXT_SECOND_ASK}\n\n${THOUGHT_SO_FAR}\nthe probe never reads the price` }] });
+        expect(logged.filter((l) => l.msg === 'run.plan.asked_again')).toHaveLength(1);
     });
 
     // Behavior (seen on a real PR): after 18 steps the last turn was cut, the second ask thought from scratch and was cut too, and the

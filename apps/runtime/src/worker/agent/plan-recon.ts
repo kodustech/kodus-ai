@@ -270,7 +270,9 @@ export async function reconOnBase(args: {
  * The revised plan's probes, with the status each probe id was first
  * predicted to answer: the reconnaissance round may move a path or change a
  * compare, never the expectation (a status read from base would make every
- * bug base has look expected). A probe that moved its request to `given` and reads the effect instead keeps its own.
+ * bug base has look expected). A probe that asks something else now keeps its own: it moved its request to `given` and reads
+ * the effect, or it reads another route (seen live: the 404 of "the deleted product" stayed on a read of the whole menu, which
+ * failed on both sides and hid a delete that no longer deletes).
  */
 export function keepFirstStatuses(revised: PlannedProbe[], first: PlannedProbe[]): PlannedProbe[] {
     const before = new Map(first.map((p) => [p.probe.id, p]));
@@ -281,9 +283,13 @@ export function keepFirstStatuses(revised: PlannedProbe[], first: PlannedProbe[]
         // The request it was is now a given one: what the probe sends is another request, the read of what that one wrote.
         const { spec } = old.probe;
         if (spec.kind === 'http' && p.probe.spec.method !== spec.method && p.given?.some((g) => g.method === spec.method && g.path === spec.path)) return p;
+        if (spec.kind === 'http' && p.assertions && lastWord(p.probe.spec.path) !== lastWord(spec.path)) return p;
         return { ...p, assertions: { ...(p.assertions ?? was), kind: 'http', status: was.status } };
     });
 }
+
+/** The end of a path, which a corrected mount prefix or query leaves as it was. */
+const lastWord = (path: string): string => path.split(/[?#]/)[0].replace(/\/+$/, '').split('/').at(-1) ?? '';
 
 /** A request an API answers, never a page: a method that sends data, a body, or a header asking for or sending JSON. */
 function apiShaped(spec: Extract<Probe['spec'], { kind: 'http' }>): boolean {

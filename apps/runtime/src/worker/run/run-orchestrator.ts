@@ -3,6 +3,7 @@ import type { EntryPoint } from '@libs/runtime/entry-points';
 import { analyzeDiff, type DiffAnalysis } from '@libs/runtime/entry-points/diff-analysis';
 import { keepsItsPathAndContent } from '@libs/runtime/entry-points/no-effect';
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
+import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { EXERCISED_LINES_LIMITS, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
@@ -1704,7 +1705,9 @@ async function planOrReuse(run: RunScope, base: Claim, behavior: TestedRun['entr
 function plannerContext(req: RuntimeRunRequested): Pick<Parameters<RunDeps['agent']['plan']>[0], 'pullRequest' | 'howItRuns'> {
     const pullRequest = statedByAuthor(req);
     const { path, content } = req.environment.recipe ?? {};
-    return { ...(pullRequest ? { pullRequest } : {}), ...(path && content ? { howItRuns: { recipePath: path, recipe: content } } : {}) };
+    const parsed = content ? parseRecipe(content) : undefined;
+    const notes = parsed?.ok ? parsed.recipe.notes : undefined;
+    return { ...(pullRequest ? { pullRequest } : {}), ...(path && content ? { howItRuns: { recipePath: path, recipe: content, ...(notes ? { notes } : {}) } } : {}) };
 }
 
 /** The title and what the author wrote in the description: never Kody's summary, never a linked task (run-plan.ts pullRequest). */

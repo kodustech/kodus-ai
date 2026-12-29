@@ -65,6 +65,10 @@ const SECOND_ASKS = 2;
 const THOUGHT_KEPT = 12_000;
 export const THOUGHT_SO_FAR = 'The end of what you thought in that turn (go on from here, do not start over):';
 
+/** Output tokens of a turn that has no tools (the plan's second reader): a longer thought is cut and handed back to be answered. */
+const TEXT_TURN_OUTPUT_TOKENS = 10_000;
+export const TEXT_SECOND_ASK = 'Your last turn ended before you wrote your answer. Stop thinking and write it now, in the format you were asked for, and nothing else.';
+
 type Generation = Awaited<ReturnType<LanguageModelV4['doGenerate']>>;
 /** A turn the planning can go on from: whole, with a tool call. A text alone ends the loop with no plan. */
 const acts = (g: Generation) => g.finishReason.unified !== 'length' && g.content.some((part) => part.type === 'tool-call');
@@ -72,10 +76,10 @@ const acts = (g: Generation) => g.finishReason.unified !== 'length' && g.content
  * What asks a lost turn again. A model that thought up to its output limit thinks as long the second time when it starts
  * over (a real plan of 18 steps was lost so, both turns cut), so it is handed what it had.
  */
-const askedAgain = (lost: Generation) => {
+const askedAgain = (lost: Generation, ask = SECOND_ASK) => {
     const thought = lost.content.flatMap((part) => (part.type === 'reasoning' || part.type === 'text' ? [part.text] : [])).join('\n').trim();
     // The cut may fall inside a character of two units: half of one is no text a provider takes.
-    return thought ? `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${thought.slice(-THOUGHT_KEPT).replace(/^[\uDC00-\uDFFF]/, '')}` : SECOND_ASK;
+    return thought ? `${ask}\n\n${THOUGHT_SO_FAR}\n${thought.slice(-THOUGHT_KEPT).replace(/^[\uDC00-\uDFFF]/, '')}` : ask;
 };
 /** Both turns were paid for: what the planning spent is their sum, and unknown stays unknown. */
 const bothUsages = (a: Generation['usage'], b: Generation['usage']): Generation['usage'] => {
@@ -189,8 +193,19 @@ export function workerPlannerInvoker(
             modelId: 'runtime.plan',
             supportedUrls: {},
             doGenerate: async (options) => {
+                // Seen live: 4 of the 6 readings of a plan thought up to the output limit and answered nothing.
+                if (!options.tools?.length) {
+                    const read = await answered({ ...options, maxOutputTokens: options.maxOutputTokens ?? TEXT_TURN_OUTPUT_TOKENS });
+                    if (read.finishReason.unified !== 'length' && read.content.some((part) => part.type === 'text' && part.text.trim())) return read;
+                    retry.onSecondAsk?.(read.finishReason.unified === 'length');
+                    const next = await answered({
+                        ...options,
+                        prompt: [...options.prompt, { role: 'user', content: [{ type: 'text', text: askedAgain(read, TEXT_SECOND_ASK) }] }],
+                        maxOutputTokens: SECOND_ASK_OUTPUT_TOKENS,
+                    });
+                    return { ...next, usage: bothUsages(read.usage, next.usage) };
+                }
                 let turn = await answered(options);
-                if (!options.tools?.length) return turn;
                 for (let asks = 0; asks < SECOND_ASKS && !acts(turn); asks++) {
                     retry.onSecondAsk?.(turn.finishReason.unified === 'length');
                     const again: LanguageModelV4CallOptions = {

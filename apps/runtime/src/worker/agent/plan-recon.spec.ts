@@ -114,7 +114,15 @@ describe('keepFirstStatuses', () => {
         write.probe = { ...write.probe, spec: { ...write.probe.spec, method: 'POST' } as never };
         const read = planned('/orders/1/cost', { given: [{ method: 'POST', path: '/orders' }] as never });
         expect(keepFirstStatuses([read], [write])[0].assertions?.status).toBe(200);
-        expect(keepFirstStatuses([{ ...read, given: undefined }], [write])[0].assertions?.status).toBe(204);
+        expect(keepFirstStatuses([{ ...read, given: undefined }], [write])[0].assertions?.status).toBe(200);
+    });
+
+    // Seen on a planted bug: the 404 of the deleted product stayed on a read of the whole menu, failed on both sides and hid the bug.
+    it('a probe that reads another route expects what that route answers; a corrected prefix or query is the same request', () => {
+        const deleted = planned('/v1/products/p-1', { assertions: { kind: 'http', status: 404 } });
+        const at = (path: string) => keepFirstStatuses([planned(path)], [deleted])[0].assertions?.status;
+        expect(at('/v1/menu')).toBe(200);
+        expect([at('/api/v1/products/p-1'), at('/v1/products/p-1/?x=1')]).toEqual([404, 404]);
     });
 });
 
