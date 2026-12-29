@@ -1898,8 +1898,8 @@ describe('changed files another environment of the repository tests', () => {
         const beside = await run(owners, OTHERS);
         expect(beside.result).toMatchObject({ state: alone.result.state, conclusion: alone.result.conclusion, title: alone.result.title });
         expect(beside.at.uncoveredEntryPoints).toEqual(alone.at.uncoveredEntryPoints);
-        expect(beside.at.filesOfOtherEnvironments).toEqual([OTHERS[0]]);
-        expect(beside.report).toMatchObject({ filesOfOtherEnvironments: [{ environment: 'owner', files: 1 }] });
+        expect(beside.at.filesOfOtherEnvironments).toEqual(OTHERS);
+        expect(beside.report).toMatchObject({ filesOfOtherEnvironments: [{ environment: 'owner', files: 2 }] });
         expect(beside.report.dependencyChangeUntested).toBeUndefined();
     });
 

@@ -1,6 +1,5 @@
 import { pullRequestRunView } from "@libs/runtime/api/domain/pull-request-runs";
 import { checkConclusionFor } from "@libs/runtime/run/run-state";
-import { TO_CONFIRM_LABEL } from "@libs/runtime/run/tested-entry-points";
 
 import type { ProbeVerdict, RuntimeRun, RuntimeRunSummary } from "../contracts";
 import {
@@ -164,7 +163,7 @@ describe("a Run with only intended changes reads 'Changes to confirm' everywhere
 
     it("the PR list, the Runs list, the Run page and the diagnosis card agree", () => {
         const tested = buildRunPaths(run, []).testedCount;
-        const expected = { label: TO_CONFIRM_LABEL, tone: "alert" };
+        const expected = { label: "Changes to confirm", tone: "alert" };
         expect(
             runVerdictWords(
                 pullRequestRunView({
@@ -185,6 +184,6 @@ describe("a Run with only intended changes reads 'Changes to confirm' everywhere
             label: verdictChipLabel(run.state, tested, run.check),
             tone: runOutcomeTone(run),
         }).toEqual(expected);
-        expect(runDiagnosisOf(run, tested)?.verdict).toBe(TO_CONFIRM_LABEL);
+        expect(runDiagnosisOf(run, tested)?.verdict).toBe("Changes to confirm");
     });
 });

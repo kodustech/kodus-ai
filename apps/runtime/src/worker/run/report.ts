@@ -423,17 +423,20 @@ export function uncoveredOf(
  * The entry points of the PR this Run answers for, and the changed files another environment of the repository tests
  * (RuntimeRunRequested.environment.filesOfOtherEnvironments) that no check of this one touched. A file a planned probe
  * names stays here, whatever became of the probe, as does a route: two files can declare one. When nothing else is
- * left every file stays: a Run never ends with no path of its own because of a scope.
+ * left every file stays: a Run never ends with no path of its own because of a scope. `untestedDependencies` are the changed
+ * lockfiles and Dockerfiles no check touched, which are no entry point: they follow the same rule and are named with the rest.
  */
 export function ownEntryPoints(
     entryPoints: string[],
     probed: ReadonlySet<string>,
     others: readonly FileOfOtherEnvironment[] | undefined,
+    untestedDependencies: readonly string[] = [],
 ): { own: string[]; ofOthers: FileOfOtherEnvironment[] } {
     const owner = new Map((others ?? []).map((f) => [`unmapped:${f.path}`, f]));
     const own = entryPoints.filter((e) => probed.has(e) || !owner.has(e));
     if (!own.length) return { own: entryPoints, ofOthers: [] };
-    return { own, ofOthers: entryPoints.filter((e) => !probed.has(e) && owner.has(e)).map((e) => owner.get(e)!) };
+    const left = [...entryPoints.filter((e) => !probed.has(e)), ...untestedDependencies.map((file) => `unmapped:${file}`)];
+    return { own, ofOthers: [...new Set(left)].filter((e) => owner.has(e)).map((e) => owner.get(e)!) };
 }
 
 /**

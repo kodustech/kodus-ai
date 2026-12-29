@@ -1426,7 +1426,8 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
 /** The entry points this Run answers for, and the changed files left to the repository's other environments (ownEntryPoints). */
 function answeredEntryPoints(run: RunScope, t: TestedRun): ReturnType<typeof ownEntryPoints> {
     const probed = new Set([...t.plan.probes.map((p) => p.entryPoint), ...t.classified.map((p) => p.entryPoint)]);
-    return ownEntryPoints(t.verdictEntryPoints, probed, run.req.environment.filesOfOtherEnvironments);
+    const untestedDependencies = t.dependency.filter((d) => !probed.has(d.id)).map((d) => d.match.file);
+    return ownEntryPoints(t.verdictEntryPoints, probed, run.req.environment.filesOfOtherEnvironments, untestedDependencies);
 }
 
 /** The fixed phrase of a Run whose time ended with checks left, on one that would otherwise be green. */
@@ -2266,10 +2267,10 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         probes = redactDeep(probes, canaries);
     }
     const { own, ofOthers } = answeredEntryPoints(run, t);
-    // Another environment's Dockerfile or lockfile is that one's to boot.
-    const elsewhere = new Set(req.environment.filesOfOtherEnvironments?.map((f) => f.path));
-    const dependency = t.dependency.filter((d) => !elsewhere.has(d.match.file));
-    ctx.dependencyChangeUntested = dependency.length > 0 && !verdicts.some((v) => dependency.some((d) => d.id === v.entryPoint));
+    // Another environment's Dockerfile or lockfile is that one's to boot, when this Run left its files to it.
+    const elsewhere = new Set(ofOthers.map((f) => f.path));
+    const dependencies = new Set(t.dependency.filter((d) => !elsewhere.has(d.match.file)).map((d) => d.id));
+    ctx.dependencyChangeUntested = dependencies.size > 0 && !verdicts.some((v) => dependencies.has(v.entryPoint));
     // The Run does not wait for the repository's e2e suite: it goes on beside the Run and publishes its own check (docs/runtime/e2e-suites.md
     // 10.2). The verdict is what the probes decide; a halt for safety (a leak, a security violation) stops the suite in finishRun.
     const exercised = await exercisedOnPr(run, pr, ofOthers);

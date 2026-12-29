@@ -599,6 +599,17 @@ describe('ownEntryPoints', () => {
         expect(ownEntryPoints(['unmapped:apps/owner/a.ts'], new Set(), others)).toEqual({ own: ['unmapped:apps/owner/a.ts'], ofOthers: [] });
     });
 
+    it("names another environment's untested lockfile with its files, once, and leaves out this one's", () => {
+        const lock = { path: 'apps/owner/bun.lock', environment: 'owner' };
+        const entries = ['GET /tables', 'unmapped:apps/owner/a.ts', 'unmapped:apps/owner/bun.lock'];
+        expect(ownEntryPoints(entries, new Set(), [...others, lock], ['apps/owner/bun.lock', 'apps/waiter/bun.lock'])).toEqual({ own: ['GET /tables'], ofOthers: [...others, lock] });
+        expect(ownEntryPoints(['GET /tables'], new Set(), [lock], ['apps/owner/bun.lock'])).toEqual({ own: ['GET /tables'], ofOthers: [lock] });
+    });
+
+    it('leaves no lockfile to another environment when every file stays', () => {
+        expect(ownEntryPoints(['unmapped:apps/owner/a.ts'], new Set(), others, ['apps/owner/a.ts'])).toEqual({ own: ['unmapped:apps/owner/a.ts'], ofOthers: [] });
+    });
+
     it('keeps everything when the request names no other environment', () => {
         expect(ownEntryPoints(['unmapped:x.ts'], new Set(), undefined)).toEqual({ own: ['unmapped:x.ts'], ofOthers: [] });
     });
