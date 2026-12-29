@@ -62,6 +62,9 @@ describe('sentenceOf', () => {
         ['answers 404', '| `store` missing | answers 404 with the reason |', 'answers 404 with the reason'],
         ['One. Two', 'Zero. One. Two. Three.', 'One. Two.'],
         ['not there', 'Something else.', 'not there'],
+        ['refuse `a;b`', 'Now we refuse `a;b` ids; the rest stays.', 'Now we refuse `a;b` ids'],
+        ['refuse ids', 'Never refuse ids by age. We refuse ids by shape.', 'We refuse ids by shape.'],
+        ['refuse ids', 'Never refuse ids by age. Do not refuse ids by shape.', 'Never refuse ids by age.'],
     ])('of %j in %j', (span, text, sentence) => {
         expect(sentenceOf(span, text)).toBe(sentence);
     });
@@ -95,6 +98,10 @@ describe('isDeniedBefore', () => {
     ])('reads none in another sentence or item of "%s"', (text) => {
         expect(isDeniedBefore(RULE, text)).toBe(false);
     });
+
+    it('reads a sentence of thousands of repeats in one pass', () => {
+        expect(isDeniedBefore('ids ', `Never ${'ids '.repeat(200_000)}`)).toBe(true);
+    }, 2_000);
 
     it.each([`Now ${RULE}.`, `They could not. ${RULE}.`, `Never ${RULE} by link; ${RULE} by role.`, 'Something else.', ''])('reads none in "%s"', (text) => {
         expect(isDeniedBefore(RULE, text)).toBe(false);

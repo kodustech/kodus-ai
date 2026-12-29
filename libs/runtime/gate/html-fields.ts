@@ -76,9 +76,15 @@ const looksLikeHash = (piece: string) => /\d/.test(piece) || (/[a-z]/.test(piece
  */
 const BUNDLER_HASH = /(^|[/._-])(?=[\w-]{0,7}[A-Z\d])[\w-]{8}(?=\.(?:css|[cm]?js|map|woff2?|ttf|png|jpe?g|webp|avif|gif|svg|ico)$)/;
 const IMAGE = /\.(?:png|jpe?g|webp|avif|gif|svg|ico)$/;
-/** Folders a build writes: an image elsewhere is named by a person (`/img/APPROVED.png`), whatever its letters. */
-const BUILD_FOLDER = /(?:^|\/)(?:_nuxt|_next|_app|assets|build|dist)\//;
-const withoutBundlerHash = (url: string) => (IMAGE.test(url) && !BUILD_FOLDER.test(url) ? url : url.replace(BUNDLER_HASH, '$1#'));
+/** Folders only a build writes. */
+const BUILD_FOLDER = /(?:^|\/)(?:_nuxt|_next|_app)\//;
+/** Folders a build and a person both write to. */
+const SHARED_FOLDER = /(?:^|\/)(?:assets|build|dist)\//;
+/** A file named by eight capitals and nothing else: a word (`APPROVED.png`) as often as a hash. */
+const CAPITALS_ONLY = /(?:^|\/)[A-Z]{8}\.\w+$/;
+/** An image a person named keeps its name, whatever its letters: outside a build's folders, or in a shared one when nothing else says hash. */
+const namedByAPerson = (url: string) => IMAGE.test(url) && !BUILD_FOLDER.test(url) && (!SHARED_FOLDER.test(url) || CAPITALS_ONLY.test(url));
+const withoutBundlerHash = (url: string) => (namedByAPerson(url) ? url : url.replace(BUNDLER_HASH, '$1#'));
 
 /** Link relations that only tell the browser what to fetch ahead: the page behaves the same without them. */
 const HINT_RELATIONS = new Set(['modulepreload', 'preload', 'prefetch', 'preconnect', 'dns-prefetch']);

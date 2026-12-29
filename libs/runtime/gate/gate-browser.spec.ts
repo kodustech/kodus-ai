@@ -252,6 +252,8 @@ describe('what a page does beside its steps (console, network)', () => {
     it('a page that logged 1 error on main and logs 40 on every round of the PR is a finding', () => {
         expect(consoles(['1', '1'], ['40', '40'])).toMatchObject({ verdict: 'finding', differingFields: ['console'] });
         expect(consoles(['40', '40'], ['1', '1'])).toMatchObject({ verdict: 'finding', differingFields: ['console'] });
+        // The PR's count also varies, far from main's: still a change.
+        expect(consoles(['1', '1'], ['40', '41'])).toMatchObject({ verdict: 'finding', differingFields: ['console'] });
     });
 
     it('a request that answered 200 on main and answers 500 on the PR is still compared', () => {

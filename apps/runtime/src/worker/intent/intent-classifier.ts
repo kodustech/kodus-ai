@@ -4,7 +4,7 @@ import { parsedJson } from '@libs/runtime/contracts/json-text';
 import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
 import { goesToJudge } from '@libs/runtime/gate';
 import { authorQuoteOf, authorQuoteProblem, quotedSentenceOf, statedIntentSources } from '@libs/runtime/planner/intent-author';
-import { clipChars } from '@libs/runtime/redaction';
+import { clipChars, redactPatterns } from '@libs/runtime/redaction';
 import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
 import { RESPONSE_DIFF_VALUE_MAX } from '@libs/runtime/run/response-diff';
 
@@ -243,7 +243,7 @@ export class IntentClassifier implements FindingIntentClassifier {
         } catch (e) {
             if (this.opts.rethrow?.(e)) throw e;
             // ADR-007: an LLM error never hides a finding; it stays uncertain.
-            return { intent: 'uncertain', reason: `intent classifier unavailable: ${(e as Error)?.message ?? 'error'}`.slice(0, 300), unanswered: true };
+            return { intent: 'uncertain', reason: clipChars(`intent classifier unavailable: ${redactPatterns((e as Error)?.message ?? 'error').text}`, 300), unanswered: true };
         }
 
         return { ...decide(answer, evidence, finding, ctx), usage };

@@ -129,7 +129,7 @@ describe('IntentClassifier', () => {
         const gateway: LlmGateway = { complete: async (req) => (sent.push(req), { text: answers[sent.length - 1], usage: { inputTokens: 1, outputTokens: 1 } }) };
         const d = await new IntentClassifier(gateway).classify(refused, ctx({ sources: [{ source: 'description', text }] }));
         expect(sent[1].messages.at(-1)!.content).toContain(JSON.stringify(text));
-        expect(d).toMatchObject({ intent: 'intended', quote: { quote: text } });
+        expect(d).toEqual({ intent: 'intended', quote: { quote: text, source: 'description' }, reason: "the PR's description asks for this change", usage: { inputTokens: 2, outputTokens: 2 } });
     });
 
     it('carries the whole sentence the quote was cut from', async () => {
@@ -330,8 +330,18 @@ describe('classifyIntents', () => {
 
         it('do not when no answer came for the second', async () => {
             expect((await judged(shows('Your invite'), 'uncertain', [], SAME_PAGE, true)).intent).toBe('uncertain');
-            expect(await new IntentClassifier(llm(new Error('503')).gateway).classify(finding(), ctx())).toMatchObject({ intent: 'uncertain', unanswered: true });
-            expect(await new IntentClassifier(llm('no JSON at all').gateway).classify(finding(), ctx())).toMatchObject({ intent: 'uncertain', unanswered: true });
+            const secret = `ghp_${'a1B2'.repeat(9)}`;
+            expect(await new IntentClassifier(llm(new Error(`503 for ${secret}`)).gateway).classify(finding(), ctx())).toEqual({
+                intent: 'uncertain',
+                reason: 'intent classifier unavailable: 503 for [redacted:github-pat]',
+                unanswered: true,
+            });
+            expect(await new IntentClassifier(llm('no JSON at all').gateway).classify(finding(), ctx())).toEqual({
+                intent: 'uncertain',
+                reason: 'intent classifier answered outside the contract',
+                unanswered: true,
+                usage: { inputTokens: 1, outputTokens: 1 },
+            });
         });
 
         it('never over an "unintended", of its own or of a third', async () => {

@@ -422,16 +422,17 @@ const isBackgroundOf = (rounds: readonly GateStep[]) => {
 const CONSOLE_NOISE_SHARE = 0.1;
 
 /**
- * Whether two different console counts say nothing: the page logs errors on every round of both sides, and the count varies
- * between two rounds of one side, or the two sides are close (95, then 94). A clean console that gains an error, or 1 error
- * that became 40, is compared.
+ * Whether two different console counts say nothing: the page logs errors on every round of both sides, and the counts of one
+ * side reach the other's, or almost (95, then 94; 95 twice, then 70 and 120). A clean console that gains an error, or 1 error
+ * that became 40 or 41, is compared.
  */
 function isConsoleNoise(base: readonly GateStep[], pr: readonly GateStep[]): boolean {
     const [onBase, onPr] = [base, pr].map((side) => side.map((s) => Number(s.fields.console)));
     const all = [...onBase, ...onPr];
     if (!all.every((n) => n > 0) || new Set(all).size === 1) return false;
-    const varies = new Set(onBase).size > 1 || new Set(onPr).size > 1;
-    return varies || Math.max(...all) - Math.min(...all) <= Math.max(...all) * CONSOLE_NOISE_SHARE;
+    // How far the nearest counts of the two sides are: 0 or less when their ranges meet.
+    const gap = Math.max(Math.min(...onPr) - Math.max(...onBase), Math.min(...onBase) - Math.max(...onPr));
+    return gap <= Math.max(...all) * CONSOLE_NOISE_SHARE;
 }
 
 /** One request of a round's list, as `probe-fields.ts` writes `network` (a JSON array of these): `GET /a 200`. */
