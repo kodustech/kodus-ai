@@ -225,7 +225,7 @@ export function afterTheHole(
         .map(({ row: _row, ...item }) => item);
     return {
         title: 'Changing the database is enough to act as someone else',
-        story: `With ${hole.id} the attacker changes rows. To test: this application then takes a stored row as proof, with no check of who wrote it. Look for a session, token, connector or MCP authorization whose user comes only from a row, and for stored text (a prompt, a routine, a job) that a model or a job runs with a user's access. Keep it only when you find one and nothing signed or re-checked by the server stops it; name its file and line. When the code does not say whether the database user may write, say so in assumption.`,
+        story: `With ${hole.id} the attacker changes rows. To test: this application then takes a stored row as proof, with no check of who wrote it. Look for a session, token, connector or MCP authorization whose user comes only from a row, and for stored text (a prompt, a routine, a job) that a model or a job runs with a user's access. Keep it only when you find one and nothing signed or re-checked by the server stops it; name its file and line. First read what the database user behind that query may do, in the grants of the repository: when they only let it read, it changes nothing, so refute this chain, and do not assume another user or another grant. Only when no file says it, keep the chain and say so in assumption.`,
         impact: 'One hole becomes access to what other users connected to the application.',
         breakingFix:
             'Have the server sign what it stores for these (the owner and the content) and refuse a row whose signature does not match, so changing the database alone gives nothing.',
