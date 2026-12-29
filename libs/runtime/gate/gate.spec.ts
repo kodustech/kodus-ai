@@ -59,6 +59,7 @@ describe('a page text that varies with the clock it shows', () => {
 
     it.each([
         ['another number', 'Plan\n45 used', 'Plan\n46 used', undefined],
+        ['another id', 'Order AB12\nNew', 'Order EF56\nNew', undefined],
         ['another day and month', 'Plan\n45 used', 'Plan\n45 used', 'Renews Saturday, 02/01, at 00:01'],
         ['a relative time', 'Plan\nupdated just now', 'Plan\n2 minutes ago', undefined],
         ['the same lines in another order', 'Plan\nUsage', 'Usage\nPlan', undefined],
@@ -444,13 +445,24 @@ describe('decideProbe (ADR-050)', () => {
         expect(d).toMatchObject({ verdict: 'finding', findingKind: 'pr_destabilizes_machine' });
     });
 
-    it('lost transport on both sides: inconclusive', () => {
-        const d = decide([
-            step('base', 1, {}, { transport: 'lost' }),
-            step('base', 2, { status: '200' }),
-            step('pr', 1, {}, { transport: 'lost' }),
-        ]);
-        expect(d).toMatchObject({ verdict: 'inconclusive' });
+    it('two rounds of a side lost on the link: inconclusive', () => {
+        const lost = (side: 'base' | 'pr', round: number) => step(side, round, {}, { transport: 'lost' });
+        expect(decide([lost('base', 1), lost('base', 2), lost('pr', 1)])).toMatchObject({ verdict: 'inconclusive' });
+        expect(decide([lost('base', 1), lost('base', 2), step('base', 3, { status: '200' }), step('pr', 1, { status: '200' })])).toMatchObject({ verdict: 'inconclusive' });
+    });
+
+    // Seen live: one browser round of five could not be measured, and a changed dialog stayed undecided.
+    it('one round lost on the link is set aside, and the others decide', () => {
+        const lost = (side: 'base' | 'pr', round: number, over: Partial<GateStep> = {}) => step(side, round, {}, { transport: 'lost', ...over });
+        const ok = (side: 'base' | 'pr', round: number, body: string) => step(side, round, { status: '200', body });
+        const base = [lost('base', 1, { warmup: true }), ok('base', 2, 'a'), ok('base', 3, 'a')];
+        expect(decide([...base, ok('pr', 1, 'b'), lost('pr', 2), ok('pr', 3, 'b')])).toMatchObject({ verdict: 'finding', differingFields: ['body'] });
+        expect(decide([...base, ok('pr', 1, 'a')])).toMatchObject({ verdict: 'not_reproduced' });
+        expect(decide([lost('base', 1), ok('pr', 1, 'a')])).toMatchObject({ kind: 'more_rounds', base: 1 });
+        expect(decide([lost('base', 1), ok('base', 2, 'a'), ok('pr', 1, 'b')])).toMatchObject({ kind: 'more_rounds', base: 1 });
+        expect(decide([...base, lost('pr', 1)])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        // The machine's own failure is never set aside.
+        expect(decide([ok('base', 1, 'a'), ok('base', 2, 'a'), ok('pr', 1, 'a'), step('pr', 2, {}, { transport: 'lost', vmHealth: 'oom' })])).toMatchObject({ verdict: 'inconclusive' });
     });
 
     // An environment that was baked pins `latest`: the cell fixes the bake for

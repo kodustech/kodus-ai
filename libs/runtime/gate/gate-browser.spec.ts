@@ -126,13 +126,11 @@ describe('decideProbe with browser pixel diffs', () => {
     });
 
     it('unhealthy pixel evidence cannot become a visual change', () => {
-        const steps = [
-            step('base', 1, { steps: OK, 'pixels.2': 'same' }),
-            step('base', 2, { steps: OK, 'pixels.2': 'same' }),
-            step('pr', 1, { steps: OK, 'pixels.2': 'changed' }),
-            { ...step('pr', 2, { steps: OK, 'pixels.2': 'changed' }), transport: 'lost' as const },
-        ];
-        const d = decide(steps);
+        const last = step('pr', 2, { steps: OK, 'pixels.2': 'changed' });
+        const steps = [step('base', 1, { steps: OK, 'pixels.2': 'same' }), step('base', 2, { steps: OK, 'pixels.2': 'same' }), step('pr', 1, { steps: OK, 'pixels.2': 'changed' })];
+        // One round lost on the link is repeated, never read.
+        expect(decideProbe([...steps, { ...last, transport: 'lost' as const }], { pinnedImageId: last.imageId })).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        const d = decide([...steps, { ...last, timedOut: true }]);
         expect(d).toMatchObject({ verdict: 'inconclusive', differingFields: [] });
         expect(d.reason).not.toBe('Visual change only. Is this appearance change intended?');
     });

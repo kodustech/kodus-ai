@@ -365,6 +365,18 @@ function invalidInput(steps: GateStep[], opts: GateOptions, maxRounds: number, m
 const signatureOf = (s: GateStep, without: ReadonlySet<string> = new Set()) =>
     JSON.stringify([healthy(s), Object.fromEntries(Object.entries(s.fields).filter(([f]) => !without.has(f))), s.expectedHolds]);
 
+/** The round gave no answer and its machine is fine: the link to the observer, or a browser round the cell could not measure. */
+const linkLost = (s: GateStep) => s.transport === 'lost' && s.vmHealth === 'ok' && !s.timedOut;
+
+/**
+ * Sets aside a side's one round lost on the link, when it has others and all of them answered: it says nothing of the app,
+ * and it alone made a probe inconclusive. A second one is no accident, and is kept.
+ */
+function setAsideLostRound(side: GateStep[]): GateStep[] {
+    const rest = side.filter((s) => !linkLost(s));
+    return rest.length === side.length - 1 && rest.length > 0 && rest.every(healthy) ? rest : side;
+}
+
 /**
  * Sets aside a side's cold first round (GateStep.warmup) when the side's other rounds
  * agree with each other and it alone differs. With one other round the side cannot yet
@@ -450,8 +462,8 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     }
 
     const bySide = (side: ProbeSide) => observer.filter((s) => s.side === side).sort((a, b) => a.round - b.round);
-    const coldBase = setAsideColdRound(bySide('base'), maxRounds);
-    const coldPr = setAsideColdRound(bySide('pr'), maxRounds);
+    const coldBase = setAsideColdRound(setAsideLostRound(bySide('base')), maxRounds);
+    const coldPr = setAsideColdRound(setAsideLostRound(bySide('pr')), maxRounds);
     if (coldBase.more || coldPr.more) {
         return { kind: 'more_rounds', base: coldBase.more ? 1 : 0, pr: coldPr.more ? 1 : 0, reason: 'the first round after the reset differs from the only warm round; repeat before deciding' };
     }
@@ -470,7 +482,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     const withheld = [...base, ...pr].find((s) => s.signInWithheld);
     if (withheld) return verdict('inconclusive', `${SIGN_IN_WITHHELD}: ${withheld.given ?? 'the sign-in did not open'}`);
 
-    // Rule 5: lost transport, timeout, OOM or crash.
+    // Rule 5: lost transport, timeout, OOM or crash. One round of a side lost on the link was set aside above, or is repeated.
     const baseHealthy = base.every(healthy);
     const prUnhealthy = pr.filter((s) => !healthy(s));
     if (prUnhealthy.length > 0 || !baseHealthy) {
@@ -484,6 +496,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         }
         if (baseHealthy && prUnhealthy.length === pr.length && pr.length < maxRounds) {
             return { kind: 'more_rounds', base: 0, pr: 1, reason: 'PR side unhealthy; repeat before deciding' };
+        }
+        if (base.length === 1 && linkLost(base[0]) && prUnhealthy.length === 0) {
+            return { kind: 'more_rounds', base: 1, pr: 0, reason: 'the only round of the base was lost; repeat before deciding' };
         }
         return verdict('inconclusive', 'transport, timeout or machine health failed on both sides, in some rounds only, or only on the link to the observer');
     }

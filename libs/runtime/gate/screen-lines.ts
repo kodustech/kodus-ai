@@ -11,10 +11,13 @@ const NAMES_OF_MONTHS =
 /** Says how long ago or how soon: another text as the minutes pass ("just now", "2 minutes ago"). */
 const RELATIVE_TIME = /(?<!\p{L})(?:now|ago|today|tonight|yesterday|tomorrow|agora|atrás|há|hoje|ontem|amanhã)(?!\p{L})/iu;
 
-/** The lines a text shows, their numbers and names of days and months set aside; a line of a relative time is not read. */
+/** A number, or an id that has one (`AB12`, a UUID): each machine may write its own. */
+const WITH_A_DIGIT = /[\p{L}\d_-]*\d[\p{L}\d_-]*/gu;
+
+/** The lines a text shows, their numbers, ids and names of days and months set aside; a line of a relative time is not read. */
 function linesOf(text: string | undefined): Set<string> {
     const lines = (text ?? '').split('\n').filter((line) => /\p{L}/u.test(line) && !RELATIVE_TIME.test(line));
-    return new Set(lines.map((line) => line.replace(NAMES_OF_DAYS, '@').replace(NAMES_OF_MONTHS, '@').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim()));
+    return new Set(lines.map((line) => line.replace(NAMES_OF_DAYS, '@').replace(NAMES_OF_MONTHS, '@').replace(WITH_A_DIGIT, '#').replace(/\s+/g, ' ').trim()));
 }
 
 /**
