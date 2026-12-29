@@ -296,6 +296,20 @@ describe('extractModifiedFunctionNames', () => {
         ['a C++ if constexpr block', '+        if constexpr (N > 0) {'],
         ['an unless block', '+        unless (done) {'],
         ['an until loop', '+        until (done) {'],
+        ['a Go if without parentheses', '+    if is_valid(token) {'],
+        ['a Go if calling a function', '+    if IsDebugging() {'],
+        [
+            'a Rust for-in loop without parentheses',
+            '+    for cookie in cookies_from_request(headers) {',
+        ],
+        [
+            'a Rust while loop without parentheses',
+            '+    while has_next(iter) {',
+        ],
+        [
+            'a Rust match without parentheses',
+            '+    match parse_header(value) {',
+        ],
     ])('names nothing for %s', (_label, added) => {
         expect(namesOf(added)).toEqual([]);
     });
