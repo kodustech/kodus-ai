@@ -13,7 +13,7 @@ describe('nearQuoteOf', () => {
     });
 
     it('reads through emphasis marks, punctuation and case the copy lost', () => {
-        expect(nearQuoteOf('serviços e soluções > Integrações, card Brendi in Minhas integrações', TEXT)).toBe('**Serviços e soluções › Integrações**, card **Brendi** in Minhas integrações');
+        expect(nearQuoteOf('serviços e soluções Integrações, card Brendi in Minhas integrações', TEXT)).toBe('**Serviços e soluções › Integrações**, card **Brendi** in Minhas integrações');
     });
 
     it('takes an article left out and one added', () => {
@@ -35,6 +35,19 @@ describe('nearQuoteOf', () => {
         ['nothing', ''],
     ])('gives nothing for %s', (_what, quote) => {
         expect(nearQuoteOf(quote, TEXT)).toBeUndefined();
+    });
+
+    it.each([
+        ['<=', '>='],
+        ['<', '>'],
+        ['==', '!='],
+        ['≤', '≥'],
+        ['> -', '> '],
+        ['> $', '> '],
+    ])('reads "%s" and "%s" as two rules', (said, copied) => {
+        const rule = (sign: string) => `Refuse the orders whose total ${sign}100 after the discount`;
+        expect(nearQuoteOf(rule(copied), `${rule(said)}.`)).toBeUndefined();
+        expect(nearQuoteOf(rule(said).replace('the orders', 'orders'), `${rule(said)}.`)).toBe(`${rule(said)}.`);
     });
 
     it('gives nothing over an empty text', () => {

@@ -2,7 +2,7 @@
 // ("card Brendi in Minhas" as "card Brendi em Minhas", twice in a row on the same sentence), drops an article or loses the
 // emphasis marks. What counts is the author's sentence, so the span the quote stands for is found and that span is kept.
 // Every other word must be the author's, in the author's order: "refused" copied as "accepted" is another statement, and so
-// is a number, a negation or a word left out.
+// is a number, a negation or a word left out, or "<=" copied as ">=".
 
 /** Fewer words than this, articles apart, say too little to stand for a sentence they do not match letter by letter. */
 const MIN_WORDS = 5;
@@ -22,8 +22,9 @@ interface Word {
     end: number;
 }
 
+/** Words, and the signs that say something: a comparison, an amount's currency, percent or sign. A table's bar says nothing. */
 const wordsOf = (text: string): Word[] =>
-    [...text.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => {
+    [...text.matchAll(/[\p{L}\p{N}]+|(?!\|)[\p{Sm}\p{Sc}%]|!(?==)|[-−](?=\d)/gu)].map((m) => {
         const word = m[0].toLowerCase();
         return { text: SAME.get(word) ?? word, start: m.index, end: m.index + m[0].length };
     });
