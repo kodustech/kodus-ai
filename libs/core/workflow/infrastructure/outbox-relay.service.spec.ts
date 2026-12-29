@@ -1,3 +1,4 @@
+import { formatHeartbeatContext } from '@libs/core/infrastructure/incident/heartbeat-context.util';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 
 import {
@@ -1155,12 +1156,18 @@ describe('OutboxRelayService names the lost work', () => {
                 .map(([entry]: [{ message: string }]) => entry.message)
                 .filter((message: string) => message.startsWith('JOB LOSS: ')),
         ).toEqual([`JOB LOSS: ${expected}`]);
-        expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
-        expect(
-            incidentManager.failHeartbeat.mock.calls[0][1].startsWith(
-                `${expected} `,
-            ),
-        ).toBe(true);
+        // The context suffix (host, release, counts) is formatHeartbeatContext's
+        // to shape and its own spec's to pin; this case owns the message.
+        expect(incidentManager.failHeartbeat.mock.calls).toEqual([
+            [
+                'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL',
+                `${expected} ${formatHeartbeatContext(undefined, undefined, {
+                    monitor: 'workflow_job_loss',
+                    lostInWindow: 5,
+                    reapedCount: 5,
+                })}`,
+            ],
+        ]);
     });
 
     it('logs the workers that held the reclaimed locks, read before the reclaim clears them, and raises no incident', async () => {
