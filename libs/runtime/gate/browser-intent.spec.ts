@@ -162,7 +162,12 @@ describe('browser intent checks', () => {
         // Seen live: "Show remaining actions, renewal and charges together", and the page writes "105 actions left".
         it.each([
             ['Show orders by status and their totals together.', "+  title: 'Status'", { failures: 0, inconclusive: 1 }],
-            ['Show orders by status and their totals together.', "+  title: 'Orders By Status'", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', "+  title: 'Orders By Status'", { failures: 0, inconclusive: 1 }],
+            // Seen live: Slack's text has the words as the description does, the page's new section starts with a capital, and the check read the section next to it.
+            ['Show orders by status in a section of their own.', "+  title: 'Orders by status: open and done'\n+  slack(`(orders by status: ${n})`)", { failures: 0, inconclusive: 1 }],
+            ['Show orders by status and their totals together.', "+  title: 'orders by status'", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', "-  title: 'Orders by status'\n+  title: 'orders by status'", { failures: 1, inconclusive: 0 }],
+            ['Rename the list to "orders by status".', "+  title: 'Orders by status'", { failures: 1, inconclusive: 0 }],
             ['Show orders by status and their totals together.', '+  // orders by status', { failures: 1, inconclusive: 0 }],
             ['Rename the list to "Orders by status".', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],
             ['The list is now **Orders by status**, sorted.', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],

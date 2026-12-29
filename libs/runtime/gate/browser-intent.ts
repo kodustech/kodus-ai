@@ -138,15 +138,20 @@ export function addedOnlyInAttributes(text: string, files: readonly { patch?: st
 
 const QUOTED = /`([^`]+)`|"([^"]+)"|“([^”]+)”|«([^»]+)»|\*\*([^*]+)\*\*|(?<!\w)'([^']+)'(?!\w)/g;
 
+const quotedIn = (sentence: string, text: string): boolean =>
+    [...sentence.matchAll(QUOTED)].some((m) => m.slice(1).some((q) => q?.toLowerCase().includes(text.toLowerCase())));
+
 /**
- * Whether the text is the author's own words and not what the page writes: the sentence does not quote it and no line of
- * the diff has it ("Show remaining actions" for a page that writes "105 actions left"). A page without it lacks nothing.
+ * Whether the text is the author's own words and not what the page writes: the sentence does not quote it, and no line of
+ * the diff has it ("Show remaining actions" for a page that writes "105 actions left") or one writes it in other letters
+ * ("the stores left out" for a new section titled "Left out: ..."). A part of the page without it lacks nothing.
  */
 export function onlyDescribed(text: string, sentence: string, files: readonly { patch?: string }[]): boolean {
+    if (quotedIn(sentence, text)) return false;
     const lower = text.toLowerCase();
-    if ([...sentence.matchAll(QUOTED)].some((m) => m.slice(1).some((q) => q?.toLowerCase().includes(lower)))) return false;
     const rows = files.flatMap((f) => (f.patch ?? '').split('\n')).filter((row) => row && !COMMENT_LINE.test(row));
-    return rows.length > 0 && !rows.some((row) => row.toLowerCase().includes(lower));
+    const having = rows.filter((row) => row.toLowerCase().includes(lower));
+    return rows.length > 0 && (!having.length || having.some((row) => row.startsWith('+') && !row.includes(text)));
 }
 
 function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[]): StatedIntentResult {
