@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+    act,
     fireEvent,
     render as renderBare,
     screen,
@@ -529,6 +530,59 @@ it("opens a connection with a change still waiting on the stack update, and can 
         config: { discard: true },
     });
     expect(screen.queryByText("Update the access")).toBeNull();
+    mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
+});
+
+it("asks once at a time, and ignores an answer from before the change was discarded", async () => {
+    const id = "c_" + "b".repeat(32);
+    let grant: (result: unknown) => void = () => {};
+    answer(
+        {
+            id,
+            provider: "aws",
+            region: "us-east-1",
+            account: "123456789012",
+            template: {},
+            consoleUrl: "https://console.aws.amazon.com",
+            change: {
+                added: ["threats"],
+                removed: [],
+                waiting: ["threats"],
+                deploy: true,
+            },
+        },
+        new Promise((resolve) => (grant = resolve)),
+        { discarded: true },
+    );
+    mockConnections.mockReturnValue({
+        data: [
+            {
+                id,
+                provider: "aws",
+                name: "Production",
+                count: 0,
+                verified: true,
+                modules: ["posture"],
+                waiting: ["threats"],
+            },
+        ],
+        refetch: jest.fn(),
+    });
+    render(<CloudPlugins />);
+    fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
+    await screen.findByText("Update the access");
+    fireEvent.click(await screen.findByRole("link", { name: /AWS terminal/ }));
+    const tests = () =>
+        mockSave.mock.calls.filter(([, body]) => body.operation === "test");
+    fireEvent.focus(window);
+    fireEvent.focus(window);
+    expect(tests()).toHaveLength(1);
+
+    fireEvent.click(screen.getByText("Discard this change"));
+    await screen.findByText(/Change discarded/);
+    await act(async () => grant({ verified: true, waiting: [] }));
+    expect(screen.queryByText(/Everything you chose is active/)).toBeNull();
+    expect(screen.getByText(/Change discarded/)).toBeTruthy();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
 

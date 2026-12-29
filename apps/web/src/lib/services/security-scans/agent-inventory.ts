@@ -188,6 +188,19 @@ export function agentCoverageText(sources: AgentSources): {
         0,
     );
     const label = names.join(" and ");
+    // Nothing on record for a repository that has, or may have, agent files:
+    // the counts above are of the others only.
+    const unknown = sources.filter(
+        (s) =>
+            !s.agentCoverage &&
+            (!s.agents || s.agentsIncomplete || s.agents.length > 0),
+    ).length;
+    const caveats = [
+        cut.length &&
+            `${label.charAt(0).toUpperCase() + label.slice(1)} were read only in part, so risks in the other ${others} may be missing.`,
+        unknown &&
+            `${unknown === 1 ? "One repository has" : `${unknown} repositories have`} no record of how many agent files were read, so risks there may be missing.`,
+    ].filter(Boolean);
     return {
         line:
             `Read ${read} of ${found} agent files: ` +
@@ -199,11 +212,7 @@ export function agentCoverageText(sources: AgentSources): {
                 .join(", ") +
             ".",
         notes,
-        ...(cut.length
-            ? {
-                  caveat: `${label.charAt(0).toUpperCase() + label.slice(1)} were read only in part, so risks in the other ${others} may be missing.`,
-              }
-            : {}),
+        ...(caveats.length ? { caveat: caveats.join(" ") } : {}),
         none: false,
     };
 }

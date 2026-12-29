@@ -236,6 +236,9 @@ export function SetupSheet({
     const [waiting, setWaiting] = useState<string[]>(connection?.waiting ?? []);
     const connected = connection?.verified === true;
     const pending = useRef(false);
+    /** Grows with each action: an answer asked for before one no longer counts. */
+    const actions = useRef(0);
+    const asking = useRef(false);
     const isClientId = (clientId: string) =>
         /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientId);
     const validClient = isClientId(clientId);
@@ -246,6 +249,7 @@ export function SetupSheet({
     async function perform(fn: () => Promise<void>) {
         if (pending.current) return;
         pending.current = true;
+        actions.current++;
         setBusy(true);
         setError("");
         try {
@@ -292,7 +296,9 @@ export function SetupSheet({
     }
     /** Asks without a word until the cloud says yes: a no only means not yet. */
     const checkQuietly = useEffectEvent(async () => {
-        if (!id || pending.current || document.hidden) return;
+        if (!id || pending.current || asking.current || document.hidden) return;
+        const asked = actions.current;
+        asking.current = true;
         try {
             const result = await cloudRequest<TestResult>(teamId, {
                 operation: "test",
@@ -305,9 +311,11 @@ export function SetupSheet({
                   // Google Cloud takes a minute to apply a grant it already made.
                   (provider !== "gcp" ||
                       Object.values(result.modules ?? {}).every(Boolean));
-            if (done) await settle(result);
+            if (done && asked === actions.current) await settle(result);
         } catch {
             // The next one asks again; Test connection shows the error.
+        } finally {
+            asking.current = false;
         }
     });
     const verifyOnReturn = useEffectEvent(() => verify());

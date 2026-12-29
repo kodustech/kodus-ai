@@ -140,8 +140,6 @@ function CloudRows({ scan }: { scan: SecurityScan }) {
     );
 }
 
-/** The files counted in `containerFiles`: Dockerfiles and compose files. */
-
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
 /**
@@ -184,6 +182,7 @@ export function readLines(
         const unreadContainers = sources.flatMap((s) =>
             (s.containerUnread ?? []).filter((p) => CONTAINER_FILE.test(p)),
         );
+        // Dockerfiles and compose files.
         const containerFiles = sum((s) => s.containerFiles ?? 0);
         const terraformFiles = sum((s) => s.terraformFiles ?? 0);
         lines.push(

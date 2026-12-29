@@ -89,3 +89,27 @@ it("says none only when every repository was read for agent files", () => {
     expect(none([{ agents: [] }, {}])).toBe(false);
     expect(none([{ agents: [], agentsIncomplete: true }])).toBe(false);
 });
+
+it("says when one repository has no record of what was read", () => {
+    const read = {
+        agents: [],
+        agentCoverage: { skills: { found: 2, read: 2 } },
+    };
+    const caveat = (sources: unknown[]) =>
+        agentCoverageText(sources as never).caveat;
+    expect(caveat([read])).toBeUndefined();
+    // Read, and it has no agent files: nothing is missing.
+    expect(caveat([read, { agents: [] }])).toBeUndefined();
+    expect(caveat([read, {}])).toBe(
+        "One repository has no record of how many agent files were read, so risks there may be missing.",
+    );
+    expect(
+        caveat([
+            { agentCoverage: { skills: { found: 5, read: 2 } } },
+            {},
+            { agents: [], agentsIncomplete: true },
+        ]),
+    ).toBe(
+        "Skills were read only in part, so risks in the other 3 may be missing. 2 repositories have no record of how many agent files were read, so risks there may be missing.",
+    );
+});
