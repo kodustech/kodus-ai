@@ -749,6 +749,9 @@ func (b *projectBoot) data() error {
 		}
 	}
 	b.restoreAt = d.clock.Now()
+	if err := b.dropPooledData(); err != nil {
+		return fmt.Errorf("dockergvisor: pool data the recipe no longer bakes: %w", err)
+	}
 	restored, err := d.restoreData(ctx, ref, b.name, b.keys)
 	if errors.Is(err, errBakeHoldsNoData) && b.rec != nil && b.rec.ResetStrategy() == recipe.ResetDataOnly {
 		d.log().Info("data.restore.none", "machine", ref.MachineID, "image", ref.ImageID)
@@ -767,6 +770,36 @@ func (b *projectBoot) data() error {
 	if restored > 0 {
 		d.log().Info("data.restored", "machine", ref.MachineID, "volumes", restored)
 	}
+	return nil
+}
+
+// dropPooledData removes the volumes the pool filled that this checkout's
+// recipe does not take from the bake: a PR that gives a data-only recipe a
+// data.seed starts empty, or the seed would run over the default branch's
+// rows. No container of the machine exists yet.
+func (b *projectBoot) dropPooledData() error {
+	if b.sp != nil {
+		return nil
+	}
+	b.d.mu.Lock()
+	pooled := b.d.machineLocked(b.ref.MachineID).poolData
+	b.d.mu.Unlock()
+	var names []string
+	for _, k := range pooled {
+		if !slices.Contains(b.keys, k) {
+			names = append(names, projectVolume(b.name, k))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if err := b.d.d.VolumeRemove(b.ctx, names...); err != nil {
+		return err
+	}
+	b.d.mu.Lock()
+	b.d.machineLocked(b.ref.MachineID).poolData = b.keys
+	b.d.mu.Unlock()
+	b.d.log().Info("pool.data.dropped", "machine", b.ref.MachineID, "volumes", len(names))
 	return nil
 }
 

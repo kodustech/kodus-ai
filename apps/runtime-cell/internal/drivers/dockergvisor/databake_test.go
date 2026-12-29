@@ -132,24 +132,43 @@ func TestADataOnlyClaimOnABakeWithNoDataSeedsAsBefore(t *testing.T) {
 	}
 }
 
+// adopted is a machine the pool filled from the bake, taken by a claim.
+func (r *goldenRig) adopted(t *testing.T, image string) driver.MachineRef {
+	t.Helper()
+	s := spec()
+	p, err := r.d.PoolCreate(t.Context(), driver.PoolSpec{
+		CellID: s.CellID, OrgID: s.OrgID, EnvironmentID: bakeEnv, ImageID: image, Size: s.Size, KMSKeyRef: s.KMSKeyRef,
+		ExpiresAt: s.ExpiresAt, HardExpiresAt: s.HardExpiresAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Adopt(t.Context(), p, "claim-adopted"); err != nil {
+		t.Fatal(err)
+	}
+	return p.Workload
+}
+
+// A PR that gives the recipe a seed seeds an empty database, not the default
+// branch's rows the pool had copied.
+func TestAnAdoptedMachineDropsTheBakesDataWhenThePRAddsASeed(t *testing.T) {
+	r, image := bakeRig(t, unseededRecipe("data-only"))
+	r.ref = r.adopted(t, image)
+	inits := r.docker.inits
+	writeFile(t, filepath.Join(r.dir, recipe.Path), volumeRecipe("data-only"))
+	r.up(t)
+	if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 || r.docker.inits != inits+1 {
+		t.Fatalf("the PR's seed ran %d times over %d new databases, want once over one", n, r.docker.inits-inits)
+	}
+}
+
 // The pool copies the bake's volumes before a claim adopts the machine: they
 // hold the seed, which ran a second time over them.
 func TestAnAdoptedMachineDoesNotSeedTheBakesDataAgain(t *testing.T) {
 	for reset, seeds := range map[string]int{unseededRecipe("data-only"): 0, volumeRecipe("snapshot"): 1} {
 		t.Run(reset, func(t *testing.T) {
 			r, image := bakeRig(t, reset)
-			s := spec()
-			p, err := r.d.PoolCreate(t.Context(), driver.PoolSpec{
-				CellID: s.CellID, OrgID: s.OrgID, EnvironmentID: bakeEnv, ImageID: image, Size: s.Size, KMSKeyRef: s.KMSKeyRef,
-				ExpiresAt: s.ExpiresAt, HardExpiresAt: s.HardExpiresAt,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := r.d.Adopt(t.Context(), p, "claim-adopted"); err != nil {
-				t.Fatal(err)
-			}
-			r.ref = p.Workload
+			r.ref = r.adopted(t, image)
 			// A first Up that fails leaves the volumes as the pool filled them: the retry does not seed them either.
 			r.docker.upErr = map[string]error{r.ref.MachineID: errors.New("app: exited (1)")}
 			if _, err := r.d.Up(t.Context(), driver.UpRequest{Ref: r.ref, Compose: r.file, ProjectDir: r.dir}); err == nil {
