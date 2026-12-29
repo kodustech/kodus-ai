@@ -145,7 +145,7 @@ const quotedIn = (sentence: string, text: string): boolean =>
 const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
 /** A line that is only an amount, a time or a code (`R$ 7,70`, `12:30`, `BA001`): a part of a row, never a row. */
-const FIGURE_LINE = /^[^\p{L}]*\p{Lu}{0,4}[^\p{L}]*\d[^\p{L}]*$/u;
+const onlyAFigure = (line: string) => /\d/.test(line) && !/\p{Ll}/u.test(line) && (line.match(/\p{L}/gu)?.length ?? 0) <= 4;
 
 /**
  * Whether the list draws each row on several lines (a heading, a name, a price): most lines hold none of the words, one of
@@ -159,7 +159,7 @@ function rowsTakeSeveralLines(words: readonly string[], pr: string, base: readon
     const lines = linesOf(pr);
     const holding = lines.filter(has);
     const others = lines.filter((l) => !has(l));
-    return holding.length > 0 && holding.length < others.length && others.some((l) => FIGURE_LINE.test(l)) && others.every((l) => onMain.has(l));
+    return holding.length > 0 && holding.length < others.length && others.some(onlyAFigure) && others.every((l) => onMain.has(l));
 }
 
 /**
