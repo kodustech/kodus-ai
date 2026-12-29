@@ -1135,6 +1135,30 @@ describe('a planner that works on the running base machine', () => {
         expect(calls.at(-1).prompt).toHaveLength(calls.at(-2).prompt.length);
     });
 
+    // Behavior (seen on a real PR): the model answered three turns in words, and the plan was lost with commands and time left.
+    it('takes only a tool call in the last ask, and asks as before where the model refuses that', async () => {
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+        const words = { content: [{ type: 'text', text: 'I would call GET /orders.' }], finishReason: { unified: 'stop', raw: 'stop' }, usage, warnings: [] };
+        const turns = (n: number) => [{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn(`proof-${n}@example.com`) }];
+        const h = await fixture();
+        const calls = script(turns(10), { at: 1, turn: words, times: 2 });
+        expect((await agentOf(h, machine('ok')).plan(agentInput(h))).probes).toHaveLength(1);
+        expect(calls.slice(1, 4).map((c) => c.toolChoice?.type)).toEqual([expect.not.stringMatching('required'), expect.not.stringMatching('required'), 'required']);
+
+        const refuses = await fixture();
+        script(turns(11), { at: 1, turn: words, times: 2 });
+        const real = refuses.fetch;
+        const asked: unknown[] = [];
+        refuses.fetch = async (url: string, init: RequestInit) => {
+            if (!url.endsWith('/model-turn')) return real(url, init);
+            const choice = JSON.parse(String(init.body)).call?.toolChoice?.type;
+            asked.push(choice);
+            return choice === 'required' ? new Response(JSON.stringify({ code: 'llm_unavailable' }), { status: 502, headers: { 'content-type': 'application/json' } }) : real(url, init);
+        };
+        expect((await agentOf(refuses, machine('ok')).plan(agentInput(refuses))).probes).toHaveLength(1);
+        expect(asked.filter((c) => c === 'required')).toHaveLength(1);
+    });
+
     it('offers the browser for a change of a screen, in a turn the gateway accepts', async () => {
         const h = await fixture();
         const calls = script([{ tool: 'submit_plan', input: plan }]);

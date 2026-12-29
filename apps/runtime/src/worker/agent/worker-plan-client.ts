@@ -174,6 +174,15 @@ export function workerPlannerInvoker(
             }
             return ask(options);
         };
+        /** The last ask makes a tool call the only answer. Some models refuse that while they think: those are asked as before. */
+        const mustAct = async (options: LanguageModelV4CallOptions) => {
+            try {
+                return await ask({ ...options, toolChoice: { type: 'required' } });
+            } catch (error) {
+                if (!(error instanceof ModelTurnUnavailableError) || options.abortSignal?.aborted) throw error;
+                return answered(options);
+            }
+        };
         const model: LanguageModelV4 = {
             specificationVersion: 'v4',
             provider: 'kodus-runtime-gateway',
@@ -184,11 +193,12 @@ export function workerPlannerInvoker(
                 if (!options.tools?.length) return turn;
                 for (let asks = 0; asks < SECOND_ASKS && !acts(turn); asks++) {
                     retry.onSecondAsk?.(turn.finishReason.unified === 'length');
-                    const next = await answered({
+                    const again: LanguageModelV4CallOptions = {
                         ...options,
                         prompt: [...options.prompt, { role: 'user', content: [{ type: 'text', text: askedAgain(turn) }] }],
                         maxOutputTokens: SECOND_ASK_OUTPUT_TOKENS,
-                    });
+                    };
+                    const next = asks === SECOND_ASKS - 1 ? await mustAct(again) : await answered(again);
                     turn = { ...next, usage: bothUsages(turn.usage, next.usage) };
                 }
                 return turn;
