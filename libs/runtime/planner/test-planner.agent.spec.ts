@@ -1392,7 +1392,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                 return ((state.accepted ?? state.sound).probes as any[]).map((p) => `${p.probe.id} ${p.probe.spec.path}`);
             };
             it('stands when the last try drops every probe', async () => {
-                expect(await ended([{ what: { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] } }])).toEqual(['orders /orders']);
+                expect(await ended([{ what: { probes: [], cannotProve: ['GET /orders: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] } }])).toEqual(['orders /orders']);
             });
             it('keeps the probe that worked when the last try made it worse, and what else that try adds', async () => {
                 expect(await ended([{ what: { probes: [other('orders', '/wrong'), other('twice')] }, answers: [doubtOf('orders')] }])).toEqual(['orders /orders', 'twice /orders']);
@@ -1418,7 +1418,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             });
             it('keeps its screen check too when the last try drops every probe', async () => {
                 const screen = { entryPoint: 'GET /orders', probe: { id: 'screen', purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } };
-                const what = { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
+                const what = { probes: [], cannotProve: ['GET /orders: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
                 const state: any = { ...plannerState(), finalizing: true, roomToFix: true };
                 const submit = toolOf(testPlannerTools({ ...deps, live: live(), challenge: async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any }, request, state), 'submit_plan');
                 expect((await submit.execute({ probes: [orders, screen] })).output).toContain('Not final yet');
@@ -1484,7 +1484,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                 });
                 it('drops a line on a route only a probe that comes back covers', async () => {
                     const elsewhere = { ...other('new', '/orders/1'), entryPoint: 'GET /orders/:id' };
-                    const plan = await after([{ what: { probes: [orders], cannotProve: ['GET /orders/:id: x'], cannotProveCauses: [{ entryPoint: 'GET /orders/:id', cause: 'other' }] } }, { what: { probes: [elsewhere], ...jobOnly } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, gaps, routes: ['GET /orders/:id'] });
+                    const plan = await after([{ what: { probes: [orders], cannotProve: ['GET /orders/:id: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders/:id', cause: 'other' }] } }, { what: { probes: [elsewhere], ...jobOnly } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, gaps, routes: ['GET /orders/:id'] });
                     expect(plan.probes.map((p: any) => p.probe.id)).toEqual(['orders', 'new']);
                     expect(plan.cannotProve).toEqual([]);
                 });
@@ -1642,7 +1642,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
     });
 
     describe('what it is told to use', () => {
-        const none = (cause: string) => ({ probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause }] });
+        const none = (cause: string) => ({ probes: [], cannotProve: ['GET /orders: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause }] });
         const sentBack = async (cause: string, over: any, machine?: any) => {
             const result = await toolOf(testPlannerTools({ ...deps, ...(machine ? { live: machine } : {}) }, { ...request, ...over }, plannerState()), 'submit_plan').execute(none(cause));
             expect(result.isError).toBe(true);

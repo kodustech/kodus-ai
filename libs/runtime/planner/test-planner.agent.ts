@@ -893,7 +893,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     ...(scope.mapped.length && !scope.holdsAppSecret ? { tests: { type: 'array', items: { type: 'object' }, description: 'Each {id, path, command, entryPoint}: entryPoint one of entryPoints.' } } : {}),
                     claims: { type: 'array', items: { type: 'object' }, description: 'Each {text, probeId?}.' },
                     intent: { type: 'string', description: 'One short sentence, at most 200 characters, of what this pull request changes for a user of the app (for example: changes the login section copy in the dashboard). Plain words, no code, no file paths.' },
-                    cannotProve: { type: 'array', items: { type: 'string' }, description: 'Each "<entry point or file>: <why>".' },
+                    cannotProve: { type: 'array', items: { type: 'string' }, description: 'Each "<entry point or file>: <why>"; one line may name a folder, "<folder>/: <why>", for every changed file below it that shares the reason.' },
                     cannotProveCauses: {
                         type: 'array',
                         items: { type: 'object' },

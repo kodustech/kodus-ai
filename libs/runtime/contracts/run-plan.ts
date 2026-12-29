@@ -186,10 +186,18 @@ export function unmappedFilesOf(entryPoints: Pick<EntryPoint, 'id' | 'kind'>[]):
     ];
 }
 
-/** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". */
+/** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". A plan keeps the first 50. */
 export function cannotProveOf(raw: unknown): string[] {
+    return cannotProveLines(raw).slice(0, MAX_CANNOT_PROVE);
+}
+
+const MAX_CANNOT_PROVE = 50;
+
+/** Every line it gave: what a submission is checked by, so a pull request of more files than a plan keeps lines for can still be accepted. */
+function cannotProveLines(raw: unknown): string[] {
     if (!Array.isArray(raw)) return [];
     return raw
+        .slice(0, 1_000)
         .map((c: any) => {
             if (typeof c === 'string') return c;
             const what = typeof c?.entryPoint === 'string' ? c.entryPoint : typeof c?.file === 'string' ? c.file : undefined;
@@ -197,8 +205,7 @@ export function cannotProveOf(raw: unknown): string[] {
             return what && why ? `${what}: ${why}` : undefined;
         })
         .filter((c): c is string => !!c)
-        .map((c) => c.slice(0, 500))
-        .slice(0, 50);
+        .map((c) => c.slice(0, 500));
 }
 
 /**
@@ -358,6 +365,8 @@ export interface CheckedPlan {
     rejected: { reason: string }[];
     /** Probes kept but labelled `unmapped`: their entry point is neither in the diff nor a route with a known `via`. */
     unlabelled: string[];
+    /** What a `cannotProve` line names without saying why. */
+    unexplained?: string[];
     /** Entry points and unmapped files with no probe and no `cannotProve` line. */
     missing: string[];
     /** Where the code under test is served on a port no target covers (shape-checked; the worker checks it against the booted services). */
@@ -380,6 +389,21 @@ export function changeIntentOf(raw: unknown): { changeIntent?: string } {
 
 /** Whether a `cannotProve` line names this entry point or file ("<it>: why"). */
 export const lineNames = (line: string, what: string) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `);
+
+/** A `cannotProve` line for every file below a folder: "<folder>/: why", two folders deep at least. */
+const FOLDER_LINE = /^((?:[^\s:/]+\/){2,})(?:\*{1,2})?\s*:/;
+const lineCovers = (line: string, file: string) => {
+    if (lineNames(line, file) || lineNames(line, `${UNMAPPED_PREFIX}${file}`)) return true;
+    const folder = FOLDER_LINE.exec(line.startsWith(UNMAPPED_PREFIX) ? line.slice(UNMAPPED_PREFIX.length) : line)?.[1];
+    return !!folder && file.startsWith(folder);
+};
+
+/** What a `cannotProve` line is about when it gives no reason: nothing after the name, or one word ("x", "n/a"). */
+function namedWithoutReason(line: string): string | undefined {
+    const route = /^[A-Z]+ \S+/.exec(line)?.[0];
+    const name = route?.replace(/:$/, '') ?? line.split(/:?\s|:$/)[0];
+    return line.slice(name.length).replace(/^:/, '').trim().split(/\s+/).length < 2 ? name : undefined;
+}
 
 /** A path parameter in the notation of a route's declaration ({id}, :id, <id>, <int:id>), whatever the framework. */
 const DECLARED_PARAMETER = /(?<!\{)\{[A-Za-z_][^{}/]*\}(?!\})|(?<=\/):[A-Za-z_]\w*|<[A-Za-z_][^<>/]*>/;
@@ -566,12 +590,14 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         .filter((c: any) => typeof c?.text === 'string')
         .slice(0, 50)
         .map((c: any) => ({ text: c.text.slice(0, 2_000), probeId: typeof c.probeId === 'string' ? c.probeId : undefined }));
-    const cannotProve = cannotProveOf(out.cannotProve);
+    const declined = cannotProveLines(out.cannotProve);
+    const cannotProve = declined.slice(0, MAX_CANNOT_PROVE);
     const missing = [
-        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => lineNames(c, e))),
-        ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => lineNames(c, f) || lineNames(c, `${UNMAPPED_PREFIX}${f}`))),
+        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !declined.some((c) => lineNames(c, e))),
+        ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !declined.some((c) => lineCovers(c, f))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.allDeclinedCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
+    const unexplained = declined.map(namedWithoutReason).filter((n): n is string => n !== undefined);
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, ...(unexplained.length ? { unexplained } : {}), unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.allDeclinedCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
 
 /**
@@ -591,6 +617,8 @@ function browserProbeProblem(p: Probe): string | undefined {
     return undefined;
 }
 
+const FOLDER_HINT = 'One cannotProve line may name a folder for every changed file below it that shares the reason: "apps/reports/: the environment does not serve it"; a file a request reaches still gets a probe';
+
 /** What the agent must fix before its plan is accepted; empty when it may stand. */
 export function planProblems(plan: CheckedPlan): string[] {
     return [
@@ -599,6 +627,10 @@ export function planProblems(plan: CheckedPlan): string[] {
             (id) => `probe ${id}: its entryPoint is not one of the diff; name one of entryPoints, or a route ("GET /path") with "via" set to one of unmappedFiles`,
         ),
         ...plan.missing.map((m) => `${m}: no probe tests it and it is not in cannotProve`),
+        ...(plan.missing.length > 5 ? [FOLDER_HINT] : []),
+        ...(plan.unexplained?.length
+            ? [`cannotProve gives no reason for ${plan.unexplained.slice(0, 5).join(', ')}${plan.unexplained.length > 5 ? ` and ${plan.unexplained.length - 5} more` : ''}: the developer reads that line, so say in a few words why no probe reaches it. ${FOLDER_HINT}`]
+            : []),
     ];
 }
 
