@@ -456,9 +456,10 @@ class TestPlannerStopPolicy implements AgentPolicy {
         const stepsKept = this.state.last ? 2 : this.live ? TEST_PLANNER_LIMITS.liveStepsKept : 3;
         this.state.roomToFix = !late && stepsLeft > 1 && this.spent(view) + 2 * next + reserve <= this.maxTokens;
         if (stepsLeft <= FINAL_STEPS) this.state.finalizing = true;
-        // The same room, counted in steps: a live plan first submitted in its last two learned from its rehearsal that no probe
-        // worked, with no step left to fix one. Every tool is back once that submission is answered.
-        else if (this.live && !late && !this.state.last && stepsLeft <= TEST_PLANNER_LIMITS.liveStepsKept + FINAL_STEPS) {
+        if (!late && (!next || this.spent(view) + stepsKept * next + reserve <= this.maxTokens)) {
+            // The same room, counted in steps: a live plan first submitted in its last two learned from its rehearsal that no
+            // probe worked, with no step left to fix one. Every tool is back once that submission is answered.
+            if (this.state.finalizing || !this.live || this.state.last || stepsLeft > TEST_PLANNER_LIMITS.liveStepsKept + FINAL_STEPS) return {};
             return {
                 activeTools: [SUBMIT_PLAN_TOOL],
                 injectNote: {
@@ -468,7 +469,6 @@ class TestPlannerStopPolicy implements AgentPolicy {
                 emit: [{ kind: 'force-finalize', detail: { reason: 'steps', stepsLeft } }],
             };
         }
-        if (!late && (!next || this.spent(view) + stepsKept * next + reserve <= this.maxTokens)) return {};
         this.state.finalizing = true;
         return {
             activeTools: [SUBMIT_PLAN_TOOL],
