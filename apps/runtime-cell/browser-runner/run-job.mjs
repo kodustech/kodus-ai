@@ -5,8 +5,7 @@ import { join } from 'node:path';
 
 import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, LOGIN_GRACE_MS, MAX_SCREENSHOTS, playSteps, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
-import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
-import { sessionState } from './login-job.mjs';
+import { LoginError, maskerOf, scrubHar, sessionState, setCookieValuesOf, signIn } from './login.mjs';
 import {disabledFeatures,resolverRules} from './app-host.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,DRAIN_TIMEOUT_MS} from './network-guard.mjs';
 

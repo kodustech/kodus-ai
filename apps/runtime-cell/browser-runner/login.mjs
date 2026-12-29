@@ -107,8 +107,28 @@ export function scrubHar(data, login, extra = [], tokens = []) {
     return Buffer.from(JSON.stringify(maskerOf(login, extra, tokens)(har)));
 }
 
+/** The storage state's bound with IndexedDB, in UTF-8 bytes: the cell reads a session.json of at most 1 MiB (browser/login.go). */
+export const MAX_STATE_WITH_INDEXEDDB = 768 * 1024;
+
 /**
- * Signs in on a throwaway context of `browser` and returns its storage state. `options` are the context options the
+ * The context's storage state with IndexedDB (Firebase Auth keeps its signed-in user there). When an app's IndexedDB
+ * would not fit what the cell reads, its largest databases (an offline cache) are left out one by one until it fits, so
+ * the small database that holds the signed-in user stays beside the cookies and localStorage.
+ */
+export async function sessionState(context) {
+    const state = await context.storageState({ indexedDB: true });
+    const bytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8');
+    const databases = (state.origins ?? []).flatMap((o) => (o.indexedDB ?? []).map((db) => ({ o, db, size: bytes(db) })));
+    databases.sort((a, b) => b.size - a.size);
+    for (const { o, db } of databases) {
+        if (bytes(state) <= MAX_STATE_WITH_INDEXEDDB) break;
+        o.indexedDB = o.indexedDB.filter((d) => d !== db);
+    }
+    return state;
+}
+
+/**
+ * Signs in on a throwaway context of `browser` and returns its storage state, IndexedDB included. `options` are the context options the
  * recorded context uses minus the recording ones; `guard` is installNetworkGuard's settings, so the login page is held
  * to the same network policy, and the app's own redirect after the form is followed, as in a learned login (login-job.mjs).
  * A failure is a LoginError with a code, never the page's own message.
@@ -133,7 +153,7 @@ export async function signIn({ browser, login, origin, options, guard, timeout, 
         await step('password_field', () => page.locator(login.passwordSelector).first().fill(login.password, { timeout }));
         await step('submit', () => page.locator(login.submitSelector).first().click({ timeout }));
         await step('not_signed_in', () => page.locator(login.signedInSelector).first().waitFor({ state: 'visible', timeout: signedInTimeout() }));
-        const state = await context.storageState();
+        const state = await sessionState(context);
         net.retire();
         return state;
     } finally {

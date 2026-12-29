@@ -300,6 +300,12 @@ for(const [name,location,options,denied,nav=true]of[
  if(denied){assert.throws(()=>f.guard.check());assert.ok(!f.calls.includes('fulfill'));}
  else{f.guard.check();assert.equal(f.denials(),0);assert.ok(f.calls.includes('fulfill'));}
 });
+test('a sign-in form redirected with 307 or 308 is denied: a page that refreshes cannot send the post again',async()=>{
+ for(const [status,method,denied]of[[307,'POST',true],[308,'POST',true],[303,'POST',false],[307,'GET',false]]){
+  const f=await fixture({status:()=>status,headers:()=>({location:'/home'})},{followRedirects:true});await f.handle({navigation:true,method});
+  if(denied)assert.throws(()=>f.guard.check());else f.guard.check();
+ }
+});
 // A subresource of the sign-in page answered with a redirect (to the app or elsewhere) is aborted and counted, never
 // followed and never a denial: the sign-in context records nothing. A probe's context still denies it.
 for(const [name,location,type]of[['a fetch redirected to the app','/settings','fetch'],['an image redirected to another host','http://evil.example/a.png','image'],['an xhr redirected to /login','/login','xhr']])test(`in the sign-in context ${name} is aborted, never a denial`,async()=>{

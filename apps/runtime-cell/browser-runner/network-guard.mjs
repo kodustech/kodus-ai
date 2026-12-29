@@ -120,7 +120,8 @@ export function serviceURL(url,app,network={services:{},loopback:{}}){
 /**
  * followRedirects (the sign-in context only, which records nothing): a top-level navigation answered with a 3xx whose
  * Location is the app's own origin becomes a page that refreshes to it, so the browser asks for it next through this
- * same guard (a fulfilled 3xx would be followed without the route). A subresource answered with a redirect is aborted
+ * same guard (a fulfilled 3xx would be followed without the route). Not a 307 or 308 of a form: it asks for the same post
+ * again, which a page that refreshes cannot send. A subresource answered with a redirect is aborted
  * and counted as failed, never followed, without a denial (the sign-in context records nothing). Any other redirect (a
  * top-level one to another host, a loopback name or https, a streamed request) is denied as always; a probe's context
  * never follows one and denies a subresource's.
@@ -136,7 +137,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     const deny=category=>{if(!denied&&!retired){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
-    const followed=(req,headers)=>{if(!followRedirects||!headers.location)return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
+    const followed=(req,headers,status)=>{if(!followRedirects||!headers.location||(status>=307&&!['GET','HEAD'].includes(req.method())))return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
     // The response of a streamed request is checked when it comes (Chromium follows its redirect without the route).
     const streaming=new WeakSet();
     context.on?.('response',response=>{
@@ -175,7 +176,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
             if(response.status()>=300&&response.status()<400){
                 // Chromium follows a fulfilled redirect without the route: the answer becomes a page that refreshes to the
                 // Location instead (its cookies kept), so the next hop is a new navigation the guard routes again.
-                if(followed(req,headers)&&!denied){
+                if(followed(req,headers,response.status())&&!denied){
                     const to=new URL(headers.location,req.url()).href;const kept=Object.fromEntries(Object.entries(headers).filter(([k])=>!['location','content-length','content-type','content-encoding','transfer-encoding'].includes(k.toLowerCase())));
                     await route.fulfill({status:200,headers:{...kept,'content-type':'text/html; charset=utf-8','cache-control':'no-store'},body:`<!doctype html><meta http-equiv="refresh" content="0;url=${to.replace(/[&"<>]/g,c=>`&#${c.charCodeAt(0)};`)}">`});return;
                 }
