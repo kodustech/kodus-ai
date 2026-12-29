@@ -461,6 +461,11 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         authorIds: string[];
     }): Promise<PullRequestAuthor[]>;
 
+    /**
+     * Approves the PR unless Kody's approval already stands. Answers
+     * `APPROVAL_KEEPS_BEING_REMOVED` when it left the approval off because
+     * the host keeps removing it.
+     */
     checkIfPullRequestShouldBeApproved(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         prNumber: number;
@@ -689,6 +694,17 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
          *  cannot show an approval Kody's account withdrew (Bitbucket Cloud). */
         lastApprovedHeadSha?: string;
     }): Promise<OwnApprovalState | null>;
+
+    /**
+     * Whether the host removed Kody's approval of the live head so often that
+     * another one would not last. Only GitHub does it (its merge-base
+     * dismissal); absent elsewhere. Null when the history could not be read.
+     */
+    approvalKeepsBeingRemoved?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<boolean | null>;
 
     dismissOwnPullRequestApprovals?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

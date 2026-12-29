@@ -2,6 +2,7 @@ import azureResetThenManual from '@libs/platform/domain/platformIntegrations/typ
 import bitbucketCloudReset from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/bitbucket-cloud-reset.json';
 import { withSourceCommits } from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/with-source-commits';
 import githubMergeBaseDismissal from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/github-merge-base-dismissal.json';
+import { APPROVAL_KEEPS_BEING_REMOVED } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
 import { AzureReposService } from './azureRepos/azureRepos.service';
@@ -96,6 +97,117 @@ describe('GitHub — getOwnApprovalState', () => {
         await expect(
             (service as any).getOwnApprovalState(params),
         ).resolves.toBeNull();
+    });
+});
+
+describe('GitHub — approving a head whose approval it keeps removing', () => {
+    const [review] = githubMergeBaseDismissal.reviews;
+    const [event] = githubMergeBaseDismissal.timeline;
+    const kody = { login: 'kody-ai[bot]', node_id: 'BOT_1' };
+    const build = (
+        removals: number,
+        options: { user?: object; head?: string; extra?: any[] } = {},
+    ) => {
+        const ids = Array.from({ length: removals }, (_, i) => i + 1);
+        const reviews = [
+            ...ids.map((id) => ({
+                ...review,
+                id,
+                user: options.user ?? kody,
+            })),
+            ...(options.extra ?? []),
+        ];
+        const pages = ids.map((review_id) => [
+            {
+                ...event,
+                dismissed_review: { ...event.dismissed_review, review_id },
+            },
+        ]);
+        const listReviews = jest.fn();
+        const listEventsForTimeline = jest.fn();
+        const readPages: number[] = [];
+        // As Octokit pages: one event per page, until the mapper calls done.
+        const paginate = jest.fn(
+            async (method: unknown, _params: unknown, map?: any) => {
+                if (method === listReviews) return reviews;
+                const all: any[] = [];
+                let stopped = false;
+                for (const [index, data] of pages.entries()) {
+                    if (stopped) break;
+                    readPages.push(index);
+                    all.push(...map({ data }, () => (stopped = true)));
+                }
+                return all;
+            },
+        );
+        const createReview = jest.fn().mockResolvedValue({});
+        const service = make(GithubService, {
+            logger,
+            getGithubAuthDetails: jest.fn().mockResolvedValue({}),
+            instanceOctokit: jest.fn().mockResolvedValue({
+                paginate,
+                rest: {
+                    pulls: {
+                        listReviews,
+                        createReview,
+                        get: jest.fn().mockResolvedValue({
+                            data: {
+                                head: { sha: options.head ?? review.commit_id },
+                            },
+                        }),
+                    },
+                    issues: { listEventsForTimeline },
+                },
+            }),
+            getViewer: jest
+                .fn()
+                .mockResolvedValue({ login: 'kody-ai[bot]', id: 'BOT_1' }),
+            ownerOf: () => 'acme',
+        });
+        const approve = () =>
+            (service as any).checkIfPullRequestShouldBeApproved(params);
+        return { approve, createReview, paginate, readPages };
+    };
+
+    it('leaves it unapproved and says so, reading no more history than it needs', async () => {
+        const { approve, createReview, readPages } = build(5);
+
+        await expect(approve()).resolves.toBe(APPROVAL_KEEPS_BEING_REMOVED);
+
+        expect(createReview).not.toHaveBeenCalled();
+        expect(readPages).toEqual([0, 1, 2]);
+    });
+
+    it.each([
+        ['after two removals', build(2)],
+        ['at a new head', build(3, { head: 'another-head' })],
+        [
+            'when the removed approvals were another account’s',
+            build(3, { user: { login: 'someone', node_id: 'U_2' } }),
+        ],
+    ])('approves %s', async (_label, { approve, createReview }) => {
+        await expect(approve()).resolves.toBeUndefined();
+
+        expect(createReview).toHaveBeenCalledTimes(1);
+    });
+
+    it('costs a standing approval no extra read', async () => {
+        const { approve, createReview, paginate } = build(3, {
+            extra: [
+                {
+                    ...review,
+                    id: 9,
+                    state: 'APPROVED',
+                    submitted_at: '2099-01-01T00:00:00Z',
+                    user: kody,
+                },
+            ],
+        });
+
+        await expect(approve()).resolves.toBeUndefined();
+
+        expect(createReview).not.toHaveBeenCalled();
+        expect(paginate).toHaveBeenCalledTimes(1);
     });
 });
 

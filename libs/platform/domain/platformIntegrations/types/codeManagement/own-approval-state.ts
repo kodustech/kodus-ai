@@ -31,27 +31,25 @@ const byTime =
 export const GITHUB_MERGE_BASE_DISMISSAL =
     'The merge-base changed after approval.';
 
-export async function githubOwnApprovalState(input: {
-    ownReviews: ReadonlyArray<{
-        id: number;
+type GithubOwnReview = {
+    id: number;
+    state?: string;
+    submitted_at?: string | null;
+    commit_id?: string | null;
+};
+type GithubTimelineEvent = {
+    event?: string;
+    dismissed_review?: {
         state?: string;
-        submitted_at?: string | null;
-    }>;
-    /** Loaded only when the last review is a dismissed one. */
-    loadDismissals: () => Promise<
-        ReadonlyArray<{
-            event?: string;
-            dismissed_review?: {
-                state?: string;
-                review_id?: number;
-                dismissal_message?: string | null;
-                dismissal_commit_id?: string | null;
-            };
-        }>
-    >;
-}): Promise<OwnApprovalState> {
-    // A comment review does not undo an approval on GitHub.
-    const last = [...input.ownReviews]
+        review_id?: number;
+        dismissal_message?: string | null;
+        dismissal_commit_id?: string | null;
+    };
+};
+
+/** Kody's last word on the PR: a comment review does not undo an approval. */
+const lastGithubVerdict = (reviews: ReadonlyArray<GithubOwnReview>) =>
+    [...reviews]
         .filter((review) =>
             ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(
                 review.state ?? '',
@@ -59,6 +57,13 @@ export async function githubOwnApprovalState(input: {
         )
         .sort(byTime((review) => review.submitted_at ?? undefined))
         .at(-1);
+
+export async function githubOwnApprovalState(input: {
+    ownReviews: ReadonlyArray<GithubOwnReview>;
+    /** Loaded only when the last review is a dismissed one. */
+    loadDismissals: () => Promise<ReadonlyArray<GithubTimelineEvent>>;
+}): Promise<OwnApprovalState> {
+    const last = lastGithubVerdict(input.ownReviews);
     if (!last) return 'none';
     if (last.state === 'APPROVED') return 'approved';
     if (last.state !== 'DISMISSED') return 'none';
@@ -75,6 +80,50 @@ export async function githubOwnApprovalState(input: {
         dismissal.dismissal_message === GITHUB_MERGE_BASE_DISMISSAL
         ? 'removed-on-push'
         : 'removed';
+}
+
+/** GitHub removals of one head's approval after which Kody leaves it off. */
+const MAX_GITHUB_MERGE_BASE_REMOVALS = 3;
+
+/** What an approval call answers when it left the approval off for that. */
+export const APPROVAL_KEEPS_BEING_REMOVED = 'approval-keeps-being-removed';
+
+/**
+ * Whether GitHub took Kody's approval of the live head away with its
+ * merge-base message so often that another approval would not last. GitHub can
+ * do it with nothing pushed: while its record of the PR is stale, it dismisses
+ * each new approval minutes after it is given. A new head starts over.
+ */
+export async function githubApprovalKeepsBeingRemoved(input: {
+    ownReviews: ReadonlyArray<GithubOwnReview>;
+    /** The timeline, read page by page until `enough` says so. */
+    loadDismissals: (
+        enough?: (events: ReadonlyArray<GithubTimelineEvent>) => boolean,
+    ) => Promise<ReadonlyArray<GithubTimelineEvent>>;
+    loadHeadSha: () => Promise<string | undefined>;
+}): Promise<boolean> {
+    if (lastGithubVerdict(input.ownReviews)?.state !== 'DISMISSED')
+        return false;
+    const dismissed = input.ownReviews.filter(
+        (review) => review.state === 'DISMISSED',
+    );
+    if (dismissed.length < MAX_GITHUB_MERGE_BASE_REMOVALS) return false;
+    const headSha = await input.loadHeadSha();
+    const atHead = new Set(
+        dismissed
+            .filter((review) => !!headSha && review.commit_id === headSha)
+            .map((review) => review.id),
+    );
+    if (atHead.size < MAX_GITHUB_MERGE_BASE_REMOVALS) return false;
+    const enough = (events: ReadonlyArray<GithubTimelineEvent>) =>
+        events.filter(
+            ({ event, dismissed_review: removed }) =>
+                event === 'review_dismissed' &&
+                removed?.state === 'approved' &&
+                removed.dismissal_message === GITHUB_MERGE_BASE_DISMISSAL &&
+                atHead.has(removed.review_id as number),
+        ).length >= MAX_GITHUB_MERGE_BASE_REMOVALS;
+    return enough(await input.loadDismissals(enough));
 }
 
 /**
