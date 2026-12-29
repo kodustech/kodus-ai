@@ -287,6 +287,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // request that does not answer 2xx ends the round without the probe: the gate reads why.
     let sent = toPlay;
     let hold: ProbeHold | undefined;
+    let givenWrites: GateStep['givenWrites'];
     if (args.given?.length) {
         const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep, ...(args.roles ? { roles: args.roles } : {}) });
         if ('error' in g) {
@@ -300,6 +301,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         }
         sent = g.probe;
         hold = g.hold;
+        givenWrites = g.writes;
     }
     // The probe's own role: its header read from this side's machine, the copy sent without `role`. The recorded round keeps the planned probe.
     const roleRead = await prepareRole(args.roles, { env, claimId: claims[side], probe: sent, stepId: stableStepId(args.run.runId, args.run.attempt, `${name}:role`) });
@@ -351,7 +353,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ publicService: target, ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
+    const gate = toGateStep({ publicService: target, ...(givenWrites ? { givenWrites } : {}), ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
     // A leak found once the Run was stopped is told, not written: the refused write would lose it.

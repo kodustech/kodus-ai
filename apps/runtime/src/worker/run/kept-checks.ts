@@ -8,7 +8,7 @@ import {
     keptCheckProbe,
     type KeptCheckStaleReason,
 } from '@libs/runtime/contracts/kept-check';
-import { coveredEntryPoint } from '@libs/runtime/entry-points';
+import { coverageOf } from '@libs/runtime/entry-points';
 import type { Claim } from '@libs/runtime/environment';
 import { browserStepKindsOf, decideIntendedChange, type GateStep, keptCheckOutcomeOf, keptCheckStaleness, NORMALIZER_VERSION, type StabilityPolicy, stabilityPolicyFor } from '@libs/runtime/gate';
 import { exercisedOf } from '@libs/runtime/probe/exercised';
@@ -126,9 +126,8 @@ function verdictOf(input: KeptPhaseInput, check: KeptCheck, kept: Probe, replaye
     };
     // A stale check settles nothing: never a finding, never not_reproduced, on no entry point of the diff.
     if (stale) return { ...common, entryPoint: 'unmapped', verdict: 'inconclusive', reason: `kept check is stale: ${stale}`, differingFields: [] };
-    const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
     // Coverage of the diff comes from the observer's log on both sides, as for any probe.
-    const entryPoint = coveredEntryPoint(check.entryPoint, input.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') });
+    const entryPoint = coverageOf(check.entryPoint, input.verdictEntryPoints, steps);
     const intended = decideIntendedChange(replayed.decision, steps, {
         diff: input.req.diff,
         reachableFiles: input.reachableFilesOf(entryPoint),

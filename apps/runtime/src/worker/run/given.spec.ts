@@ -42,6 +42,18 @@ describe('playGiven: a probe that makes its own account', () => {
         expect(sent.map((p) => p.spec.kind === 'http' && p.spec.path)).toEqual(['/auth/sign-up', '/auth/login']);
     });
 
+    it('hands over the writes the observer logged, never a read', async () => {
+        const env = {
+            probe: async (_claim: string, p: Probe, stepId: string) => {
+                const spec = p.spec as { method: string; path: string };
+                return { stepId, transport: 'ok', imageId: 'img', http: { status: 200, body: '{}' }, requests: [{ method: spec.method, route: spec.path, status: 200 }] };
+            },
+        } as never;
+        const given: Given = [{ method: 'GET', path: '/token' }, { method: 'POST', path: '/reconcile' }];
+        const probe = { ...PROBE, spec: { ...PROBE.spec, headers: {} } } as Probe;
+        expect(await playGiven({ env, claimId: 'base', probe, given, stepIdOf: (i, t) => `g${i}${t}`, sleep: async () => undefined })).toMatchObject({ writes: [{ method: 'POST', route: '/reconcile' }] });
+    });
+
     it('says which step stopped when the sign-in refuses the new account', async () => {
         expect(await play(401).played).toMatchObject({ failure: 'given request 2 (POST /auth/login) answered 401' });
     });

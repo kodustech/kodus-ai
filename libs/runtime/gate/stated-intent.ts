@@ -483,7 +483,7 @@ export function decideStatedIntent<D extends VerdictLike>(
         requestBody?: string;
         clean?: (text: string) => string;
         spelled?: (leaf: LeafChange) => boolean;
-        /** The entry point the probe's requests covered (`coveredEntryPoint`): `unmapped` is no change of this diff, so nothing there is a described change. */
+        /** The entry point the probe's requests covered (`coverageOf`): `unmapped` is no change of this diff, so nothing there is a described change. */
         entryPoint: string;
         /** That entry point is a route the diff adds: main's 404/405 there never reached a handler. Absent: read from a `new_endpoint` decision. */
         addedByDiff?: boolean;

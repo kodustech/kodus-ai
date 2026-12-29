@@ -112,3 +112,24 @@ export function coveredEntryPoint(
     if (entryPointIds.includes(label) && backed(label)) return label;
     return entryPointIds.find(backed) ?? 'unmapped';
 }
+
+/** What a round of a probe tells about coverage: its side and the requests the observer logged (GateStep). */
+interface CoverageStep {
+    side: 'base' | 'pr';
+    requests?: readonly ObservedRequest[];
+    /** The writes among the probe's given requests. */
+    givenWrites?: readonly ObservedRequest[];
+}
+
+/**
+ * The entry point a probe's rounds covered ({@link coveredEntryPoint}). A probe that writes to a route of the diff in its
+ * given requests and reads what came of it (the log a job writes, the record a POST made) tests that route, though its own
+ * request goes elsewhere: when its own requests reach no route of the diff, the route it was planned for counts if the
+ * observer logged a write to it on both sides. A write to any other route, a sign-in among them, counts for none.
+ */
+export function coverageOf(label: string, entryPointIds: readonly string[], steps: readonly CoverageStep[], opts: { prCrashed?: boolean } = {}): string {
+    const logged = (side: CoverageStep['side'], key: 'requests' | 'givenWrites') => steps.filter((s) => s.side === side).flatMap((s) => s[key] ?? []);
+    const own = coveredEntryPoint(label, entryPointIds, { base: logged('base', 'requests'), pr: logged('pr', 'requests') }, opts);
+    if (own !== 'unmapped' || !entryPointIds.includes(label)) return own;
+    return coveredEntryPoint(label, [label], { base: logged('base', 'givenWrites'), pr: logged('pr', 'givenWrites') });
+}

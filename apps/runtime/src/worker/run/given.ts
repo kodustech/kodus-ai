@@ -8,10 +8,11 @@ import { isSecurityViolation } from './security-violation';
 
 // A probe's given requests (contracts/probe-given.ts), played on one side's
 // machine after its reset: each one as an http probe of its own, unrecorded
-// and without evidence capture, so neither its request log (entry-point
-// coverage) nor its logs and db effects (the evidence window starts at the
-// probe) ever count. What they answered decides only whether the probe can be
-// sent at all, and with which captured values.
+// and without evidence capture, so its logs and db effects (the evidence window
+// starts at the probe) never count. What they answered decides only whether the
+// probe can be sent at all, and with which captured values. Its writes, as the
+// observer logged them, go with the round: a probe planned for the route it
+// writes to, and that reads what came of it, tests that route (coverageOf).
 
 /**
  * An app still starting answers these: the given request is sent again, as the warm-up sends a cold route. A write is
@@ -22,9 +23,12 @@ const sendAgain = (method: string, status: number) => STARTING.has(status) && (s
 export const GIVEN_MAX_TRIES = 3;
 export const GIVEN_INTERVAL_MS = 1_000;
 
+type LoggedRequest = { method: string; route: string };
+const isRead = (method: string) => ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+
 export type GivenPlayed =
     /** Every given request answered 2xx: the probe to send, with the captured values written in. `hold`: the ones the cell keeps and writes itself, to send with every send of this probe. */
-    | { probe: Probe; hold?: ProbeHold }
+    | { probe: Probe; hold?: ProbeHold; /** The writes the observer logged (GateStep.givenWrites). */ writes?: LoggedRequest[] }
     /** One did not, or a value it should have answered is missing: the probe is not sent. `failure` says which and how. */
     | { failure: string; imageId: string; /** A given request's role could not sign in (probe-roles.ts `withheld`). */ withheld?: true; /** The Run tries that sign-in again before the replay (RolePrepared). */ retried?: true; /** What the request answered, when that is the failure. */ status?: number; /** The machine did not keep a masked value: other values in the request change nothing. */ notKept?: true }
     /** The link or the machine failed: the round ends as that error, as a failed reset does. */
@@ -43,6 +47,7 @@ export async function playGiven(args: {
 }): Promise<GivenPlayed> {
     const vars: GivenVars = {};
     const held: GivenHeld = {};
+    const writes: LoggedRequest[] = [];
     // The image the machine answered on: the gate checks a round against the Run's pin.
     let imageId = '';
     for (let i = 0; i < args.given.length; i++) {
@@ -53,6 +58,7 @@ export async function playGiven(args: {
         let body = '';
         let kept: string[] = [];
         let answeredBy = '';
+        let logged: LoggedRequest[] = [];
         const capture = captureHoldOf(r);
         const fill = fillHoldOf(toSend, held);
         const hold: ProbeHold | undefined = capture || fill ? { ...(capture ? { capture } : {}), ...(fill ? { fill } : {}) } : undefined;
@@ -72,6 +78,7 @@ export async function playGiven(args: {
             status = out.http?.status;
             body = out.http?.body ?? '';
             kept = out.held ?? [];
+            logged = out.requests ?? [];
             answeredBy = args.stepIdOf(i, t);
             if (status === undefined || !sendAgain(r.method, status)) break;
             if (t < GIVEN_MAX_TRIES - 1) await args.sleep(GIVEN_INTERVAL_MS);
@@ -80,6 +87,7 @@ export async function playGiven(args: {
         const captured = captureFrom(r, body, kept);
         if ('masked' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} with ${captured.masked} masked, and the machine did not keep it for the next request`, imageId, notKept: true };
         if ('missing' in captured) return { failure: `given request ${i + 1} (${givenRequestText(r)}) answered ${status} without a value for ${captured.missing} at ${r.capture?.[captured.missing]}`, imageId };
+        writes.push(...logged.filter((l) => !isRead(l.method)).map(({ method, route }) => ({ method, route })));
         Object.assign(vars, captured.vars);
         // A name captured twice is its last value, wherever that one is.
         for (const name of Object.keys(captured.vars)) delete held[name];
@@ -87,5 +95,5 @@ export async function playGiven(args: {
     }
     const probe = probeWithGiven(args.probe, vars, held);
     const fill = probe ? fillHoldOf(probe, held) : undefined;
-    return probe ? { probe, ...(fill ? { hold: { fill } } : {}) } : { failure: 'the probe could not be written: a value it uses was not captured, or reads as a placeholder itself', imageId };
+    return probe ? { probe, ...(fill ? { hold: { fill } } : {}), ...(writes.length ? { writes } : {}) } : { failure: 'the probe could not be written: a value it uses was not captured, or reads as a placeholder itself', imageId };
 }

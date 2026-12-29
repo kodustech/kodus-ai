@@ -1,4 +1,4 @@
-import { coveredEntryPoint, diffRefOf } from '@libs/runtime/entry-points';
+import { coverageOf, diffRefOf } from '@libs/runtime/entry-points';
 import { isTestFile } from '@libs/runtime/entry-points/no-effect';
 import { exercisedOf } from '@libs/runtime/probe/exercised';
 import {
@@ -170,9 +170,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         t.allSteps.push(...steps);
         // What the probe covered comes from the observer's request log on both
         // sides, never from the label the agent wrote.
-        const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
         const proof = probeProofOf(steps, planned.probe.id, ready);
-        const entryPoint = coveredEntryPoint(planned.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') }, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
+        const entryPoint = coverageOf(planned.entryPoint, t.verdictEntryPoints, steps, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         // A route the diff adds that main answers as absent is new behavior, not a regression (decideNewEndpoint).
         const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
@@ -411,9 +410,8 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             unplayed = fromHere(i);
             break;
         }
-        const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
         const proof = probeProofOf(steps, ip.probe.id, ready);
-        const entryPoint = coveredEntryPoint(ip.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') }, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
+        const entryPoint = coverageOf(ip.entryPoint, t.verdictEntryPoints, steps, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
         const intended = decideIntendedChange(added, steps, { diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) });

@@ -29,6 +29,8 @@ export interface GateStep {
     expectedHolds?: boolean;
     /** The observer's request log of this step (S-32): entry-point coverage comes from it. */
     requests?: Array<{ method: string; route: string }>;
+    /** The writes among the probe's given requests, as the observer logged them: the route a probe that reads an effect tests (coverageOf). */
+    givenWrites?: Array<{ method: string; route: string }>;
     /**
      * The HTTP status the ready check's last try answered right before this
      * round's probe. Absent without a ready check or when it got no answer.
