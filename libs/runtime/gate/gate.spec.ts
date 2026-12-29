@@ -53,8 +53,15 @@ describe('a key only one side answers, inside a field whose values vary', () => 
         const added = both('[{"id":"$","label":"x","lastSend":null}]');
         expect(decide([...base(), added[0]])).toMatchObject({ kind: 'more_rounds', pr: 1 });
         expect(decide([...base(), ...added])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['json.data'], maskedFields: [], reason: 'only one side answers with data[].lastSend, on every round' });
-        expect(decide([...base(',"stock":{"left":1}'), ...both('[{"id":"$","label":"x","stock":{}}]')])).toMatchObject({ verdict: 'finding', reason: expect.stringContaining('data[].stock.left') });
-        expect(decide([...base(), ...both('[{"id":"$","label":"x","oauth2Token":"t","address_line_1":"s"}]')])).toMatchObject({ verdict: 'finding', reason: expect.stringContaining('data[].oauth2Token, data[].address_line_1') });
+        expect(decide([...base(',"stock":{"left":1}'), ...both('[{"id":"$","label":"x","stock":{}}]')])).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].stock.left, on every round' });
+        expect(decide([...base(), ...both('[{"id":"$","label":"x","oauth2Token":"t","address_line_1":"s"}]')])).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].oauth2Token, data[].address_line_1, on every round' });
+    });
+
+    it('never prints a key that is no name', () => {
+        const map = (more: string) => `[{"id":"$","@someone [x](http://a.b)":{"n":1${more}}}]`;
+        const main = [1, 2].map((r) => list('base', r, map('').replaceAll('$', `b${r}`)));
+        const d = decide([...main, ...both(map(',"added":2'))]);
+        expect(d).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].*.*.added, on every round' });
     });
 
     it.each([

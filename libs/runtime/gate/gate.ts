@@ -297,6 +297,13 @@ function keysOfOneSide(field: string, base: readonly GateStep[], pr: readonly Ga
     return [...new Set([...only(onPr, onMain), ...only(onMain, onPr)])];
 }
 
+/** A key's path as a reason may print it: a segment that is no name (the app's own data used as a key) is `*`, never its text. */
+const printablePath = (path: string) =>
+    path
+        .split('.')
+        .map((s) => (isKeyName(s.replace(/(\[\])+$/, '')) || /^(\[\])+$/.test(s) ? s : '*'))
+        .join('.');
+
 /** Whether main failed this request with a 5xx on every round and the PR never did: main was already broken here, so the PR regressed nothing. */
 export function clearsServerError(steps: readonly GateStep[]): boolean {
     const statuses = (side: ProbeSide) => steps.filter((s) => s.executor === 'observer' && s.side === side).map((s) => Number(s.fields.status));
@@ -619,7 +626,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         const keyed = masked.map((f) => ({ field: f, keys: keysOfOneSide(f, base, pr) })).filter((k) => k.keys.length > 0);
         if (keyed.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers with other keys than the base; repeat it before deciding' };
         if (keyed.length) {
-            const named = keyed.flatMap(({ field, keys }) => keys.map((k) => `${field.replace(/^json\./, '')}${k.startsWith('[') ? '' : '.'}${k}`));
+            const named = keyed.flatMap(({ field, keys }) => keys.map((k) => printablePath(`${field.replace(/^json\./, '')}${k.startsWith('[') ? '' : '.'}${k}`)));
             return verdict('finding', `only one side answers with ${named.slice(0, 5).join(', ')}, on every round`, {
                 findingKind: 'behavior_change',
                 differingFields: keyed.map((k) => k.field),
