@@ -114,6 +114,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (tracked.file && tracked.status < 400) { kept.delete(tracked); served(tracked); return; }
         Object.assign(tracked.record, { complete: true, status: tracked.status, ms: Math.max(0, now() - tracked.record.at) });
     };
+    const cancelled = (request) => { try { return request.failure()?.errorText === 'net::ERR_ABORTED'; } catch { return false; } };
     // Explicitly retain failure as unknown, even if response headers arrived first.
     const onFailed = (request) => {
         if (stopped) return;
@@ -122,7 +123,9 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (!tracked) return;
         tracked.record.complete = false; delete tracked.record.status; delete tracked.record.ms;
         // The guard aborted it (and counts it), or the page gave it up while the guard still fetched it: not measured, so not held.
-        if (tracked.left || unmeasured(request)) kept.delete(tracked);
+        // So is one the page itself cancelled after its answer began (a connection check that reads only the headers, a search
+        // typed over): an app does it on every load, and holding it lost every round of that app.
+        if (tracked.left || unmeasured(request) || cancelled(request)) kept.delete(tracked);
     };
     context.on('request', onRequest);
     context.on('response', onResponse);

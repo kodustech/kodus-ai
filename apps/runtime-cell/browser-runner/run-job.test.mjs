@@ -26,6 +26,7 @@ function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeF
             await context.routeHandler({ request: () => req, fetch: async () => { throw new Error('ECONNRESET'); }, abort: async () => {}, fulfill: async () => {}, continue: async () => { streamed = true; calls.push(['continue', req.url()]); } });
             if (!streamed) context.emit('requestfailed', req); return;
         }
+        if (typeof spec.failed === 'string') req.failure = () => ({ errorText: spec.failed });
         if (spec.failed) context.emit('requestfailed', req);
         else if (!spec.pending) { context.emit('response', { request: () => req, status: () => spec.status ?? 200 }); context.emit('requestfinished', req); }
     };
@@ -371,6 +372,14 @@ test('a file the app could not serve is measured, and one that broke leaves the 
     assert.equal(missing.result.networkComplete, true); assert.deepEqual(missing.result.network.map((n) => n.status), [404]);
     const broken = await execute(fakePlaywright({ requests: [{ type: 'script', failed: true }] }));
     assert.equal(broken.result.networkComplete, false);
+});
+
+// Seen live: an app checks its connection with a HEAD it cancels as soon as the headers come, and every round of it was dropped.
+test('a request the page cancelled is not held against the round, and one the network broke is', async () => {
+    const api = { type: 'xhr', url: 'http://app.localhost:3000/api/me' }, check = (failed) => ({ type: 'fetch', method: 'HEAD', url: 'http://app.localhost:3000/', failed });
+    const { result } = await execute(fakePlaywright({ requests: [api, check('net::ERR_ABORTED')] }));
+    assert.equal(result.networkComplete, true); assert.deepEqual(result.network.map((n) => n.url), [api.url]);
+    assert.equal((await execute(fakePlaywright({ requests: [api, check('net::ERR_CONNECTION_RESET')] }))).result.networkComplete, false);
 });
 
 test('more than 200 calls or 200 broken files still leave the round truncated', async () => {
