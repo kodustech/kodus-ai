@@ -196,11 +196,8 @@ export function FindingDismissalSettings({ canEdit }: { canEdit: boolean }) {
                                 caseInsensitive
                                 commitOnBlur
                                 placeholder="e.g. acme/reviewers"
-                                disabled={
-                                    !canEdit ||
-                                    field.disabled ||
-                                    teamsUnavailable
-                                }
+                                disabled={!canEdit || field.disabled}
+                                addDisabled={teamsUnavailable}
                             />
                             {teamsUnavailable && (
                                 <p className="text-danger text-xs">

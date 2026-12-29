@@ -38,6 +38,8 @@ export const tagMaxLengthError = (
 interface TagInputProps {
     tags: string[] | undefined;
     disabled?: boolean;
+    /** Block new values but keep removing them, for a list that may only shrink. */
+    addDisabled?: boolean;
     id?: string;
     maxTags?: number;
     /** Characters allowed per tag. Defaults to 100. */
@@ -57,6 +59,7 @@ const TagInput: React.FC<TagInputProps> = ({
     tags = [],
     onTagsChange,
     disabled,
+    addDisabled = false,
     id,
     maxTags,
     maxLength = DEFAULT_MAX_LENGTH,
@@ -66,14 +69,15 @@ const TagInput: React.FC<TagInputProps> = ({
 }) => {
     const [inputValue, setInputValue] = useState("");
     const [error, setError] = useState<string | null>(null);
-    const isAtLimit = maxTags !== undefined && tags.length >= maxTags;
+    const cannotAdd =
+        addDisabled || (maxTags !== undefined && tags.length >= maxTags);
 
     const normalize = (value: string) =>
         caseInsensitive ? value.toLowerCase() : value;
 
     const addTag = (tag: string) => {
         const trimmed = tag.trim();
-        if (isAtLimit || trimmed === "") return;
+        if (cannotAdd || trimmed === "") return;
 
         if (trimmed.length > maxLength) {
             // Keep the text so it can be shortened instead of retyped.
@@ -106,7 +110,7 @@ const TagInput: React.FC<TagInputProps> = ({
                 <Input
                     id={id}
                     type="text"
-                    disabled={disabled || isAtLimit}
+                    disabled={disabled || cannotAdd}
                     value={inputValue}
                     maxLength={maxLength}
                     placeholder={placeholder}
@@ -128,7 +132,7 @@ const TagInput: React.FC<TagInputProps> = ({
                     }}
                 />
 
-                {inputValue && !isAtLimit && (
+                {inputValue && !cannotAdd && (
                     <Badge
                         className="absolute top-1/2 right-2 -translate-y-1/2"
                         leftIcon={<Plus className="size-3" />}
