@@ -1189,6 +1189,14 @@ describe('static cloud key rows', () => {
         expect(i.resources[0].id).toBe('.github/workflows/deploy.yml:9');
     });
 
+    it('names the cloud of a workflow under a development path too', () => {
+        const [i] = agentIssues([
+            src({ path: 'examples/.github/workflows/deploy.yml' }),
+        ]);
+        expect(i.fix.text).toContain('role-to-assume');
+        expect(i.fix.text).not.toContain('workload identity federation');
+    });
+
     it('says no workflow does it yet when there is no example', () => {
         const [i] = agentIssues([src()]);
         expect(i.fix.text).toContain(

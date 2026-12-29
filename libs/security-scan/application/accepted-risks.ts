@@ -240,7 +240,8 @@ export class AcceptedRisks {
                 'Choose a review date within the next year.',
             );
         if (
-            !history.length &&
+            // One accepted now already has its place; any other takes a new one.
+            !state.active &&
             // Only what is accepted now: an undone or expired one frees its place.
             [...(await this.histories(organizationId, repository))].filter(
                 ([k, h]) => {

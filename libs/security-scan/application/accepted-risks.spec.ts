@@ -259,3 +259,20 @@ it('counts toward the limit only what is accepted now, not what was undone or ex
     await past.risks.decide('org', repo, accept(), who);
     expect(past.fake.decisions()).toHaveLength(1);
 });
+
+it('holds a check accepted again after its date to the limit, and still renews one that is active', async () => {
+    const mark = (key: string, days: number) => ({
+        key,
+        reason: 'r',
+        by: who,
+        at: new Date('2026-01-01'),
+        until: new Date(day(days)),
+    });
+    const active = Array.from({ length: 500 }, (_, i) => mark('old' + i, 30));
+    const { risks, fake } = store({ risks: [...active, mark('past', -1)] });
+    await expect(
+        risks.decide('org', repo, { ...accept(), key: 'past' }, who),
+    ).rejects.toThrow(/Too many/);
+    await risks.decide('org', repo, { ...accept(), key: 'old0' }, who);
+    expect(fake.decisions().map((d) => d.action)).toEqual(['renewed']);
+});

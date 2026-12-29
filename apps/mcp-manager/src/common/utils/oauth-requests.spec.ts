@@ -67,7 +67,9 @@ describe('requests to an OAuth server', () => {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(`"${'a'.repeat(OAUTH_MAX_RESPONSE_BYTES)}"`);
             });
-            await expect(ask(url)).rejects.toThrow(/maxContentLength/);
+            await expect(ask(url)).rejects.toThrow(
+                'The OAuth server sent an answer that is too large',
+            );
         },
     );
 
@@ -95,6 +97,7 @@ describe('requests to an OAuth server', () => {
             const error: any = await ask(url).catch((e) => e);
             expect(error).toBeInstanceOf(Error);
             expect(error.code).toBe('ECONNRESET');
+            expect(error.message).toBe('The OAuth server could not be reached');
             expect(inspect(error, { depth: 10 })).not.toMatch(/-value/);
         },
     );

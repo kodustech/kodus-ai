@@ -112,3 +112,36 @@ describe('TerraformCode', () => {
         ).resolves.toEqual({ declarations: [], files: 0, partial: true });
     });
 });
+
+it.each(['./infra', 'infra//', './infra/.'])(
+    'reads the folder written as %s',
+    async (path) => {
+        const { code, git } = setup({ 'infra/s3.tf': bucket('acme-assets') });
+        const read = await code.read(team, {
+            kind: 'terraform',
+            repositories: [{ id: '7', path }],
+        });
+        expect(
+            git.getRepositoryAllFiles.mock.calls[0][0].filters.filePatterns,
+        ).toEqual(['infra/**/*.tf']);
+        expect(read).toMatchObject({ files: 1, partial: false });
+    },
+);
+
+it('answers partial at the deadline when a Git call never ends', async () => {
+    jest.useFakeTimers();
+    try {
+        const { code, git } = setup({ 'a.tf': bucket('one') });
+        git.getRepositoryContentFile.mockReturnValue(
+            new Promise(() => undefined) as never,
+        );
+        const read = code.read(team, {
+            kind: 'terraform',
+            repositories: [{ id: '7' }],
+        });
+        await jest.advanceTimersByTimeAsync(60_001);
+        await expect(read).resolves.toMatchObject({ files: 0, partial: true });
+    } finally {
+        jest.useRealTimers();
+    }
+});

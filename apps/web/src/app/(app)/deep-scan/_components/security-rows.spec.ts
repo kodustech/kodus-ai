@@ -1,6 +1,10 @@
 import type { SecurityScan } from "@services/security-scans/types";
 
-import { MAX_REPOSITORIES, reportSources } from "./security-rows";
+import {
+    compareQueues,
+    MAX_REPOSITORIES,
+    reportSources,
+} from "./security-rows";
 
 const scan = (id: string, platform: string, analyses: string[]) =>
     ({
@@ -47,4 +51,32 @@ it("takes only the cloud from a repository past the limit, and says it was left 
     ]);
     expect(found.read.at(-1)).toEqual(["extra", ["cloud"]]);
     expect(found.capped).toBe(true);
+});
+
+it("compares a repository with itself, not with one of another platform that shares its id", () => {
+    const source = (platform: string, extra: object) => ({
+        repository: { id: "1", platform, host: platform + ".example.test" },
+        revision: "a",
+        resources: [],
+        packages: [],
+        ...extra,
+    });
+    const risk = {
+        rule: "workflow-static-cloud-key",
+        severity: "high",
+        path: ".github/workflows/deploy.yml",
+        name: "AWS",
+        provider: "aws",
+    };
+    const other = source("github", { agentsIncomplete: true });
+    const report = (sources: object[]) => ({
+        report: { sources, accounts: [] } as never,
+        analyses: ["infrastructure"],
+    });
+    const { notCompared } = compareQueues(
+        report([other, source("gitlab", {})]),
+        report([other, source("gitlab", { agentRisks: [risk] })]),
+        { id: "1", platform: "gitlab" },
+    );
+    expect(notCompared).toEqual([]);
 });

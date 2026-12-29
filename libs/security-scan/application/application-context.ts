@@ -719,6 +719,7 @@ export async function buildReport(
               .map((profile) => ({
                   connectionId: profile.id,
                   name: profile.name ?? profile.id,
+                  provider: profile.provider,
                   enabled: modulesOf(profile),
                   status: 'failed',
                   cause: 'no-buckets',
@@ -891,6 +892,7 @@ export function accountSummary(
     const base = {
         connectionId: profile.id,
         name: profile.name ?? profile.id,
+        provider: profile.provider,
         enabled: modulesOf(profile),
     };
     if (!report) return { ...base, status: 'failed', total: 0, findings: [] };

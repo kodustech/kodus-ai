@@ -1004,6 +1004,8 @@ describe('SecurityScanRepository, one repository of many', () => {
         });
         expect(chain.findOne.mock.calls.at(-2)[0]).toMatchObject({
             'organizationId': 'org',
+            'repository.platform': visible[0].platform,
+            'repository.host': visible[0].host,
             'repository.id': '1',
             'status': 'completed',
             'analyses': 'infrastructure',
@@ -1053,7 +1055,11 @@ describe('SecurityScanRepository, one repository of many', () => {
             failedAccounts: 1,
         });
         expect(chain.findOne.mock.lastCall[0]).toMatchObject({
+            'organizationId': 'org',
+            'repository.platform': visible[0].platform,
+            'repository.host': visible[0].host,
             'repository.id': '1',
+            'status': 'completed',
             'analyses': 'cloud',
         });
     });

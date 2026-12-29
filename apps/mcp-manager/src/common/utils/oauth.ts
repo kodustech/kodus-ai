@@ -64,8 +64,9 @@ export const OAUTH_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /**
  * One request to an OAuth server: bounded in time from start to end and in
- * size. A request that got no answer throws its reason alone: the HTTP
- * client's own error carries the whole request.
+ * size. A request that got no answer throws a reason of ours and the error
+ * code: the HTTP client's own error carries the whole request, and its message
+ * can name addresses.
  */
 async function askOAuthServer<T>(
     send: (bounds: {
@@ -94,7 +95,9 @@ async function askOAuthServer<T>(
             new Error(
                 signal.aborted
                     ? 'The OAuth server took too long to answer'
-                    : `The OAuth server could not be reached: ${message}`,
+                    : message?.startsWith('maxContentLength')
+                      ? 'The OAuth server sent an answer that is too large'
+                      : 'The OAuth server could not be reached',
             ),
             { code },
         );

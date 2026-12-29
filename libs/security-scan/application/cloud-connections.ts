@@ -614,7 +614,8 @@ export class CloudConnections {
                 'Run a deep scan with Cloud first, or undo older ignored issues.',
             );
         if (
-            !history.length &&
+            // One ignored now already has its place; any other takes a new one.
+            !state.active &&
             // One past its review date is open again, so it takes no room.
             (await this.ignoredOf(org, id, found.ignored ?? [])).filter(
                 (view) => !view.expired,

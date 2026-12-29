@@ -197,7 +197,8 @@ export async function proposeChains(params: {
     );
     if (items.length < 2) return [];
     const stacks = stacksOf({
-        accounts: params.report.accounts?.length,
+        // Reports stored before the provider was kept held AWS accounts.
+        accounts: params.report.accounts?.map((a) => a.provider ?? 'aws'),
         kinds: params.report.sources.flatMap((s) =>
             s.resources.map((r) => r.kind),
         ),

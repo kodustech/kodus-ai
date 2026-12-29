@@ -1,4 +1,5 @@
 import {
+    agentCoverageText,
     agentDetails,
     agentUnreadPaths,
     agentUnreadSummary,
@@ -79,4 +80,12 @@ describe("agent files that were not read", () => {
             changeText({ change: "detected", kind: "skill", path: "a" }),
         ).toBe("Newly detected");
     });
+});
+
+it("says none only when every repository was read for agent files", () => {
+    const none = (sources: object[]) =>
+        agentCoverageText(sources as never).none;
+    expect(none([{ agents: [] }, { agents: [] }])).toBe(true);
+    expect(none([{ agents: [] }, {}])).toBe(false);
+    expect(none([{ agents: [], agentsIncomplete: true }])).toBe(false);
 });

@@ -133,15 +133,19 @@ type Scanned = { report: Report; analyses?: string[] };
 export function compareQueues(
     latest: Scanned,
     earlier: Scanned,
-    repo: { id: string; host?: string },
+    repo: { id: string; host?: string; platform?: string },
 ) {
     const host =
         repo.host ??
         (
             latest.report.sources as {
-                repository?: { id?: string; host?: string };
+                repository?: { id?: string; host?: string; platform?: string };
             }[]
-        )?.find((s) => s.repository?.id === repo.id)?.repository?.host ??
+        )?.find(
+            ({ repository: r }) =>
+                r?.id === repo.id &&
+                (!repo.platform || !r.platform || r.platform === repo.platform),
+        )?.repository?.host ??
         "";
     const repository = { id: repo.id, host };
     const counted = (r: Scanned) => r.report as unknown as CountedReport;
@@ -551,7 +555,7 @@ export function useSecurityRows({
                     // would name both rows.
                     id:
                         several && !team
-                            ? scan.repository.id + "|" + item.key
+                            ? repositoryKey(scan.repository) + "|" + item.key
                             : item.key,
                     item,
                     status: "open",
@@ -592,7 +596,7 @@ export function useSecurityRows({
             fixQueue({ checks: accepted.map((a) => a.check) }),
             accepted.map((a) => a.check),
             (item) => ({
-                id: `${several ? scan.repository.id + "|" : ""}accepted|${item.key}`,
+                id: `${several ? repositoryKey(scan.repository) + "|" : ""}accepted|${item.key}`,
                 status: "dismissed",
                 isNew: false,
                 accepted: accepted.find((a) => a.check.key === item.key)

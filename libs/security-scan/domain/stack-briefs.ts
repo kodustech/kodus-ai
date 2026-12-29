@@ -18,15 +18,18 @@ const BRIEFS: Record<Stack, string> = {
 
 /** The stacks the scan saw, from the account read and the declarations. */
 export function stacksOf(input: {
-    accounts?: number;
+    /** The cloud of each account read. */
+    accounts?: readonly ('aws' | 'gcp' | 'azure')[];
     kinds: string[];
     paths: string[];
 }): Stack[] {
     const has = (re: RegExp) => input.kinds.some((k) => re.test(k));
     const stacks: Stack[] = [];
-    if (input.accounts || has(/^aws_/)) stacks.push('aws');
-    if (has(/^google_/)) stacks.push('gcp');
-    if (has(/^azurerm_/)) stacks.push('azure');
+    const cloud = (name: 'aws' | 'gcp' | 'azure') =>
+        !!input.accounts?.includes(name);
+    if (cloud('aws') || has(/^aws_/)) stacks.push('aws');
+    if (cloud('gcp') || has(/^google_/)) stacks.push('gcp');
+    if (cloud('azure') || has(/^azurerm_/)) stacks.push('azure');
     if (input.paths.some((p) => /\.tf$/.test(p))) stacks.push('terraform');
     if (
         has(

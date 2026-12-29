@@ -561,6 +561,18 @@ describe('ignored issues of an account check', () => {
         await expect(
             past.store.ignore(org, shared.id, one, who),
         ).resolves.toEqual({ ignored: true });
+        // One past its date takes a new place too; an active one has its own.
+        const again = build([
+            report({
+                ignored: [...marks(30), { ...marks(-1)[0], key: 'past' }],
+            }),
+        ]);
+        await expect(
+            again.store.ignore(org, shared.id, { ...one, key: 'past' }, who),
+        ).rejects.toThrow('undo older ignored issues');
+        await expect(
+            again.store.ignore(org, shared.id, { ...one, key: 'k0' }, who),
+        ).resolves.toEqual({ ignored: true });
     });
 
     it('asks for a deep scan with the cloud first when no check was stored', async () => {

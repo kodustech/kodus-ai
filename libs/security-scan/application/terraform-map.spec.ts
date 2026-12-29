@@ -123,3 +123,30 @@ describe('traceToCode', () => {
         expect(report.code).toEqual({ files: 3, mapped: 2, partial: true });
     });
 });
+
+it('reads no brace or name inside a comment, a heredoc or a string as code', () => {
+    const body = [
+        'resource "aws_iam_role" "app" {',
+        '  /* closes } here',
+        '  name = "commented" */',
+        '  description = "see #1 // }"',
+        '  assume_role_policy = <<-EOF',
+        '    }',
+        '    name = "in-heredoc"',
+        '  EOF',
+        '  name = "app" /* the role */',
+        '}',
+        'resource "constructor" "x" {',
+        '  name = "inherited"',
+        '}',
+    ].join('\n');
+    expect(terraformDeclarations('infra', 'a.tf', body)).toEqual([
+        {
+            repository: 'infra',
+            file: 'a.tf',
+            line: 9,
+            address: 'aws_iam_role.app',
+            name: 'app',
+        },
+    ]);
+});

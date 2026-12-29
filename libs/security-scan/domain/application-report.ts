@@ -208,6 +208,8 @@ export type KeyCheck = {
 export type AccountSummary = {
     connectionId: string;
     name: string;
+    /** The cloud it is in. Older scans lack it. */
+    provider?: 'aws' | 'gcp' | 'azure';
     /** read: every module answered; partial: the cloud refused some; failed: nothing read. */
     status: 'read' | 'partial' | 'failed';
     /** Why the cloud refused the sign-in, when that is why nothing was read. */

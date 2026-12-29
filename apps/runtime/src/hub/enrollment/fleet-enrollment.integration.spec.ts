@@ -82,6 +82,16 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
         await pool.query(
             `INSERT INTO runtime.runtime_pool_demand (pool_id, bound_key, organization_id, environment_id, expires_at) VALUES ('agent37-eu-perrun', 'run:org-a/r-1', 'org-a', 'env-1', now() + interval '1 minute')`,
         );
+        // Not one whose demand ended, failed or already has a host.
+        for (const [over, back] of [
+            [`expires_at = now()`, `expires_at = now() + interval '1 minute'`],
+            [`failed_at = now()`, `failed_at = NULL`],
+            [`host_id = 'host-other'`, `host_id = NULL`],
+        ]) {
+            await pool.query(`UPDATE runtime.runtime_pool_demand SET ${over} WHERE bound_key = 'run:org-a/r-1'`);
+            expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });
+            await pool.query(`UPDATE runtime.runtime_pool_demand SET ${back} WHERE bound_key = 'run:org-a/r-1'`);
+        }
         expect(await fleet.bind('host-w', warm, 'run:org-a/r-1', 'runtime-fleet')).toEqual({ ok: true, cellId: 'cell-w' });
         expect((await pool.query(`SELECT bound_key FROM runtime.runtime_cell_sessions WHERE cell_id = 'cell-w'`)).rows[0].bound_key).toBe('run:org-a/r-1');
         expect(await fleet.bind('host-w', warm, 'run:org-a/r-2', 'runtime-fleet')).toEqual({ ok: false, reason: 'not_warm' });

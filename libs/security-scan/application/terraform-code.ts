@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { runWithBoundedTimeout } from '@libs/core/workflow/infrastructure/run-with-bounded-timeout';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import {
     IIntegrationConfigService,
@@ -44,6 +45,14 @@ export class TerraformCode {
             teamId: team.teamId,
         };
         const deadline = Date.now() + READ_TIMEOUT_MS;
+        // The Git clients take no signal: a call that outlives the deadline
+        // is left behind, and the read answers partial.
+        const inTime = <T>(call: Promise<T>) =>
+            runWithBoundedTimeout(
+                call,
+                Math.max(0, deadline - Date.now()),
+                'terraform read',
+            );
         const connected =
             (await this.integrationConfig.findIntegrationConfigFormatted<
                 { id: string; name: string }[]
@@ -67,23 +76,32 @@ export class TerraformCode {
             }
             const repository = { id: String(found.id), name: found.name };
             try {
-                const branch = await this.git.getDefaultBranch({
-                    organizationAndTeamData,
-                    repository,
-                });
-                const folder = source.path?.replace(/\/+$/, '');
-                const listed = await this.git.getRepositoryAllFiles({
-                    organizationAndTeamData,
-                    repository,
-                    filters: {
-                        branch,
-                        filePatterns: [
-                            folder ? folder + '/**/*.tf' : '**/*.tf',
-                        ],
-                        maxFiles: MAX_FILES + 1,
-                    },
-                    throwOnError: true,
-                });
+                const branch = await inTime(
+                    this.git.getDefaultBranch({
+                        organizationAndTeamData,
+                        repository,
+                    }),
+                );
+                // `./infra` and `infra//` name the same folder git lists
+                // as `infra`.
+                const folder = source.path
+                    ?.split('/')
+                    .filter((part) => part && part !== '.')
+                    .join('/');
+                const listed = await inTime(
+                    this.git.getRepositoryAllFiles({
+                        organizationAndTeamData,
+                        repository,
+                        filters: {
+                            branch,
+                            filePatterns: [
+                                folder ? folder + '/**/*.tf' : '**/*.tf',
+                            ],
+                            maxFiles: MAX_FILES + 1,
+                        },
+                        throwOnError: true,
+                    }),
+                );
                 const files = listed.filter(
                     (f) =>
                         /\.tf$/.test(f.path) &&
@@ -101,11 +119,13 @@ export class TerraformCode {
                         continue;
                     }
                     budget -= file.size;
-                    const body = await this.content(
-                        organizationAndTeamData,
-                        repository,
-                        file.path,
-                        branch,
+                    const body = await inTime(
+                        this.content(
+                            organizationAndTeamData,
+                            repository,
+                            file.path,
+                            branch,
+                        ),
                     );
                     if (body === undefined) {
                         result.partial = true;

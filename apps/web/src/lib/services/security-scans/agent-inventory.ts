@@ -140,7 +140,11 @@ export function agentCoverageText(sources: AgentSources): {
         }
     if (!recorded) {
         const entries = sources.flatMap((s) => s.agents ?? []);
-        if (!entries.length && !sources.some((s) => s.agentsIncomplete))
+        // A source without a list was never read for agents: not "none".
+        if (
+            !entries.length &&
+            sources.every((s) => s.agents && !s.agentsIncomplete)
+        )
             return {
                 line: "No agent files found: no workflows, skills, MCP servers, agent settings or instruction files in this repository.",
                 notes: [],

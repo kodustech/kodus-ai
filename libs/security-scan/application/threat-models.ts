@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import type { Connection } from 'mongoose';
+import { createLogger } from '@libs/core/log/logger';
 import {
     areaWeight,
     MAX_AREAS,
@@ -28,6 +29,7 @@ type Entry = {
  */
 @Injectable()
 export class ThreatModels {
+    private readonly logger = createLogger(ThreatModels.name);
     constructor(@InjectConnection() private readonly connection: Connection) {}
     private get entries() {
         return this.connection.collection<Entry>('deep_scan_threat_models');
@@ -45,7 +47,17 @@ export class ThreatModels {
                 },
                 { unique: true },
             )
-            .catch(() => (this.index = undefined));
+            .catch((error) => {
+                // Built again on the next write; until then nothing keeps two
+                // writes of one area apart. Never the server's message: it
+                // can carry stored values.
+                this.logger.warn({
+                    message: 'deep_scan.threat_models.index_not_built',
+                    context: ThreatModels.name,
+                    metadata: { code: (error as { code?: number })?.code },
+                });
+                this.index = undefined;
+            });
         return this.index;
     }
     private filter(organizationId: string, repository: ScanRepositoryKey) {
@@ -199,9 +211,12 @@ export class ThreatModels {
         )
             throw new BadRequestException('Choose at least one mark.');
         await this.ensureIndex();
-        const exists = await this.entries.countDocuments(filter);
+        const marked = await this.entries.countDocuments({
+            ...filter,
+            team: { $exists: true },
+        });
         if (
-            !exists &&
+            !marked &&
             (await this.entries.countDocuments({
                 ...this.filter(organizationId, repository),
                 team: { $exists: true },

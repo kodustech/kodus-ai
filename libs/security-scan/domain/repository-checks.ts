@@ -129,14 +129,10 @@ const STATIC_KEY_NONE =
     'No workflow in this repository signs in without a stored key yet.';
 
 /** The fix of a static-key issue: the clouds seen, then a same-repository example or the line that says there is none. */
-function staticKeyFix(sources: CheckSource[], dev: boolean): string {
+function staticKeyFix(sources: CheckSource[]): string {
     const rows = sources.flatMap((s) =>
         (s.agentRisks ?? [])
-            .filter(
-                (r) =>
-                    r.rule === 'workflow-static-cloud-key' &&
-                    isDevPlace(r.path) === dev,
-            )
+            .filter((r) => r.rule === 'workflow-static-cloud-key')
             .map((r) => ({ r, repo: s.repository.fullName })),
     );
     const providers = [...new Set(rows.map((x) => x.r.provider))].filter(
@@ -626,7 +622,7 @@ export const agentIssues = (sources: CheckSource[]) =>
                         text: ruleAdvice(
                             'agent',
                             'workflow-static-cloud-key',
-                            staticKeyFix(sources, issue.group === 'dev'),
+                            staticKeyFix(sources),
                         ),
                     },
                 };

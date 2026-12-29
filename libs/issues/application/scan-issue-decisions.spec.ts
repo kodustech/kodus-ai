@@ -233,7 +233,7 @@ describe('ScanIssueDecisions', () => {
         ).toEqual(['revoked', 'accepted']);
     });
 
-    it('writes one revoked entry when two people reopen at once', async () => {
+    it('adds no revoked entry when another request reopened it first', async () => {
         const { decisions, issues, fake } = build();
         await decisions.dismiss(
             issue as never,

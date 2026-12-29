@@ -151,12 +151,17 @@ it('reports a chain only when the verifier judged and kept it', () => {
 it('picks the specialists of the stacks the scan saw', () => {
     expect(
         stacksOf({
-            accounts: 0,
+            accounts: [],
             kinds: ['google_storage_bucket', 'Deployment'],
             paths: ['infra/main.tf'],
         }),
     ).toEqual(['gcp', 'terraform', 'kubernetes']);
-    expect(stacksOf({ accounts: 1, kinds: [], paths: [] })).toEqual(['aws']);
+    expect(stacksOf({ accounts: ['aws'], kinds: [], paths: [] })).toEqual([
+        'aws',
+    ]);
+    expect(
+        stacksOf({ accounts: ['gcp', 'azure'], kinds: [], paths: [] }),
+    ).toEqual(['gcp', 'azure']);
     expect(briefsFor(['gcp'])[0]).toMatch(/metadata\.google\.internal/);
 });
 

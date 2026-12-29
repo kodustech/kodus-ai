@@ -112,3 +112,36 @@ it('takes marks from the lists only, keeps the note for people, and goes back to
         { $unset: { team: '' } },
     );
 });
+
+it('holds the first team mark on an area Kodus deduced to the limit', async () => {
+    const { models, collection } = store();
+    // The area exists with no team mark, and the team's marks are at the limit.
+    collection.countDocuments.mockImplementation((async (filter: any) =>
+        filter.path ? (filter.team ? 0 : 1) : 100_000) as never);
+    await expect(
+        models.mark(
+            'org',
+            repo,
+            { path: 'src/pay/', criticality: 'high' },
+            'a',
+        ),
+    ).rejects.toThrow('Too many areas');
+    expect(collection.updateOne).not.toHaveBeenCalled();
+});
+
+it('logs an index that was not built, by its code alone', async () => {
+    const { models, collection } = store();
+    const warn = jest
+        .spyOn((models as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+    collection.createIndex.mockRejectedValue(
+        Object.assign(new Error('dup key: { path: "src/pay/" }'), {
+            code: 11000,
+        }) as never,
+    );
+    await models.recordDeduced('org', repo, [deduced], false);
+    expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: { code: 11000 } }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('src/pay/');
+});
