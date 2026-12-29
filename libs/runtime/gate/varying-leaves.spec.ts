@@ -59,6 +59,14 @@ describe('a list whose entries carry a time or a generated id', () => {
         expect(decide(base, [base[0]])).toMatchObject({ verdict: 'inconclusive', reason: 'the base itself varies on json, which the verdict rests on' });
     });
 
+    // Seen live: the first Run left `json` in the probe's history, and every later one ended undecided on it.
+    it('is compared also when earlier Runs saw the whole list vary', () => {
+        const withHistory = (pr: unknown, base = main) => decideProbe([...base.map((j, i) => step('base', i + 1, j)), step('pr', 1, pr), step('pr', 2, pr)], { pinnedImageId: IMAGE, knownUnstableFields: ['json'] });
+        expect(withHistory([call(T0 - 60_000), call(T0 - 59_970)])).toMatchObject({ verdict: 'not_reproduced' });
+        expect(withHistory([call(T0 - 60_000), call(T0 - 59_970, 'hello, Ana')])).toMatchObject({ verdict: 'finding' });
+        expect(withHistory(main[0], [main[0], main[0]])).toMatchObject({ verdict: 'inconclusive' });
+    });
+
     it('does the same for a list inside an object, whose change beside the time was missed', () => {
         const inside = (...entries: unknown[]) => ({ data: entries });
         const steps = (json: Record<string, unknown>, side: 'base' | 'pr', round: number) => ({ ...step(side, round, ''), fields: { status: '200', 'json.data': JSON.stringify(json.data) } });
