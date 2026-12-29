@@ -256,13 +256,14 @@ export function withoutCommentsOrStrings(
  * exact false-positive this file's header says it must avoid.
  *
  * Gated on what can precede a regex literal (assignment, open paren, comma,
- * colon, arrow, start of text, or "return") and never a division operand — the
+ * colon, arrow, negation, logical or ternary operator, open bracket or brace,
+ * statement end, start of text, or "return") and never a division operand — the
  * standard regex-vs-divide disambiguation every JS tokenizer needs, so
  * `total / count` is never mistaken for the start of one. A body never starts
  * with `*`: that is a block comment opener, which must stay visible.
  */
 const REGEX_LITERAL_RE =
-    /(^|[=(,:]|=>|\breturn)(\s*)(\/(?!\*)(?:[^/\\\n]|\\.)+\/[a-z]*)/g;
+    /(^|[=(,:!&|?[;{]|=>|\breturn)(\s*)(\/(?!\*)(?:[^/\\\n]|\\.)+\/[a-z]*)/g;
 
 function stripRegexLiterals(code: string): string {
     return code.replace(

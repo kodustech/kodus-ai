@@ -130,6 +130,22 @@ describe('checkFix', () => {
             },
         );
 
+        it.each([
+            ['negation', 'if (/src/.test(p)) {', 'if (!/src\\/*/.test(p)) {'],
+            ['logical or', 'const ok = a || /src/.test(p);', 'const ok = a || /src\\/*/.test(p);'],
+            ['logical and', 'const ok = a && /src/.test(p);', 'const ok = a && /src\\/*/.test(p);'],
+            ['ternary', 'const m = a ? /src/ : b;', 'const m = a ? /src\\/*/ : b;'],
+            ['array', 'const rs = [/src/];', 'const rs = [/src\\/*/];'],
+            ['statement start', 'x = 1;\n/src/.test(p);', 'x = 1;\n/src\\/*/.test(p);'],
+        ])(
+            'accepts a TypeScript regex literal with a slash and a star after %s',
+            (_name, existingCode, improvedCode) => {
+                expect(
+                    checkFix(existingCode, improvedCode, 'typescript'),
+                ).toBeNull();
+            },
+        );
+
         it('flags a block comment left open after an arrow', () => {
             expect(
                 checkFix(
