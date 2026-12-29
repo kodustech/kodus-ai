@@ -1,7 +1,6 @@
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
 import { AgentReviewStage } from './agent-review.stage';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
-import { resolveAgentPrompt } from '@libs/common/utils/codeManagement/suggestion-comment-blocks';
 import { LLM } from '@libs/llm/llm';
 import { hasManagedModelKey } from '@libs/llm/managed-slot';
 
@@ -131,11 +130,6 @@ const run = async (
     });
     return (stage as any).executeStage(makeContext(ctxOver)) as Promise<any>;
 };
-
-const inlineSuggestionsOf = (result: any): any[] =>
-    (result.fileAnalysisResults ?? []).flatMap(
-        (f: any) => f.codeReviewModelUsed?.suggestions ?? f.suggestions ?? [],
-    );
 
 let runSpy: jest.SpyInstance;
 beforeEach(() => {
