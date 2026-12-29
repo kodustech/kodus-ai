@@ -251,8 +251,11 @@ function shapeOf(field: string | undefined): string | undefined {
     return parsed.ok ? JSON.stringify(of(parsed.value)) : undefined;
 }
 
-/** A name an API gives a key, never an id or a date used as one: a map keyed by those differs between two machines and changes nothing. */
-const KEY_NAME = /^[A-Za-z_$][A-Za-z_$-]{0,63}\d{0,2}$/;
+/**
+ * A name an API gives a key (`address_line_1`, `oauth2Token`), never an id or a date used as one: a map keyed by those differs
+ * between two machines and changes nothing.
+ */
+const isKeyName = (key: string) => /^[A-Za-z_$][\w$-]{0,63}$/.test(key) && (key.match(/\d+/g) ?? []).length < 3;
 
 /** The keys each object of a JSON text carries, by the object's place in it (`[]` for any item of a list); undefined for text that is no JSON. */
 function keysByPlace(field: string | undefined): Map<string, Set<string>> | undefined {
@@ -283,12 +286,14 @@ function keysOfOneSide(field: string, base: readonly GateStep[], pr: readonly Ga
     const read = (side: readonly GateStep[]) => side.map((s) => keysByPlace(s.fields[field]));
     const [onMain, onPr] = [read(base), read(pr)];
     if ([...onMain, ...onPr].some((r) => r === undefined)) return [];
+    const own = (has: typeof onMain, lacks: typeof onMain, place: string) =>
+        [...(has[0]!.get(place) ?? [])].filter((k) => has.every((r) => r!.get(place)?.has(k)) && lacks.every((r) => r!.has(place) && !r!.get(place)!.has(k)));
     const only = (has: typeof onMain, lacks: typeof onMain) =>
-        [...(has[0] ?? [])].flatMap(([place, keys]) =>
-            [...keys]
-                .filter((k) => KEY_NAME.test(k) && has.every((r) => r!.get(place)?.has(k)) && lacks.every((r) => r!.has(place) && !r!.get(place)!.has(k)))
-                .map((k) => (place ? `${place}.${k}` : k)),
-        );
+        [...has[0]!.keys()].flatMap((place) => {
+            // Each side with keys of its own that carry digits: a map each machine keyed by its own ids.
+            const numbered = [own(has, lacks, place), own(lacks, has, place)].every((keys) => keys.some((k) => /\d/.test(k)));
+            return own(has, lacks, place).filter((k) => isKeyName(k) && !numbered).map((k) => (place ? `${place}.${k}` : k));
+        });
     return [...new Set([...only(onPr, onMain), ...only(onMain, onPr)])];
 }
 

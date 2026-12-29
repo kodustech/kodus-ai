@@ -54,11 +54,13 @@ describe('a key only one side answers, inside a field whose values vary', () => 
         expect(decide([...base(), added[0]])).toMatchObject({ kind: 'more_rounds', pr: 1 });
         expect(decide([...base(), ...added])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['json.data'], maskedFields: [], reason: 'only one side answers with data[].lastSend, on every round' });
         expect(decide([...base(',"stock":{"left":1}'), ...both('[{"id":"$","label":"x","stock":{}}]')])).toMatchObject({ verdict: 'finding', reason: expect.stringContaining('data[].stock.left') });
+        expect(decide([...base(), ...both('[{"id":"$","label":"x","oauth2Token":"t","address_line_1":"s"}]')])).toMatchObject({ verdict: 'finding', reason: expect.stringContaining('data[].oauth2Token, data[].address_line_1') });
     });
 
     it.each([
         ['an empty list', base(), '[]'],
         ['a null in place of the object', base(',"stock":{"left":1}'), '[{"id":"$","label":"x","stock":null}]'],
+        ['a map each machine keyed by its own short id', base(',"by":{"kqZ7abc":1}'), '[{"id":"$","label":"x","by":{"wTr2xyz":1}}]'],
         ['a map keyed by an id', base(',"by":{"a1b2c3d4":1}'), '[{"id":"$","label":"x","by":{"e5f6a7b8":1}}]'],
         ['other values of the same keys', base(), '[{"id":"$","label":"y"},{"id":"z","label":"w"}]'],
     ])('says nothing of %s', (_, main, items) => {
