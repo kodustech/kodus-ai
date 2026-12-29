@@ -97,10 +97,10 @@ describe('what a planner leaves out of a probe and can only mean one way', () =>
     const planned = (spec: object) => checkPlanSubmission({ probes: [{ entryPoint: 'GET /x', probe: { id: 'home', purpose: 'opens', expected: 'it shows', compare: ['status'], spec } }] }, { mapped: ['GET /x'], unmappedFiles: [] });
     const target = { service: 'web', port: 3000 };
 
-    it('a screen check takes the time limit and the window of the prompt, and looks for a bare text in the whole page', () => {
-        const { probes, rejected } = planned({ kind: 'browser', steps: [{ goto: '/' }, { expectText: 'Paused' }] });
+    it('a screen check takes the time limit and the window of the prompt, and reads the element that shows a bare text', () => {
+        const { probes, rejected } = planned({ kind: 'browser', steps: [{ goto: '/' }, { expectText: 'Paused "now"' }] });
         expect(rejected).toEqual([]);
-        expect(probes[0].probe.spec).toEqual({ kind: 'browser', steps: [{ goto: '/' }, { expectText: ['body', 'Paused'] }], viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 });
+        expect(probes[0].probe.spec).toEqual({ kind: 'browser', steps: [{ goto: '/' }, { expectText: [':text("Paused \\"now\\"")', 'Paused "now"'] }], viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 });
     });
 
     it('a request takes the time limit of the prompt', () => {
