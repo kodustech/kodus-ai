@@ -7,6 +7,7 @@ import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { parsedJson } from '@libs/runtime/contracts/json-text';
 
 import type { IntendedChange } from './intended-change';
+import { linesDiffer } from './screen-lines';
 import { movedWithTheBoot, type ReadyTimes, textMovedWithTheBoot } from './seeded-clock';
 
 export type { ProbeSide };
@@ -631,6 +632,15 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
                 findingKind: 'behavior_change',
                 differingFields: keyed.map((k) => k.field),
                 maskedFields: masked.filter((f) => !keyed.some((k) => k.field === f)),
+            });
+        }
+        const rewritten = masked.filter((f) => linesDiffer(f, base, pr));
+        if (rewritten.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR shows other lines than the base; repeat it before deciding' };
+        if (rewritten.length) {
+            return verdict('finding', 'the page shows other lines on the PR, on every round, beside what varies', {
+                findingKind: 'behavior_change',
+                differingFields: rewritten,
+                maskedFields: masked.filter((f) => !rewritten.includes(f)),
             });
         }
         if (onBase !== onPr) {

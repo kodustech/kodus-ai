@@ -43,6 +43,34 @@ describe('a field main varies on every round (an id, a date)', () => {
     });
 });
 
+describe('a page text that varies with the clock it shows', () => {
+    // Seen live: the minute turned between two rounds of main, and a rewritten card was "same result".
+    const page = (side: 'base' | 'pr', round: number, text: string) => step(side, round, { steps: 'ok,ok', 'step.1.value': text });
+    const main = (lines: string) => [page('base', 1, `${lines}\nRenews Friday, 01/01, at 00:34`), page('base', 2, `${lines}\nRenews Friday, 01/01, at 00:35`)];
+    const it2 = (lines: string, at = 'Renews Friday, 01/01, at 00:36') => [page('pr', 1, `${lines}\n${at}`), page('pr', 2, `${lines}\n${at}`)];
+
+    it('differs when a line is on every round of one side and on none of the other', () => {
+        const pr = it2('Current plan\n105\nactions left');
+        expect(decide([...main('45 of 150 plan actions'), pr[0]])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        expect(decide([...main('45 of 150 plan actions'), ...pr])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['step.1.value'], maskedFields: [] });
+        expect(decide([...main('Plan\nNo extra actions'), ...it2('Plan')])).toMatchObject({ verdict: 'finding' });
+        expect(decide([...main('Plan'), ...it2('Plan', 'Next charge Friday, 01/01, at 00:36')])).toMatchObject({ verdict: 'finding' });
+    });
+
+    it.each([
+        ['another number', 'Plan\n45 used', 'Plan\n46 used', undefined],
+        ['another day and month', 'Plan\n45 used', 'Plan\n45 used', 'Renews Saturday, 02/01, at 00:01'],
+        ['a relative time', 'Plan\nupdated just now', 'Plan\n2 minutes ago', undefined],
+        ['the same lines in another order', 'Plan\nUsage', 'Usage\nPlan', undefined],
+    ])('is the same with %s', (_, base, pr, at) => {
+        expect(decide([...main(base), ...it2(pr, at)])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('is the same when the line comes and goes on the PR', () => {
+        expect(decide([...main('Plan'), page('pr', 1, 'Plan\nSyncing\nRenews Friday, 01/01, at 00:36'), page('pr', 2, 'Plan\nRenews Friday, 01/01, at 00:36')])).not.toMatchObject({ verdict: 'finding' });
+    });
+});
+
 describe('a key only one side answers, inside a field whose values vary', () => {
     // Seen live: a list with new ids each round is one masked field, and the key a PR added to every item was "same result".
     const list = (side: 'base' | 'pr', round: number, items: string) => step(side, round, { status: '200', 'json.data': items });
