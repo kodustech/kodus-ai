@@ -2,6 +2,8 @@
 // label the agent wrote. A probe covers `POST /orders/:orderId` only when the
 // observer's request log on both sides shows a POST to a path of that shape.
 
+import type { Verdict } from '@libs/runtime/contracts/enums';
+
 export interface ObservedRequest {
     method: string;
     route: string;
@@ -121,16 +123,20 @@ interface CoverageStep {
     givenWrites?: readonly ObservedRequest[];
 }
 
+/** The verdicts of a probe whose two sides answered the same. */
+const SAME_ANSWER: ReadonlySet<string> = new Set<Verdict>(['not_reproduced', 'pre_existing']);
+
 /**
  * The entry point a probe's rounds covered ({@link coveredEntryPoint}). A probe that writes to a route of the diff in its
  * given requests and reads what came of it (the log a job writes, the record a POST made) tests that route, though its own
  * request goes elsewhere: when its own requests reach no route of the diff, the route it was planned for counts if the
- * observer logged a write to it on both sides and the two answers differ. An equal answer does not show that it reads the
- * write's effect (a sign-in, then a health check), so it settles nothing; nor does a write to any other route.
+ * observer logged a write to it on both sides. Not when both answered the same: that does not show that it reads the write's
+ * effect (a sign-in, then a health check), so it settles nothing. A probe with no conclusion stays on its route, undecided.
+ * A write to any other route counts for none.
  */
-export function coverageOf(label: string, entryPointIds: readonly string[], steps: readonly CoverageStep[], opts: { prCrashed?: boolean; /** The gate decided that main and the PR answer differently. */ differs?: boolean } = {}): string {
+export function coverageOf(label: string, entryPointIds: readonly string[], steps: readonly CoverageStep[], decided: Verdict, opts: { prCrashed?: boolean } = {}): string {
     const logged = (side: CoverageStep['side'], key: 'requests' | 'givenWrites') => steps.filter((s) => s.side === side).flatMap((s) => s[key] ?? []);
     const own = coveredEntryPoint(label, entryPointIds, { base: logged('base', 'requests'), pr: logged('pr', 'requests') }, opts);
-    if (own !== 'unmapped' || !opts.differs || !entryPointIds.includes(label)) return own;
+    if (own !== 'unmapped' || SAME_ANSWER.has(decided) || !entryPointIds.includes(label)) return own;
     return coveredEntryPoint(label, [label], { base: logged('base', 'givenWrites'), pr: logged('pr', 'givenWrites') });
 }

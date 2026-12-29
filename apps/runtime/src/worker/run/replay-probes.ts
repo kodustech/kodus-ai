@@ -171,7 +171,7 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         // What the probe covered comes from the observer's request log on both
         // sides, never from the label the agent wrote.
         const proof = probeProofOf(steps, planned.probe.id, ready);
-        const entryPoint = coverageOf(planned.entryPoint, t.verdictEntryPoints, steps, { prCrashed: kindOf(proof.pr) === 'app_crashed', differs: replayed.decision.verdict === 'finding' });
+        const entryPoint = coverageOf(planned.entryPoint, t.verdictEntryPoints, steps, replayed.decision.verdict, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         // A route the diff adds that main answers as absent is new behavior, not a regression (decideNewEndpoint).
         const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
@@ -411,7 +411,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             break;
         }
         const proof = probeProofOf(steps, ip.probe.id, ready);
-        const entryPoint = coverageOf(ip.entryPoint, t.verdictEntryPoints, steps, { prCrashed: kindOf(proof.pr) === 'app_crashed', differs: replayed.decision.verdict === 'finding' });
+        const entryPoint = coverageOf(ip.entryPoint, t.verdictEntryPoints, steps, replayed.decision.verdict, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
         const intended = decideIntendedChange(added, steps, { diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) });

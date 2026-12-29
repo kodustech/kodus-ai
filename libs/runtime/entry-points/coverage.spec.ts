@@ -99,22 +99,26 @@ describe('coverageOf: a probe that writes in its given requests and reads the ef
     const both = (writes: string[], own?: string) => [round('base', writes, own), round('pr', writes, own)];
 
     it('tests the route it was planned for', () => {
-        expect(coverageOf('POST /reconcile', ids, both(['/finance-api/reconcile']), { differs: true })).toBe('POST /reconcile');
+        expect(coverageOf('POST /reconcile', ids, both(['/finance-api/reconcile']), 'finding')).toBe('POST /reconcile');
     });
 
     it('does not test a route it only passed through, nor one written to on one side', () => {
-        expect(coverageOf('unmapped:src/a.ts', ids, both(['/login']), { differs: true })).toBe('unmapped');
-        expect(coverageOf('POST /reconcile', ids, both(['/login']), { differs: true })).toBe('unmapped');
-        expect(coverageOf('POST /reconcile', ids, [round('base', ['/reconcile']), round('pr', [])], { differs: true })).toBe('unmapped');
-        expect(coverageOf('POST /other', ids, both(['/other']), { differs: true })).toBe('unmapped');
+        expect(coverageOf('unmapped:src/a.ts', ids, both(['/login']), 'finding')).toBe('unmapped');
+        expect(coverageOf('POST /reconcile', ids, both(['/login']), 'finding')).toBe('unmapped');
+        expect(coverageOf('POST /reconcile', ids, [round('base', ['/reconcile']), round('pr', [])], 'finding')).toBe('unmapped');
+        expect(coverageOf('POST /other', ids, both(['/other']), 'finding')).toBe('unmapped');
     });
 
     it('settles nothing when both answers are the same: it may not read the effect at all', () => {
-        expect(coverageOf('POST /login', ids, both(['/login'], '/health'))).toBe('unmapped');
-        expect(coverageOf('POST /login', ids, both(['/login'], '/health'), { differs: false })).toBe('unmapped');
+        expect(coverageOf('POST /login', ids, both(['/login'], '/health'), 'not_reproduced')).toBe('unmapped');
+        expect(coverageOf('POST /login', ids, both(['/login'], '/health'), 'pre_existing')).toBe('unmapped');
+    });
+
+    it('keeps a probe with no conclusion on its route, so another probe does not settle it alone', () => {
+        expect(coverageOf('POST /reconcile', ids, both(['/reconcile']), 'inconclusive')).toBe('POST /reconcile');
     });
 
     it("takes the probe's own request first", () => {
-        expect(coverageOf('POST /reconcile', ['GET /logs', ...ids], both(['/reconcile']), { differs: true })).toBe('GET /logs');
+        expect(coverageOf('POST /reconcile', ['GET /logs', ...ids], both(['/reconcile']), 'finding')).toBe('GET /logs');
     });
 });
