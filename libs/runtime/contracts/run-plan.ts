@@ -547,7 +547,9 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         }
         if (spec.kind === 'http') {
             const candidates = typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) ? scope.reach?.[item.via] : undefined;
-            if (candidates?.some((c) => c.calls === 'yes') && !candidates.some((c) => c.calls !== 'no' && requestReaches(c, spec.method, spec.path))) {
+            // A probe that reads what a given request wrote tests the route of the write too.
+            const sent = [spec, ...(given ?? [])];
+            if (candidates?.some((c) => c.calls === 'yes') && !candidates.some((c) => c.calls !== 'no' && sent.some((r) => requestReaches(c, r.method, r.path)))) {
                 const yes = candidates
                     .filter((c) => c.calls === 'yes')
                     .slice(0, 5)

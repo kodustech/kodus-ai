@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { type ReconAnswer, RUN_PLAN_LIMITS, type PlannedProbe } from '@libs/runtime/contracts/run-plan';
 import type { EntryPoint } from '@libs/runtime/entry-points';
 import { type EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
-import { emptyJsonAnswer, refusedJsonAnswer } from '@libs/runtime/gate/gate';
+import { acknowledgedOnly, emptyJsonAnswer, refusedJsonAnswer } from '@libs/runtime/gate/gate';
 import { effectiveCompare, normalizeFields, notJsonBodyFields } from '@libs/runtime/gate/probe-fields';
 import type { Probe } from '@libs/runtime/probe';
 import type { EvidenceRequest, ProbeHold } from '@libs/runtime/protocol';
@@ -65,7 +65,7 @@ const doubtOf = (text: string): string => (text.length <= RUN_PLAN_LIMITS.reconD
  * empty-answer rule on the fields it compares), so base and the PR would compare two empty answers; or it refused the
  * request in the body of a 2xx (the gate's rule too).
  */
-type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean; refusedOnBase?: boolean };
+type ReadAnswer = Omit<ReconAnswer, 'doubts'> & { emptyOnBase?: boolean; refusedOnBase?: boolean; acknowledgedOnBase?: boolean };
 
 /** A test account that did not sign in will not in the replay either: the plan has to get in another way. */
 const ACCOUNT_UNUSABLE = 'Do not name this role again in this plan: sign up and sign in with given requests, as the app does';
@@ -102,6 +102,9 @@ export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<En
     // (the gate leaves it inconclusive). The planner reads the body base answered and fixes the payload, unless it predicted the error.
     if (a.status !== undefined && a.status >= 500 && p.assertions?.status !== a.status)
         doubts.push(`base answered ${a.status}: the request errored before it showed any behavior; read the body it answered and the handler, fix the payload (body fields, ids the given steps create, the probe's "role") and keep your expected status`);
+    // Predicted or not, the same 5xx on both sides compares nothing (the gate leaves it inconclusive too).
+    if (a.status !== undefined && a.status >= 500 && p.assertions?.status === a.status)
+        doubts.push(`base answered the ${a.status} you expect: both sides will, whatever the changed code does; make what the request needs with given, take another route to the same code, or cannotProve`);
     const html = !!a.contentType && HTML.test(a.contentType);
     const json = !!a.contentType && JSON_TYPE.test(a.contentType);
     if (html) doubts.push('base answered an HTML page: if this is an API route, the request reached the web app instead (a missing mount prefix); if it is a page, it is compared by its visible text and the shape of its markup');
@@ -111,6 +114,11 @@ export function reconDoubts(p: PlannedProbe, a: ReadAnswer, entryPoints: Pick<En
     if (a.emptyOnBase)
         doubts.push(
             'base answered an empty result (no item, zero counts): base and the PR would compare two empty answers; create what the request selects with given (an item the changed condition keeps and one it drops, dated inside its window) or match seeded data',
+        );
+    // The write went through and its answer says no more: a bug in what it wrote answers the same.
+    if (a.acknowledgedOnBase)
+        doubts.push(
+            `base only acknowledged the request (${a.status}, no content): both sides will, whatever the changed code did with it; move this request to "given" and make the probe the request or the sql query that reads what it changed, with data the changed lines act on, or cannotProve`,
         );
     // A refusal the probe names is what it tests.
     if (a.refusedOnBase && !p.assertions?.bodyIncludes)
@@ -246,12 +254,13 @@ export async function reconOnBase(args: {
                     bodyStart: clean(r.http.body.slice(0, RUN_PLAN_LIMITS.reconBodyChars * 2)).slice(0, RUN_PLAN_LIMITS.reconBodyChars),
                     ...(includes ? { bodyIncludesOnBase: r.http.body.includes(includes) } : {}),
                     ...(emptyJsonAnswer(fields) ? { emptyOnBase: true } : {}),
+                    ...(acknowledgedOnly(fields) ? { acknowledgedOnBase: true } : {}),
                     ...(refusedJsonAnswer(fields) ? { refusedOnBase: true } : {}),
                 };
             }
         }
         if (bodies.length === 2) answer = { ...answer, varies: comparedBody(bodies[0]) !== comparedBody(bodies[1]) };
-        const { emptyOnBase: _empty, refusedOnBase: _refused, ...sent } = answer;
+        const { emptyOnBase: _empty, refusedOnBase: _refused, acknowledgedOnBase: _acknowledged, ...sent } = answer;
         answers.push({ ...sent, doubts: reconDoubts(p, answer, args.entryPoints, Object.keys(args.roles?.roles ?? {})) });
     }
     return { answers };
@@ -261,13 +270,17 @@ export async function reconOnBase(args: {
  * The revised plan's probes, with the status each probe id was first
  * predicted to answer: the reconnaissance round may move a path or change a
  * compare, never the expectation (a status read from base would make every
- * bug base has look expected).
+ * bug base has look expected). A probe that moved its request to `given` and reads the effect instead keeps its own.
  */
 export function keepFirstStatuses(revised: PlannedProbe[], first: PlannedProbe[]): PlannedProbe[] {
-    const before = new Map(first.map((p) => [p.probe.id, p.assertions]));
+    const before = new Map(first.map((p) => [p.probe.id, p]));
     return revised.map((p) => {
-        const was = before.get(p.probe.id);
+        const old = before.get(p.probe.id);
+        const was = old?.assertions;
         if (!was || was.kind !== 'http' || p.probe.spec.kind !== 'http') return p;
+        // The request it was is now a given one: what the probe sends is another request, the read of what that one wrote.
+        const { spec } = old.probe;
+        if (spec.kind === 'http' && p.probe.spec.method !== spec.method && p.given?.some((g) => g.method === spec.method && g.path === spec.path)) return p;
         return { ...p, assertions: { ...(p.assertions ?? was), kind: 'http', status: was.status } };
     });
 }

@@ -4,6 +4,7 @@ import { promises as fs } from 'fs';
 
 import { PARTIAL_BODY_SUCCESS_REASON, STATUS_ONLY_SUCCESS_REASON } from '@libs/runtime/contracts/enums';
 import { CANNOT_PROVE_CAUSES } from '@libs/runtime/contracts/run-plan';
+import { ACKNOWLEDGED_ONLY, ERROR_EXPECTED_BOTH_SIDES } from '@libs/runtime/gate/gate';
 import { assertTransition, canTransition, checkConclusionFor, isTerminal, onlyUnreachableLeft } from './run-state';
 import { decideProved } from './testing/proved-pair';
 import { InvalidStreamOffsetError } from './run-stream';
@@ -150,6 +151,13 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     it('a halted Run never ends green, even when what it tested had no regression', () => {
         const v = decideProved({ entryPoints: ['GET /cart'], probes: [nr('GET /cart')] });
         expect(checkConclusionFor('halted', v)).toEqual({ conclusion: 'neutral', title: 'No regressions in what was tested · security event' });
+    });
+
+    // The write answers a 204 on both sides; the probe that reads what it wrote is what tests the route.
+    it.each([ACKNOWLEDGED_ONLY, ERROR_EXPECTED_BOTH_SIDES])('a probe that showed nothing (%s) settles nothing, and leaves nothing open when another read the effect', (reason) => {
+        const nothing = { probeId: 'write', entryPoint: 'POST /orders', verdict: 'inconclusive' as const, reason: `${reason}: x` };
+        expect(decideProved({ entryPoints: ['POST /orders'], probes: [nothing] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: ['POST /orders'] });
+        expect(decideProved({ entryPoints: ['POST /orders'], probes: [nothing, nr('POST /orders')] })).toMatchObject({ verdictState: 'no_regressions', uncoveredEntryPoints: [] });
     });
 
     it('an entry point with an inconclusive probe stays uncovered, even when another probe settled it', () => {

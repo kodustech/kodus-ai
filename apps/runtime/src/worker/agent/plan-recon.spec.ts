@@ -40,8 +40,6 @@ describe('reconDoubts', () => {
         const d = reconDoubts(post, answer({ status: 500, contentType: 'application/json', bodyStart: '{"error":"internal"}' }), []);
         expect(d).toEqual([expect.stringContaining('500')]);
         expect(d[0]).toContain('fix the payload');
-        const expected500 = planned('/order', { entryPoint: 'POST /order', assertions: { kind: 'http', status: 500 } });
-        expect(reconDoubts(expected500, answer({ status: 500, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
     });
 
     it('a 422 is no doubt when the probe was planned to expect it', () => {
@@ -87,7 +85,19 @@ describe('reconDoubts', () => {
         expect(doubts[0].length).toBeLessThanOrEqual(RUN_PLAN_LIMITS.reconDoubtChars);
     });
 
-    it('a JSON 2xx answer on the path the plan names is no doubt (a 5xx is one unless the plan predicted it)', () => {
+    it('an answer that only acknowledges the request is a doubt that asks for a probe that reads what it did', () => {
+        const doubts = reconDoubts(planned('/orders'), { ...answer({ status: 204 }), acknowledgedOnBase: true }, []);
+        expect(doubts).toEqual([expect.stringContaining('only acknowledged')]);
+        expect(doubts[0]).toContain('"given"');
+        expect(doubts[0].length).toBeLessThan(RUN_PLAN_LIMITS.reconDoubtChars);
+    });
+
+    it('a server error the plan predicted is still a doubt', () => {
+        const doubts = reconDoubts(planned('/chat', { assertions: { kind: 'http', status: 503 } }), answer({ status: 503, contentType: 'application/json', bodyStart: '{"error":"x"}' }), []);
+        expect(doubts).toEqual([expect.stringContaining('the 503 you expect')]);
+    });
+
+    it('a JSON 2xx answer on the path the plan names is no doubt', () => {
         expect(reconDoubts(planned('/api/x'), answer({ status: 200, contentType: 'application/json', bodyStart: '{}' }), [])).toEqual([]);
     });
 });
@@ -97,6 +107,14 @@ describe('keepFirstStatuses', () => {
         const first = [planned('/server/ping')];
         const revised = [planned('/api/server/ping', { assertions: { kind: 'http', status: 401 } }), { ...planned('/api/other'), probe: { ...planned('/api/other').probe, id: 'q' }, assertions: { kind: 'http' as const, status: 204 } }];
         expect(keepFirstStatuses(revised, first).map((p) => p.assertions?.status)).toEqual([200, 204]);
+    });
+
+    it('a probe that moved its write to given and reads the effect expects what the read answers', () => {
+        const write = planned('/orders', { assertions: { kind: 'http', status: 204 } });
+        write.probe = { ...write.probe, spec: { ...write.probe.spec, method: 'POST' } as never };
+        const read = planned('/orders/1/cost', { given: [{ method: 'POST', path: '/orders' }] as never });
+        expect(keepFirstStatuses([read], [write])[0].assertions?.status).toBe(200);
+        expect(keepFirstStatuses([{ ...read, given: undefined }], [write])[0].assertions?.status).toBe(204);
     });
 });
 

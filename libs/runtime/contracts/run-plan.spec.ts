@@ -175,6 +175,12 @@ describe('plan check against the entry finder candidates (reach)', () => {
         expect(plan(http('GET', '/quote/42')).rejected).toEqual([]);
     });
 
+    it('accepts a probe that reads what a given request wrote through a route that does', () => {
+        const given = [{ method: 'POST', path: '/order' }];
+        expect(plan(http('GET', '/orders/1/cost'), { entryPoint: 'POST /order', given }).rejected).toEqual([]);
+        expect(plan(http('GET', '/orders/1/cost'), { entryPoint: 'POST /order', given: [{ ...given[0], path: '/other' }] }).rejected).toHaveLength(1);
+    });
+
     it('refuses the right path with the wrong method', () => {
         expect(plan(http('GET', '/order')).rejected).toEqual([{ reason: expect.stringContaining('does not call the changed function') }]);
     });

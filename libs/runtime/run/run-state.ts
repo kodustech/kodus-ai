@@ -1,6 +1,7 @@
 import { type BlockerKind, type BrowserRefusal, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, UNPROVEN_SUCCESS_REASONS, type Verdict } from '@libs/runtime/contracts/enums';
 
 import { isNonServableFile } from '@libs/runtime/entry-points/no-effect';
+import { ACKNOWLEDGED_ONLY, ERROR_EXPECTED_BOTH_SIDES } from '@libs/runtime/gate/gate';
 
 import { type ExercisedSummary, exercisedShortfall } from './exercised-lines';
 import type { LeafChangeSet } from './leaf-changes';
@@ -346,6 +347,9 @@ const SETTLES: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'new_e
 /** A probe both sides answered with the same 4xx: the same refusal says nothing of the changed code, so it settles no entry point. */
 export const validationOnly = (p: Pick<ProbeVerdict, 'verdict' | 'sameClientError'>) => p.verdict === 'not_reproduced' && p.sameClientError !== undefined;
 
+/** A probe both sides answered as planned with nothing the change could show in: an acknowledgment alone, or the server error it expected (gate.ts). */
+const showedNothing = (p: Pick<ProbeVerdict, 'verdict' | 'reason'>) => p.verdict === 'inconclusive' && (p.reason.includes(ACKNOWLEDGED_ONLY) || p.reason.includes(ERROR_EXPECTED_BOTH_SIDES));
+
 /** The Run measured its changed lines and some ran, with no shortfall against the org's threshold: evidence the changed code executed. */
 export const changedLinesRan = (s: ExercisedSummary | undefined): boolean => !!s?.measured && s.changed > 0 && s.exercised > 0 && !exercisedShortfall(s);
 
@@ -397,7 +401,8 @@ function decideSealed(input: VerdictInput): VerdictOutcome {
     // An intent probe the gate could not decide holds nothing back: the oracle is advisory until measured. One that proved
     // a success its text states but not the body it changed does (UNPROVEN_SUCCESS_REASONS): that request is never green.
     const holdsBack = (p: ProbeVerdict) => p.source !== 'intent' || UNPROVEN_SUCCESS_REASONS.includes(p.reason);
-    const undecided = new Set(input.probes.filter((p) => p.verdict !== 'finding' && !DECIDED_WITHOUT_FINDING.has(p.verdict) && holdsBack(p)).map((p) => p.entryPoint));
+    // One whose answer could show nothing settles nothing and leaves nothing open: another probe that read the effect settles its entry point.
+    const undecided = new Set(input.probes.filter((p) => p.verdict !== 'finding' && !DECIDED_WITHOUT_FINDING.has(p.verdict) && holdsBack(p) && !showedNothing(p)).map((p) => p.entryPoint));
     const uncovered = input.entryPoints.filter(
         (e) => !findings.some((f) => f.entryPoint === e) && (!settled.has(e) || undecided.has(e)),
     );
