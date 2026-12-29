@@ -1,5 +1,5 @@
 // A model asked to copy a sentence slips on its joining words: on a text in two languages it writes one of them in the other
-// ("card Brendi in Minhas" as "card Brendi em Minhas", twice in a row on the same sentence), drops an article or loses the
+// ("card Acme in Meus" as "card Acme em Meus", twice in a row on the same sentence), drops an article or loses the
 // emphasis marks. What counts is the author's sentence, so the span the quote stands for is found and that span is kept.
 // Every other word must be the author's, in the author's order: "refused" copied as "accepted" is another statement, and so
 // is a number, a negation or a word left out, or "<=" copied as ">=".

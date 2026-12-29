@@ -2,18 +2,18 @@ import { isDeniedBefore, nearQuoteOf, sentenceOf } from './near-quote';
 
 const TEXT = [
     'Support still tells owners the old name.',
-    '| After | **Serviços e soluções › Integrações**, card **Brendi** in Minhas integrações |',
+    '| After | **Contas e cartões › Pagamentos**, card **Acme** in Meus cartões |',
     'An order with an empty cart is now refused with 422 instead of created.',
     'Orders of a paid plan are not limited by the daily quota.',
 ].join(' ');
 
 describe('nearQuoteOf', () => {
     it("gives the author's own span for a word written in the other language of the text", () => {
-        expect(nearQuoteOf('**Serviços e soluções › Integrações**, card **Brendi** em Minhas integrações', TEXT)).toBe('**Serviços e soluções › Integrações**, card **Brendi** in Minhas integrações');
+        expect(nearQuoteOf('**Contas e cartões › Pagamentos**, card **Acme** em Meus cartões', TEXT)).toBe('**Contas e cartões › Pagamentos**, card **Acme** in Meus cartões');
     });
 
     it('reads through emphasis marks, punctuation and case the copy lost', () => {
-        expect(nearQuoteOf('serviços e soluções Integrações, card Brendi in Minhas integrações', TEXT)).toBe('**Serviços e soluções › Integrações**, card **Brendi** in Minhas integrações');
+        expect(nearQuoteOf('contas e cartões Pagamentos, card Acme in Meus cartões', TEXT)).toBe('**Contas e cartões › Pagamentos**, card **Acme** in Meus cartões');
     });
 
     it('takes an article left out and one added', () => {
