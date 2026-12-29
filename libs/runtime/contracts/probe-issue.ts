@@ -31,6 +31,7 @@ function said(issue: Issue, at: readonly PropertyKey[]): string[] {
         return [`${where}: ${path.at(-1) === 'spec' ? 'kind must be http, sql or browser' : path.at(-2) === 'steps' ? `one action a step, one of ${BROWSER_STEP_KINDS.join(', ')}` : 'none of the allowed shapes'}`];
     }
     if (issue.code === 'unrecognized_keys') return [`${where}: Unrecognized key: ${issue.keys.slice(0, 3).map(word).join(', ')}`];
+    if (issue.code === 'invalid_type' && issue.expected === 'tuple') return [`${where}: must be a list of two, ["selector", "${path.at(-1) === 'getAttribute' ? 'attribute' : 'text'}"]`];
     return [`${where}: ${issue.message}`];
 }
 

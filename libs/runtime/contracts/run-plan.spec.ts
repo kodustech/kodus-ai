@@ -91,6 +91,32 @@ describe('the compare list of an HTTP probe', () => {
     });
 });
 
+// Behavior (seen on a real PR, twice): three screen checks were refused three times for no time limit and for an expectText
+// that was only the text, and the Run tested nothing.
+describe('what a planner leaves out of a probe and can only mean one way', () => {
+    const planned = (spec: object) => checkPlanSubmission({ probes: [{ entryPoint: 'GET /x', probe: { id: 'home', purpose: 'opens', expected: 'it shows', compare: ['status'], spec } }] }, { mapped: ['GET /x'], unmappedFiles: [] });
+    const target = { service: 'web', port: 3000 };
+
+    it('a screen check takes the time limit and the window of the prompt, and looks for a bare text in the whole page', () => {
+        const { probes, rejected } = planned({ kind: 'browser', steps: [{ goto: '/' }, { expectText: 'Paused' }] });
+        expect(rejected).toEqual([]);
+        expect(probes[0].probe.spec).toEqual({ kind: 'browser', steps: [{ goto: '/' }, { expectText: ['body', 'Paused'] }], viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 });
+    });
+
+    it('a request takes the time limit of the prompt', () => {
+        const { probes, rejected } = planned({ kind: 'http', target, method: 'GET', path: '/x' });
+        expect(rejected).toEqual([]);
+        expect(probes[0].probe.spec).toMatchObject({ timeoutMs: 30_000 });
+    });
+
+    it('what it did write stays, and a wrong value is still refused', () => {
+        const { probes } = planned({ kind: 'http', target, method: 'GET', path: '/x', timeoutMs: 5_000 });
+        expect(probes[0].probe.spec).toMatchObject({ timeoutMs: 5_000 });
+        expect(planned({ kind: 'http', target, method: 'GET', path: '/x', timeoutMs: 'long' }).probes).toEqual([]);
+        expect(planned({ kind: 'browser', steps: 'open the page' }).probes).toEqual([]);
+    });
+});
+
 describe('browser exploration selectors promoted to replay', () => {
     const browser = (selector: string) => ({ ...probe, spec: { kind: 'browser', steps: [{ goto: '/' }, { click: selector }, { screenshot: 'result' }], viewport: { width: 800, height: 600 }, timeoutMs: 10_000 } });
     it.each(['@e3', ' @e1 ', ' text=Save', '  internal:role=button', '//input', 'div >> text=Save'])('refuses ephemeral selector %s in a final plan', (selector) => {

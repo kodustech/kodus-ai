@@ -9,13 +9,14 @@ describe('what a refused probe is told', () => {
     it('a well formed browser probe is accepted', () => expect(refusal(BROWSER)).toEqual([]));
 
     it.each([
-        ['a field left out', { ...BROWSER, viewport: undefined }, 'probe home: spec.viewport: Invalid input: expected object, received undefined'],
+        ['a field left out', { ...BROWSER, steps: undefined }, 'probe home: spec.steps: Invalid input: expected array, received undefined'],
+        ['one value where a step takes two', { ...BROWSER, steps: [{ goto: '/' }, { fill: '#a' }] }, 'probe home: spec.steps.1.fill: must be a list of two, ["selector", "text"]'],
         ['a step no browser takes', { ...BROWSER, steps: [{ goto: '/' }, { hover: '#a' }] }, 'probe home: spec.steps.1: one action a step, one of goto, click, fill, select, press, waitFor, expectText, getAttribute, screenshot'],
         ['two actions in one step', { ...BROWSER, steps: [{ goto: '/', click: '#a' }] }, 'probe home: spec.steps.0: one action a step, one of goto, click, fill, select, press, waitFor, expectText, getAttribute, screenshot'],
         ['a step with the wrong value', { ...BROWSER, steps: [{ goto: '/' }, { waitFor: 500 }] }, 'probe home: spec.steps.1.waitFor: Invalid input: expected string, received number'],
         ['a kind that is none', { ...BROWSER, kind: 'page' }, 'probe home: spec: kind must be http, sql or browser'],
         ['a field it does not have', { ...BROWSER, waitUntil: 'load' }, 'probe home: spec: Unrecognized key: "waitUntil"'],
-        ['two things wrong at once', { ...BROWSER, waitUntil: 'load', timeoutMs: undefined }, 'probe home: spec.timeoutMs: Invalid input: expected number, received undefined; spec: Unrecognized key: "waitUntil"'],
+        ['two things wrong at once', { ...BROWSER, waitUntil: 'load', timeoutMs: 'long' }, 'probe home: spec.timeoutMs: Invalid input: expected number, received string; spec: Unrecognized key: "waitUntil"'],
     ])('%s', (_what, spec, reason) => expect(refusal(spec)).toEqual([reason]));
 
     it('never repeats what the model wrote as a value or as a key that is no word', () => {

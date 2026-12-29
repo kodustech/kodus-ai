@@ -439,6 +439,19 @@ function withInnerLabels(item: any): any {
 }
 
 /**
+ * A probe's spec with what the planner left out where there is only one thing it can mean: no time limit or window size
+ * takes the one its own prompt shows, and an expectText that is only the text looks in the whole page. A text main does
+ * not show is still caught when the plan is rehearsed. A real PR lost its three probes to these two, three times over.
+ */
+function withPlainDefaults(spec: any): any {
+    if (!spec || typeof spec !== 'object' || !['http', 'sql', 'browser'].includes(spec.kind)) return spec;
+    const timed = { ...spec, timeoutMs: spec.timeoutMs ?? (spec.kind === 'browser' ? 60_000 : 30_000) };
+    if (spec.kind !== 'browser') return timed;
+    const steps = Array.isArray(spec.steps) ? spec.steps.map((s: any) => (typeof s?.expectText === 'string' ? { ...s, expectText: ['body', s.expectText] } : s)) : spec.steps;
+    return { ...timed, viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
+}
+
+/**
  * The plan the agent submitted, checked: each probe against ProbeSchema and
  * the rule that a shell probe cannot decide; each test against
  * PlannedTestSchema, a mapped entry point and a unique id. A probe whose entry
@@ -460,6 +473,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         const rawProbe = { ...(item?.probe ?? flat) };
         const { given: rawGiven, spec: namedSpec } = withSnakeCaptures(writtenGiven, rawProbe.spec);
         if (rawProbe.spec !== undefined) rawProbe.spec = namedSpec;
+        rawProbe.spec = withPlainDefaults(rawProbe.spec);
         // `expected` is the agent's prediction in words; a structured one is kept as its JSON text.
         if (rawProbe.expected !== undefined && typeof rawProbe.expected !== 'string') rawProbe.expected = JSON.stringify(rawProbe.expected);
         // An HTTP probe compares its floor whatever it lists (status, the JSON body, an HTML page's text and markup:
