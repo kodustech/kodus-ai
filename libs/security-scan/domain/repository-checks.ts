@@ -513,13 +513,15 @@ export function visiblePlaces<
         hidden += issue.resources.length - kept.length;
         if (kept.length === issue.resources.length) out.push(issue);
         else if (kept.length) {
-            const table = (issue as { actionTable?: UnpinnedActionTable })
+            const before = (issue as { actionTable?: UnpinnedActionTable })
                 .actionTable;
+            const table = before && tableWithout(before, activeKeys);
             out.push({
                 ...issue,
                 resources: kept,
+                // The fix prompt names the places still open, not the accepted.
                 ...(table
-                    ? { actionTable: tableWithout(table, activeKeys) }
+                    ? { actionTable: table, promptLines: table.promptLines }
                     : {}),
             });
         }

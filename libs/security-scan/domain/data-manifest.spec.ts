@@ -105,6 +105,28 @@ describe('search output filter', () => {
         );
     });
 
+    it.each([
+        '.aws/./credentials',
+        './.aws/./credentials',
+        'home/.aws//credentials',
+        '.aws/x/../credentials',
+        '.docker/./config.json',
+        '.kube/./config',
+        '.config/./gcloud/x.json',
+    ])('drops a line of %s, the path as the search was asked', (path) => {
+        const { text, dropped } = withoutDeniedLines(
+            `src/a.ts:3:x\n${path}:1:${SENTINEL}\n${path}-2-${SENTINEL}\n${path}`,
+        );
+        expect(text).toBe('src/a.ts:3:x');
+        expect(dropped).toHaveLength(3);
+    });
+
+    it('keeps ordinary files that share the name', () => {
+        const out =
+            'src/config:3:x\nsrc/credentials/list.ts:1:y\napp/config.json';
+        expect(withoutDeniedLines(out).text).toBe(out);
+    });
+
     it('does not judge the matched text, only the path', () => {
         const line = 'src/a.ts:3:cat .npmrc and terraform.tfstate';
         expect(withoutDeniedLines(line).text).toBe(line);

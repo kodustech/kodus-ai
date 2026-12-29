@@ -845,7 +845,10 @@ describe('unpinnedActionTable', () => {
         expect(issues[0].actionTable!.rows.map((r) => r.action)).not.toContain(
             'x/ship',
         );
-        expect(issues[0].promptLines ?? []).toEqual(issue.promptLines);
+        // The fix prompt leaves them out as well, and keeps the others.
+        expect(issue.promptLines!.join()).toContain('x/ship');
+        expect(issues[0].promptLines!.join()).not.toContain('x/ship');
+        expect(issues[0].promptLines!.length).toBeGreaterThan(0);
     });
 
     it('says which repositories Dependabot covers when only some do, and never hands the block when all do', () => {

@@ -234,9 +234,13 @@ export function cappedDataRead(path: string, text: string): string {
 const REPOSITORY_TAG = /^\[([^\]\s]+)\] /;
 const BOUNDARY = /[:-]\d+[:-]/g;
 const MAX_PATH_LENGTH = 4096;
-/** Cheap screen: only a name one of the extra globs could judge. */
+/**
+ * Cheap screen: only a name one of the extra globs could judge. A search
+ * prints the path as it was asked for (`.aws/./credentials`), so the names
+ * that need their folder pass on the name alone and the path decides.
+ */
 const EXTRA_NAME_HINT =
-    /(npmrc|pypirc|netrc|git-credentials|pgpass|htpasswd|vault-token|tfstate|tfvars|kubeconfig|\.kube\/config|\.aws\/credentials|docker\/config\.json|gcloud|application_default_credentials|service-?account|kdbx)/i;
+    /(npmrc|pypirc|netrc|credentials|pgpass|htpasswd|vault-token|tfstate|tfvars|kubeconfig|[\\/]config(\.json)?$|gcloud|service-?account|kdbx)/i;
 
 /** The path and repository tag a search output line starts with, if any. */
 export function pathOfLine(
@@ -269,7 +273,7 @@ function lineFromDeniedFile(tagged: string): boolean {
             return true;
     }
     return !prefixed && line.length <= MAX_PATH_LENGTH
-        ? EXTRA_NAME_HINT.test(line) && isDeepScanDeniedPath(line.trim())
+        ? EXTRA_NAME_HINT.test(line.trim()) && isDeepScanDeniedPath(line.trim())
         : false;
 }
 
