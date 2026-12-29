@@ -289,8 +289,8 @@ interface HunkLine {
     /** New-file line number; a removed line carries its successor's. */
     line: number;
     /**
-     * On a removed line, only used to look its neighbours up in the old file:
-     * a removed definition is never returned.
+     * On a removed line, the definition it removes: used to look its
+     * neighbours up in the old file, and by `extractRemovedFunctionNames`.
      */
     name: string;
 }
@@ -594,6 +594,28 @@ export function extractModifiedFunctionNames(
         seen.add(func.name);
         return true;
     });
+}
+
+/**
+ * The definitions the patch removes, in line order: a rename's old name or a
+ * deleted function. `extractModifiedFunctionNames` leaves them out on purpose
+ * (a removed definition holds nothing in the new file), but a rename leaves
+ * callers of the old name in the repository, so `symbol-references` searches
+ * these too.
+ */
+export function extractRemovedFunctionNames(patch: string): string[] {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const hunk of readHunks(patch, [])) {
+        for (const line of hunk.lines) {
+            if (line.kind !== '-' || !line.name || seen.has(line.name)) {
+                continue;
+            }
+            seen.add(line.name);
+            names.push(line.name);
+        }
+    }
+    return names;
 }
 
 export async function generateCallGraphGrep(
