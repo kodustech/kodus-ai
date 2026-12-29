@@ -529,20 +529,6 @@ if [ -z "$SERVER_TUNNEL_URL" ]; then
 fi
 ok "Tunnel: $SERVER_TUNNEL_URL"
 
-# Bitbucket resolves a webhook's host before it accepts it, and refused quick
-# tunnel hosts for at least eight minutes after they came up ("URL resolution
-# failed"), so Kodus registered no hook. EC2's own hostname resolves from boot
-# and the security group already opens 3332.
-if [ "$TEST_VM_PROVIDER" = "aws" ] && [ "${TARGET_FILTER_PROVIDER:-}" = "bitbucket" ]; then
-    SERVER_DNS=$(aws ec2 describe-instances \
-        --region "$AWS_REGION_E2E" --instance-ids "$SERVER_ID" \
-        --query 'Reservations[0].Instances[0].PublicDnsName' --output text)
-    [ -n "$SERVER_DNS" ] && [ "$SERVER_DNS" != "None" ] \
-        || { err "Instance $SERVER_ID has no public DNS name"; exit 1; }
-    SERVER_TUNNEL_URL="http://$SERVER_DNS:3332"
-    ok "Bitbucket webhooks go straight to $SERVER_TUNNEL_URL"
-fi
-
 # ---------- write .env on VM ----------
 log "Writing .env on VM..."
 ssh_vm "cd /opt/kodus-installer && cp .env.example .env && ./scripts/generate-secrets.sh" >/dev/null
@@ -697,6 +683,25 @@ fi
 # ---------- boot ----------
 log "Booting stack..."
 ssh_vm "cd /opt/kodus-installer && ./scripts/install.sh"
+
+# Bitbucket resolves a webhook's host before it accepts it, and refused quick
+# tunnel hosts for at least eight minutes after they came up ("URL resolution
+# failed"), so Kodus registered no hook. EC2's own hostname resolves from boot
+# and the security group already opens 3332. It is plain http, which install.sh
+# rightly refuses, so the switch happens after the install.
+if [ "$TEST_VM_PROVIDER" = "aws" ] && [ "${TARGET_FILTER_PROVIDER:-}" = "bitbucket" ]; then
+    SERVER_DNS=$(aws ec2 describe-instances \
+        --region "$AWS_REGION_E2E" --instance-ids "$SERVER_ID" \
+        --query 'Reservations[0].Instances[0].PublicDnsName' --output text)
+    [ -n "$SERVER_DNS" ] && [ "$SERVER_DNS" != "None" ] \
+        || { err "Instance $SERVER_ID has no public DNS name"; exit 1; }
+    SERVER_TUNNEL_URL="http://$SERVER_DNS:3332"
+    log "Pointing Bitbucket webhooks at $SERVER_TUNNEL_URL..."
+    ssh_vm "cd /opt/kodus-installer \
+        && sed -i 's|^GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK=.*|GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK=$SERVER_TUNNEL_URL/bitbucket/webhook|' .env \
+        && docker compose up -d --no-deps --force-recreate api worker webhooks \
+        && docker compose exec -T api printenv GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK"
+fi
 
 log "Waiting for services to respond..."
 HEALTH_FAILED=()
