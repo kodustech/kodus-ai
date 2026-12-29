@@ -939,6 +939,14 @@ describe('where a probe goes, and the status it asserts', () => {
                 ['Unauthenticated calls to `POST /v1/orders` answer 404.', 404],
                 ['`POST /v1/orders` sem token responde 404.', 404],
                 ['`POST /v1/orders` sem estar logado responde 400.', 400],
+                ['A `POST /v1/orders` with a missing token is answered with 404.', 404],
+                ['Without a session cookie, `POST /v1/orders` answers 404.', 404],
+                ['Without a token POST /v1/orders answers 404.', 404],
+                ['`POST /v1/orders` without an auth token header answers 400.', 400],
+                ['`POST /v1/orders` answers 404 without a token.', 404],
+                ['If the access token is missing, `POST /v1/orders` answers 400.', 400],
+                ['`POST /v1/orders` sem token de acesso responde 404.', 404],
+                ['Chamadas anônimas a `POST /v1/orders` respondem 404.', 404],
             ])('goes without the login: %s', (sentence, status) => {
                 expect(role(sentence, status)).toBeUndefined();
             });
@@ -948,6 +956,14 @@ describe('where a probe goes, and the status it asserts', () => {
                 ['`POST /v1/orders` without a push token answers 400.', 400],
                 ['`POST /v1/orders` for a kit not out of stock answers 200.', 200],
                 ['`POST /v1/orders` sem cupom responde 200.', 200],
+                ['`POST /v1/orders` with a missing session title answers 201.', 201],
+                ['`POST /v1/orders` without a token limit answers 201.', 201],
+                ['`POST /v1/orders` without a session cookie banner answers 201.', 201],
+                ["`POST /v1/orders` without the session's title answers 201.", 201],
+                ['`POST /v1/orders` without a token-limit answers 201.', 201],
+                ['When the push token is missing, `POST /v1/orders` answers 400.', 400],
+                ['`POST /v1/orders` sem token de push responde 400.', 400],
+                ['`POST /v1/orders` com avaliação anônima responde 201.', 201],
             ])('keeps the login: %s', (sentence, status) => {
                 expect(role(sentence, status)).toBe('buyer');
             });

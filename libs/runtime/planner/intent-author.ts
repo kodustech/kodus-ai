@@ -23,7 +23,7 @@ import { isDeniedBefore, nearQuoteOf, sentenceOf } from './near-quote';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-29.1';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-29.2';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -274,14 +274,28 @@ const ABOUT_ABSENCE = /\b(without|missing|absent|lacks?|omit\w*|sem|falta\w*|aus
 /** What signs a request in, by the words a sentence uses, with at most a word that says which one: "a push token" is none. */
 const LOGIN_NOUN = String.raw`(?:(?:valid|any|access|auth|bearer|session|user|user's|login|id)\s+)*(?:tokens?|sessions?|logins?|sign[-\s]?ins?|signing\s+in|logging\s+in|being\s+(?:signed|logged)\s+in|auth|authentication|authorization|credentials?|jwt|cookies?)`;
 const LOGIN_NOUN_PT = String.raw`(?:token|sess[ãa]o|login|autentica[çc][ãa]o|autoriza[çc][ãa]o|credencia(?:l|is)|cookie|estar\s+logad[oa]|se\s+autenticar|fazer\s+login)`;
+/**
+ * What may come after the login's word when it is the login that lacks: the end, a mark, or a word that goes on with the
+ * sentence. Any other word is what the login's word only qualifies ("a session title", "a token limit").
+ */
+const LOGIN_ENDS = String.raw`(?![\p{L}\p{N}_]|['’]s(?!\p{L})|-\p{L})(?!\s+(?!(?:${[
+    'headers?|value|at\\s+all|a|an|the|and|or|nor|but|then|so|if|when|while|as|by|for|from|in|into|of|on|to|with|via|it|they|this|that|which|who|we|you|there',
+    'is|are|was|were|be|has|have|had|do|does|did|can|cannot|could|must|may|might|should|shall|will|would|now|still|also|always|never|no|not|only|again|already|today|instead',
+    'answers?|returns?|responds?|replies|gets?|gives?|receives?|yields?|fails?|sees|reads?|creates?|goes|ends?|leads?|keeps?|works?|throws?|results?|redirects?|reaches|shows?|sends?|makes?|calls?',
+    'answered|returned|refused|rejected|denied|blocked|allowed|accepted|redirected|sent|given|get|post|put|patch|delete|head|options',
+].join('|')})(?![\p{L}\p{N}_]))[\p{L}\p{N}_])`;
+/** The same in Portuguese, where the qualified word comes after "de": "token de acesso" is a login, "token de push" none. */
+const LOGIN_ENDS_PT = String.raw`(?![\p{L}\p{N}_]|-\p{L})(?!\s+d[eao]s?\s+(?!(?:acesso|autentica\p{L}*|autoriza\p{L}*|sess[ãa]o|login|usu[áa]ri[oa]s?|api)(?!\p{L}))\p{L})`;
+/** Where the login's word may start as a subject: after an article or a mark, not after a word that says it is another thing ("the push token is missing"). */
+const LOGIN_STARTS = String.raw`(?<=^\s*|[^\p{L}\p{N}_\s'’-]\s*|(?<!\p{L})(?:an?|the|its|their|your|any|no|if|when|while|and|or|that|because)\s+)`;
 /** A sentence about a request nobody signed in: sent with a login, it checks something else. "Without a coupon" keeps its own. */
 const ABOUT_NO_LOGIN = new RegExp(
     [
-        String.raw`\b(?:without|missing|lacks?|lacking|omit\w*|with\s+no)\s+(?:(?:an?|the|its|their)\s+)?${LOGIN_NOUN}(?![\p{L}\p{N}_])`,
-        String.raw`\b${LOGIN_NOUN}\s+(?:is|are)\s+(?:missing|absent|not\s+(?:sent|given|present))\b`,
-        String.raw`\b(?:unauthenticated|anonymously|anonymous\s+(?:requests?|users?|callers?|visitors?|calls?)|not\s+(?:(?:signed|logged)[-\s]in|authenticated)|(?:signed|logged)[-\s]out)\b`,
-        String.raw`(?<!\p{L})(?:sem|falta\w*|omit\w*)\s+(?:(?:um|uma|o|a)\s+)?${LOGIN_NOUN_PT}(?!\p{L})`,
-        String.raw`(?<!\p{L})(?:deslogad[oa]s?|n[ãa]o\s+(?:autenticad|logad)[oa]s?|an[ôo]nim[oa]s?)(?!\p{L})`,
+        String.raw`\b(?:without|missing|lacks?|lacking|omit\w*|with\s+no)\s+(?:(?:an?|the|its|their)\s+)?${LOGIN_NOUN}${LOGIN_ENDS}`,
+        String.raw`${LOGIN_STARTS}${LOGIN_NOUN}\s+(?:is|are)\s+(?:missing|absent|not\s+(?:sent|given|present))\b`,
+        String.raw`\b(?:unauthenticated|(?:called|calling|requested|accessed|reached)\s+anonymously|anonymous\s+(?:requests?|users?|callers?|visitors?|calls?)|not\s+(?:(?:signed|logged)[-\s]in|authenticated)|(?:signed|logged)[-\s]out)\b`,
+        String.raw`(?<!\p{L})(?:sem|falta\w*|omit\w*)\s+(?:(?:um|uma|o|a)\s+)?${LOGIN_NOUN_PT}${LOGIN_ENDS_PT}`,
+        String.raw`(?<!\p{L})(?:deslogad[oa]s?|n[ãa]o\s+(?:autenticad|logad)[oa]s?|(?:requisi[çc](?:[ãa]o|[õo]es)|chamadas?|acessos?|usu[áa]ri[oa]s?|visitantes?)\s+an[ôo]nim[oa]s?)(?!\p{L})`,
     ].join('|'),
     'iu',
 );
