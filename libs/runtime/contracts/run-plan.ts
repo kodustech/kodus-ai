@@ -6,6 +6,7 @@ import { ROLE_LIMITS } from '@libs/runtime/protocol/recipe';
 import { ANY_METHOD, requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import type { EntryPoint } from '@libs/runtime/entry-points/extract';
 import type { AgentClaim } from '@libs/runtime/gate/gate';
+import { clipChars } from '@libs/runtime/redaction';
 import { CompareFieldSchema, decidesVerdict, type Probe, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { type IntentAssertion, type ProbeAssertions, ProbeAssertionsSchema, type StatedIntent } from './probe-assertions';
 import { type Given, GivenSchema, givenProblem, withSnakeCaptures } from './probe-given';
@@ -209,7 +210,7 @@ function cannotProveLines(raw: unknown): string[] {
             return what && why ? `${what}: ${why}` : undefined;
         })
         .filter((c): c is string => !!c)
-        .map((c) => c.slice(0, 500));
+        .map((c) => clipChars(c, 500));
 }
 
 /**

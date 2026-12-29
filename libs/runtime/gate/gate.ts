@@ -531,7 +531,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     for (const s of [...base, ...pr]) Object.keys(s.fields).forEach((f) => fields.add(f));
     const rounds = [...base, ...pr];
     const stepsAgree = rounds.every((s) => s.fields.steps === base[0].fields.steps);
-    const notCompared = [...fields].some((f) => isMeasureField(f) && base.some((s) => f in s.fields) && pr.some((s) => !(f in s.fields)));
+    const notCompared = [...fields].some((f) => isMeasureField(f) && rounds.some((s) => !(f in s.fields)));
     for (const f of [...fields]) if (isMeasureField(f) && (!stepsAgree || rounds.some((s) => !(f in s.fields)))) fields.delete(f);
     const isBackground = isBackgroundOf(rounds);
     // A page that logs errors on every round of both sides logs another number of them each time: 95 and then 94 is no behavior.

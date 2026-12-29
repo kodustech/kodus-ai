@@ -47,6 +47,7 @@ Imports these Runtime modules:
 - [`libs/runtime/gate`](../gate/AGENTS.md)
 - [`libs/runtime/probe`](../probe/AGENTS.md)
 - [`libs/runtime/protocol`](../protocol/AGENTS.md)
+- [`libs/runtime/redaction`](../redaction/AGENTS.md)
 - [`libs/runtime/run`](../run/AGENTS.md)
 
 Imported by:

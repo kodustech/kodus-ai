@@ -167,6 +167,9 @@ describe('browser intent checks', () => {
             ['Show orders by status in a section of their own.', "+  title: 'Orders by status: open and done'\n+  slack(`(orders by status: ${n})`)", { failures: 0, inconclusive: 1 }],
             ['Show orders by status and their totals together.', "+  title: 'orders by status'", { failures: 1, inconclusive: 0 }],
             ['Show orders by status and their totals together.', "-  title: 'Orders by status'\n+  title: 'orders by status'", { failures: 1, inconclusive: 0 }],
+            // Main wrote these words and the PR takes them away: another line with a capital does not explain the page without them.
+            ['Show orders by status and their totals together.', "-  title: 'orders by status'\n+  slack('Orders by status')", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', `+  title: 'Orders by status'\n+${'x'.repeat(2_000)} Orders by status`, { failures: 1, inconclusive: 0 }],
             ['Rename the list to "orders by status".', "+  title: 'Orders by status'", { failures: 1, inconclusive: 0 }],
             ['Show orders by status and their totals together.', '+  // orders by status', { failures: 1, inconclusive: 0 }],
             ['Rename the list to "Orders by status".', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],

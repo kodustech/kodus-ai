@@ -49,6 +49,7 @@ Imported by:
 - [`libs/runtime/api/application/use-cases`](../api/application/use-cases/AGENTS.md)
 - [`libs/runtime/blockers`](../blockers/AGENTS.md)
 - [`libs/runtime/blockers/rules`](../blockers/rules/AGENTS.md)
+- [`libs/runtime/contracts`](../contracts/AGENTS.md)
 - [`libs/runtime/gate`](../gate/AGENTS.md)
 - [`libs/runtime/planner`](../planner/AGENTS.md)
 - [`libs/runtime/probe`](../probe/AGENTS.md)

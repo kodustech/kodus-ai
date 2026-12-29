@@ -527,6 +527,11 @@ describe('what a plan declines (cannotProve)', () => {
         expect(out.cannotProve.some((line) => lineCovers(line, 'unmapped:apps/mobile/owner/undeclared.tsx'))).toBe(false);
     });
 
+    it('a long line is never cut inside a character', () => {
+        const [line] = checkPlanSubmission({ probes: [], cannotProve: [`${'a'.repeat(499)}😀 later`] }, { mapped: [], unmappedFiles: [] }).cannotProve;
+        expect(line).toBe('a'.repeat(499));
+    });
+
     it('accepts more lines than a plan keeps, and the answer to the worker still fits its contract', () => {
         const many = Array.from({ length: 250 }, (_, i) => `apps/mobile/owner/screen${i}.tsx`);
         const out = checkPlanSubmission({ probes: [], cannotProve: many.map((f) => `${f}: only the owner app shows it`) }, { mapped: [], unmappedFiles: many });

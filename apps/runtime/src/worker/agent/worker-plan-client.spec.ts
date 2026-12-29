@@ -1143,7 +1143,7 @@ describe('a planner that works on the running base machine', () => {
         const h = await fixture();
         const calls = script(turns(10), { at: 1, turn: words, times: 2 });
         expect((await agentOf(h, machine('ok')).plan(agentInput(h))).probes).toHaveLength(1);
-        expect(calls.slice(1, 4).map((c) => c.toolChoice?.type)).toEqual([expect.not.stringMatching('required'), expect.not.stringMatching('required'), 'required']);
+        expect(calls.slice(1, 4).map((c) => c.toolChoice?.type)).toEqual(['auto', 'auto', 'required']);
 
         const refuses = await fixture();
         script(turns(11), { at: 1, turn: words, times: 2 });

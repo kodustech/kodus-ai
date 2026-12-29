@@ -144,13 +144,15 @@ const quotedIn = (sentence: string, text: string): boolean =>
 /**
  * Whether the text is the author's own words and not what the page writes: the sentence does not quote it, and no line of
  * the diff has it ("Show remaining actions" for a page that writes "105 actions left") or one writes it in other letters
- * ("the stores left out" for a new section titled "Left out: ..."). A part of the page without it lacks nothing.
+ * ("the stores left out" for a new section titled "Left out: ..."). A part of the page without it lacks nothing. Where
+ * main wrote those very words and the PR takes them away, or in a line too long to read, the page does lack them.
  */
 export function onlyDescribed(text: string, sentence: string, files: readonly { patch?: string }[]): boolean {
     if (quotedIn(sentence, text)) return false;
     const lower = text.toLowerCase();
     const rows = files.flatMap((f) => (f.patch ?? '').split('\n')).filter((row) => row && !COMMENT_LINE.test(row));
     const having = rows.filter((row) => row.toLowerCase().includes(lower));
+    if (having.some((row) => row.length > MAX_ROW_CHARS || (row.startsWith('-') && row.includes(text)))) return false;
     return rows.length > 0 && (!having.length || having.some((row) => row.startsWith('+') && !row.includes(text)));
 }
 

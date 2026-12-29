@@ -98,6 +98,8 @@ describe('decideProbe with browser pixel diffs', () => {
         ]);
         expect(d).toMatchObject({ verdict: 'inconclusive', reason: SCREENSHOT_NOT_COMPARED, differingFields: [] });
         expect(decide([step('base', 1, { steps: OK, 'pixels.2': 'same' }), step('base', 2, { steps: OK }), step('pr', 1, { steps: OK })])).toMatchObject({ verdict: 'inconclusive', reason: SCREENSHOT_NOT_COMPARED });
+        // Main's second round lost its measure: a picture the PR changed is not hidden by it.
+        expect(decide([step('base', 1, { steps: OK, 'pixels.2': 'same' }), step('base', 2, { steps: OK }), step('pr', 1, { steps: OK, 'pixels.2': 'changed' })])).toMatchObject({ verdict: 'inconclusive', reason: SCREENSHOT_NOT_COMPARED });
     });
 
     it('a text that differs decides, whatever the picture', () => {
