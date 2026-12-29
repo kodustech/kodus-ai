@@ -441,14 +441,14 @@ function withInnerLabels(item: any): any {
 /**
  * A probe's spec with what the planner left out where there is only one thing it can mean: no time limit or window size
  * takes the one its own prompt shows, and an expectText that is only the text reads the element that shows it (never the
- * whole page: only its first 512 characters are compared). A text main does not show is still caught when the plan is
+ * whole page: only its first 512 characters are compared; a text with the selectors' own `>>` is refused). A text main does not show is still caught when the plan is
  * rehearsed. A real PR lost its three probes to these two, three times over.
  */
 function withPlainDefaults(spec: any): any {
     if (!spec || typeof spec !== 'object' || !['http', 'sql', 'browser'].includes(spec.kind)) return spec;
     const timed = { ...spec, timeoutMs: spec.timeoutMs ?? (spec.kind === 'browser' ? 60_000 : 30_000) };
     if (spec.kind !== 'browser') return timed;
-    const steps = Array.isArray(spec.steps) ? spec.steps.map((s: any) => (typeof s?.expectText === 'string' && /^[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : spec.steps;
+    const steps = Array.isArray(spec.steps) ? spec.steps.map((s: any) => (typeof s?.expectText === 'string' && /^(?!.*>>)[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : spec.steps;
     return { ...timed, viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
 }
 

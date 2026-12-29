@@ -114,6 +114,7 @@ describe('what a planner leaves out of a probe and can only mean one way', () =>
         expect(probes[0].probe.spec).toMatchObject({ timeoutMs: 5_000 });
         expect(planned({ kind: 'http', target, method: 'GET', path: '/x', timeoutMs: 'long' }).probes).toEqual([]);
         expect(planned({ kind: 'browser', steps: 'open the page' }).probes).toEqual([]);
+        expect(planned({ kind: 'browser', steps: [{ goto: '/' }, { expectText: 'Orders >> Paid' }] }).rejected).toEqual([{ reason: 'probe home: spec.steps.1.expectText: must be a list of two, ["selector", "text"]' }]);
     });
 });
 
