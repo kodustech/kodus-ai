@@ -132,7 +132,7 @@ describe('what a planner leaves out of a probe and can only mean one way', () =>
         expect(opened({ url: 'https://shop.example.test/orders' })).toContain('url');
         expect(opened({ url: '//shop.example.test/orders' })).toContain('url');
         // Without the pause the picture is taken before what the click set off is drawn: the planner names what to wait for.
-        expect(opened({ steps: [{ goto: '/' }, { click: '#a' }, { waitFor: 1_500 }, { screenshot: 'end' }] })).toContain('steps.2');
+        expect(opened({ steps: [{ goto: '/' }, { click: '#a' }, { waitFor: 1_500 }, { screenshot: 'end' }] })).toBe('probe home: spec.steps.2.waitFor: Invalid input: expected string, received number');
     });
 });
 

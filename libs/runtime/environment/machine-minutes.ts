@@ -8,8 +8,8 @@ import { type Blocked, type Consumer, HARD_EXPIRY_MINUTES } from './environment-
 // never both pass the day's last minutes: no machine is admitted that could
 // take the day past its limit.
 
-/** RUNTIME_MACHINE_MINUTES_PER_ORG_DAY when unset: about 166 machine hours a day. 0 = unlimited. */
-export const DEFAULT_MACHINE_MINUTES_PER_ORG_DAY = 10_000;
+/** RUNTIME_MACHINE_MINUTES_PER_ORG_DAY when unset: 0, no limit but the one the org sets for itself (Runtime settings). The minutes are counted all the same. */
+export const DEFAULT_MACHINE_MINUTES_PER_ORG_DAY = 0;
 
 /** The blocker signature of a claim the org's daily machine minutes cannot hold. */
 export const MACHINE_MINUTES_EXHAUSTED = 'machine_minutes_exhausted';

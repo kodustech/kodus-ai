@@ -9,7 +9,6 @@ import { RequestPullRequestRunUseCase } from '../application/use-cases/request-p
 import { RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { deterministicUuid } from '../domain/deterministic-id';
-import { COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
 import type { ProductEnvironment, PullRequestHead, RuntimeRepositorySettingsRecord } from '../domain/ports';
 import {
     MAX_PULL_REQUESTS_PER_READ,
@@ -19,7 +18,7 @@ import {
     type PullRequestRunRecord,
     type PullRequestRunsReader,
 } from '../domain/pull-request-runs';
-import { BASE_SHA, clock, config, FakeOutbox, ORG, OTHER_ORG, OTHER_REPO, realAuthorization, REPO, run, SHA, storeWith, TEAM, user } from './fixtures';
+import { ASKED_RUNS_LIMIT, BASE_SHA, clock, config, FakeOutbox, ORG, OTHER_ORG, OTHER_REPO, realAuthorization, REPO, run, SHA, storeWith, TEAM, user } from './fixtures';
 import { InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
 
 const owner = user(Role.OWNER);
@@ -291,11 +290,11 @@ describe('POST /runtime/pull-request-runs/request', () => {
     it('Run on this PR stops at the daily count of Runs asked by hand on that pull request, the one @kody runtime counts too', async () => {
         const recent = new Date().toISOString();
         const sha = (i: number) => i.toString(16).padStart(40, 'd');
-        const asked = Array.from({ length: COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY }, (_, i) => run({ trigger: i % 2 ? 'comment' : 'run_again', headSha: sha(i), requestedAt: recent }));
+        const asked = Array.from({ length: ASKED_RUNS_LIMIT }, (_, i) => run({ trigger: i % 2 ? 'comment' : 'run_again', headSha: sha(i), requestedAt: recent }));
         const full = await setup({ runs: asked });
         const refused = await full.uc.execute({ user: owner, body }).catch((e: any) => e);
         expect(refused.getStatus()).toBe(429);
-        expect(refused.message).toContain(`${COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY} Runs asked by hand`);
+        expect(refused.message).toContain(`${ASKED_RUNS_LIMIT} Runs asked by hand`);
         expect(full.outbox.rows).toHaveLength(0);
 
         // Runs older than a day no longer count.

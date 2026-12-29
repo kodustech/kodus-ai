@@ -32,7 +32,7 @@ export function loadWebhookReconcilerConfig(env: NodeJS.ProcessEnv = process.env
 
 /** Setups a push to an environment's default branch may start per environment per UTC day (API_RUNTIME_PUSH_SETUP_DAILY_LIMIT); 0 turns the push trigger off. */
 export function loadPushSetupConfig(env: NodeJS.ProcessEnv = process.env): PushSetupConfig {
-    return { dailyLimit: Math.min(envIntOr(env.API_RUNTIME_PUSH_SETUP_DAILY_LIMIT, DEFAULT_PUSH_SETUP_DAILY_LIMIT, 0), 1_000) };
+    return { dailyLimit: Math.min(envIntOr(env.API_RUNTIME_PUSH_SETUP_DAILY_LIMIT, DEFAULT_PUSH_SETUP_DAILY_LIMIT, 0), DEFAULT_PUSH_SETUP_DAILY_LIMIT) };
 }
 
 /**
@@ -87,8 +87,10 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logEr
     assertProductionSecret('API_RUNTIME_RUN_TOKEN_SECRET', env.API_RUNTIME_RUN_TOKEN_SECRET, production);
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
+    const askedRunsPerPrDay = askedRunsPerDayOf(env.API_RUNTIME_ASKED_RUNS_PER_PR_DAY);
     const orgDayDefault = orgDayDefaultOf(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, logError);
     const perRun = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_RUN (or API_RUNTIME_MAX_TOKENS_PER_RUN)', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN?.trim() || env.API_RUNTIME_MAX_TOKENS_PER_RUN, 400_000, logError);
+    const perSetup = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP', env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000, logError);
     const perPullRequest = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_PR', env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 1_200_000, logError);
     return {
         a2aBaseUrl: env.API_RUNTIME_A2A_BASE_URL || undefined,
@@ -109,7 +111,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logEr
             ...(orgDayDefault ? { perOrgPerDay: orgDayDefault } : {}),
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
-            perSetup: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000),
+            ...(perSetup !== undefined ? { perSetup } : {}),
             // Every fork Run of an org together, per day; unset, a quarter of the org's day, or no limit with none (fork-policy.ts forkDayLimit).
             ...(env.API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY ? { perForkPerDay: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY, 1) } : {}),
         },
@@ -122,7 +124,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logEr
         machineSize: { maxPreset: isMachineSizePreset(env.API_RUNTIME_MACHINE_SIZE_MAX) ? env.API_RUNTIME_MACHINE_SIZE_MAX : 'xlarge' },
         suiteCi: env.API_RUNTIME_SUITE_CI === 'true',
         revisionCommands: env.API_RUNTIME_REVISION_COMMANDS === 'true',
-        askedRunsPerPrDay: askedRunsPerDayOf(env.API_RUNTIME_ASKED_RUNS_PER_PR_DAY),
+        ...(askedRunsPerPrDay !== undefined ? { askedRunsPerPrDay } : {}),
         oncallUserIds: (env.API_RUNTIME_ONCALL_USER_IDS ?? '')
             .split(',')
             .map((s) => s.trim())

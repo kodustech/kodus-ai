@@ -165,19 +165,13 @@ export const conditionHolds = (c: RuleCondition, pr: PullRequestFacts) => {
 export const repositoryModeOf = (s: { mode?: RuntimeMode; pilot?: boolean } | undefined): RuntimeMode => s?.mode ?? (s?.pilot ? 'on_request' : 'off');
 
 /**
- * Runs asked by hand on one pull request (and environment) in any 24 hours:
- * `@kody runtime` comments, Run again and "Run on this PR" share the count
- * (application/asked-runs.ts). Each one boots machines and spends model
- * budget, and anyone allowed to ask can ask again and again. A
- * `@kody proof --all` (the e2e suite) is never refused by it. The default;
- * the deployment sets its own with API_RUNTIME_ASKED_RUNS_PER_PR_DAY.
+ * API_RUNTIME_ASKED_RUNS_PER_PR_DAY (1..10000): the Runs asked by hand on one pull request (and environment) in any 24
+ * hours, `@kody runtime` comments, Run again and "Run on this PR" together (application/asked-runs.ts). Unset, 0 or not a
+ * number: no limit. A `@kody proof --all` (the e2e suite) is never refused by it.
  */
-export const COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY = 100;
-
-/** API_RUNTIME_ASKED_RUNS_PER_PR_DAY (1..10000, default COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY); out of range or not a number is the default. */
-export function askedRunsPerDayOf(raw: string | undefined): number {
-    const n = raw === undefined || raw === '' ? NaN : Number(raw);
-    return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY;
+export function askedRunsPerDayOf(raw: string | undefined): number | undefined {
+    const n = raw?.trim() ? Number(raw) : NaN;
+    return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : undefined;
 }
 
 export type RunDecision =
