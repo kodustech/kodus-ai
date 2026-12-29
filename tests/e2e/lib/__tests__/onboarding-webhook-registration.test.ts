@@ -3,7 +3,9 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import onboardingWebhookRegistration from '../../scenarios/onboarding-webhook-registration.js';
+import onboardingWebhookRegistration, {
+    probeWebhookUrl,
+} from '../../scenarios/onboarding-webhook-registration.js';
 import type {
     Provider,
     RunContext,
@@ -220,4 +222,46 @@ test('onboarding-webhook-registration: FAILS when matching hook exists but is in
     } finally {
         cleanup();
     }
+});
+
+test('probeWebhookUrl: waits while the URL does not resolve and removes the probe hook', async () => {
+    let calls = 0;
+    const deleted: string[] = [];
+    const result = await probeWebhookUrl(
+        {
+            createWebhook: async () => {
+                calls += 1;
+                if (calls < 3) {
+                    throw new Error('HTTP 400 URL resolution failed');
+                }
+                return { id: 'probe' };
+            },
+            deleteWebhook: async (id: string) => {
+                deleted.push(id);
+            },
+        },
+        'https://abc.trycloudflare.com/bitbucket/webhook',
+        { intervalMs: 0 },
+    );
+    assert.equal(result.accepted, true);
+    assert.equal(result.attempts, 3);
+    assert.deepEqual(deleted, ['probe']);
+});
+
+test('probeWebhookUrl: returns any other refusal at once, with the provider answer', async () => {
+    let calls = 0;
+    const result = await probeWebhookUrl(
+        {
+            createWebhook: async () => {
+                calls += 1;
+                throw new Error('HTTP 403 missing scope');
+            },
+            deleteWebhook: async () => {},
+        },
+        'https://abc.trycloudflare.com/bitbucket/webhook',
+        { intervalMs: 0 },
+    );
+    assert.equal(calls, 1);
+    assert.equal(result.accepted, false);
+    assert.match(result.refusal ?? '', /403 missing scope/);
 });
