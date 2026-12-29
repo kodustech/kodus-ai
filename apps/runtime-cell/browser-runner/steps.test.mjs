@@ -77,6 +77,27 @@ test('an element that never appears is not_found; an internal selector is refuse
     assert.equal(refused[0].error, 'refused');
 });
 
+// Behavior (seen on a real dashboard): a dialog of the app was over the page, and "not found" sent the planner after another selector.
+test('a click another element is over is covered, not not_found', async () => {
+    const over = Object.assign(new Error('locator.click: Timeout 30000ms exceeded.\n  - <div class="dialog"></div> intercepts pointer events'), { name: 'TimeoutError' });
+    const page = { locator: () => ({ first: () => ({ click: async () => { throw over; } }) }) };
+    const out = await playSteps({ steps: [{ click: '#save' }], origin: 'http://h:1', page, shoot: async () => undefined, now: () => 1, deadline: 60_000 });
+    assert.equal(out[0].error, 'covered');
+});
+
+// Behavior (seen on a real single-page app): the page went from "/" to "/counter/menu" with no request, so nothing said it was opened.
+test('each step says the path of the page it left the browser on, only when the page is the app\'s', async () => {
+    const { page } = fakePage({ '#menu': 'Menu' });
+    let url = 'about:blank';
+    page.goto = async (u) => { url = u; };
+    const locator = page.locator;
+    page.locator = (sel) => ({ first: () => ({ ...locator(sel).first(), click: async () => { url = sel === '#out' ? 'https://pay.example/x' : 'http://h:1/counter/menu?table=9#top'; } }) });
+    page.url = () => url;
+    const steps = [{ goto: '/' }, { click: '#menu' }, { waitFor: '#menu' }, { click: '#out' }];
+    const out = await playSteps({ steps, origin: 'http://h:1', page, shoot: async () => undefined, now: () => 1, deadline: 60_000 });
+    assert.deepEqual(out.map((s) => s.page), ['/', '/counter/menu', '/counter/menu', undefined]);
+});
+
 test('the tar stream is ustar with 512-byte blocks', () => {
     const [header, data, pad] = tarEntry('result.json', Buffer.from('{}'));
     assert.equal(header.length, 512);

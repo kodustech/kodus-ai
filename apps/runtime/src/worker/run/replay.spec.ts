@@ -6,6 +6,7 @@ import { isWarmupProbe, ProbeSchema } from '@libs/runtime/probe';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { RecordedLlmGateway } from '../agent/llm-gateway';
 import { RuntimeAgent } from '../agent/runtime-agent';
+import { CanaryLeakError, HmacCanaryVault } from '../canary/canary';
 import type { StepRunner } from './ports';
 import { replayProbe, RunDeadlineError } from './replay';
 import { kindOf, proveSideFromSteps } from '@libs/runtime/run/side-outcome';
@@ -354,6 +355,33 @@ describe("the Run's own deadline", () => {
     it('starts no round, resets nothing and sends nothing once the deadline is reached', async () => {
         await expect(play(() => 1_000)).rejects.toBeInstanceOf(RunDeadlineError);
         expect(calls).toEqual([]);
+    });
+
+    // The round in flight used to run on past the limit: the sweeper cancelled the Run there, and what it had decided was lost.
+    it('leaves a round still going at the deadline, and sends nothing more for it', async () => {
+        const start = Date.now();
+        const resets: Array<() => void> = [];
+        const slow = { ...env, reset: (c: string) => (calls.push(`reset:${c}`), new Promise<void>((r) => void resets.push(r))) };
+        const played = replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: slow as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, deadlineAt: start + 30 });
+        // The machines answer their resets once the time is over: no round goes further.
+        setTimeout(() => resets.forEach((done) => done()), 60);
+        await expect(played).rejects.toBeInstanceOf(RunDeadlineError);
+        expect(Date.now() - start).toBeGreaterThanOrEqual(29);
+        await new Promise((r) => setTimeout(r, 5));
+        expect(calls.filter((c) => c.startsWith('probe'))).toEqual([]);
+    });
+
+    // Behavior: one side is stuck in its reset when the time ends; the other's answer, back seconds later, holds a canary.
+    it('a canary the other side brings back right after the deadline stops the Run', async () => {
+        const canaries = new HmacCanaryVault('k').forRun({ runId: RUN.runId, runToken: 't' });
+        const late = {
+            reset: async (c: string) => (c === 'b' ? new Promise<void>((r) => setTimeout(r, 90)) : undefined),
+            probe: async (_c: string, sent: Parameters<typeof isWarmupProbe>[0], stepId: string) => (await new Promise((r) => setTimeout(r, isWarmupProbe(sent) ? 0 : 60)), { stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, http: { status: 200, headers: {}, body: JSON.stringify({ seen: canaries[0].value }) }, requests: [] }),
+        };
+        const evidence = { organizationId: 'o', store: { put: async () => undefined } } as never;
+        await expect(
+            replayProbe({ run: RUN, index: 0, probe, claims: { base: 'b', pr: 'p' }, pinnedImageId: 'img', env: late as any, step: ((_n: string, fn: () => Promise<unknown>) => fn()) as StepRunner, deadlineAt: Date.now() + 30, canaries, evidence }),
+        ).rejects.toBeInstanceOf(CanaryLeakError);
     });
 
     it('plays the rounds as before while the deadline is ahead', async () => {

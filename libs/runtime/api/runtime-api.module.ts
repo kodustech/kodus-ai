@@ -62,6 +62,7 @@ import { credentialsReady } from '@libs/runtime/contracts/container-credentials'
 import { HttpEvidenceObjectReader } from './infrastructure/http-evidence-object.reader';
 import { RuntimePoolController } from './application/pool-controller.service';
 import { RuntimePoolSchedulerCron } from './infrastructure/runtime-pool-scheduler.cron';
+import { RuntimeTemplateSetupsCron } from './infrastructure/runtime-template-setups.cron';
 import { RuntimePullRequestSessionSweepCron } from './infrastructure/runtime-pr-session-sweep.cron';
 import { PgPullRequestSessionsReader } from './infrastructure/pg-pull-request-sessions.reader';
 import { RuntimePullRequestSessionSweep } from './application/use-cases/pull-request-session-sweep.use-case';
@@ -388,6 +389,7 @@ const useCases = [
         { provide: RUNTIME_LINKED_TASKS, useFactory: (mcp: MCPManagerService) => LinkedTasksAdapter.fromMcp(mcp), inject: [MCPManagerService] },
         RuntimePoolController,
         RuntimePoolSchedulerCron,
+        RuntimeTemplateSetupsCron,
         // A lost PR close: the sessions that hold its code are checked against the PR's state.
         {
             provide: RuntimePullRequestSessionSweep,

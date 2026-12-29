@@ -75,6 +75,18 @@ func onePixelPNG() []byte {
 // A browser round of a signed-in role whose app rotates the session: the new values are masked in the HAR, the
 // console and the step result before they leave the cell, the same as for an HTTP probe.
 func TestBrowserRoundOfASessionRoleMasksWhatTheAppRotated(t *testing.T) {
+	masksWhatTheAppRotated(t, func(p *protocol.BrowserProbe) { p.Role = ptr("admin") })
+}
+
+// The recipe's test user signs in inside the round: the tokens its app gave (Firebase keeps them in IndexedDB) are masked too.
+func TestBrowserRoundOfTheTestUserMasksWhatTheAppGave(t *testing.T) {
+	masksWhatTheAppRotated(t, func(p *protocol.BrowserProbe) {
+		p.Login = &protocol.BrowserProbeLogin{Path: "/login", EmailSelector: "#email", PasswordSelector: "#password", SubmitSelector: "#go", SignedInSelector: "nav", Email: "tester@example.test", Password: "synthetic-pass-0001"}
+	})
+}
+
+func masksWhatTheAppRotated(t *testing.T, signIn func(*protocol.BrowserProbe)) {
+	t.Helper()
 	store := newEvidenceStore(t)
 	runner := rotatingRunner{}
 	h := newHarness(t, func(c *Config) {
@@ -103,7 +115,7 @@ func TestBrowserRoundOfASessionRoleMasksWhatTheAppRotated(t *testing.T) {
 		store.grant(protocol.EvidenceUploadTypeHar, protocol.EvidenceContentTypeApplicationJSON, 10<<20, exp),
 	}}
 	body := browserProbeRun(ev)
-	body.Probe.Spec.Browser.Role = ptr("admin")
+	signIn(body.Probe.Spec.Browser)
 	if err := h.handle("claim-1", protocol.MessageTypeProbeRun, body); err != nil {
 		t.Fatal(err)
 	}

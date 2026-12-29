@@ -28,6 +28,7 @@ export type CoverageRow = {
     outsideDiff: boolean;
     /** The changed file this route reaches, by Kody's mapping (not coverage of the file). */
     via?: string;
+    alsoVia?: string[];
     mark: CoverageMark;
     label: string;
     tone: Tone;
@@ -329,6 +330,7 @@ export const coverageRows = (
             route: path.route,
             outsideDiff: path.outsideDiff,
             ...(path.via ? { via: path.via } : {}),
+            ...(path.alsoVia ? { alsoVia: path.alsoVia } : {}),
             mark: MARK[path.outcome],
             label: meta.label,
             tone: meta.tone,

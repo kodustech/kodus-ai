@@ -56,33 +56,6 @@ describe('RuntimePoolSchedulerCron', () => {
     });
 });
 
-describe('RuntimePoolSchedulerCron template setups', () => {
-    const saved = process.env.API_RUNTIME_ENABLED;
-    beforeEach(() => {
-        process.env.API_RUNTIME_ENABLED = 'true';
-    });
-    afterEach(() => {
-        if (saved === undefined) delete process.env.API_RUNTIME_ENABLED;
-        else process.env.API_RUNTIME_ENABLED = saved;
-    });
-
-    it('asks for the pending template setups under the same lock, before releasing it, even when the tick failed', async () => {
-        const order: string[] = [];
-        const templates = { run: jest.fn(async () => (order.push('templates'), { pending: 1, requested: 1, skipped: 0, failed: 0 })) };
-        const release = jest.fn(async () => void order.push('release'));
-        const cron = new RuntimePoolSchedulerCron({ tick: async () => Promise.reject(new Error('x')) } as any, { acquire: async () => ({ release }) } as any, { recordTick: () => undefined }, templates as any);
-        await cron.handleCron();
-        expect(order).toEqual(['templates', 'release']);
-    });
-
-    it('does not count a template pass that throws as a failed tick', async () => {
-        const ticks: string[] = [];
-        const cron = new RuntimePoolSchedulerCron({ tick: async () => ({ checked: 0 }) } as any, { acquire: async () => ({ release: async () => undefined }) } as any, { recordTick: (o) => ticks.push(o) }, { run: async () => Promise.reject(new Error('x')) } as any);
-        await cron.handleCron();
-        expect(ticks).toEqual(['ok']);
-    });
-});
-
 describe('RuntimePoolSchedulerCron suite baselines', () => {
     const saved = process.env.API_RUNTIME_ENABLED;
     beforeEach(() => {
@@ -93,20 +66,19 @@ describe('RuntimePoolSchedulerCron suite baselines', () => {
         else process.env.API_RUNTIME_ENABLED = saved;
     });
 
-    it('issues the pending baseline suite runs under the same lock, after the template setups and before releasing it', async () => {
+    it('issues the pending baseline suite runs under the same lock, before releasing it', async () => {
         const order: string[] = [];
-        const templates = { run: jest.fn(async () => (order.push('templates'), { pending: 0, requested: 0, skipped: 0, failed: 0 })) };
         const baselines = { run: jest.fn(async () => (order.push('baselines'), { pending: 1, requested: 1, skipped: 0, failed: 0 })) };
         const release = jest.fn(async () => void order.push('release'));
-        const cron = new RuntimePoolSchedulerCron({ tick: async () => ({ checked: 0 }) } as any, { acquire: async () => ({ release }) } as any, { recordTick: () => undefined }, templates as any, baselines as any);
+        const cron = new RuntimePoolSchedulerCron({ tick: async () => ({ checked: 0 }) } as any, { acquire: async () => ({ release }) } as any, { recordTick: () => undefined }, baselines as any);
         await cron.handleCron();
-        expect(order).toEqual(['templates', 'baselines', 'release']);
+        expect(order).toEqual(['baselines', 'release']);
     });
 
     it('does not count a baseline pass that throws as a failed tick, and still releases the lock', async () => {
         const ticks: string[] = [];
         const release = jest.fn(async () => undefined);
-        const cron = new RuntimePoolSchedulerCron({ tick: async () => ({ checked: 0 }) } as any, { acquire: async () => ({ release }) } as any, { recordTick: (o) => ticks.push(o) }, undefined, { run: async () => Promise.reject(new Error('x')) } as any);
+        const cron = new RuntimePoolSchedulerCron({ tick: async () => ({ checked: 0 }) } as any, { acquire: async () => ({ release }) } as any, { recordTick: (o) => ticks.push(o) }, { run: async () => Promise.reject(new Error('x')) } as any);
         await cron.handleCron();
         expect(ticks).toEqual(['ok']);
         expect(release).toHaveBeenCalled();

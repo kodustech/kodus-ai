@@ -182,3 +182,13 @@ func TestHandlerRoundTrip(t *testing.T) {
 		t.Fatal("observer accepted an invalid frame")
 	}
 }
+
+// Seen on a real app: "GET /cart/X%2Fsub%2FY" is one cart id to the app, and the log read it as three segments, so the
+// route the diff declares ("/cart/:cartId") was told as never tested.
+func TestTheLogKeepsAnEncodedSlashInsideItsSegment(t *testing.T) {
+	_, target := app(t)
+	res, err := New(Config{ImageID: "img-1", Targets: []Target{target}}).Run(context.Background(), step, httpProbe("GET", "/cart/X%2Fsub%2FY?full=1"))
+	if err != nil || len(res.Requests) != 1 || res.Requests[0].Route != "/cart/X%2Fsub%2FY" {
+		t.Fatalf("requests %+v, %v", res, err)
+	}
+}

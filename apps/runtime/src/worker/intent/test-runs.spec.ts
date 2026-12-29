@@ -4,8 +4,9 @@ import { FakeEnvironmentRuntime, type ExecRequest } from '@libs/runtime/environm
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { HmacCanaryVault } from '../canary/canary';
 import type { StepRunner } from '../run/ports';
+import { LATE_HALT_MS } from '../run/run-deadline';
 import { stableStepId } from '../run/step-id';
-import { runPlannedTests } from './test-runs';
+import { runPlannedTests, TEST_END_MARGIN_MS } from './test-runs';
 import { InMemoryEvidenceStore } from '../../shared/evidence/testing';
 
 const RUN = { runId: '7d0f3c1e-5b8a-4c2e-9f1d-2a3b4c5d6e7f', attempt: 1 };
@@ -34,6 +35,38 @@ function castingCell(env: FakeEnvironmentRuntime, store: InMemoryEvidenceStore, 
     };
     return asked;
 }
+
+describe("runPlannedTests at the end of the Run's time", () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('a test still running then is not_run, and no other one reaches the machines', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const exec = jest.spyOn(env, 'exec').mockImplementation(() => new Promise(() => undefined));
+        jest.useFakeTimers();
+        const runs = runPlannedTests({ run: RUN, tests, claims, env, step, deadlineAt: Date.now() + 20_000 });
+        await jest.advanceTimersByTimeAsync(20_000 + LATE_HALT_MS);
+        expect((await runs)[0]).toMatchObject({ base: 'not_run', pr: 'not_run' });
+        expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    // Behavior: the machine ends the test before the Run stops waiting, so what it printed is still read.
+    it('a test is given the time that is left and no more, and one cut by it did not fail', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const now = () => 1_000_000;
+        const result = (over: object) => ({ stepId: 's', exitCode: 1, stdout: '', stderr: '', truncated: false, durationMs: 5, transport: 'ok', ...over }) as never;
+        const exec = jest.spyOn(env, 'exec').mockImplementation(async (_c, req) => result({ durationMs: req.timeoutMs }));
+        const args = { run: RUN, tests, claims, env, step, now };
+        expect((await runPlannedTests({ ...args, deadlineAt: now() + 60_000 }))[0]).toMatchObject({ base: 'not_run', pr: 'not_run' });
+        expect(exec.mock.calls[0][1].timeoutMs).toBe(60_000 - TEST_END_MARGIN_MS);
+        exec.mockImplementation(async () => result({}));
+        expect((await runPlannedTests({ ...args, deadlineAt: now() + 60_000 }))[0]).toMatchObject({ base: 'fail', pr: 'fail' });
+        exec.mockClear();
+        expect((await runPlannedTests({ ...args, deadlineAt: now() + TEST_END_MARGIN_MS }))[0]).toMatchObject({ base: 'not_run', pr: 'not_run' });
+        expect(exec).not.toHaveBeenCalled();
+    });
+});
 
 describe('runPlannedTests evidence', () => {
     it('signs one cast grant per side, bound to that exec step, and keeps the cast refs it read back', async () => {

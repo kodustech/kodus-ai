@@ -1,8 +1,9 @@
 // What main and the PR answered, field by field (the finding card's
 // "Response" tab): from the first healthy round of each side, the compared
 // JSON fields whose values differ, or the first differing line of a body that
-// is not JSON. Shown only: the gate already decided from its own fields, and
-// nothing here reaches the PR comment (ADR-052). Amended for one case: the few
+// is not JSON; for a screen, what its steps read. The gate already decided from
+// its own fields; the intent classifier reads these values, and nothing here
+// reaches the PR comment (ADR-052). Amended for one case: the few
 // cleaned leaves a finding on an object or array field names (gate/leaf-changes.ts,
 // report `leafChanges`) do reach the comment, because the PR author needs the
 // leaf, not the field. The full table stays on the Run page.
@@ -21,7 +22,7 @@ export const RESPONSE_TEXT_LINE_MAX = 400;
 export interface ResponseDiff {
     /**
      * Gate field names (`json.user.email`, as `differingFields` names them;
-     * the body's root is `json`), or `line N` for a body that is not JSON, or
+     * the body's root is `json`; a screen's are `steps` and `step.N.value`), or `line N` for a body that is not JSON, or
      * `body` when one side answered JSON and the other did not. A value is
      * absent on the side that has no such field or line.
      */
@@ -40,7 +41,8 @@ export interface ResponseSample {
 export const REDACTED = '[redacted]';
 export const SECRET_KEY = /password|passwd|token|secret|key|authorization|cookie|header|credential|session/i;
 
-const isJsonField = (k: string) => k === 'json' || k.startsWith('json.');
+/** What a table row may show: the fields of a JSON answer, and of a screen how each step ended and the text a step read (gate/probe-fields.ts). */
+const isShownField = (k: string) => k === 'json' || k.startsWith('json.') || k === 'steps' || /^step\.\d+\.value$/.test(k);
 const isSecretPath = (path: string) => path.split('.').slice(1).some((seg) => SECRET_KEY.test(seg));
 
 export function clip(s: string): string {
@@ -130,7 +132,7 @@ export function responseDiffOf(args: {
     }
 
     const masked = new Set(args.masked ?? []);
-    const keys = new Set([...Object.keys(base.fields), ...Object.keys(pr.fields)].filter((k) => isJsonField(k) && !masked.has(k)));
+    const keys = new Set([...Object.keys(base.fields), ...Object.keys(pr.fields)].filter((k) => isShownField(k) && !masked.has(k)));
     const changed = [...keys].filter((k) => base.fields[k] !== pr.fields[k]);
     const decisive = (args.differing ?? []).filter((k) => changed.includes(k));
     const ordered = [...decisive, ...changed.filter((k) => !decisive.includes(k)).sort()];

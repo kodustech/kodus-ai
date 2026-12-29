@@ -1,6 +1,6 @@
 import { RUNTIME_CONTROL_ROUTING_KEY } from '@libs/runtime/run';
 
-import { decideBudget, setupBudgetLimits, startOfUtcDay, withOrgBudget } from '../domain/budget';
+import { DEFAULT_OUTPUT_TOKENS, decideBudget, planLlmCall, setupBudgetLimits, setupCeilingOf, startOfUtcDay, withOrgBudget } from '../domain/budget';
 import { forkDayLimit } from '../domain/fork-policy';
 import { loadRuntimeApiConfig } from '../infrastructure/runtime-api.config';
 import {
@@ -159,6 +159,8 @@ describe('Budget', () => {
         expect(decideBudget({ run: 0, pullRequest: 0, orgToday: 1_000 }, limits)).toMatchObject({ allowed: false, exhausted: 'org_day' });
         expect(decideBudget({ run: 40, pullRequest: 0, orgToday: 0 }, limits, 50)).toEqual({ allowed: true, remaining: 10 });
         expect(decideBudget({ run: 50, pullRequest: 0, orgToday: 0 }, limits, 500)).toEqual({ allowed: true, remaining: 50 });
+        // A Run limit of 0 is no limit, as the setting's 0 is.
+        expect(decideBudget({ run: 40, pullRequest: 0, orgToday: 0 }, { ...limits, perRun: 0 })).toEqual({ allowed: true, remaining: 250 });
         expect(startOfUtcDay(new Date('2026-10-29T23:59:00-03:00')).toISOString()).toBe('2026-10-30T00:00:00.000Z');
     });
 
@@ -205,8 +207,8 @@ describe('Budget', () => {
             expect(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY: '5e6' }, jest.fn()).llmBudget.perOrgPerDay).toBe(5_000_000);
         });
 
-        it("keeps today's fork share (1,250,000) when the org has no day limit; an explicit fork setting still wins", () => {
-            expect(forkDayLimit(withOrgBudget(open, null))).toBe(1_250_000);
+        it('gives forks no limit of their own when the org has no day limit; an explicit fork setting still holds', () => {
+            expect(forkDayLimit(withOrgBudget(open, null))).toBeUndefined();
             expect(forkDayLimit(withOrgBudget({ ...open, perForkPerDay: 2_000_000 }, null))).toBe(2_000_000);
             // With a day, a quarter of it, and a fork setting never above it.
             expect(forkDayLimit(withOrgBudget(open, 25_000_000))).toBe(6_250_000);
@@ -214,22 +216,39 @@ describe('Budget', () => {
         });
 
         it('an org day of 0 or below counts as none for the forks, never a zero share', () => {
-            expect(forkDayLimit({ perOrgPerDay: 0 })).toBe(1_250_000);
+            expect(forkDayLimit({ perOrgPerDay: 0 })).toBeUndefined();
             expect(forkDayLimit({ perOrgPerDay: -5, perForkPerDay: 2_000_000 })).toBe(2_000_000);
         });
 
         it("a fork refusal names the forks' day, not the organization's", () => {
             const spend = { run: 0, pullRequest: 0, orgToday: 1_250_000, forkToday: 1_250_000 };
-            expect(decideBudget(spend, withOrgBudget(open, null))).toEqual({ allowed: false, exhausted: 'fork_day', spent: 1_250_000, limit: 1_250_000 });
+            expect(decideBudget(spend, withOrgBudget(open, 5_000_000))).toEqual({ allowed: false, exhausted: 'fork_day', spent: 1_250_000, limit: 1_250_000 });
         });
+
+        // Behavior: nobody set a limit, so nothing a Run spent refuses its next call.
+        it('refuses nothing when no limit is set, for a Run of the org or of a fork', () => {
+            const none = loadRuntimeApiConfig({}).llmBudget;
+            const spend = { run: 9_000_000, pullRequest: 90_000_000, orgToday: 900_000_000, forkToday: 900_000_000 };
+            expect(decideBudget(spend, none)).toEqual({ allowed: true, remaining: Number.MAX_SAFE_INTEGER });
+            expect(planLlmCall(spend, none, { inputTokens: 100_000 })).toMatchObject({ allowed: true, maxOutputTokens: DEFAULT_OUTPUT_TOKENS });
+        });
+    });
+
+    it("a blank limit per Run leaves the operator's other one in force", () => {
+        const perRun = (own: string | undefined) => loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_RUN: own, API_RUNTIME_MAX_TOKENS_PER_RUN: '300000' }).llmBudget.perRun;
+        expect([undefined, '', '  '].map(perRun)).toEqual([300_000, 300_000, 300_000]);
+        expect(perRun('200000')).toBe(200_000);
+        expect(perRun('0')).toBeUndefined();
     });
 
     it('gives a setup its own ceiling, above a Run ceiling, and no per-PR limit', () => {
         // A Run's 200k cut the recipe author off mid-read (demo-calcom, 11/11): a setup reads far more of a repository.
         const cfg = loadRuntimeApiConfig({});
-        expect(cfg.llmBudget.perRun).toBe(400_000);
+        expect(cfg.llmBudget.perRun).toBeUndefined();
         const setup = setupBudgetLimits(withOrgBudget(cfg.llmBudget, 3_000_000));
-        expect(setup).toMatchObject({ perRun: 1_600_000, perPullRequest: Number.MAX_SAFE_INTEGER, perOrgPerDay: 3_000_000 });
+        expect(setup).toEqual({ perSetup: 1_600_000, perRun: 1_600_000, perOrgPerDay: 3_000_000 });
+        expect(setupCeilingOf(cfg.llmBudget)).toEqual({ maxTokens: 1_600_000 });
+        expect(setupCeilingOf(undefined)).toEqual({});
         expect(decideBudget({ run: 210_000, pullRequest: 0, orgToday: 0 }, setup)).toEqual({ allowed: true, remaining: 1_390_000 });
         // An operator can still lower it, and without the knob a setup keeps the Run's ceiling.
         expect(setupBudgetLimits(loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP: '250000' }).llmBudget).perRun).toBe(250_000);

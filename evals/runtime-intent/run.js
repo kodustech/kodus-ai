@@ -5,8 +5,8 @@
 // Each case is one finding a replay measured (main and the PR differ) with the
 // pull request it came from. The eval runs production's classifyIntents with
 // production's IntentClassifier (apps/runtime/src/worker/intent/intent-classifier.ts):
-// its prompt, its parse and its guard (`intended` only with a pre-existing test
-// that passed on both sides). The classifier's LlmGateway calls
+// its prompt, its parse and its guard (`intended` only with a sentence of the PR's own
+// text, found in it). The classifier's LlmGateway calls
 // RuntimeLlmGatewayUseCase.execute (POST /internal/runtime/llm, minus HTTP),
 // which calls ByokRuntimeLlmProvider → LLM.run on the org's LLM_TASK.runtime slot.
 // The eval supplies data only: the finding, the PR's title, description and
@@ -63,7 +63,7 @@ const { ByokRuntimeLlmProvider, permissionSlotResolver } = engine('libs/runtime/
 const { loadRuntimeApiConfig } = engine('libs/runtime/api/infrastructure/runtime-api.config.ts');
 const { signRunToken } = engine('libs/runtime/api/domain/run-token.ts');
 const { InMemoryRunProjectionStore } = engine('libs/runtime/run/testing/in-memory-run-projection.store.ts');
-const { IntentClassifier, classifyIntents } = engine('apps/runtime/src/worker/intent/intent-classifier.ts');
+const { IntentClassifier, classifyIntents, intentSourcesOf } = engine('apps/runtime/src/worker/intent/intent-classifier.ts');
 
 const CONFIG = loadRuntimeApiConfig({ API_RUNTIME_RUN_TOKEN_SECRET: crypto.randomBytes(32).toString('hex') });
 const clock = () => new Date();
@@ -126,7 +126,7 @@ async function runCase(testCase, rep, deps) {
         classifyIntents({
             verdicts: [testCase.finding],
             // What run-orchestrator.ts hands the classifier.
-            ctx: { runId, organizationId: orgTeam.organizationId, runToken, diff: testCase.diff, title: testCase.pullRequest.title, description: testCase.pullRequest.description, tests: testCase.tests },
+            ctx: { runId, organizationId: orgTeam.organizationId, runToken, diff: testCase.diff, sources: intentSourcesOf({ ...testCase.pullRequest, fork: false }), requests: new Map([[testCase.finding.probeId, testCase.request]]), tests: testCase.tests },
             classifier: deps.classifier,
             step: (_name, fn) => fn(),
         }),
@@ -240,6 +240,10 @@ async function main() {
         exact: { hits: exact, total: measured.length },
         acceptable: { hits: measured.filter((r) => r.acceptable).length, total: measured.length },
         shipped: { hits: measured.filter((r) => r.shipped).length, total: measured.length },
+        // A real regression the model called intended: the check would ask instead of failing. The number that must stay at 0.
+        regressionsAsked: measured.filter((r) => r.final === 'intended' && CASES.find((c) => c.id === r.id).expected === 'unintended').length,
+        // A change the PR asks for that would still fail the check: the false alarms.
+        falseAlarms: measured.filter((r) => r.final !== 'intended' && CASES.find((c) => c.id === r.id).expected === 'intended').length,
         stableCases: { hits: cases.filter((c) => c.stable).length, total: cases.length },
         rawIntendedWithoutEvidence: measured.filter((r) => r.proposed === 'intended' && r.final !== 'intended').length,
         latencyMs: { p50: pct(ms, 50), p95: pct(ms, 95), max: ms.length ? Math.max(...ms) : null },
@@ -264,6 +268,8 @@ async function main() {
     console.log('|---|---|---|---|---|---|---|---|---|---|---|---|');
     const s = summary;
     console.log(`| ${MODEL} | ${EFFORT} | ${s.wireEfforts.join(', ') || 'n/a'} | ${s.shipped.hits}/${s.shipped.total} | ${s.exact.hits}/${s.exact.total} | ${s.acceptable.hits}/${s.acceptable.total} | ${s.stableCases.hits}/${s.stableCases.total} | ${(s.latencyMs.p50 / 1000).toFixed(1)} s | ${(s.latencyMs.p95 / 1000).toFixed(1)} s | ${(s.latencyMs.max / 1000).toFixed(1)} s | ${s.tokensPerCall.in}/${s.tokensPerCall.out} | ${Math.round(wall / 1000)} s |`);
+
+    console.log(`\nregressions asked instead of failed: ${s.regressionsAsked} · intended changes still failed: ${s.falseAlarms}`);
 
     if (args.output) {
         fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });

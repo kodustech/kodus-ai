@@ -66,6 +66,26 @@ describe('capacity wait while the environment template builds', () => {
         expect(c.at()).toBeLessThanOrEqual(47 * 60_000);
     });
 
+    it('a template that ends past the room deadline leaves time to make the host, then takes the claim', async () => {
+        // The template took 31 min; its host was asked for a few seconds later (a plain refusal) and booted in 40 s.
+        const c = clockOf();
+        const min = 60_000;
+        const acquire = jest.fn(async () => (c.at() < 31 * min ? preparing : c.at() < 31.5 * min ? refused : c.at() < 32.2 * min ? booting : ready));
+        const r = await acquireWaitingForRoom({ acquire }, request, { until: 30 * min, now: c.now, sleep: c.sleep, backoffMs: [10_000], jitter: () => 1 });
+        expect(r.claim).toBe(ready);
+        expect(c.at()).toBeLessThan(33 * min);
+    });
+
+    it('a host that never comes after the template ends the wait at the host window, counted from the build', async () => {
+        const c = clockOf();
+        const min = 60_000;
+        const acquire = jest.fn(async () => (c.at() < 40 * min ? preparing : refused));
+        const r = await acquireWaitingForRoom({ acquire }, request, { until: 30 * min, hostBootWaitMaxMs: 5 * min, now: c.now, sleep: c.sleep, backoffMs: [10_000], jitter: () => 1 });
+        expect(r.claim).toBe(refused);
+        expect(c.at()).toBeGreaterThan(44 * min);
+        expect(c.at()).toBeLessThanOrEqual(45 * min);
+    });
+
     it('stops at the template wait cap even while the template still builds', async () => {
         const c = clockOf();
         const acquire = jest.fn(async () => preparing);

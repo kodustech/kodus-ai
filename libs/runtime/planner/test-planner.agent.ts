@@ -36,7 +36,6 @@ import { redactForModel, READ_LIMITS, type RepoReader, RepoPathError, repoPath }
 import { SEARCH_LIMITS, searchCode } from './code-search';
 import { changedLinesByFile, mergeRanges, type Range, WINDOW_LIMITS, windowedView } from './file-window';
 import type { EntryCandidate } from './import-graph/entry-finder';
-import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { entriesReaching, GRAPH_BUDGET_STOPS, type GraphOutcome, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
 import type { RunFileTexts } from './run-file-texts';
 
@@ -47,7 +46,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-26.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-29.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -66,11 +65,8 @@ export const TEST_PLANNER_LIMITS = {
     /**
      * Input plus output tokens of the first round, which reads the code (each
      * step resends the conversation, so a long trace costs more than its length).
-     * The use case lowers it to what the Run's budget reserved. The later rounds
-     * (laterRoundTokens) restart from the notes, so they need less: the three
-     * together are 80k + 50k + 50k = 180k, the 3 x 60k a Run's default 200k
-     * (DEFAULT_MAX_TOKENS_PER_RUN) already held, moved to the round that needs
-     * it. A Run stays under 200k and a PR (600k) under three Runs.
+     * The use case lowers it to what is left of a limit someone set. The later
+     * rounds (laterRoundTokens) restart from the notes, so they need less.
      */
     maxTokens: 80_000,
     laterRoundTokens: 50_000,
@@ -87,8 +83,10 @@ export const TEST_PLANNER_LIMITS = {
     stepGrowth: 8_000,
     /**
      * A live plan (LivePlanner): one conversation, whose commands and rehearsals answer in place, instead of three rounds
-     * that restart from notes. It may use the Run's tokens but these (livePlanTokens): the model gateway reserves each turn
-     * by the bytes it sends, three to four times its tokens, and refuses a turn that does not fit.
+     * that restart from notes. Its steps, its searches and its time bound it, never its tokens: each step sends the
+     * conversation again, so a plan on a large repository was cut after four to six steps, before its first request. Only
+     * when an operator set a limit per Run (RUNTIME_MAX_TOKENS_PER_RUN) does it keep these free (livePlanTokens): the model
+     * gateway reserves each turn by the bytes it sends, three to four times its tokens, and refuses a turn that does not fit.
      */
     liveTokensKept: 160_000,
     /**
@@ -118,13 +116,15 @@ export interface LivePlanner {
     /** Commands and the browser are off: the app has, or may have, the credential of an account the cell holds. True from the start on a machine an earlier planning used. */
     closed?(): boolean;
     /**
-     * Plays each http probe of a submission on base once, its given requests first, and says what base answered.
+     * Plays each http probe of a submission on base once (and each browser probe, when `rehearsesBrowser`), its given requests first, and says what base answered.
      * `routeWords`: the words a path of a kept sign-in may hold (known-access.ts routeWordsOf); absent, only the common ones.
      */
     rehearse(probes: PlannedProbe[], routeWords?: () => Promise<ReadonlySet<string>>): Promise<ReconAnswer[]>;
+    /** `rehearse` plays browser probes too, signed in as the replay signs them in. */
+    rehearsesBrowser?: boolean;
     /** Plays an exploration in a fresh browser on base and answers what the page showed; undefined: withheld, a credential was in it. */
     browse?(request: BrowserExploreRequest): Promise<BrowserExploreResult | undefined>;
-    /** What the Run may spend, when it is not the default (livePlanTokens). */
+    /** What the Run may spend, when an operator set a limit (livePlanTokens); absent, no limit. */
     maxTokensPerRun?: number;
     /** The app holds a secret (Claim.holdsAppSecret): the machine refuses commands and browsers. The planner tries its requests by submitting them (rehearse). */
     holdsAppSecret?: boolean;
@@ -135,9 +135,9 @@ export interface LivePlanner {
 /** The tokens a round of the plan may use: the first reads the repository, the later ones start from notes. */
 export const plannerRoundTokens = (round: number): number => (round === 0 ? TEST_PLANNER_LIMITS.maxTokens : TEST_PLANNER_LIMITS.laterRoundTokens);
 
-/** The tokens a live plan may use of a Run's: all but the larger of liveTokensKept and a fifth, and never under a first round's. */
-export const livePlanTokens = (perRun: number = DEFAULT_MAX_TOKENS_PER_RUN): number =>
-    Math.max(Math.min(perRun, TEST_PLANNER_LIMITS.maxTokens), perRun - Math.max(TEST_PLANNER_LIMITS.liveTokensKept, Math.ceil(perRun / 5)));
+/** The tokens a live plan may use of a Run's limit: all but the larger of liveTokensKept and a fifth, and never under a first round's. No limit set, no bound. */
+export const livePlanTokens = (perRun?: number): number =>
+    perRun === undefined ? Infinity : Math.max(Math.min(perRun, TEST_PLANNER_LIMITS.maxTokens), perRun - Math.max(TEST_PLANNER_LIMITS.liveTokensKept, Math.ceil(perRun / 5)));
 
 const EXEC_ROUNDS = `- ${EXEC_ON_BASE_TOOL}: shell commands on the base machine, which runs the built application and may hold no source code (only binaries and config). Calling it ends your round: the commands run, and a new round starts with their output, your notes and what Kody kept of your searches and reads. Use it for a fact only the running machine knows: a port, a config value, which prefix a route is really served under, and whether a candidate request reaches the code the diff changed (call it with curl, wget or node, whichever the image has; one command tries a path or two). Never to read source. The replay calls the probes on both machines, so do not use it to rehearse a finished plan: use it to find the request, then submit. Its image is often minimal (no curl, no compiler): try wget or node -e with fetch before you give up on a call.`;
 const EXEC_LIVE = `- ${EXEC_ON_BASE_TOOL}: shell commands on the base machine, where this application is running right now. They answer at once and you go on in the same conversation. This is how you test: call the app, read what it answers, correct the request, call again. Each command is its own shell: to use a value from one request in the next, chain them in one command with a variable (T=$(... sign in, take the token ...); curl -H "Authorization: Bearer $T" ...) or keep it in a file under /tmp; Kody masks tokens in what you read, so never copy one into a command. The image is often minimal (no curl, no compiler): try wget or node -e with fetch before you give up on a call. The machine may hold no source: read code with search_code and read_file. Commands and the browser end with the first submission that uses an account of the environment (a probe's or a given request's "role"): do what needs them before it.`;
@@ -146,12 +146,14 @@ const WORK_ROUNDS = `Most plans need the diff, a search or two for what reaches 
 const WORK_LIVE = `Then work as a tester with the application open in front of you:
 1. Read the diff and find in the code the request that runs the changed lines, with its full path, its guards and its valid input.
 2. When a guard asks for a signed-in user, get signed in next, before you read more of the changed code: read the sign-up and sign-in handlers (required fields, password rules, confirmation, the field that returns the token), then in your first commands create an account, sign in and call the route with that token. Reading everything first leaves no budget to test.
-3. Call the route on the base machine. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input. None of them is the end: read the code behind that answer, fix the request and call again until the handler answers.
+3. Call the route on the base machine. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input; a 200 whose body says it failed or found nothing is a refusal too. None of them is the end: read the code behind that answer, fix the request and call again until the handler answers.
 4. When it needs data (a team, a repository, an id), make it through the app's own routes, on the machine, and see each step work.
 5. Write that sequence as the probe with its given requests, and submit. Kody plays it on the base machine as you wrote it and answers what base said: fix what it doubts and submit again.
 A plan is done when its probe reached the changed code on base, not when it looks right. Decline a file only after you tried, and say in cannotProve what you called and what it answered.`;
 const BEFORE_ROUNDS = `- Before you submit a plan with no probe, or leave a file in cannotProve because you could not trace a route, explore with ${EXEC_ON_BASE_TOOL}: list what the base machine serves, and call a candidate route (with the path prefix the environment notes or the app's mounts give) to see that it answers and reaches the code. cannotProve is for what no request reaches, never for "the route was hard to find".`;
-const BEFORE_LIVE = `- Never submit a plan with no probe before you called a candidate route on the base machine and saw what it answered. cannotProve is for what no request reaches, never for "it needs a login" or "the route was hard to find". Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit, different from the ones your commands used.`;
+/** Seen live: a planner ran the job it meant to test, saw its one pending record used up, and declined the change as untestable. */
+const REPLAY_FROM_SEED = 'The replay that decides is different: before every round, on both sides, the data goes back to what the environment started with. A record your command or an earlier try used up, changed or deleted is there again, so a request that consumes seeded data (a job over the pending items) is still a good probe after you ran it, and "the seeded record was already used" is never a reason to decline.';
+const BEFORE_LIVE = `- Never submit a plan with no probe before you called a candidate route on the base machine and saw what it answered. cannotProve is for what no request reaches, never for "it needs a login" or "the route was hard to find". Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit, different from the ones your commands used. ${REPLAY_FROM_SEED}`;
 /** With a secret in the app, the rehearsal of a submission is the only way to ask the machine (LivePlanner.holdsAppSecret). */
 const execSecret = (plays: string) => `- There is no ${EXEC_ON_BASE_TOOL} and no browser in this run: the application holds a secret, and a command or a page could show it. Skip whatever a rule below says about commands on the base machine and about browser probes. Kody plays each http probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${plays}.`;
 const LIVE_PLAYS = `up to ${TEST_PLANNER_LIMITS.liveRehearsals} times`;
@@ -159,13 +161,13 @@ const ROUND_PLAYS = 'once: when an answer raises a doubt, one more round starts 
 const WORK_TRIES = `Then work in short tries:
 1. Read the diff and find in the code the request that runs the changed lines, with its full path, its guards and its valid input.
 2. When a guard asks for a signed-in user, read the sign-up and sign-in handlers and write the account as given requests.
-3. Submit early, as soon as you have a request worth trying: what base answers tells you more than another file. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input. Fix it from the code and submit again.`;
+3. Submit early, as soon as you have a request worth trying: what base answers tells you more than another file. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input; a 200 whose body says it failed or found nothing is a refusal too. Fix it from the code and submit again.`;
 const WORK_SECRET = `${WORK_TRIES}
 4. A changed file only a browser shows (a page's text, a style, a component) goes in cannotProve at once, with the reason "${NO_BROWSER_WITH_APP_SECRET}" and the cause other. Do not trace it.`;
-const SAME_MACHINE = 'Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit.';
+const SAME_MACHINE = `Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit. ${REPLAY_FROM_SEED}`;
 const BEFORE_SECRET = `- cannotProve is for what no http request shows, never for "the route was hard to find". ${SAME_MACHINE}`;
 /** Closed from the start (LivePlanner.closed): only submissions reach the machine, and every kind of probe and test may still be planned. */
-const EXEC_CLOSED = `- There is no ${EXEC_ON_BASE_TOOL} and no browser to explore with in this run: an account of the environment may be in use on the base machine. Skip whatever a rule below says about commands on the base machine. Kody plays each http probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${LIVE_PLAYS}. A browser probe or a repository test may be in the plan too: it runs later, in the replay, so write it from the code.`;
+const EXEC_CLOSED = `- There is no ${EXEC_ON_BASE_TOOL} and no browser to explore with in this run: an account of the environment may be in use on the base machine. Skip whatever a rule below says about commands on the base machine. Kody plays each http and browser probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${LIVE_PLAYS}. A repository test may be in the plan too: it runs later, in the replay, so write it from the code.`;
 const BEFORE_CLOSED = `- cannotProve is for what no request reaches, never for "the route was hard to find". ${SAME_MACHINE}`;
 
 /** How a tester looks for the bug, in no language or framework: the questions a change raises, asked before the probes are chosen. */
@@ -352,7 +354,7 @@ interface PlannerState {
      * replace one. Until the second reader's questions a played try, or one with no probe, may still leave one out. Absent: nothing was played.
      */
     proven?: PlannedProbe[];
-    /** The screens of the plan the second reader was asked about: base never plays one, so a later try may edit it, not drop it. */
+    /** The screens of the plan the second reader was asked about: a play on base says less of one than of a request, so a later try may edit it, not drop it. */
     screens?: PlannedProbe[];
     /** Tokens and steps of the second reader's turn: spent from the same plan. */
     challenge: { inputTokens: number; outputTokens: number; steps: number };
@@ -456,7 +458,19 @@ class TestPlannerStopPolicy implements AgentPolicy {
         const stepsKept = this.state.last ? 2 : this.live ? TEST_PLANNER_LIMITS.liveStepsKept : 3;
         this.state.roomToFix = !late && stepsLeft > 1 && this.spent(view) + 2 * next + reserve <= this.maxTokens;
         if (stepsLeft <= FINAL_STEPS) this.state.finalizing = true;
-        if (!late && (!next || this.spent(view) + stepsKept * next + reserve <= this.maxTokens)) return {};
+        if (!late && (!next || this.spent(view) + stepsKept * next + reserve <= this.maxTokens)) {
+            // The same room, counted in steps: a live plan first submitted in its last two learned from its rehearsal that no
+            // probe worked, with no step left to fix one. Every tool is back once that submission is answered.
+            if (this.state.finalizing || !this.live || this.state.last || stepsLeft > TEST_PLANNER_LIMITS.liveStepsKept + FINAL_STEPS) return {};
+            return {
+                activeTools: [SUBMIT_PLAN_TOOL],
+                injectNote: {
+                    role: 'user',
+                    content: `Call ${SUBMIT_PLAN_TOOL} now with what you found: Kody plays it on the base machine and tells you what did not work, and the steps left after that are for fixing it.`,
+                },
+                emit: [{ kind: 'force-finalize', detail: { reason: 'steps', stepsLeft } }],
+            };
+        }
         this.state.finalizing = true;
         return {
             activeTools: [SUBMIT_PLAN_TOOL],
@@ -874,12 +888,12 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
             inputSchema: {
                 type: 'object',
                 properties: {
-                    probes: { type: 'array', items: { type: 'object' }, description: `Each {entryPoint, via?, probe, assertions?, given?}; given is up to ${GIVEN_LIMITS.maxRequests} requests {method, path, headers?, body?, role?, capture?:{name:"$.data.id"}} that create the data the probe needs before it (the probe writes {{name}}; a capture path reads the answer's JSON body, so $.data.id, never $.json.data.id); HTTP assertions are {kind:"http",status:100..599,bodyIncludes?:literal substring}. Every nonempty HTTP body declares its Content-Type in spec.headers.` },
+                    probes: { type: 'array', items: { type: 'object' }, description: `Each {entryPoint, via?, probe, assertions?, given?}; given is up to ${GIVEN_LIMITS.maxRequests} requests {method, path, headers?, body?, role?, capture?:{name:"$.data.id", or "$" when the answer is the value itself as text}} that create the data the probe needs before it (the probe writes {{name}}; a capture path reads the answer's JSON body, so $.data.id, never $.json.data.id); HTTP assertions are {kind:"http",status:100..599,bodyIncludes?:literal substring}. Every nonempty HTTP body declares its Content-Type in spec.headers.` },
                     // A test belongs to one of entryPoints: with none, the plan has no tests field to fill.
                     ...(scope.mapped.length && !scope.holdsAppSecret ? { tests: { type: 'array', items: { type: 'object' }, description: 'Each {id, path, command, entryPoint}: entryPoint one of entryPoints.' } } : {}),
                     claims: { type: 'array', items: { type: 'object' }, description: 'Each {text, probeId?}.' },
                     intent: { type: 'string', description: 'One short sentence, at most 200 characters, of what this pull request changes for a user of the app (for example: changes the login section copy in the dashboard). Plain words, no code, no file paths.' },
-                    cannotProve: { type: 'array', items: { type: 'string' }, description: 'Each "<entry point or file>: <why>".' },
+                    cannotProve: { type: 'array', items: { type: 'string' }, description: 'Each "<entry point or file>: <why>"; one line may name a folder, "<folder>/: <why>", for every changed file below it that shares the reason.' },
                     cannotProveCauses: {
                         type: 'array',
                         items: { type: 'object' },
@@ -960,7 +974,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                     const screens = (state.screens ?? []).filter((s) => !has.has(s.probe.id));
                     return stand === checked.probes && !screens.length ? checked : keeping(checked, [...stand, ...screens]);
                 };
-                if (!problems.length && live && state.rehearsals < TEST_PLANNER_LIMITS.liveRehearsals && checked.probes.some((p) => p.probe.spec.kind === 'http')) {
+                if (!problems.length && live && state.rehearsals < TEST_PLANNER_LIMITS.liveRehearsals && checked.probes.some((p) => p.probe.spec.kind === 'http' || (p.probe.spec.kind === 'browser' && live.rehearsesBrowser))) {
                     state.rehearsals++;
                     answers = await live.rehearse(checked.probes);
                     played = true;

@@ -8,6 +8,7 @@
 
 import { appOrigin, disabledFeatures, resolverRules } from './app-host.mjs';
 import { installNetworkGuard, NetworkPolicyError } from './network-guard.mjs';
+import { sessionState } from './login.mjs';
 import { checkNetwork } from './service-routes.mjs';
 import { JobError } from './job-error.mjs';
 import { GOTO_TIMEOUT_MS, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
@@ -46,26 +47,6 @@ export function checkLoginJob(raw) {
     const v = raw.viewport;
     if (!Number.isInteger(v?.width) || !Number.isInteger(v?.height)) throw new JobError('invalid login viewport');
     return { mode: 'login', origin: raw.origin, network, script: { steps, signedIn }, secretFills: fills, viewport: v, timeoutMs: raw.timeoutMs };
-}
-
-/** The storage state's bound with IndexedDB, in UTF-8 bytes: the cell reads a session.json of at most 1 MiB (browser/login.go). */
-export const MAX_STATE_WITH_INDEXEDDB = 768 * 1024;
-
-/**
- * The context's storage state with IndexedDB (Firebase Auth keeps its signed-in user there). When an app's IndexedDB
- * would not fit what the cell reads, its largest databases (an offline cache) are left out one by one until it fits, so
- * the small database that holds the signed-in user stays beside the cookies and localStorage.
- */
-export async function sessionState(context) {
-    const state = await context.storageState({ indexedDB: true });
-    const bytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8');
-    const databases = (state.origins ?? []).flatMap((o) => (o.indexedDB ?? []).map((db) => ({ o, db, size: bytes(db) })));
-    databases.sort((a, b) => b.size - a.size);
-    for (const { o, db } of databases) {
-        if (bytes(state) <= MAX_STATE_WITH_INDEXEDDB) break;
-        o.indexedDB = o.indexedDB.filter((d) => d !== db);
-    }
-    return state;
 }
 
 /** A session credential the frontend sent: a scheme and a token (or a bare token), never Basic, never an empty one. */

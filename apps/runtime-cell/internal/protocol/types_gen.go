@@ -1236,6 +1236,7 @@ type BrowserStepError string
 const (
 	BrowserStepErrorTimeout    BrowserStepError = "timeout"
 	BrowserStepErrorNotFound   BrowserStepError = "not_found"
+	BrowserStepErrorCovered    BrowserStepError = "covered"
 	BrowserStepErrorMismatch   BrowserStepError = "mismatch"
 	BrowserStepErrorNavigation BrowserStepError = "navigation"
 	BrowserStepErrorRefused    BrowserStepError = "refused"
@@ -1252,6 +1253,7 @@ type BrowserStepOutcome struct {
 	Value      *string           `json:"value,omitempty"`
 	Error      *BrowserStepError `json:"error,omitempty"`
 	Screenshot *int64            `json:"screenshot,omitempty"`
+	Page       *string           `json:"page,omitempty"`
 }
 
 type PixelDiff struct {

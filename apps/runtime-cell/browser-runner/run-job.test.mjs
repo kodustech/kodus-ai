@@ -26,6 +26,7 @@ function fakePlaywright({ failAt, requests = [], screenshotFails = false, closeF
             await context.routeHandler({ request: () => req, fetch: async () => { throw new Error('ECONNRESET'); }, abort: async () => {}, fulfill: async () => {}, continue: async () => { streamed = true; calls.push(['continue', req.url()]); } });
             if (!streamed) context.emit('requestfailed', req); return;
         }
+        if (typeof spec.failed === 'string') req.failure = () => ({ errorText: spec.failed });
         if (spec.failed) context.emit('requestfailed', req);
         else if (!spec.pending) { context.emit('response', { request: () => req, status: () => spec.status ?? 200 }); context.emit('requestfinished', req); }
     };
@@ -194,6 +195,37 @@ test('files the guard cut are not held: thousands of them leave the round comple
     assert.deepEqual(out.result.network.map((r) => r.url), ['http://app.localhost:3000/api']);
 });
 
+// Seen live: the chat page was still asking for its avatars when the next step opened another page. Chromium dropped them,
+// Playwright never said how they ended, and the round was lost after waiting the whole drain.
+const twoPages = (left, { status = 200, late = () => {}, child = false } = {}) => {
+    const f = fakePlaywright(); let opened = 0;
+    const send = (type, path, nav = false) => { const req = { method: () => 'GET', url: () => `http://app.localhost:3000${path}`, resourceType: () => type, isNavigationRequest: () => nav, frame: () => ({ parentFrame: () => (child ? {} : null) }) }; f.context.emit('request', req); f.advance(f.now() + 5); return req; };
+    const answer = (req, code = 200) => { f.context.emit('response', { request: () => req, status: () => code }); f.context.emit('requestfinished', req); };
+    f.page.goto = async () => {
+        opened++;
+        const old = opened === 2 ? left.map((type) => send(type, '/left')) : [];
+        answer(send('document', `/page-${opened}`, true), opened === 2 ? status : 200);
+        if (opened === 2) late(f, old);
+        answer(send('xhr', `/api/${opened}`));
+    };
+    return { f, job: { ...input('lean'), steps: [{ goto: '/' }, { goto: '/next' }, { screenshot: 'next' }] } };
+};
+test('what a page still asked for when the steps opened another one is not awaited nor held against the round', async () => {
+    const { f, job } = twoPages(['image', 'font', 'fetch']);
+    const out = await execute(f, job);
+    assert.equal(out.result.networkComplete, true); assert.ok(f.now() <= 300, `waited ${f.now()} ms`);
+    assert.deepEqual(out.result.network.map((r) => new URL(r.url).pathname), ['/page-1', '/api/1', '/page-2', '/api/2']);
+    const cut = twoPages(['fetch'], { late: (g, old) => old.forEach((req) => g.context.emit('requestfailed', req)) });
+    assert.equal((await execute(cut.f, cut.job)).result.networkComplete, true);
+});
+test('a request the old page got answered in the end is measured, and one of a page still open is held', async () => {
+    const kept = twoPages(['fetch'], { late: (g, old) => old.forEach((req) => { g.context.emit('response', { request: () => req, status: () => 201 }); g.context.emit('requestfinished', req); }) });
+    const out = await execute(kept.f, kept.job);
+    assert.equal(out.result.networkComplete, true); assert.ok(out.result.network.some((r) => r.status === 201));
+    // A 204 leaves the page where it was, and an iframe's navigation replaces only the iframe.
+    for (const open of [twoPages(['fetch'], { status: 204 }), twoPages(['fetch'], { child: true })]) assert.equal((await execute(open.f, open.job)).result.networkComplete, false);
+});
+
 test('a page still loading as the round ends keeps its network incomplete', async () => {
     const f = fakePlaywright({ requests: [{}] }); let sent = false;
     const out = await execute(f, input('lean'), { sleep: async (ms) => {
@@ -340,6 +372,16 @@ test('a file the app could not serve is measured, and one that broke leaves the 
     assert.equal(missing.result.networkComplete, true); assert.deepEqual(missing.result.network.map((n) => n.status), [404]);
     const broken = await execute(fakePlaywright({ requests: [{ type: 'script', failed: true }] }));
     assert.equal(broken.result.networkComplete, false);
+});
+
+// Seen live: an app checks its connection with a HEAD it cancels as soon as the headers come, and every round of it was dropped.
+test('a request the page cancelled is not held against the round, and one the network broke is', async () => {
+    const api = { type: 'xhr', url: 'http://app.localhost:3000/api/me' }, check = (failed) => ({ type: 'fetch', method: 'HEAD', url: 'http://app.localhost:3000/', failed });
+    const { result } = await execute(fakePlaywright({ requests: [api, check('net::ERR_ABORTED')] }));
+    assert.equal(result.networkComplete, true); assert.deepEqual(result.network.map((n) => n.url), [api.url]);
+    assert.equal((await execute(fakePlaywright({ requests: [api, check('net::ERR_CONNECTION_RESET')] }))).result.networkComplete, false);
+    const many = await execute(fakePlaywright({ requests: [...Array.from({ length: 250 }, () => check('net::ERR_ABORTED')), api] }));
+    assert.equal(many.result.networkTruncated, false); assert.deepEqual(many.result.network.map((n) => n.url), [api.url]);
 });
 
 test('more than 200 calls or 200 broken files still leave the round truncated', async () => {

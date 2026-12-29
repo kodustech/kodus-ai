@@ -61,7 +61,7 @@ function fakeBrowser({ failOn } = {}) {
             waitFor: async ({ state, timeout }) => { calls.push(['waitFor', sel, state]); waits.push(timeout); if (failOn === sel) throw new Error('boom'); },
         }) }),
     };
-    const context = { newPage: async () => page, storageState: async () => ({ cookies: [{ name: 'sid', value: 'state' }], origins: [] }), close: async () => calls.push(['close']) };
+    const context = { newPage: async () => page, storageState: async (o) => { calls.push(['state', o]); return { cookies: [{ name: 'sid', value: 'state' }], origins: [] }; }, close: async () => calls.push(['close']) };
     return { calls, waits, browser: { newContext: async (o) => { calls.push(['context', o]); return context; } } };
 }
 const guardFake = (calls) => async () => ({ check() {}, bindPage() { calls.push(['bind']); }, retire() { calls.push(['retire']); } });
@@ -71,9 +71,21 @@ test('signing in fills the two fields, submits, waits for the signed-in mark and
     const f = fakeBrowser();
     const state = await signIn(args(f));
     assert.deepEqual(state.cookies.map((c) => c.name), ['sid']);
-    assert.deepEqual(f.calls.filter(([k]) => k !== 'context'), [['bind'], ['goto', 'http://app.localhost:3000/login', 5_000], ['fill', '#email', EMAIL], ['fill', '#password', PASSWORD], ['click', 'button[type=submit]'], ['waitFor', '#user-menu', 'visible'], ['retire'], ['close']]);
+    assert.deepEqual(f.calls.filter(([k]) => k !== 'context' && k !== 'state'), [['bind'], ['goto', 'http://app.localhost:3000/login', 5_000], ['fill', '#email', EMAIL], ['fill', '#password', PASSWORD], ['click', 'button[type=submit]'], ['waitFor', '#user-menu', 'visible'], ['retire'], ['close']]);
     const options = f.calls.find(([k]) => k === 'context')[1];
     assert.equal(options.recordVideo, undefined); assert.equal(options.recordHar, undefined);
+});
+
+// Firebase Auth keeps its signed-in user in IndexedDB: without it the recorded page opens on the welcome screen.
+test('the state carries IndexedDB', async () => {
+    const f = fakeBrowser(); await signIn(args(f));
+    assert.deepEqual(f.calls.find(([k]) => k === 'state'), ['state', { indexedDB: true }]);
+});
+
+test("the sign-in follows the app's own redirect after the form, as most apps answer it", async () => {
+    const f = fakeBrowser(); let given;
+    await signIn({ ...args(f), install: async (_context, options) => { given = options; return guardFake(f.calls)(); } });
+    assert.equal(given.followRedirects, true); assert.equal(given.origin, 'http://app.localhost:3000');
 });
 
 // A round starts from an app just reset: the sign-in is its first use, and every backend it calls answers cold.

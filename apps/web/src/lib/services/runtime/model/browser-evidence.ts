@@ -68,6 +68,7 @@ export type BrowserEvidenceView = {
 const WHY: Record<string, string> = {
     timeout: "timed out",
     not_found: "element not found",
+    covered: "another element was over it",
     mismatch: "text did not match",
     navigation: "page did not load",
     refused: "step refused",

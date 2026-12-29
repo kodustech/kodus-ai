@@ -181,6 +181,34 @@ function nextRoutes(file: ChangedFile): EntryPoint[] | undefined {
     );
 }
 
+const NITRO_FILE = /(?:^|\/)server\/(api|routes)\/(.+)\.[cm]?[jt]s$/;
+const NITRO_METHOD = /\.(get|post|put|patch|delete|head|options)$/;
+/** What makes a file of `server/api` a Nitro route and not a module that shares the folder's name: its default export is an event handler, the project's own wrapper of one included. */
+const NITRO_HANDLER = /export default (?:define)?\w*Handler ?(?:<[^()]{0,200}>)? ?\(/i;
+
+/**
+ * The route of a Nuxt (Nitro) server file, by its file conventions (nitro.build/guide/routing): `server/api/x.get.ts`
+ * serves GET /api/x and `server/routes/x.ts` serves /x with any method; `index` is its folder, `[id]` a param,
+ * `[...slug]` a catch-all, `(group)` no segment. The file is the declaration: the route is new with its file.
+ */
+function nitroRoute(file: ChangedFile): { method: string; route: string } | undefined {
+    const m = NITRO_FILE.exec(file.path);
+    if (!m || !NITRO_HANDLER.test(flat(codeOf(readable(file.content) ?? '', false, false)))) return undefined;
+    // `.dev` and `.prod` say in which build the file is served.
+    const stem = m[2].replace(/\.(?:dev|prod)$/, '');
+    const method = NITRO_METHOD.exec(stem)?.[1].toUpperCase();
+    const segments = [...(m[1] === 'api' ? ['api'] : []), ...stem.replace(NITRO_METHOD, '').split('/')]
+        .filter((s) => s && !/^\(.*\)$/.test(s))
+        .map((s) => s.replace(/^\[\.\.\.(.*)\]$/, '*$1').replace(/^\[(.+)\]$/, ':$1'));
+    if (segments[segments.length - 1] === 'index') segments.pop();
+    return { method: method ?? ANY_METHOD, route: '/' + segments.join('/') };
+}
+
+function nitroRoutes(file: ChangedFile): EntryPoint[] | undefined {
+    const nitro = nitroRoute(file);
+    return nitro && [ep('http_route', file.path, nitro.method, nitro.route, patchRows(file.patch).newFile)];
+}
+
 export interface RouteDecl {
     line: number;
     method: string;
@@ -237,11 +265,11 @@ function nodeRoute(text: string): { method: string; route: string } | undefined 
  * The source with its comments blanked and, with `nested`, everything inside
  * braces (a function, a class, an object) blanked too: what a module-scope
  * declaration can be read from. Strings are skipped whole, so a `'files/*'`
- * never opens a comment. Lines stay where they were. Regex literals are not
+ * never opens a comment; `strings: false` blanks them as well. Lines stay where they were. Regex literals are not
  * told apart: one with a quote or a brace can only blank more, so a prefix
  * read from it fails closed.
  */
-function codeOf(text: string, nested: boolean): string {
+function codeOf(text: string, nested: boolean, strings = true): string {
     const blank = (s: string) => s.replace(/[^\n]/g, ' ');
     let out = '';
     let depth = 0;
@@ -260,7 +288,7 @@ function codeOf(text: string, nested: boolean): string {
             let j = i + 1;
             while (j < text.length && text[j] !== c && (c === '`' || text[j] !== '\n')) j += text[j] === '\\' ? 2 : 1;
             const stop = Math.min(j + 1, text.length);
-            out += !nested || depth === 0 ? text.slice(i, stop) : blank(text.slice(i, stop));
+            out += strings && (!nested || depth === 0) ? text.slice(i, stop) : blank(text.slice(i, stop));
             i = stop;
             continue;
         }
@@ -418,6 +446,8 @@ export function routesServedBy(file: ChangedFile): string[] {
         const methods = HTTP_METHODS.filter((m) => nextExport(m).test(content));
         return (methods.length ? methods : [ANY_METHOD]).map((m) => `${m} ${next.route}`);
     }
+    const nitro = nitroRoute(file);
+    if (nitro) return [`${nitro.method} ${nitro.route}`];
     const content = readable(file.content);
     if (!content || !CODE.test(file.path)) return [];
     const table = routeTableRoutes(file.path, content);
@@ -444,6 +474,9 @@ function removedRoutes(file: ChangedFile): string[] {
     if (!removed.length) return [];
     const next = nextRoute(file.path);
     if (next) return next.page ? [] : HTTP_METHODS.filter((m) => removed.some((r) => nextExport(m).test(r))).map((m) => `${m} ${next.route}`);
+    // A Nitro file has no route in its text: its removed handler takes the path's route with it (a file moved to another path of the same route).
+    const nitro = nitroRoute({ path: file.path, content: removed.join('\n') });
+    if (nitro) return [`${nitro.method} ${nitro.route}`];
     const prefix = controllerPrefix(readable(file.content) ?? '') ?? '';
     const out: string[] = [];
     for (const row of removed) {
@@ -484,7 +517,7 @@ export function entryPointsOfFile(file: ChangedFile, recipe: ReadonlySet<string>
     // Documentation, or code whose tokens did not change (a comment, a blank line, layout): no request reaches a change.
     if (isDocumentation(file.path) || (CODE.test(file.path) && noEffectReason(file))) return [];
     if (!CODE.test(file.path)) return [ep('unmapped', file.path)];
-    const routes = nextRoutes(file) ?? tableRoutes(file) ?? handlerRoutes(file);
+    const routes = nextRoutes(file) ?? nitroRoutes(file) ?? tableRoutes(file) ?? handlerRoutes(file);
     return routes?.length ? routes : [ep('unmapped', file.path)];
 }
 

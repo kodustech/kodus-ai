@@ -1,4 +1,5 @@
 import { insertionOrderJson, sha256Hex } from '@libs/runtime/contracts/derive-id';
+import { lineCovers } from '@libs/runtime/contracts/run-plan';
 
 import type { RunProjectionStore, RuntimeRunProjection } from '@libs/runtime/run';
 
@@ -26,7 +27,9 @@ import type { AgentPlan } from '../agent/runtime-agent';
 // was used was taken again after the role existed, its two probes refused
 // again, and the reuse skipped the reconnaissance that would have named it.
 // The same holds for a probe answered 404 on every round (route_not_served): a
-// plan made against an app that did not serve the route is asked again. And for
+// plan made against an app that did not serve the route is asked again. Nor one
+// with a probe that was never sent (probe_not_sent): its preparation asks for
+// something the app does not have, and would fail the same way every time. And for
 // a plan that declined an entry point for want of a login (cause needs_login):
 // the PR comment asks for a test account, and the accounts the Run is given are
 // not in the key, so the next Run asks the planner again with what it has now.
@@ -94,14 +97,16 @@ function planOf(steps: Array<{ name: string; output: unknown }>): unknown {
     return late && !late.claimFailure ? late : undefined;
 }
 
-/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve ("<entry point>: <why>"). */
+/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve, by name or by a folder above it. */
 function declaresGaps(run: RuntimeRunProjection, plan: AgentPlan): boolean {
-    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => c.startsWith(`${u.entryPoint}:`)));
+    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => lineCovers(c, u.entryPoint)));
 }
 
-/** A Run in which a probe was refused on every round (the app wanted a credential the plan did not send): its plan is asked again. */
+const ASK_AGAIN: ReadonlySet<string> = new Set(['not_authenticated', 'route_not_served', 'probe_not_sent']);
+
+/** A Run in which a probe was refused on every round, or never sent: its plan is asked again. */
 function refusedProbes(run: RuntimeRunProjection): boolean {
-    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && (u.inconclusiveCause === 'not_authenticated' || u.inconclusiveCause === 'route_not_served'));
+    return (run.uncovered ?? []).some((u) => u.reason === 'inconclusive' && !!u.inconclusiveCause && ASK_AGAIN.has(u.inconclusiveCause));
 }
 
 /** A plan that declined an entry point because no test account could log in to it: its next Run asks again. */

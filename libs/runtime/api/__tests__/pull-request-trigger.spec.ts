@@ -578,22 +578,22 @@ describe('Runtime PR trigger (PR 2)', () => {
             expect(pool.onPullRequest).not.toHaveBeenCalled();
         });
 
-        it.each([undefined, null, 'require_approval', 'bogus'])('%s: the Run waits for a maintainer (no opt-out flag), on the fork budget', async (policy) => {
+        it.each([undefined, null, 'require_approval', 'bogus'])('%s: the Run waits for a maintainer (no opt-out flag)', async (policy) => {
             const { useCase, requested, pool } = await setup({ head: forkHead, forkPullRequests: policy as string | null | undefined });
             expect(await useCase.execute(event())).toMatchObject({ action: 'enqueued' });
             const [req] = requested();
             expect(req.pullRequest.fork).toBe(true);
             expect(req.pullRequest).not.toHaveProperty('forkApprovalRequired');
-            expect(req.budget!.maxTokens).toBe(Math.floor(config().llmBudget.perRun / 4));
+            expect(req.budget!.maxTokens).toBe(config().llmBudget.perRun);
             expect(pool.onPullRequest).not.toHaveBeenCalled();
         });
 
-        it('run: the Run starts without an approval, still on the fork budget and without warm-up', async () => {
+        it('run: the Run starts without an approval, without warm-up', async () => {
             const { useCase, requested, pool } = await setup({ head: forkHead, forkPullRequests: 'run' });
             expect(await useCase.execute(event())).toMatchObject({ action: 'enqueued' });
             const [req] = requested();
             expect(req.pullRequest).toMatchObject({ fork: true, forkApprovalRequired: false });
-            expect(req.budget!.maxTokens).toBe(Math.floor(config().llmBudget.perRun / 4));
+            expect(req.budget!.maxTokens).toBe(config().llmBudget.perRun);
             expect(pool.onPullRequest).not.toHaveBeenCalled();
         });
 
