@@ -65,19 +65,26 @@ const SEEDED_BEFORE_READY_MIN = 15;
 /** An instant or a clock ("21:46", "21:46:05") inside a text, as a page or an assistant's answer writes the time. */
 const TIME_IN_TEXT = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})|(?<![\d:.])(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\d:])/g;
 const DAY_MS = 86_400_000;
+/** Whole hours, more than any two times are apart: the difference stays positive under `%`. */
+const YEARS_OF_MINUTES = 60 * 24 * 366 * 1_000;
 
 const clockMs = (clock: string) => clock.split(':').reduce((ms, n, i) => ms + Number(n) * [3_600_000, 60_000, 1_000][i], 0);
+
+/**
+ * Whether a time carries the moment of the seed: data due "in two days" and a clock of an unknown zone keep its minutes of the hour,
+ * so those are what is read, a little before the app was ready.
+ */
+const keepsTheSeed = (timeMs: number, readyMs: number) => (Math.floor(readyMs / 60_000) - Math.floor(timeMs / 60_000) + YEARS_OF_MINUTES) % 60 <= SEEDED_BEFORE_READY_MIN;
 
 /** Whether this time of the base's answer became that one of the PR's by the distance between the two boots. */
 function movedByReady(base: string, pr: string, ready: ReadyTimes): boolean {
     const [instant, other] = [instantOf(base), instantOf(pr)];
-    if (instant !== undefined || other !== undefined) return instant !== undefined && other !== undefined && Math.abs(other - instant - (ready.pr - ready.base)) <= READY_JITTER_MS;
-    if (base.length !== pr.length) return false;
-    // The zone it is written in is not known: only its minutes tell that it is the moment of the seed, on both machines.
-    const seededAt = (clock: string, at: number) => (Math.floor(at / 60_000) - Math.floor(clockMs(clock) / 60_000) + 60 * 24 * 60) % 60 <= SEEDED_BEFORE_READY_MIN;
-    const day = (((clockMs(pr) - clockMs(base)) % DAY_MS) + DAY_MS) % DAY_MS;
-    const moved = day > DAY_MS / 2 ? day - DAY_MS : day;
-    return Math.abs(moved - (ready.pr - ready.base)) <= READY_JITTER_MS && seededAt(base, ready.base) && seededAt(pr, ready.pr);
+    if ((instant === undefined) !== (other === undefined) || (instant === undefined && base.length !== pr.length)) return false;
+    const [from, to] = [instant ?? clockMs(base), other ?? clockMs(pr)];
+    // A clock past midnight moved by minutes, not back by a day.
+    const day = (((to - from) % DAY_MS) + DAY_MS) % DAY_MS;
+    const moved = instant !== undefined ? to - from : day > DAY_MS / 2 ? day - DAY_MS : day;
+    return Math.abs(moved - (ready.pr - ready.base)) <= READY_JITTER_MS && keepsTheSeed(from, ready.base) && keepsTheSeed(to, ready.pr);
 }
 
 /**

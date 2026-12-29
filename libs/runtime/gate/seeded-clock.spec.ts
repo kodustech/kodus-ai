@@ -51,12 +51,14 @@ describe('textMovedWithTheBoot', () => {
         expect(named(week('21:46'), week('21:47'))).toEqual([F]);
         expect(named(week('21:47'), week('21:46'), { base: READY.pr, pr: READY.base })).toEqual([F]);
         expect(named('at 23:59', 'at 00:00', { base: Date.parse('2026-12-29T02:59:50Z'), pr: Date.parse('2026-12-29T03:00:40Z') })).toEqual([F]);
+        expect(named('due 2028-12-31T00:46:12Z', 'due 2028-12-31T00:47:20Z')).toEqual([F]);
         expect(named('due 2026-12-29T00:46:12Z, 21:46:12', 'due 2026-12-29T00:47:20Z, 21:47:20')).toEqual([F]);
     });
 
     it.each([
         ['another word changed too', week('21:46'), week('21:47', ', closed')],
         ['the clock is not the moment the machines were seeded', 'delivery at 19:10', 'delivery at 19:11'],
+        ['a date far from the seed moved as the boots did', 'until 2030-01-01T12:00:00Z', 'until 2030-01-01T12:01:00Z'],
         ['a clock moved farther than the boots are apart', week('21:46'), week('21:52')],
         ['one clock moved and another moved by an hour', `${week('21:46')} until 21:46`, `${week('21:47')} until 22:46`],
         ['a time was added', 'at 21:46', 'at 21:47 and 21:47'],
