@@ -785,6 +785,16 @@ describe('where a probe goes, and the status it asserts', () => {
         expect(servedRoutesOf([mounted], [...DECLARED, 'POST /v1/:kind'])).toEqual(asNamed);
     });
 
+    // Seen live (2026-12-29): the diff changed a validator, so no route it declares gave the mount, and 4 checks read 404 on both sides.
+    it('finds the mount of a route the diff does not declare, by the end of the planned one', () => {
+        const by = (...routes: string[]) => ask({ servedRoutes: servedRoutesOf(routes.map((r) => planned(r, `POST ${r}`)), []) }).probes.map((p) => (p.probe.spec as { path: string }).path);
+        expect(by('/shop-dev/us-central1/checkout/v1/orders')).toEqual(['/shop-dev/us-central1/checkout/v1/orders']);
+        expect(by('/checkout/v1/orders', '/checkout/v1/carts')).toEqual(['/checkout/v1/orders']);
+        // Two mounts say nothing; a route that ends otherwise gives none.
+        expect(by('/a/v1/orders', '/b/v1/orders')).toEqual([]);
+        expect(by('/checkout/v2/orders')).toEqual(['/v1/orders']);
+    });
+
     // Seen live (2026-12-28): one port served several apps by a host header and behind a sign-in, so all 7 checks of a PR
     // reached none of them and read as "not what the PR describes".
     describe('behind a host header and a sign-in', () => {

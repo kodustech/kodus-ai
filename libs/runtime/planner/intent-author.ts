@@ -234,6 +234,20 @@ export function servedRoutesOf(planned: readonly PlannedProbe[], declared: reado
     return [...out.values()];
 }
 
+/**
+ * The mount of a planned route whose end is this very path: `/shop/api` for `GET /orders/9` and `GET /shop/api/orders/:id`. The
+ * planner names a route as the app serves it, also one the diff does not declare (it changes what the route calls).
+ */
+function mountAbove(entryPoint: string, method: string, path: string): string | undefined {
+    const route = declaredRoute(entryPoint);
+    if (!route || !entryPoint.startsWith(`${method} `)) return undefined;
+    const all = pathSegments(route);
+    const mount = all.slice(0, Math.max(0, all.length - pathSegments(path).length));
+    const own = all.slice(mount.length);
+    if (!mount.length || mount.some((s) => /^[:{[*]/.test(s)) || !own.some((s, i) => s === pathSegments(path)[i])) return undefined;
+    return requestMatchesEntryPoint(`${method} /${own.join('/')}`, { method, route: `/${pathSegments(path).join('/')}` }) ? `/${mount.join('/')}` : undefined;
+}
+
 const sameAddress = (a: ServedRoute, b: ServedRoute) => a.target.service === b.target.service && a.target.port === b.target.port && a.prefix === b.prefix && isDeepStrictEqual(a.headers, b.headers);
 /** The one address every route given shares; undefined with none, or with two. */
 const oneAddress = (routes: readonly ServedRoute[]) => (routes.length && routes.every((r) => sameAddress(r, routes[0])) ? routes[0] : undefined);
@@ -250,7 +264,13 @@ function addressed<R extends { method: string; path: string; headers?: Record<st
 ): { request: R; target: HttpTarget; signIn?: SignIn } | undefined {
     const served = input.servedRoutes ?? [];
     const [path] = request.path.split('?');
-    const own = served.filter((r) => requestMatchesEntryPoint(r.entryPoint, { method: request.method, route: path }));
+    const named = served.filter((r) => requestMatchesEntryPoint(r.entryPoint, { method: request.method, route: path }));
+    const own = named.length
+        ? named
+        : served.flatMap((r) => {
+              const mount = mountAbove(r.entryPoint, request.method, path);
+              return mount === undefined ? [] : [{ ...r, prefix: `${r.prefix}${mount}` }];
+          });
     const at = oneAddress(own) ?? (own.length ? undefined : oneAddress(served));
     if (!at) return input.severalTargets || own.length ? undefined : { request, target: input.target };
     const mounted = at.prefix === '' || path === at.prefix || path.startsWith(`${at.prefix}/`);
