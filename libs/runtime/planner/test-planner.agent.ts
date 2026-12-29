@@ -46,7 +46,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-28.5';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-29.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -151,7 +151,9 @@ const WORK_LIVE = `Then work as a tester with the application open in front of y
 5. Write that sequence as the probe with its given requests, and submit. Kody plays it on the base machine as you wrote it and answers what base said: fix what it doubts and submit again.
 A plan is done when its probe reached the changed code on base, not when it looks right. Decline a file only after you tried, and say in cannotProve what you called and what it answered.`;
 const BEFORE_ROUNDS = `- Before you submit a plan with no probe, or leave a file in cannotProve because you could not trace a route, explore with ${EXEC_ON_BASE_TOOL}: list what the base machine serves, and call a candidate route (with the path prefix the environment notes or the app's mounts give) to see that it answers and reaches the code. cannotProve is for what no request reaches, never for "the route was hard to find".`;
-const BEFORE_LIVE = `- Never submit a plan with no probe before you called a candidate route on the base machine and saw what it answered. cannotProve is for what no request reaches, never for "it needs a login" or "the route was hard to find". Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit, different from the ones your commands used.`;
+/** Seen live: a planner ran the job it meant to test, saw its one pending record used up, and declined the change as untestable. */
+const REPLAY_FROM_SEED = 'The replay that decides is different: before every round, on both sides, the data goes back to what the environment started with. A record your command or an earlier try used up, changed or deleted is there again, so a request that consumes seeded data (a job over the pending items) is still a good probe after you ran it, and "the seeded record was already used" is never a reason to decline.';
+const BEFORE_LIVE = `- Never submit a plan with no probe before you called a candidate route on the base machine and saw what it answered. cannotProve is for what no request reaches, never for "it needs a login" or "the route was hard to find". Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit, different from the ones your commands used. ${REPLAY_FROM_SEED}`;
 /** With a secret in the app, the rehearsal of a submission is the only way to ask the machine (LivePlanner.holdsAppSecret). */
 const execSecret = (plays: string) => `- There is no ${EXEC_ON_BASE_TOOL} and no browser in this run: the application holds a secret, and a command or a page could show it. Skip whatever a rule below says about commands on the base machine and about browser probes. Kody plays each http probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${plays}.`;
 const LIVE_PLAYS = `up to ${TEST_PLANNER_LIMITS.liveRehearsals} times`;
@@ -162,7 +164,7 @@ const WORK_TRIES = `Then work in short tries:
 3. Submit early, as soon as you have a request worth trying: what base answers tells you more than another file. A 404 or 405 is a wrong path or method; a 401 or 403 is a missing account; a 400 or 422 is a wrong input; a 200 whose body says it failed or found nothing is a refusal too. Fix it from the code and submit again.`;
 const WORK_SECRET = `${WORK_TRIES}
 4. A changed file only a browser shows (a page's text, a style, a component) goes in cannotProve at once, with the reason "${NO_BROWSER_WITH_APP_SECRET}" and the cause other. Do not trace it.`;
-const SAME_MACHINE = 'Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit.';
+const SAME_MACHINE = `Each submission is played on the same machine, which is not reset in between: give the records you create (an address, a name) new values each time you submit. ${REPLAY_FROM_SEED}`;
 const BEFORE_SECRET = `- cannotProve is for what no http request shows, never for "the route was hard to find". ${SAME_MACHINE}`;
 /** Closed from the start (LivePlanner.closed): only submissions reach the machine, and every kind of probe and test may still be planned. */
 const EXEC_CLOSED = `- There is no ${EXEC_ON_BASE_TOOL} and no browser to explore with in this run: an account of the environment may be in use on the base machine. Skip whatever a rule below says about commands on the base machine. Kody plays each http and browser probe of a plan you submit on the running base application, its given requests first, and answers what base said, ${LIVE_PLAYS}. A repository test may be in the plan too: it runs later, in the replay, so write it from the code.`;
