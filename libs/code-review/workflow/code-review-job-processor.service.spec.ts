@@ -496,7 +496,8 @@ describe('CodeReviewJobProcessorService', () => {
             );
             expect(warn).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    message: expect.stringContaining('no longer owned'),
+                    message:
+                        'Job lease no longer owned when marking the failure — leaving the row to the worker that took it over',
                     metadata: expect.objectContaining({
                         jobId: 'job-1',
                         instanceId: 'instance-1',
@@ -569,9 +570,8 @@ describe('CodeReviewJobProcessorService', () => {
 
             expect(warn).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    message: expect.stringContaining(
-                        'live worker owns the row',
-                    ),
+                    message:
+                        'Not failing the job — a live worker owns the row, so the outcome is its to record',
                     metadata: expect.objectContaining({
                         jobId: 'job-1',
                         organizationId: 'org-1',
@@ -593,16 +593,13 @@ describe('CodeReviewJobProcessorService', () => {
             // is still fenced, though — on "no live owner" rather than on a lease,
             // because a redelivery of the same jobId can be consumed while
             // another worker runs it (#1902 review).
-            rateLimitGate.check.mockRejectedValue(
-                new RateLimitError({ resetAt: new Date() }),
-            );
+            const rateLimited = new RateLimitError({ resetAt: new Date() });
+            rateLimitGate.check.mockRejectedValue(rateLimited);
             // The row is free, so the guarded write lands and the failure is
             // recorded and republished.
             jobRepository.update.mockResolvedValue(true);
 
-            await expect(service.process('job-1')).rejects.toThrow(
-                /rate limit/i,
-            );
+            await expect(service.process('job-1')).rejects.toBe(rateLimited);
 
             const failureCall = jobRepository.update.mock.calls.find(
                 ([, data]) => data?.status === JobStatus.FAILED,

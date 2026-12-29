@@ -659,10 +659,12 @@ describe('OutboxRelayService.reapStaleProcessingJobs', () => {
             'job-code',
             'job-impl',
         ]);
+        expect(rows.map((row: any) => row.payload.payload)).toEqual([
+            { jobId: 'job-code', workflowType: 'CODE_REVIEW' },
+            { jobId: 'job-impl', workflowType: 'CHECK_IMPLEMENTATION' },
+        ]);
         for (const row of rows) {
             expect(row.payload.event_name).toBe('workflow.jobs.resumed');
-            expect(row.payload.payload.jobId).toBe(row.jobId);
-            expect(row.payload.payload.workflowType).toBeDefined();
             expect(row.nextAttemptAt).toBeInstanceOf(Date);
         }
     });

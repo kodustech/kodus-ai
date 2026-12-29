@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+
 import { OutboxMessage } from '../../domain/interfaces/outbox-message.interface';
 import { OutboxMessageRepository } from './outbox-message.repository';
 import {
@@ -18,6 +20,11 @@ jest.mock('@nestjs/typeorm', () => ({
     InjectRepository: () => () => undefined,
 }));
 jest.mock('typeorm', () => ({ LessThan: (value: unknown) => value }));
+// Real uuids unless a case pins the ones it asserts.
+jest.mock('crypto', () => {
+    const actual = jest.requireActual('crypto');
+    return { ...actual, randomUUID: jest.fn(actual.randomUUID) };
+});
 jest.mock('./schemas/outbox-message.model', () => ({
     OutboxMessageModel: class {},
     OutboxStatus: { READY: 'READY' },
@@ -96,11 +103,11 @@ describe('OutboxMessageRepository atomic batch', () => {
     });
 
     it.each([
-        { failSave: 2, failUpdate: -1 },
-        { failSave: -1, failUpdate: 2 },
+        { failSave: 2, failUpdate: -1, refused: 'fixture-save-refused' },
+        { failSave: -1, failUpdate: 2, refused: 'fixture-update-refused' },
     ])(
         'rolls back the whole batch if a save or envelope update fails: %j',
-        async ({ failSave, failUpdate }) => {
+        async ({ failSave, failUpdate, refused }) => {
             const f = fixture(failSave, failUpdate);
             await expect(
                 (f.repo as any).createBatch([
@@ -108,7 +115,7 @@ describe('OutboxMessageRepository atomic batch', () => {
                     message(2),
                     message(3),
                 ]),
-            ).rejects.toThrow('fixture-');
+            ).rejects.toThrow(new Error(refused));
             expect(f.transaction).toHaveBeenCalledTimes(1);
             expect(f.visible).toEqual([]);
             expect(f.global.save).not.toHaveBeenCalled();
@@ -162,6 +169,9 @@ describe('OutboxMessageRepository.createMany', () => {
     });
 
     it('writes the whole batch with one save and no per-row follow-up update', async () => {
+        (randomUUID as jest.Mock)
+            .mockReturnValueOnce('6f1c2a9e-3b7d-4e05-9a41-0c8d2f6b1e73')
+            .mockReturnValueOnce('b84e0d17-52c6-4f9a-8e3b-7a1d5c90f24e');
         const rows = (await repo.createMany([
             message('job-a', 'CODE_REVIEW'),
             message('job-b', 'CHECK_IMPLEMENTATION'),
@@ -175,9 +185,10 @@ describe('OutboxMessageRepository.createMany', () => {
 
         // The message id is the row uuid, which is what the single-row path
         // ends up storing, and it is known before the insert here.
-        const uuids = rows.map((row) => row.uuid);
-        expect(uuids[0]).toBeTruthy();
-        expect(uuids[0]).not.toEqual(uuids[1]);
+        expect(rows.map((row) => row.uuid)).toEqual([
+            '6f1c2a9e-3b7d-4e05-9a41-0c8d2f6b1e73',
+            'b84e0d17-52c6-4f9a-8e3b-7a1d5c90f24e',
+        ]);
         for (const [index, row] of rows.entries()) {
             expect(row.payload.messageId).toBe(row.uuid);
             expect(row.status).toBe(OutboxStatus.READY);
