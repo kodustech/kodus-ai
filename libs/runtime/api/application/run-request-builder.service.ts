@@ -42,6 +42,7 @@ import {
     type RuntimeSettingsStore,
 } from '../domain/ports';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
+import { RuntimeOtherEnvironmentsFiles } from './other-environments-files.service';
 import { sealForRuntime } from './secret-sealer';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { RuntimePullRequestDescriptions } from './pr-author-description.service';
@@ -163,6 +164,8 @@ export class RuntimeRunRequestBuilder {
         @Inject(RuntimePullRequestDescriptions)
         private readonly descriptions?: RuntimePullRequestDescriptions,
         @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
+        // Required by Nest; a builder made without it (the older tests) counts every changed file as the environment's own.
+        @Inject(RuntimeOtherEnvironmentsFiles) private readonly otherEnvironments?: Pick<RuntimeOtherEnvironmentsFiles, 'of'>,
     ) {}
 
     /** The tasks the PR links, within a budget: a slow or failing tracker never holds up the Run, it only leaves them out. */
@@ -264,6 +267,8 @@ export class RuntimeRunRequestBuilder {
         // An external finding's plan is closed: it plays only the probes the product admitted.
         const kept = input.trigger === 'external_finding' ? [] : await this.keptChecksOf(env.organizationId, env.environmentId, own.repositoryId);
         const grants = await this.bindings?.pin(env, runId, !head.fork && !botAuthored(head) && input.trigger !== 'external_finding', environment.configurationRevision);
+        // A scope's globs are of the environment's own repository: a member repository's PR has none to read.
+        const filesOfOthers = own.repositoryId === env.repositoryId && input.trigger !== 'external_finding' ? ((await this.otherEnvironments?.of(env, diff)) ?? []) : [];
         return RuntimeRunRequestedSchema.parse({
             ...(grants?.roles ? { configuredRoles: grants.roles } : {}),
             ...(grants?.logins ? { configuredLogins: grants.logins } : {}),
@@ -300,6 +305,7 @@ export class RuntimeRunRequestBuilder {
                 ...(environment.setupKey ? { setupKey: environment.setupKey } : {}),
                 expose: environment.expose ?? [],
                 ...(environment.services?.length ? { services: environment.services } : {}),
+                ...(filesOfOthers.length ? { filesOfOtherEnvironments: filesOfOthers } : {}),
             },
             ...diffForRun(diff),
             ...tokens,

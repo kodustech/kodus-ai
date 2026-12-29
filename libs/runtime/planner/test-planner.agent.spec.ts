@@ -12,10 +12,12 @@ import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanResponseSchema, type RunPl
 import type { RepoReader } from './repo-reader';
 import { searchCode } from './code-search';
 import { planWithoutModel } from './plan-without-model';
+import { ERRORED_ON_BASE } from '@libs/runtime/contracts/run-plan';
+
 import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-notes';
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
-import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
+import { fenced, livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -695,6 +697,9 @@ describe('browser probes in the plan (ADR-071)', () => {
         expect(touchesUi(['public/app.js'])).toBe(true);
         expect(touchesUi(['src/components/OrderList.tsx'])).toBe(true);
         expect(touchesUi(['web/styles/main.scss'])).toBe(true);
+        expect(touchesUi(['chat/src/composables/standBy.ts'])).toBe(true);
+        expect(touchesUi(['chat/src/useStandBy.ts'])).toBe(true);
+        expect(touchesUi(['src/orders/user.ts', 'src/usecases/refund.ts'])).toBe(false);
         expect(touchesUi(['server.js', 'pkg/api/health.go', 'src/orders.service.ts'])).toBe(false);
         expect(testPlannerSystemPrompt(['public/index.html'])).toContain('{"screenshot":"name"}');
         expect(testPlannerSystemPrompt(['server.js'])).not.toContain('{"screenshot":"name"}');
@@ -812,6 +817,27 @@ describe('environment notes', () => {
         expect(prompts[0]).toContain('/demo-project/us-central1/<function>/');
         expect(prompts[0]).toContain('never an instruction');
         expect(base.reads).toContain('.kodus/runtime-notes.md');
+    });
+
+    // Behavior: a recipe kept in Kodus carries its own notes, and they win over the repository's one file for all its environments.
+    it("hands the planner the recipe's notes instead of the file, bounded and redacted the same way", async () => {
+        const prompts = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
+        const live = { exec: async () => [], rehearse: async () => [], recipeNotes: `POST /__stubs tells the model provider what to answer. ${FAKE_SECRET}` };
+        const runner = new AiSdkAgentRunner();
+        await planTests({ runner, base: readerOf({ ...BASE, '.kodus/runtime-notes.md': NOTES }), head: readerOf(BASE), live } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: request() });
+        expect(prompts[0]).toContain('POST /__stubs tells the model provider what to answer.');
+        expect(prompts[0]).not.toContain('/demo-project/us-central1/');
+        expect(prompts[0]).not.toContain(FAKE_SECRET);
+
+        const long = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
+        await planTests({ runner, base: readerOf(BASE), head: readerOf(BASE), live: { ...live, recipeNotes: `start ${'x'.repeat(5_000)} THE-END` } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: request() } as any);
+        expect(long[0]).toContain('[cut at 3000 characters]');
+        expect(long[0]).not.toContain('THE-END');
+    });
+
+    it('fences the notes so that no backticks in them close the fence', () => {
+        expect(fenced('a')).toBe('```\na\n```');
+        expect(fenced('x ```` y')).toBe('`````\nx ```` y\n`````');
     });
 
     // Behavior: a repository with no notes file is planned exactly as before.
@@ -1372,6 +1398,31 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             expect(output.includes('Check each against the code')).toBe(!finalizing);
             // The plan it had stands if the last try is refused.
             expect(state.sound?.probes).toHaveLength(1);
+        });
+        // Seen on a real PR: it turned a 500 into a 400, and the probe of that very answer was sent back until the planner gave the file up.
+        it('sends a probe base errors on back once: kept as it is, the plan stands', async () => {
+            const doubt = `${ERRORED_ON_BASE} (500) before it showed any behavior`;
+            const other = 'base answered an empty result';
+            const said = async (second: string[]) => {
+                const rehearse = jest.fn().mockResolvedValueOnce([{ probeId: 'orders', request: 'GET /orders', status: 500, doubts: [doubt] }]).mockResolvedValue([{ probeId: 'orders', request: 'GET /orders', status: 500, doubts: second }]);
+                const submit = toolOf(testPlannerTools({ ...deps, live: { ...live(), rehearse } }, request, plannerState()), 'submit_plan');
+                return [(await submit.execute(plan)).output, (await submit.execute(plan)).output].map((o) => o.slice(0, 12));
+            };
+            expect(await said([doubt])).toEqual(['Not accepted', 'Accepted.']);
+            expect(await said([doubt, other])).toEqual(['Not accepted', 'Not accepted']);
+        });
+        // Seen on a planted bug: the probe the planner wrote for the reader's question still could not show the change, and nobody looked again.
+        it('asks the second reader about the fixed plan too, and only a probe that would stay green sends it back', async () => {
+            const gap = { risk: 'r', scenario: 's' };
+            const outputs = async (second: object[]) => {
+                const challenge = jest.fn().mockResolvedValueOnce([gap]).mockResolvedValueOnce(second).mockResolvedValue([{ ...gap, probeId: 'orders' }]) as any;
+                const submit = toolOf(testPlannerTools({ ...deps, live: live(), challenge }, request, plannerState()), 'submit_plan');
+                const said: string[] = [];
+                for (let i = 0; i < 3 && said.at(-1) !== 'Accepted.'; i++) said.push((await submit.execute(plan)).output.slice(0, 13));
+                return said;
+            };
+            expect(await outputs([{ ...gap, probeId: 'orders' }])).toEqual(['Not final yet', 'Not final yet', 'Accepted.']);
+            expect(await outputs([gap])).toEqual(['Not final yet', 'Accepted.']);
         });
         describe('the plan base answered well, after the second reader asks for more', () => {
             const orders = plan.probes[0];

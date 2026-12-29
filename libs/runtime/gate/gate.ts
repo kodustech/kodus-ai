@@ -198,16 +198,63 @@ const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
  */
 export const EMPTY_ON_BOTH_SIDES = 'both sides answered an empty result on every round, so the probe could not tell the change apart';
 const EMPTY_JSON_LEAVES = new Set(['[]', '{}', 'null', '0', '""']);
+/**
+ * The start of the reason of a probe both sides answered with an acknowledgment alone (a 204, an empty body, `{"success":true}`):
+ * the request was taken, and what the changed code did with it is in no compared field. It leaves its entry point to another
+ * probe that reads the effect (run-state.ts). The reconnaissance asks the planner for that read on the same rule (plan-recon.ts).
+ */
+export const ACKNOWLEDGED_ONLY = 'both sides only acknowledged the request, so what it did was not compared';
+/** The SHA-256 of the bodies that say no more than the status: none, `OK`, `ok`. */
+const ACKNOWLEDGED_BODIES = new Set([
+    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    '565339bc4d33d72817b583024112eb7f5cdf3e5eef0252d6ec1b9c9a94e12bb3',
+    '2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df',
+]);
+/** What an envelope says beside its data: how the call went, never what it answered. A `status` with another word is a record's own. */
+const ENVELOPE_LEAVES: ReadonlyArray<[field: RegExp, value: RegExp]> = [
+    [/^json\.(success|ok|received|accepted|acknowledged)$/i, /^true$/],
+    [/^json\.(status|result)$/i, /^("(success|succeeded|ok|accepted|received|queued)"|20\d)$/i],
+    [/^json\.(code|status_?code)$/i, /^("(success|ok)"|20\d|0)$/i],
+    [/^json\.(error|errors|warnings)$/i, /^(null|""|\[\]|\{\}|false)$/],
+];
+/** An envelope's data that is a sentence on how the call went ("Webhook processed successfully"). */
+const ACKNOWLEDGED_TEXT = /^"[^"]*\b(successfully|received|accepted|queued|enqueued|processed)\b[^"]*"$/i;
+const envelopeLeaf = ([field, value]: [string, string]) => ENVELOPE_LEAVES.some(([f, v]) => f.test(field) && v.test(value));
+/** What an empty list comes with: its page, its window and its time zone, which the request or a default set. */
+const LIST_FRAME: ReadonlyArray<[field: RegExp, value: RegExp]> = [
+    [/\.(page|page_?size|per_?page|limit|offset|skip|take)$/i, /^\d+$/],
+    [/\.has_?(more|next|prev|previous)(_?page)?$/i, /^false$/],
+    [/\.(time_?zone|tz)$/i, /^"[^"]*"$/],
+    [/\.(from|to|since|until|start|end|start_?date|end_?date|start_?at|end_?at)$/i, /^"\d{4}-\d\d-\d\d[^"]*"$/],
+];
+const frameLeaf = ([field, value]: [string, string]) => LIST_FRAME.some(([f, v]) => f.test(field) && v.test(value));
+const jsonLeaves = (fields: Record<string, string>) => Object.entries(fields).filter(([k]) => k === 'json' || k.startsWith('json.') || k.startsWith('json['));
+/** The leaves that hold what the call answered: without a JSON-RPC frame, an envelope's own words, and the message beside them. */
+function contentLeaves(fields: Record<string, string>): [string, string][] {
+    const leaves = jsonLeaves(fields);
+    const rpc = 'json.jsonrpc' in fields;
+    const enveloped = leaves.some(envelopeLeaf);
+    return leaves.filter((l) => !envelopeLeaf(l) && !(rpc && (l[0] === 'json.jsonrpc' || l[0] === 'json.id')) && !(enveloped && (l[0] === 'json.message' || (l[0] === 'json.data' && ACKNOWLEDGED_TEXT.test(l[1])))));
+}
 
 /**
  * A 2xx answer whose JSON holds no item: the body is [] or {}, or every leaf is an empty list, object, null, "" or 0 with one
- * empty list or object among them. The reconnaissance asks the planner for data on the same rule (plan-recon.ts).
+ * empty list or object among them, whatever envelope, page or date window it comes in. `{"data":null}` in an envelope is one
+ * too. The reconnaissance asks the planner for data on the same rule (plan-recon.ts).
  */
 export function emptyJsonAnswer(fields: Record<string, string>): boolean {
     if (!/^2\d\d$/.test(fields.status ?? '')) return false;
-    const leaves = Object.entries(fields).filter(([k]) => k === 'json' || k.startsWith('json.') || k.startsWith('json['));
-    if (!leaves.length) return false;
-    return leaves.every(([, v]) => EMPTY_JSON_LEAVES.has(v)) && leaves.some(([, v]) => v === '[]' || v === '{}');
+    const content = contentLeaves(fields).filter((l) => !frameLeaf(l));
+    if (!content.length) return false;
+    if (content.length === 1 && content[0][1] === 'null' && /^json(\.data|\.result)?$/.test(content[0][0])) return true;
+    return content.every(([, v]) => EMPTY_JSON_LEAVES.has(v)) && content.some(([, v]) => v === '[]' || v === '{}');
+}
+
+/** A 2xx answer that says the request was taken and nothing of what it did: no body, `OK`, or an envelope around nothing. */
+export function acknowledgedOnly(fields: Record<string, string>): boolean {
+    if (!/^2\d\d$/.test(fields.status ?? '')) return false;
+    if (fields.json === 'not_json') return ACKNOWLEDGED_BODIES.has(fields['body.sha256'] ?? '');
+    return jsonLeaves(fields).some(envelopeLeaf) && contentLeaves(fields).length === 0;
 }
 /** The reason of a probe both sides refused inside a 2xx answer: the refusal came before what the probe meant to run. */
 export const REFUSED_ON_BOTH_SIDES = 'both sides refused the request in the body of a successful answer: send a request the app accepts, or name the refusal it tests in bodyIncludes';
@@ -242,6 +289,8 @@ export function refusedJsonAnswer(fields: Record<string, string>): boolean {
  * probe failing, never pre-existing evidence (a malformed payload once hid the change a mirror PR planted).
  */
 export const REQUEST_FAILED_BOTH_SIDES = 'the request errored the same way on both sides, against its own expectation';
+/** The start of the reason of a probe that expected a server error and got it on both sides: the error came before anything the change does. */
+export const ERROR_EXPECTED_BOTH_SIDES = 'both sides answered the same server error, so nothing of the change was compared';
 const requestFailedStatus = (status: string | undefined) => status !== undefined && (/^5\d\d$/.test(status) || status === '400' || status === '422');
 /** A browser round's `steps` field (`ok` or `fail:<why>` per step, probe-fields.ts) whose first step failed. */
 const firstBrowserStepFailed = (steps: string | undefined) => typeof steps === 'string' && steps.startsWith('fail:');
@@ -718,11 +767,18 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (refusedInBody && (!opts.namesAnswer || (opts.namesAnswer === 'planner' && onBase === 'fails'))) {
             return verdict('inconclusive', REFUSED_ON_BOTH_SIDES, { maskedFields: masked });
         }
+        // A server error the plan expected, on both sides: the environment lacks what the request needs. Only the PR's own words make an error the behavior under test.
+        if (refused !== undefined && /^5\d\d$/.test(refused) && opts.namesAnswer !== 'author' && rounds.every((s) => s.fields.status === refused)) {
+            return verdict('inconclusive', `${ERROR_EXPECTED_BOTH_SIDES} (status ${refused}): make what the request needs with given requests, or take another route to the code`, { maskedFields: masked });
+        }
         if (onBase === 'fails') {
             return verdict('pre_existing', 'the expected behavior fails the same way on base and PR', { maskedFields: masked });
         }
         if (rounds.every((s) => emptyJsonAnswer(s.fields))) {
             return verdict('inconclusive', `${EMPTY_ON_BOTH_SIDES}: give it data its request selects (given requests that create the items)`, { maskedFields: masked });
+        }
+        if (rounds.every((s) => acknowledgedOnly(s.fields))) {
+            return verdict('inconclusive', `${ACKNOWLEDGED_ONLY}: send it as a given request and read what it changed`, { maskedFields: masked });
         }
         if (notCompared) return verdict('inconclusive', SCREENSHOT_NOT_COMPARED, { maskedFields: masked });
         return verdict('not_reproduced', 'same result on base and PR', { maskedFields: masked });

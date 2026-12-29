@@ -1,7 +1,9 @@
 import {
     comparedNothing,
+    isToConfirmCheck,
     isUnreachableOnlyCheck,
     NOTHING_TESTED_LABEL,
+    TO_CONFIRM_LABEL,
 } from "@libs/runtime/run/tested-entry-points";
 
 import type {
@@ -104,26 +106,40 @@ export const isUnreachableOnly = (run: {
     check?: { conclusion: string; title: string } | null;
 }) => isUnreachableOnlyCheck(run.state, run.check);
 
-/** The state label of one Run, saying "Review as code" where its check does. */
+/** Whether the Run tested everything and only waits for a person to confirm the changes; the state stays partly_tested. */
+export const isToConfirm = (run: Parameters<typeof isUnreachableOnly>[0]) =>
+    isToConfirmCheck(run.state, run.check);
+
+/** The words of a check that is not a plain partly tested one. */
+const checkOutcomeLabel = (
+    run: Parameters<typeof isUnreachableOnly>[0],
+): string | undefined =>
+    isUnreachableOnly(run)
+        ? REVIEW_AS_CODE_LABEL
+        : isToConfirm(run)
+          ? TO_CONFIRM_LABEL
+          : undefined;
+
+/** The state label of one Run, saying "Review as code" or "Changes to confirm" where its check does. */
 export const runOutcomeLabel = (run: Parameters<typeof isUnreachableOnly>[0]) =>
-    isUnreachableOnly(run) ? REVIEW_AS_CODE_LABEL : runStateLabel(run.state);
+    checkOutcomeLabel(run) ?? runStateLabel(run.state);
 
 /**
  * The state chip of one Run's verdict card. "Partly tested" with no path
  * tested contradicts its own headline, so that case says what happened: the
  * rule the PR's check title uses too (tested-entry-points.ts). A Run left
- * only with changes no request reaches says what its check says.
+ * only with changes no request reaches, or with changes to confirm, says what
+ * its check says.
  */
 export const verdictChipLabel = (
     state: RunState | string,
     testedCount: number,
     check?: { conclusion: string; title: string } | null,
 ): string =>
-    isUnreachableOnly({ state, check })
-        ? REVIEW_AS_CODE_LABEL
-        : comparedNothing(state, testedCount)
-          ? NOTHING_TESTED_LABEL
-          : runStateLabel(state);
+    checkOutcomeLabel({ state, check }) ??
+    (comparedNothing(state, testedCount)
+        ? NOTHING_TESTED_LABEL
+        : runStateLabel(state));
 
 export const runStateTone = (state: RunState | string): Tone =>
     lookup(RUN_STATE_META, state)?.tone ?? "neutral";

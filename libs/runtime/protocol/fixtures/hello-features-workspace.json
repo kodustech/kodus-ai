@@ -77,6 +77,7 @@
         "loginSessions",
         "heldValues",
         "browserStepPage",
+        "claimSource",
         "sha256Commits"
       ],
       "maxClaimSize": {

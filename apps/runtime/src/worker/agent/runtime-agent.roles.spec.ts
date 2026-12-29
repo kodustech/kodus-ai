@@ -218,6 +218,14 @@ describe('RuntimeAgent and probe roles', () => {
 });
 
 describe('what the planner is told beside the diff', () => {
+    it("gives the live planner the recipe's notes, which never go in the request the product checks", async () => {
+        const p = planner([planned()]);
+        const client = Object.assign(p.client, { live: true });
+        await new RuntimeAgent(noLlm, machine(), client).plan({ ...input, howItRuns: { recipePath: 'compose.yml', recipe: 'version: 1', notes: 'POST /__stubs' } } as any);
+        expect((p.calls[0] as any).live.recipeNotes).toBe('POST /__stubs');
+        expect(() => RunPlanRequestSchema.parse(p.calls[0].body)).not.toThrow();
+    });
+
     it("sends the author's words and the recipe, cut to what the product accepts", async () => {
         const p = planner([planned()]);
         await new RuntimeAgent(noLlm, machine(), p.client).plan({ ...input, pullRequest: { title: 't'.repeat(5_000), description: 'd'.repeat(60_000) }, howItRuns: { recipePath: 'compose.yml', recipe: 'r'.repeat(60_000) } } as any);

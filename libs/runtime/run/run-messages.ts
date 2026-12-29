@@ -6,6 +6,7 @@ import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enu
 
 import { ExternalVerificationSchema } from '@libs/runtime/contracts/external-findings';
 import { KeptChecksSchema } from '@libs/runtime/contracts/kept-check';
+import { FileOfOtherEnvironmentSchema } from '@libs/runtime/contracts/other-environments';
 import { AuthoredFilesSchema } from '@libs/runtime/contracts/authored-files';
 import {
     CHECK_CONCLUSIONS,
@@ -223,6 +224,12 @@ export const RuntimeRunRequestedSchema = z.strictObject({
         expose: z.array(ExposeSchema).max(32),
         /** The compose services the setup recorded with where their code lives (service-attribution.ts); absent on a setup that predates it. */
         services: SetupServicesSchema.optional(),
+        /**
+         * Changed files another environment of the repository tests (api/domain/environment-scope.ts filesOfOtherEnvironments):
+         * left without a probe they do not count as this Run's untested changes. Absent: every file is this environment's.
+         * Deploy the runtime-worker before the product sends it.
+         */
+        filesOfOtherEnvironments: z.array(FileOfOtherEnvironmentSchema).max(501).optional(),
         /**
          * The recipe the environment setup recorded from the default branch,
          * added by the runtime-worker (never by the product): the cell boots

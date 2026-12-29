@@ -30,8 +30,21 @@ export interface RepoReader {
      * null when the platform cannot say. Optional: a reader without it leaves the history unknown.
      */
     history?(path: string, limit: number): Promise<FileCommit[] | null>;
+    /**
+     * The files under `path` that hold a literal text, when the reader can search the whole commit where it is kept. Null when
+     * it cannot now: the caller reads the files it can and searches those.
+     */
+    grep?(text: string, opts: { path?: string; ignoreCase?: boolean }): Promise<GrepResult | null>;
     /** How many files readMany read one platform call each (no batch read for them): a caller keeps its reads lower then. */
     singleReads?(): number;
+}
+
+export interface GrepResult {
+    paths: string[];
+    /** Files read. */
+    scanned: number;
+    /** It stopped at a bound or could not read a directory: another file may hold the text too. */
+    truncated: boolean;
 }
 
 /** One commit of a file's history: its subject is the first line of the message, written by whoever pushed it. */
@@ -81,6 +94,20 @@ export async function directoryExistsCheck(reader: RepoReader): Promise<((path: 
             throw e;
         }
     };
+}
+
+/** Entries of one listed directory, from the paths of the whole tree. */
+export function entriesOf(files: readonly string[], dir: string): string[] {
+    const prefix = dir ? `${dir}/` : '';
+    const out = new Set<string>();
+    for (const f of files) {
+        if (!f.startsWith(prefix)) continue;
+        const rest = f.slice(prefix.length);
+        if (!rest) continue;
+        const slash = rest.indexOf('/');
+        out.add(slash === -1 ? rest : `${rest.slice(0, slash)}/`);
+    }
+    return [...out].sort();
 }
 
 export const READ_LIMITS = {
@@ -191,6 +218,11 @@ export function maskSecretAssignments(path: string, text: string): string {
 export const redactForModel = (path: string, text: string, opts: { keepLines?: boolean } = {}): string =>
     redactPatterns(maskSecretAssignments(path, text), undefined, opts).text;
 
+/** The last line of a text that is not the whole file. */
+export const cutMark = (bytes: number) => `[cut at ${bytes} bytes]`;
+/** Whether a text a reader returned ends in cutMark: what it lacks may be past the cut. */
+export const isCut = (text: string) => /\n\[cut at \d+ bytes\]$/.test(text);
+
 /**
  * What the model sees of a file: the text with secret-named config values
  * masked and every known secret pattern redacted, cut at the limit. An
@@ -209,5 +241,5 @@ export function modelView(path: string, text: string, maxBytes: number = READ_LI
     const cut = Buffer.byteLength(text) > maxBytes;
     const body = cut ? Buffer.from(text).subarray(0, maxBytes).toString('utf8') : text;
     const redacted = redactForModel(path, body);
-    return cut ? `${redacted}\n[cut at ${maxBytes} bytes]` : redacted;
+    return cut ? `${redacted}\n${cutMark(maxBytes)}` : redacted;
 }

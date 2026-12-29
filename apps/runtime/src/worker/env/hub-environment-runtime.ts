@@ -13,7 +13,8 @@ import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { bootTimedOut, environmentHealthOf, isBlocked, isolationUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { typedBlocked } from '@libs/runtime/environment/typed-blocker';
 import type { Probe } from '@libs/runtime/probe';
-import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, ProbeHold, RepoRef } from '@libs/runtime/protocol';
+import { CLAIM_SOURCE_LIMITS, ClaimSourceResultSchema } from '@libs/runtime/protocol';
+import type { CellFeature, ClaimRepo, ClaimSourceRequest, ClaimSourceResult, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, ProbeHold, RepoRef } from '@libs/runtime/protocol';
 import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs/runtime/run';
 import { traceHeaders } from '@libs/runtime/telemetry';
 
@@ -929,6 +930,19 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             const r = await this.onClaim<{ exercised: ExercisedResult | null }>(claimId, '/exercised', { stepId, exercised: request }, TIMEOUT.step(60_000));
             if ('code' in r) return r;
             return r.exercised ?? undefined;
+        } catch (e) {
+            if (e instanceof HubRefused) return undefined;
+            throw e;
+        }
+    }
+
+    /** claim.source through the claim's replica: undefined when the cell does not name claimSource, could not read the checkout or refused the frame. */
+    async source(claimId: string, stepId: string, request: ClaimSourceRequest): Promise<ClaimSourceResult | undefined | EnvError> {
+        try {
+            const r = await this.onClaim<{ source: unknown }>(claimId, '/source', { stepId, source: request }, TIMEOUT.step(CLAIM_SOURCE_LIMITS.grepMs + 10_000));
+            if ('code' in r) return r;
+            const valid = ClaimSourceResultSchema.safeParse(r.source);
+            return valid.success ? valid.data : undefined;
         } catch (e) {
             if (e instanceof HubRefused) return undefined;
             throw e;

@@ -588,6 +588,10 @@ export const CELL_FEATURES = [
     // hub's strict decoder refuses both, so for it the page is dropped and `covered` is `not_found`, as before. At the end,
     // like the features before it.
     'browserStepPage',
+    // claim.source and step.result source: the base claim's checkout is listed, read and searched on the machine, so the
+    // planner reads the code there instead of over the Git platform's API. The hub sends the frame only to a cell that
+    // names it; the worker reads the platform otherwise. At the end, like the features before it.
+    'claimSource',
     // A commit of a SHA-256 repository (64 hex characters) wherever a frame names one (claim.acquire, its repos and
     // submodules, image.bake). A cell released before it refuses the frame, so the hub sends such a commit only to a cell
     // that names this and refuses the claim otherwise. At the end, like the features before it.
@@ -662,6 +666,50 @@ export const ExercisedResultSchema = z.strictObject({
         .max(EXERCISED_LINES_LIMITS.files),
 });
 export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
+
+/**
+ * claim.source (feature claimSource): the repository at the base commit, read
+ * from the checkout the base claim booted from. `answerBytes` is what one
+ * answer carries, counted as the JSON of the frame (1 MiB at most): the caller
+ * asks again for what was left out. `grep` answers the files that hold the
+ * text, never their lines: the worker reads those files, hides their secrets
+ * and picks the lines.
+ */
+export const CLAIM_SOURCE_LIMITS = { paths: 50, readBytes: 384 * 1024, answerBytes: 640 * 1024, treePage: 10_000, treePaths: 500_000, matches: 2_000, minText: 3, maxText: 200, grepMs: 30_000 } as const;
+export const CLAIM_SOURCE_OPS = ['tree', 'files', 'grep'] as const;
+const sourcePath = z.string().min(1).max(1_024);
+export const ClaimSourceRequestSchema = z
+    .strictObject({
+        op: z.enum(CLAIM_SOURCE_OPS),
+        // tree: where the page starts.
+        offset: z.number().int().min(0).max(CLAIM_SOURCE_LIMITS.treePaths).optional(),
+        // files: which ones, and the most bytes of each.
+        paths: z.array(sourcePath.regex(UPLOAD_PATH)).min(1).max(CLAIM_SOURCE_LIMITS.paths).optional(),
+        maxBytes: z.number().int().min(1).max(CLAIM_SOURCE_LIMITS.readBytes).optional(),
+        // grep: one line of literal text, never a pattern; `path` a directory to search under.
+        text: z.string().min(CLAIM_SOURCE_LIMITS.minText).max(CLAIM_SOURCE_LIMITS.maxText).optional(),
+        path: sourcePath.regex(UPLOAD_PATH).optional(),
+        ignoreCase: z.boolean().optional(),
+    })
+    // Mirrored by the cell's codec (checkClaimSource).
+    .superRefine((r, ctx) => {
+        if (r.op === 'files' && (!r.paths || r.maxBytes === undefined)) ctx.addIssue({ code: 'custom', message: 'files names paths and maxBytes', path: ['paths'] });
+        if (r.op === 'grep' && r.text === undefined) ctx.addIssue({ code: 'custom', message: 'grep names a text', path: ['text'] });
+    });
+export type ClaimSourceRequest = z.infer<typeof ClaimSourceRequestSchema>;
+export const ClaimSourceResultSchema = z.strictObject({
+    // tree: one page. grep: the files that hold the text.
+    paths: z.array(sourcePath).max(CLAIM_SOURCE_LIMITS.treePage).optional(),
+    // tree: where the next page starts; absent on the last one.
+    next: z.number().int().min(1).max(CLAIM_SOURCE_LIMITS.treePaths).optional(),
+    // files: each path settled, in the order asked; text absent when there is no such
+    // regular text file. `cut`: the text is not whole, or, with no text, the file is there and could not be read.
+    files: z.array(z.strictObject({ path: sourcePath, text: z.string().max(CLAIM_SOURCE_LIMITS.readBytes).optional(), cut: z.boolean().optional() })).max(CLAIM_SOURCE_LIMITS.paths).optional(),
+    // grep: how many files were read. tree and grep: `truncated` says the answer is not whole (a bound, or something that could not be read).
+    scanned: z.number().int().min(0).optional(),
+    truncated: z.boolean().optional(),
+});
+export type ClaimSourceResult = z.infer<typeof ClaimSourceResultSchema>;
 
 /**
  * The optional fields a cell may send that a hub older than them refuses
@@ -1501,6 +1549,8 @@ export const MessageBodySchemas = {
     // After the probes, on the PR claim (feature exercisedLines): count the
     // changed lines its services ran. Answered by step.result exercised.
     'claim.exercised': z.strictObject({ stepId: z.uuid(), exercised: ExercisedRequestSchema }),
+    // On the base claim (feature claimSource): list, read or search its checkout. Answered by step.result source.
+    'claim.source': z.strictObject({ stepId: z.uuid(), source: ClaimSourceRequestSchema }),
     'step.result': z.strictObject({
         stepId: z.uuid(),
         executor: z.enum(['observer', 'vm']),
@@ -1534,6 +1584,8 @@ export const MessageBodySchemas = {
         snapshot: z.strictObject({ id: SnapshotIdSchema, purpose: z.enum(SNAPSHOT_PURPOSES), ms }).optional(),
         // claim.exercised's: line counts per changed file (executor vm, nothing else).
         exercised: ExercisedResultSchema.optional(),
+        // claim.source's: what the checkout holds (executor vm, nothing else).
+        source: ClaimSourceResultSchema.optional(),
         // How many values the cell replaced with [redacted:<rule>] in this
         // result before it left the cell (S-51).
         redactions: z.number().int().min(0).optional(),
@@ -1544,6 +1596,7 @@ export const MessageBodySchemas = {
         if (b.sandbox && (b.exec || b.probe || b.browserExploration || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a sandbox result is an exclusive vm result', path: ['sandbox'] });
         if (b.snapshot && (b.exec || b.probe || b.browserExploration || b.sandbox || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a snapshot result is an exclusive vm result', path: ['snapshot'] });
         if (b.exercised && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'an exercised result is an exclusive vm result', path: ['exercised'] });
+        if (b.source && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.session || b.browserRefusal || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a source result is an exclusive vm result', path: ['source'] });
         if (b.browserExploration && (b.exec || b.probe || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'browser exploration is an exclusive observer result', path: ['browserExploration'] });
         if (b.session && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a session result is an exclusive observer result', path: ['session'] });
         if (b.browserRefusal && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a browser refusal is an exclusive observer result', path: ['browserRefusal'] });

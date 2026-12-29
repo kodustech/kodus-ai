@@ -28,7 +28,15 @@ export async function readEnvironmentNotes(base: RepoReader): Promise<string | u
     } catch {
         return undefined;
     }
-    if (!text?.trim()) return undefined;
+    return text ? notesForPrompt(text) : undefined;
+}
+
+/**
+ * Notes as the prompt carries them. The recipe's own `notes` win over the file (planTests): a recipe kept in Kodus is
+ * not in the repository, and a repository with several environments has one file for all of them.
+ */
+export function notesForPrompt(text: string): string | undefined {
+    if (!text.trim()) return undefined;
     const view = modelView(ENVIRONMENT_NOTES_PATH, text.trim(), ENVIRONMENT_NOTES_LIMITS.readBytes);
     return view.length > ENVIRONMENT_NOTES_LIMITS.promptChars ? `${view.slice(0, ENVIRONMENT_NOTES_LIMITS.promptChars)}\n[cut at ${ENVIRONMENT_NOTES_LIMITS.promptChars} characters]` : view;
 }

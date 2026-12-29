@@ -16,10 +16,9 @@ import { RuntimeRunRequestBuilder } from '../application/run-request-builder.ser
 import { RuntimeRunEnqueuer, runTargetOf } from '../application/runtime-run-enqueuer.service';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { verifyRunToken } from '../domain/run-token';
-import { COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
 import { RuntimeForkApprovedSchema } from '@libs/runtime/contracts/runtime-commands';
 import type { GitIdentity, PullRequestHead, RuntimeGitPort } from '../domain/ports';
-import {
+import { ASKED_RUNS_LIMIT,
     BASE_SHA,
     clock,
     config,
@@ -542,11 +541,11 @@ describe('Run again', () => {
         const prev = run();
         const recent = new Date().toISOString();
         const sha = (i: number) => i.toString(16).padStart(40, 'd');
-        const asked = Array.from({ length: COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY }, (_, i) => run({ trigger: i % 2 ? 'comment' : 'run_again', headSha: sha(i), requestedAt: recent }));
+        const asked = Array.from({ length: ASKED_RUNS_LIMIT }, (_, i) => run({ trigger: i % 2 ? 'comment' : 'run_again', headSha: sha(i), requestedAt: recent }));
         const s = await setup(prev, ...asked);
         const refused = await s.uc.execute({ user: owner, runId: prev.runId }).catch((e: any) => e);
         expect(refused.getStatus()).toBe(429);
-        expect(refused.message).toContain(`${COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY} Runs asked by hand`);
+        expect(refused.message).toBe('This pull request already had 100 Runs asked by hand (@kody proof, Run again or Run on this PR) in the last 24 hours; ask again later.');
         expect(s.outbox.rows).toHaveLength(0);
     });
 

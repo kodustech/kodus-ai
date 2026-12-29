@@ -1,6 +1,6 @@
 import { isFileTooLarge } from '../../domain/file-too-large';
 import type { OrgTeam, RuntimeGitPort } from '../../domain/ports';
-import { type FileCommit, READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
+import { entriesOf, type FileCommit, READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
 
 type Target = OrgTeam & { repositoryId: string; repositoryName: string; sha: string };
 
@@ -22,20 +22,6 @@ export const GIT_READ_MAX_BYTES = 1024 * 1024;
  * tolerate from one token; the number of calls is the same either way.
  */
 export const GIT_READ_MANY_PARALLEL = 32;
-
-/** Entries of one listed directory, from the paths of the whole tree. */
-function entriesOf(files: readonly string[], dir: string): string[] {
-    const prefix = dir ? `${dir}/` : '';
-    const out = new Set<string>();
-    for (const f of files) {
-        if (!f.startsWith(prefix)) continue;
-        const rest = f.slice(prefix.length);
-        if (!rest) continue;
-        const slash = rest.indexOf('/');
-        out.add(slash === -1 ? rest : `${rest.slice(0, slash)}/`);
-    }
-    return [...out].sort();
-}
 
 /** The first `maxBytes` bytes of the text (a cut UTF-8 sequence is dropped). */
 function cut(text: string, maxBytes: number): string {

@@ -3,7 +3,7 @@ jest.mock('@libs/llm/model-invocation', () => ({ resolveModelConfig: jest.fn() }
 import type { RunPlanRequest } from '@libs/runtime/contracts/run-plan';
 
 import { BRIEF_LIMITS, briefedFiles, briefForPrompt, type ChangeBrief, intentForPrompt, readChangeBrief, testsNamedAfter } from './change-brief';
-import { rankedForSearch, searchCode } from './code-search';
+import { rankedForSearch, searchCode, searchTail } from './code-search';
 import type { RepoReader } from './repo-reader';
 import { testPlannerPrompt } from './test-planner.agent';
 
@@ -183,6 +183,80 @@ describe('search with a batched reader', () => {
         const reader = batched(files, { readMany: refuse, read: async (p) => (p === 'a/big.rb' ? refuse() : 'invite_group') });
         expect((await searchCode(reader, { text: 'invite_group' }, ['a/x.rb'], new Map())).matches).toEqual(['a/caller.rb:1: invite_group']);
         await expect(searchCode(batched(files, { readMany: refuse, read: refuse }), { text: 'invite_group' }, [], new Map())).rejects.toThrow('too large');
+    });
+
+    it('reads only the files that hold the text when the reader searches the whole commit itself', async () => {
+        const read: string[] = [];
+        const files = { ...many, 'zz/far/caller.rb': 'Topic.invite_group(user)', '.env': 'KEY=invite_group' };
+        const reader = batched(files, {
+            readMany: async (paths) => (read.push(...paths), new Map(paths.map((p) => [p, (files as Record<string, string>)[p]]))),
+            grep: async () => ({ paths: ['.env', 'zz/far/caller.rb'], scanned: 45_000, truncated: false }),
+        });
+        const r = await searchCode(reader, { text: 'invite_group' }, ['app/topic.rb'], new Map());
+        expect(r.matches).toEqual(['zz/far/caller.rb:1: Topic.invite_group(user)']);
+        // A secret file is not shown, whoever found it.
+        expect(read).toEqual(['zz/far/caller.rb']);
+        expect(searchTail(r)).toBe('[searched all 45000 files, built and vendored directories and files over 1 MiB apart]');
+        expect(searchTail({ ...r, skipped: 3 })).toBe('[searched all 45000 files; 3 more hold the text: narrow with path]');
+        expect(searchTail({ ...r, wholeTree: { truncated: true } })).toBe('[searched 45000 files, not all of them: narrow with path]');
+    });
+
+    it('finds what sits beside the change when the search of the whole commit stopped before it', async () => {
+        const files = [...Array.from({ length: 6_000 }, (_, i) => `apps/admin/f${String(i).padStart(4, '0')}.ts`), 'services/orders/list.ts'];
+        const asked: Array<string | undefined> = [];
+        const reader = batched({}, {
+            readMany: async (paths) => new Map(paths.map((p) => [p, 'logger.info()'])),
+            grep: async (_text, { path }) => {
+                asked.push(path);
+                const held = files.filter((f) => !path || f.startsWith(`${path}/`));
+                return { paths: held.slice(0, 2_000), scanned: Math.min(held.length, 2_000), truncated: held.length > 2_000 };
+            },
+        });
+        const r = await searchCode(reader, { text: 'logger' }, ['services/orders/create.ts', 'package.json'], new Map());
+        expect(r.matches[0]).toBe('services/orders/list.ts:1: logger.info()');
+        expect(r).toMatchObject({ scanned: 2_000, wholeTree: { truncated: true } });
+        expect(asked).toEqual([undefined, 'services/orders']);
+        // A path the model named is searched alone, and a change across many directories asks for a few of them.
+        asked.length = 0;
+        await searchCode(reader, { text: 'logger', path: 'apps' }, ['services/orders/create.ts'], new Map());
+        expect(asked).toEqual(['apps']);
+        asked.length = 0;
+        await searchCode(reader, { text: 'logger' }, Array.from({ length: 30 }, (_, i) => `d${i}/a.ts`), new Map());
+        expect(asked).toHaveLength(9);
+        // The deepest directory goes first, whatever order the change lists them in.
+        asked.length = 0;
+        await searchCode(reader, { text: 'logger' }, ['src/a.ts', 'src/z/y/b.ts'], new Map());
+        expect(asked).toEqual([undefined, 'src/z/y', 'src']);
+    });
+
+    it('starts no more searches beside the change once their time is spent', async () => {
+        let now = 0;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const asked: Array<string | undefined> = [];
+            const grep = async (_text: string, { path }: { path?: string }) => {
+                asked.push(path);
+                if (path) now += 6_000;
+                return { paths: [], scanned: 1, truncated: true };
+            };
+            await searchCode(batched({}, { grep }), { text: 'logger' }, Array.from({ length: 6 }, (_, i) => `d${i}/a.ts`), new Map());
+            expect(asked).toEqual([undefined, 'd0', 'd1']);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('says how many files hold the text where it cannot show the line', async () => {
+        const files: Record<string, string | null> = { 'a.rb': 'needle', 'long.rb': 'x\n[cut at 262144 bytes]', 'gone.rb': null };
+        const reader = batched({}, { readMany: async (paths) => new Map(paths.map((p) => [p, files[p]])), grep: async () => ({ paths: Object.keys(files), scanned: 9, truncated: false }) });
+        const r = await searchCode(reader, { text: 'needle' }, [], new Map());
+        expect(r).toEqual({ matches: ['a.rb:1: needle'], scanned: 9, skipped: 0, wholeTree: { truncated: false, unshown: 2 } });
+        expect(searchTail(r)).toBe('[searched all 9 files, built and vendored directories and files over 1 MiB apart; 2 hold the text past their first 256 KiB or could not be read, and are not shown]');
+    });
+
+    it('searches the files it can read when that search does not answer', async () => {
+        const r = await searchCode(batched({ 'a/caller.rb': 'invite_group' }, { grep: async () => null }), { text: 'invite_group' }, ['a/x.rb'], new Map());
+        expect(r).toEqual({ matches: ['a/caller.rb:1: invite_group'], scanned: 1, skipped: 0 });
     });
 
     it('reads what sits beside the change, of any kind, before the rest', () => {

@@ -121,7 +121,7 @@ export interface RuntimeApiConfig {
     suiteCi?: boolean;
     /** Enable only after every Runtime worker accepts Git configuration and suite revision fields. */
     revisionCommands?: boolean;
-    /** API_RUNTIME_ASKED_RUNS_PER_PR_DAY: Runs asked by hand on one PR and environment in 24 hours (domain/trigger-rules.ts); unset, the default. */
+    /** API_RUNTIME_ASKED_RUNS_PER_PR_DAY: Runs asked by hand on one PR and environment in 24 hours (domain/trigger-rules.ts); unset, no limit. */
     askedRunsPerPrDay?: number;
     /** Kodus on-call users: global stop and managed cells (API_RUNTIME_ONCALL_USER_IDS). */
     oncallUserIds: string[];

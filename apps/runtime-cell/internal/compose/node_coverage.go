@@ -78,12 +78,13 @@ var nodeCommands = map[string]bool{"node": true, "npm": true, "npx": true, "pnpm
 
 // IsNodeImageConfig says whether a built image runs Node, from its config
 // alone: the official images' NODE_VERSION (every image FROM node keeps
-// it), or a command whose program is one of nodeCommands, as the first
+// it), another family's own name for it (cypress/included:
+// CYPRESS_FACTORY_DEFAULT_NODE_VERSION), or a command whose program is one of nodeCommands, as the first
 // argument or as the first word of a shell's -c. An entrypoint script or
 // a wrapper says nothing, so the image is not Node.
 func IsNodeImageConfig(c ImageConfig) bool {
 	for _, kv := range c.Env {
-		if v, ok := strings.CutPrefix(kv, "NODE_VERSION="); ok && v != "" {
+		if k, v, _ := strings.Cut(kv, "="); v != "" && (k == "NODE_VERSION" || strings.HasSuffix(k, "_NODE_VERSION")) {
 			return true
 		}
 	}

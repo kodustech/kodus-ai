@@ -153,6 +153,7 @@
             "apps/runtime/src/worker/agent/http-setup-repo-tokens.spec.ts",
             "apps/runtime/src/worker/agent/login-learner.spec.ts",
             "apps/runtime/src/worker/agent/login-model-loop.spec.ts",
+            "apps/runtime/src/worker/agent/machine-source.spec.ts",
             "apps/runtime/src/worker/agent/model-turn-frames.spec.ts",
             "apps/runtime/src/worker/agent/plan-recon-browser.spec.ts",
             "apps/runtime/src/worker/agent/plan-recon.spec.ts",

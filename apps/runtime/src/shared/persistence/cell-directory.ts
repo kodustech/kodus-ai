@@ -159,8 +159,8 @@ export interface CellDirectory {
 }
 
 
-/** Default cap of an org's live claims on shared cells (RUNTIME_ORG_SHARED_CLAIM_CAP). */
-export const DEFAULT_ORG_SHARED_CLAIM_CAP = 64;
+/** Cap of an org's live claims on shared cells when RUNTIME_ORG_SHARED_CLAIM_CAP sets none: more than any cells hold, so their room is the only bound. */
+export const DEFAULT_ORG_SHARED_CLAIM_CAP = 1_000_000;
 
 /**
  * Slots of the org's shared cap a suite shard never takes: a Run needs two claims (base and PR) at once and holds the first

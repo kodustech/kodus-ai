@@ -135,3 +135,55 @@ describe("an unreachable-only Run reads 'Review as code' everywhere", () => {
         expect(runDiagnosisOf(run, tested)?.verdict).toBe(REVIEW_AS_CODE_LABEL);
     });
 });
+
+// A partly tested Run that tested everything and only waits for a person to
+// confirm what changed: no view calls it "Partly tested", and it keeps the
+// tone of something that waits.
+describe("a Run with only intended changes reads 'Changes to confirm' everywhere", () => {
+    const changed = probe({ verdict: "finding", intent: "intended" });
+    const check = checkConclusionFor("partly_tested", {
+        verdictState: "partly_tested",
+        findings: [],
+        intendedFindings: [changed as never],
+        forcedNeutral: [],
+        intendedOnly: true,
+    });
+    const run = partlyTestedRun({
+        state: "partly_tested",
+        probes: [changed],
+        check,
+    });
+
+    it("the check waits for a person and says what is left", () => {
+        expect(check).toEqual({
+            conclusion: "action_required",
+            title: "Tested · 1 change to confirm",
+        });
+    });
+
+    it("the PR list, the Runs list, the Run page and the diagnosis card agree", () => {
+        const tested = buildRunPaths(run, []).testedCount;
+        const expected = { label: "Changes to confirm", tone: "alert" };
+        expect(
+            runVerdictWords(
+                pullRequestRunView({
+                    ...run,
+                    environmentId: "env",
+                } as Parameters<
+                    typeof pullRequestRunView
+                >[0]) as unknown as PrRunView,
+            ),
+        ).toMatchObject(expected);
+        expect(
+            runListRow({ ...run, tested } as RuntimeRunSummary),
+        ).toMatchObject({
+            verdict: expected,
+            detail: "Tested · 1 change to confirm",
+        });
+        expect({
+            label: verdictChipLabel(run.state, tested, run.check),
+            tone: runOutcomeTone(run),
+        }).toEqual(expected);
+        expect(runDiagnosisOf(run, tested)?.verdict).toBe("Changes to confirm");
+    });
+});

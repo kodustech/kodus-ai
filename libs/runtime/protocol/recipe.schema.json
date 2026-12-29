@@ -937,6 +937,11 @@
       "additionalProperties": false,
       "description": "How a browser probe signs in as the environment's test user before it opens the changed screen, on the base and on the PR. The email and the password are read from the environment of a running service when a probe runs and are never written in the recipe, the planner prompt, a log or the evidence."
     },
+    "notes": {
+      "description": "What the code does not show about this environment, for the agent that writes the tests of a pull request: the path prefix each service is served under, the data the seed creates, how a stand-in of an outside service is told what to answer. Plain text; the cell ignores it.",
+      "type": "string",
+      "maxLength": 3000
+    },
     "expose": {
       "description": "Runo's: how its VM is reached from outside; a cell ignores it."
     },

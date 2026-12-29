@@ -336,6 +336,8 @@ export type RuntimeRun = {
     coldBuild?: { side: "base" | "pr" };
     /** Test accounts the Run's machines could not receive (names only). */
     undeliveredAccounts?: string[];
+    /** Changed files another environment of the repository tests: this Run says nothing about them. */
+    filesOfOtherEnvironments?: Array<{ path: string; environment: string }>;
     /** Each side's claim.ready.timing, when its cell reported one. */
     bootTiming?: Partial<Record<"base" | "pr", ClaimBootTiming>>;
     /** Each side's boot builds, step by step; a side whose cell sent nothing is missing, older Runs have none. */
