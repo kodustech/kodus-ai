@@ -164,6 +164,11 @@ Each has a test at the lowest layer that fails on the code before it.
    not show gets one planner round with no exploration left to fix paths and compares; the status each probe was
    first predicted to answer is put back on the revised plan, so no expectation is ever taken from base. No new DBOS
    step: the requests are cell steps inside `agent:plan` / `agent:plan:early`.
+   A live planning (`RUNTIME_PLANNER_HOST=worker`) plays each browser probe once on base too, signed in as the replay
+   signs it in (`plan-recon-browser.ts`): a step that never comes, or a text base does not show, goes back with what the
+   screen's main region shows. Probes that share their first steps share one play, at most 14 plays a planning, a page
+   the PR adds is not played, and a probe sent again after its doubt stands. Seen on 2026-12-28: five probes waited 30 s
+   per round for a card drawn only for an account with data.
 3. **The extractor maps only what the diff's code lines reach** (P5, P6). A comment or blank line reaches no route; a
    code line outside every handler reaches the handlers that use what its top-level statement declares, through other
    helpers of the file (`libs/runtime/entry-points/helper-reach.ts`); a name used at load (a middleware, `app.use`)
@@ -281,11 +286,17 @@ compared by these fields instead of `body.sha256`:
   `style`, `template`, `noscript` or comments, capped at 16 KiB (past the cap a last line holds the digest of the
   whole text). `decideIntendedChange` explains it as it explains an expectText value.
 - `html.markup.sha256`: the digest of the tag skeleton (start and end tags with sorted attributes; no text, no
-  comments). It is never explained. Set aside: hash-like pieces and query strings in asset attribute values, the order
+  comments). It is never explained. Set aside: hash-like pieces and query strings in asset attribute values, links that only
+  hint what to fetch ahead (`modulepreload`, `preload`, `prefetch`, `preconnect`, `dns-prefetch`), the order
   within a run of adjacent asset tags, how many adjacent inline scripts the flight data is cut into, `nonce` and
   `integrity` values, and a CSRF token in a hidden input or a `meta` tag.
 
-Both fields have a dot, so neither is decisive: one that varies between base rounds is masked, as `body.sha256` was.
+A body the cell cut (over 64 KiB, `observer.go` `MaxBody`) that is not an HTML page keeps `body.sha256` for the part
+kept and adds `body.cut.sha256`, the cell's digest of the whole body. When only that one differs the probe is
+`inconclusive` (`ANSWER_DIFFERS_PAST_THE_CUT`): not the same result, and nobody can say what changed. An HTML page is
+compared by the part kept alone.
+
+The two HTML fields have a dot, so neither is decisive: one that varies between base rounds is masked, as `body.sha256` was.
 The reconnaissance compares two GETs by these fields too.
 
 **Tests that fail on the code before it:** `gate/intended-change.spec.ts`, `gate/html-fields.spec.ts`,

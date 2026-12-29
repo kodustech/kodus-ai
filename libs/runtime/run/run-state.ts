@@ -141,6 +141,8 @@ export interface ProbeVerdict {
     exercised?: string;
     /** The changed file with no route of its own that the agent says `entryPoint` reaches (its mapping, not coverage). */
     via?: string;
+    /** The other changed files the same request reaches (contracts/run-plan.ts PlannedProbe.alsoVia). */
+    alsoVia?: string[];
     verdict: Verdict;
     findingKind?: FindingKind;
     /** Set by the intent classifier; intended findings never lead to success. */
@@ -214,6 +216,14 @@ export interface ProbeVerdict {
      * Set, a finding is the PR's intended change (`intent: 'intended'`).
      */
     intendedChange?: Array<{ field: string; base: string; pr: string; file: string; line: number }>;
+    /**
+     * The sentence of the PR's own text (`title`, `description`, `task:<id>`) that asks for this difference, as the intent
+     * classifier found it and the worker checked it is there. Set, a finding is the PR's intended change: the check waits
+     * for a person, never green.
+     */
+    intendedQuote?: { source: string; quote: string };
+    /** Main failed the request with a server error on every round and the PR never did (gate.ts `clearsServerError`). */
+    recovered?: true;
     /**
      * Where the probe came from when it is not the Run's plan: a kept check
      * (docs/runtime/kept-checks.md), played on base and PR through the same gate,

@@ -41,10 +41,24 @@ describe("IntendedNote", () => {
         expect(screen.queryByRole("link")).not.toBeInTheDocument();
     });
 
+    it("says main failed the request when its server error is gone", () => {
+        render(<IntendedNote finding={{ intendedBy: "recovered", pr }} />);
+        expect(screen.getByRole("note")).toHaveTextContent("Main fails this request with a server error and this PR does not");
+    });
+
     it("an intended change a pre-existing test backs says so, and shows no values", () => {
         render(<IntendedNote finding={{ intendedBy: "test", pr }} />);
         const note = screen.getByRole("note");
         expect(note).toHaveTextContent("a test that already existed on main expects it");
         expect(note).not.toHaveTextContent("on main →");
+    });
+
+    it("an intended change the PR's text asks for quotes the sentence", () => {
+        render(
+            <IntendedNote
+                finding={{ intendedBy: "text", intendedQuote: { quote: "An empty cart is refused.", source: "description" }, pr }}
+            />,
+        );
+        expect(screen.getByRole("note")).toHaveTextContent("An empty cart is refused.");
     });
 });

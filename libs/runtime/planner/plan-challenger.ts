@@ -29,7 +29,7 @@ export interface PlanGap {
 
 export const PLAN_CHALLENGER_PROMPT = `You review the test plan of a pull request before it runs. The plan's probes are played on the base branch and on the pull request, and a difference between them is what shows a bug. Someone else wrote the plan; assume it missed something and look for it.
 
-For each probe ask: if the changed lines were wrong, or were not there at all, would this answer be any different? A probe that stops at a validation, a login or an empty list, or that never takes the branch the diff changed, stays green whatever the change does.
+For each probe ask: if the changed lines were wrong, or were not there at all, would this answer be any different? A probe that stops at a validation, a login, an empty list or a 200 whose body says it failed, or that never takes the branch the diff changed, stays green whatever the change does.
 Then ask what the change could break that no probe looks at: an input the old condition handled and the new one does not, another route that reads or writes the same value, a missing, empty or oddly written input, the same request sent twice, a person who should not see the data, a record saved before the change, a write whose saved value nobody reads back.
 
 Report only a gap the diff gives a reason for, that a request from outside can show, and that you can describe as a concrete scenario. A general wish (more coverage, load, security in general) is not a gap. A good plan has none: then answer an empty list.

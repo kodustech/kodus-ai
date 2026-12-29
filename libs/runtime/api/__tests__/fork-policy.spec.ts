@@ -4,7 +4,7 @@ jest.mock('@libs/ee/configs/environment', () => ({ environment: {} }));
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import { AzureReposService } from '@libs/platform/infrastructure/adapters/services/azureRepos/azureRepos.service';
 
-import { decideForkRun, effectiveForkPolicy, forkPolicyOf, forkRunMaxTokens } from '../domain/fork-policy';
+import { decideForkRun, effectiveForkPolicy, forkPolicyOf } from '../domain/fork-policy';
 import { CodeManagementRuntimeGitAdapter } from '../infrastructure/code-management-git.adapter';
 
 describe('decideForkRun (ADR-030)', () => {
@@ -46,11 +46,6 @@ describe('decideForkRun (ADR-030)', () => {
         expect(effectiveForkPolicy('require_approval', 3)).toBe('require_approval');
         for (const policy of ['skip', 'require_approval', 'run'] as const) expect(effectiveForkPolicy(policy, 1)).toBe(policy);
         expect(effectiveForkPolicy(undefined, 1)).toBe('require_approval');
-    });
-
-    it('the fork budget is a quarter of the per-Run one, at least one token', () => {
-        expect(forkRunMaxTokens(200_000)).toBe(50_000);
-        expect(forkRunMaxTokens(3)).toBe(1);
     });
 });
 

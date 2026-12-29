@@ -125,9 +125,9 @@ describe('reconOnBase', () => {
 
 describe('reconOnBase on an answer that selects nothing', () => {
     const json = { 'content-type': 'application/json' };
-    const recon = async (status: number, body: string) => {
+    const recon = async (status: number, body: string, over: Partial<PlannedProbe> = {}) => {
         const env = { probe: async (_c: string, _p: unknown, stepId: string) => ({ stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status, headers: json, body } }) };
-        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [planned('/orders')], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
+        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [{ ...planned('/orders'), ...over }], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
         return answers[0];
     };
 
@@ -137,6 +137,17 @@ describe('reconOnBase on an answer that selects nothing', () => {
             expect(a.doubts).toEqual([expect.stringContaining('empty result')]);
             expect(ReconAnswerSchema.safeParse(a).success).toBe(true);
         }
+    });
+
+    // Behavior (2026-12-28): a tool answered "video not found" in a 200 to three probes, and the plan was accepted as it was.
+    it('a refusal in the body of a 200 is a doubt, unless the probe names its text; the answer still fits the contract', async () => {
+        const body = '{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"rendered":"video not found","status":"failed"}}}';
+        const a = await recon(200, body);
+        expect(a.doubts).toEqual([
+            'base answered 200, but its body says the request was refused, so the changed code may not have run: read why and the code behind it, make what it asks for with given, or cannotProve; if the refusal is what you test, name its text in assertions.bodyIncludes',
+        ]);
+        expect(ReconAnswerSchema.safeParse(a).success).toBe(true);
+        expect((await recon(200, body, { assertions: { kind: 'http', status: 200, bodyIncludes: 'video not found' } })).doubts).toEqual([]);
     });
 
     it('an answer with an item, a 204 with no body, a count with a name, or an error is not an empty result', async () => {

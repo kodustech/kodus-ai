@@ -64,10 +64,32 @@ describe('htmlFields: per-build and per-request noise is not a difference', () =
         expect(fieldsOf(page('abc123', '1'))).toEqual(fieldsOf(page('zzz999', '2')));
     });
 
+    it('another build of a Nuxt page: hashes in capitals or with a dash, and another set of chunks to fetch ahead', () => {
+        const page = (entry: string, ahead: string[], css = '<link rel="stylesheet" href="/_nuxt/entry.CqT7k2Zb.css">') =>
+            `<html><head>${css}<link rel="modulepreload" as="script" crossorigin href="/_nuxt/${entry}">` +
+            `${ahead.map((f) => `<link rel="prefetch" as="script" crossorigin href="/_nuxt/${f}">`).join('')}<script type="module" src="/_nuxt/${entry}" crossorigin></script></head>` +
+            '<body><div id="__nuxt"></div></body></html>';
+        const main = fieldsOf(page('BOSMWRVU.js', ['fN-BFNGO.js']));
+        expect(fieldsOf(page('DkX3aa_1.js', ['QWERTYUI.js', 'Zb-91xYk.js']))).toEqual(main);
+        // What the page loads to look and work still counts.
+        expect(fieldsOf(page('BOSMWRVU.js', ['fN-BFNGO.js'], ''))).not.toEqual(main);
+    });
+
     it('an asset URL keeps its words and loses its hashes', () => {
         expect(assetShape('/_next/static/chunks/app_page_tsx_d4005f96._.js')).toBe('/_next/static/chunks/app_page_tsx_#._.js');
         expect(assetShape('/assets/index-DiwrgTda.js')).toBe('/assets/index-#.js');
         expect(assetShape('/_app/immutable/entry/start.BxYz12aB.js?v=3')).toBe('/_app/immutable/entry/start.#.js');
+        expect(assetShape('/_nuxt/BOSMWRVU.js')).toBe('/_nuxt/#.js');
+        expect(assetShape('/_nuxt/fN-BFNGO.js')).toBe('/_nuxt/#.js');
+        expect(assetShape('/_nuxt/entry.B_QX-ZKA.css')).toBe('/_nuxt/entry.#.css');
+        expect(assetShape('/assets/checkout.js')).toBe('/assets/checkout.js');
+        expect(assetShape('/_nuxt/BOSMWRVU.png')).toBe('/_nuxt/#.png');
+        expect(assetShape('https://cdn.shop.com/assets/logo-BOSMWRVU.webp')).toBe('https://cdn.shop.com/assets/logo-#.webp');
+        // Outside a folder a build writes, a person named the image; in a shared one, a word of capitals alone is a name too.
+        expect(assetShape('/assets/APPROVED.png')).toBe('/assets/APPROVED.png');
+        expect(assetShape('/_nuxt/assets/BOSMWRVU.png')).toBe('/_nuxt/assets/#.png');
+        expect(assetShape('/img/APPROVED.png')).toBe('/img/APPROVED.png');
+        expect(assetShape('/img/REJECTED.png')).toBe('/img/REJECTED.png');
         expect(assetShape('/img/a-1x.png 1x, /img/a-2x.png 2x')).toBe('/img/a-#.png #,/img/a-#.png #');
     });
 });

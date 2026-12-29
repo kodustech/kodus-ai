@@ -51,12 +51,14 @@ export function toGateStep(args: {
     exitedBeforeProbe?: boolean;
     /** The service the probe calls (the ready check's target): an exit of it is the app's, any other a sidecar's. */
     publicService?: string;
+    /** The writes its given requests made (GateStep.givenWrites). */
+    givenWrites?: GateStep['givenWrites'];
     /** The probe's given requests failed on this round (worker/run/given.ts): the probe was never sent. */
     given?: { failure: string; imageId: string; /** The failure is the sign-in of a role the Run withholds (GateStep.signInWithheld). */ withheld?: boolean };
 }): GateStep {
     const { probe, side, round, stepId, result } = args;
     if (args.given) {
-        // A healthy round that answered only this: no request log (a given request never covers its route), no expectation.
+        // A healthy round that answered only this: no request log (a given request that failed covers no route), no expectation.
         return {
             stepId,
             probeId: probe.id,
@@ -113,6 +115,7 @@ export function toGateStep(args: {
         // Round 1 follows the side's first reset: the gate may set it aside when only it differs (GateStep.warmup).
         ...(round === 1 ? { warmup: true } : {}),
         requests: [...(result.requests ?? []).map((r) => ({ method: r.method, route: r.route })), ...pagesOf(result)],
+        ...(args.givenWrites?.length ? { givenWrites: args.givenWrites } : {}),
         ...(args.readyStatus !== undefined ? { readyStatus: args.readyStatus } : {}),
         ...(args.afterReset ? { afterReset: true } : {}),
     };

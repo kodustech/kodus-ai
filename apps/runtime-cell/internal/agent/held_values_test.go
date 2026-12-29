@@ -45,6 +45,8 @@ func (o *signInApp) Run(_ context.Context, frame []byte) (*protocol.StepResultBo
 	var body string
 	status, headers := int64(200), map[string]string{"content-type": "application/json"}
 	switch auth := http.Headers["Authorization"]; {
+	case http.Path == "/token":
+		headers["content-type"], body = "text/plain", o.access+"\n"
 	case http.Path == "/login":
 		if o.during != nil {
 			o.during()
@@ -158,6 +160,24 @@ func TestAHeldTokenSignsTheNextProbeInAndNeverLeavesTheCell(t *testing.T) {
 	if !strings.Contains(me.Probe.HTTP.Body, `"count":7`) {
 		t.Fatal("an ordinary number was masked")
 	}
+}
+
+// A route may answer the token itself, as text (an identity token, a one-line key): the whole answer is the value.
+func TestABareTokenAnswerIsHeldWhole(t *testing.T) {
+	h, app := heldHarness(t, protocol.FeatureHeldValues)
+	r := h.playHeld(t, heldProbe(heldLogin, "api", "/token", nil, &protocol.ProbeRunBodyHold{Capture: []protocol.ProbeRunBodyHoldCaptureItem{
+		{Name: "token", Path: []protocol.ProbeRunBodyHoldCaptureItemPathItem{}},
+		{Name: "none", Path: heldKeyPath("token")},
+	}}))
+	if strings.Join(r.Held, ",") != "token" {
+		t.Fatalf("held %q: the whole text only", r.Held)
+	}
+	assertNoToken(t, app, r)
+	me := h.playHeld(t, guarded(heldCall, "api", heldLogin))
+	if me.Probe == nil || me.Probe.HTTP.Status != 200 {
+		t.Fatal("the guarded route did not answer 200")
+	}
+	assertNoToken(t, app, me)
 }
 
 func TestAHeldTokenGoesOnlyToTheServiceAndTheMachineStateThatIssuedIt(t *testing.T) {

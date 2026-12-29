@@ -276,6 +276,7 @@ export interface PlanReportProbe {
     id: string;
     entryPoint: string;
     via?: string;
+    alsoVia?: string[];
     kind: string;
     /** "METHOD /path" of an http probe's own request; absent for the other kinds. */
     request?: string;
@@ -305,7 +306,7 @@ export interface RunPlanReport {
     cannotProve: string[];
     rejected: string[];
     /** The reconnaissance pass: probes sent to base once, how many had a doubt, whether a round revised the plan. */
-    recon?: { probes: number; doubts: number; revised: boolean };
+    recon?: { probes: number; doubts: number; revised: boolean; unplayed?: number };
     /** The entry candidates the planner was shown per unmapped file (route and whether its handler calls the changed function); cut before probes when the block is over budget. */
     candidates?: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>>;
     exploration: Array<{ index: number; command: string; exitCode?: number; error?: string; stepId: string }>;

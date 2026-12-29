@@ -17,7 +17,7 @@ import { RuntimeMachineCapacity } from './runtime-machine-capacity.service';
 
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { resolveRecipeResources } from '@libs/runtime/run/recipe-resources';
-import { setupBudgetLimits } from '../domain/budget';
+import { setupCeilingOf } from '../domain/budget';
 import { effectivePoolSize } from '../domain/pool';
 import { RuntimePoolController } from './pool-controller.service';
 import {
@@ -369,7 +369,7 @@ export class RuntimeSetupRequester {
 
     /**
      * The setup token Kody's learn loop calls the LLM gateway with (ADR-057),
-     * budgeted like a Run: its ceiling is the per-Run limit. Without the run
+     * its ceiling the setup's own limit. Without the run
      * token secret the loop is off and the deterministic cards stay.
      */
     private llmTokenFor(env: ProductEnvironment, setupKey: string): Pick<Resolved, 'llmToken'> {
@@ -381,7 +381,7 @@ export class RuntimeSetupRequester {
                 organizationId: env.organizationId,
                 teamId: env.teamId,
                 repositoryId: env.repositoryId,
-                ...(this.config.llmBudget?.perRun ? { maxTokens: setupBudgetLimits(this.config.llmBudget).perRun } : {}),
+                ...setupCeilingOf(this.config.llmBudget),
                 exp: Math.floor(this.now().getTime() / 1000) + RUN_TOKEN_DEFAULT_TTL_SECONDS,
             },
             this.config.runTokenSecret,

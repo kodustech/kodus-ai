@@ -70,6 +70,16 @@ describe('evaluateIntentAssertion', () => {
         expect(evaluateIntentAssertion(a, json({ ...quote, charge: 320 })).held).toBe(true);
     });
 
+    // Behavior: "is refused", with no number, says any 4xx; "a missing order" says the 404 the app answers.
+    it('a refusal stated without its number is held by its class, and a missing route or a login never decides it', () => {
+        const refused = (guess: number, got: number) => evaluateIntentAssertion(IntentAssertionSchema.parse({ kind: 'status', status: guess, anyOfClass: true }), { ...json({}), status: got });
+        expect(refused(400, 422)).toMatchObject({ held: true });
+        expect(refused(400, 201)).toMatchObject({ held: false });
+        expect(refused(400, 201).inconclusive).toBeUndefined();
+        for (const got of [401, 403, 404]) expect(refused(400, got)).toMatchObject({ held: false, inconclusive: true });
+        expect(refused(404, 404)).toMatchObject({ held: true });
+    });
+
     it('computed holds within its tolerance and fails outside it', () => {
         const a = IntentAssertionSchema.parse({ kind: 'computed', path: '$.total', expr: '$.unitPrice * $.quantity' });
         expect(evaluateIntentAssertion(a, json({ id: 1, quantity: 2, unitPrice: 50, total: 100.004 })).held).toBe(true);

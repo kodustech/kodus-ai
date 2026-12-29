@@ -28,7 +28,9 @@ import { stableStepId } from '../run/step-id';
 import type { SecurityViolation } from '../run/security-violation';
 import type { RunPlanClient } from './http-run-plan';
 import { keepFirstStatuses, notSentAnswer, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
-import { LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
+import { eachCheckOnce } from './same-probes';
+import { BrowserRehearsal } from './plan-recon-browser';
+import { addUsage, LlmGateway, LlmMessage, LlmResponse } from './llm-gateway';
 
 // The agent explores the base machine and writes probes (docs §4). It never
 // sees the gate, and its words never create a finding: only the probes it
@@ -62,8 +64,9 @@ export interface AgentPlan {
     /**
      * The reconnaissance pass (plan-recon.ts): http probes sent to base once,
      * how many had a doubt, and whether a planner round revised the plan.
+     * unplayed: probes the machine gave no answer for in the last rehearsal, so nothing is known of them.
      */
-    recon?: { probes: number; doubts: number; revised: boolean };
+    recon?: { probes: number; doubts: number; revised: boolean; unplayed?: number };
     /** The planner version (TEST_PLANNER_VERSION) and the key a later Run of the same head reuses this plan by (run/plan-reuse.ts). */
     plannerVersion?: string;
     reuseKey?: string;
@@ -153,10 +156,6 @@ export function spentTokensOf(error: unknown): LlmResponse['usage'] | undefined 
     return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[SPENT] as LlmResponse['usage'] | undefined) : undefined;
 }
 
-const addUsage = (a: LlmResponse['usage'], b: LlmResponse['usage']): LlmResponse['usage'] => {
-    const inputTokens = a.inputTokens + b.inputTokens, outputTokens = a.outputTokens + b.outputTokens;
-    return { inputTokens, outputTokens, ...(a.measurement || b.measurement ? { measurement: inputTokens + outputTokens > 0 ? 'partial' as const : 'unknown' as const } : {}) };
-};
 const SYSTEM = [
     'You test a pull request by writing typed probes (http, sql, browser) that run outside the VM, on base and PR.',
     'Answer only JSON. Turn 1: {"explore":[shell commands to read the base machine]}. Turn 2: {"probes":[{"entryPoint","probe"}],"tests":[{"id","path","command","entryPoint"}],"claims":[{"text","probeId"}],"cannotProve":[...]}.',
@@ -216,10 +215,13 @@ export class RuntimeAgent {
     ) {}
 
     async plan(input: AgentInput): Promise<AgentPlan> {
-        if (!this.planner) return this.planInTwoTurns(input);
+        if (!this.planner) {
+            const plan = await this.planInTwoTurns(input);
+            return { ...plan, probes: eachCheckOnce(plan.probes) };
+        }
         const asked = { rounds: 0 };
         const plan = await this.planOnHarness(input, this.planner, asked);
-        return { ...plan, rounds: asked.rounds };
+        return { ...plan, probes: eachCheckOnce(plan.probes), rounds: asked.rounds };
     }
 
     /**
@@ -317,7 +319,8 @@ export class RuntimeAgent {
                 if (live?.seen.rehearsals) {
                     // Rehearsed inside the round: the status each probe was first predicted to answer stands here too.
                     const kept = withoutHtmlAnsweredApiProbes(keepFirstStatuses(plan.probes, live.seen.first), live.seen.answers);
-                    return { ...plan, probes: kept.probes, cannotProve: [...plan.cannotProve, ...kept.cannotProve], recon: { probes: live.seen.answers.length, doubts: live.seen.answers.filter((a) => a.doubts.length).length, revised: live.seen.rehearsals > 1 } };
+                    const unplayed = live.seen.answers.filter((a) => a.error).length;
+                    return { ...plan, probes: kept.probes, cannotProve: [...plan.cannotProve, ...kept.cannotProve], recon: { probes: live.seen.answers.length, doubts: live.seen.answers.filter((a) => a.doubts.length).length, revised: live.seen.rehearsals > 1, ...(unplayed ? { unplayed } : {}) } };
                 }
                 if (first) {
                     // An API request base answered with an HTML page, sent again unchanged, proves nothing: it goes to cannotProve, never to the gate.
@@ -458,7 +461,9 @@ export class RuntimeAgent {
                 running.delete(work);
             }
         };
+        const browser = input.holdsAppSecret ? undefined : new BrowserRehearsal();
         const planner: LivePlanner = {
+            ...(browser ? { rehearsesBrowser: true } : {}),
             ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
             closed: () => closed,
@@ -513,6 +518,7 @@ export class RuntimeAgent {
                     entryPoints: input.entryPoints,
                     stepIdOf: (i, k) => stableStepId(input.runId, input.attempt, `agent:plan:rehearse:${planning}:${n}:${i}:${k}`),
                     canaries,
+                    ...(browser ? { browser } : {}),
                     ...(input.roles ? { roles: input.roles } : {}),
                 });
                 if (r.securityViolation) {
@@ -523,7 +529,7 @@ export class RuntimeAgent {
                 seen.answers = probes.flatMap((p) => {
                     const why = refused.get(p);
                     if (why !== undefined) return [notSentAnswer(p, why, (text) => input.roles!.redactText(text))];
-                    // reconOnBase answers in order, and leaves out what is not http.
+                    // reconOnBase answers in order, and leaves out what it does not play.
                     return played[0]?.probeId === p.probe.id ? played.splice(0, 1) : [];
                 });
                 // Kept now, not with the plan: a Run that ends later (its budget, its time) still leaves the way in to the next one.

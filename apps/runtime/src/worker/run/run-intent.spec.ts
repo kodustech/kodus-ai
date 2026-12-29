@@ -176,23 +176,58 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
     });
 
-    it('a finding waiting to be read again is still counted when the Run runs out of time', async () => {
+    it.each([
+        ['its time ended, a check of another route was left', '/orders/2/receipt', 'described_change', 'time'],
+        ['its time ended, a check of its own route was left, which may have failed', '/orders/2', 'inconclusive', 'time'],
+        ['main stopped answering, a check of another route was left', '/orders/2/receipt', 'described_change', 'down'],
+        ['main stopped answering, a check of its own route was left, which may have failed', '/orders/2', 'inconclusive', 'down'],
+    ])('a finding waiting to be read again is read, and counted, when the Run stops: %s', async (_what, left, verdict, stop) => {
         const shop: FakeEnvironment = {
             ...SCENARIOS.shop,
             probes: { 'order-1': { base: () => json(200, order1), pr: () => json(200, order1) }, 'intent-1': { base: () => json(404, { error: 'unknown order' }), pr: () => json(404, { error: 'order not found' }) } },
         };
         const quote = 'A missing order (GET /orders/9) answers `order not found` instead of `unknown order`.';
         const missing = { quote, source: 'description', request: { method: 'GET', path: '/orders/9' }, assertions: [{ kind: 'status', status: 404 }, { kind: 'includes', path: '$', value: 'order not found' }] };
-        const [priced] = JSON.parse(authored('/orders/2').text).probes;
+        const [priced] = JSON.parse(authored(left).text).probes;
         const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), { ...authored('/orders/9'), text: JSON.stringify({ probes: [missing, priced] }) }, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: `${DESCRIPTION}\n\n${quote}` } });
         const probe = h.deps.env.probe.bind(h.deps.env);
-        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => (p.id === 'intent-2' ? Promise.reject(new RunDeadlineError()) : probe(claimId, p, ...rest)));
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, stepId, ...rest) => {
+            if (p.id !== 'intent-2') return probe(claimId, p, stepId, ...rest);
+            if (stop === 'time') throw new RunDeadlineError();
+            return { code: 'vm_unhealthy', stepId: stepId ?? 'x', vmHealth: 'unreachable' };
+        });
+        h.deps.sleep = async () => undefined;
         await seed(h);
         const counted = jest.spyOn(h.deps.metrics, 'recordVerdict');
-        expect((await runRuntimeRun(h.req, h.deps)).state).toBe('timed_out');
+        // The Run ends with what it decided: a message the text says is reworded is no regression there either.
+        expect((await runRuntimeRun(h.req, h.deps)).state).toBe('partly_tested');
         const probes = (await h.projection.get(h.req.runId))!.probes!;
-        expect(probes.find((p) => p.probeId === 'intent-1')?.verdict).toBe('finding');
+        expect(probes.find((p) => p.probeId === 'intent-1')?.verdict).toBe(verdict);
         expect(counted.mock.calls.map(([v]) => v).sort()).toEqual(probes.map((p) => p.verdict).sort());
+    });
+
+    // Behavior: the probe of the text kept the planner's `{{token}}` header and never signed in, so a signed-in route
+    // answered 401 on both sides and the comment said the PR does not do what it describes.
+    it("a probe of the text on a signed-in route signs in first, as the planner's request of that route did", async () => {
+        const signedIn = plannedOrder('order-1', '/orders/1');
+        const spec = { ...signedIn.probe.spec, headers: { Authorization: 'Bearer {{token}}' } };
+        const given = [{ method: 'POST', path: '/login', headers: { 'Content-Type': 'application/json' }, body: '{"user":"ana"}', capture: { token: '$.token' } }];
+        const withLogin = plan('/orders/1', []);
+        withLogin.text = JSON.stringify({ probes: [{ ...signedIn, given, probe: { ...signedIn.probe, spec } }], claims: [], cannotProve: [] });
+        const sent: string[] = [];
+        const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 200 } }), [withLogin, authored('/orders/2')]);
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        h.deps.env.probe = async (...args) => {
+            const spec = args[1].spec as { method: string; path: string; headers?: Record<string, string> };
+            sent.push(`${spec.method} ${spec.path} ${spec.headers?.Authorization ?? ''}`.trim());
+            const played = await probe(...args);
+            return spec.path === '/login' ? ({ ...played, ...json(200, { token: 'session-token-1' }) } as Awaited<ReturnType<typeof probe>>) : played;
+        };
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const ofText = sent.slice(sent.findLastIndex((r) => r.startsWith('GET /orders/1')) + 1);
+        expect(ofText[0]).toBe('POST /login');
+        expect([...new Set(ofText)].sort()).toEqual(['GET /orders/2 Bearer session-token-1', 'POST /login']);
     });
 
     it('an intent probe written with no assertion is asked again once inside the author\'s step, and the repaired one is played', async () => {
@@ -215,6 +250,30 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         // The repair turn is counted in the Run's usage: the two plan turns and both author turns.
         const finished = h.logged.find((l) => l.msg === 'run.finished')!;
         expect(finished.inputTokens).toBe(900 + 1_000 + 700 + 700);
+    });
+
+    it.each([
+        ['is inconclusive when the plan saw the stated status on the route', 400, 'inconclusive', 0],
+        ['stays a mismatch when no request to the route got it', 200, 'intent_mismatch', 1],
+    ])('a stated refusal the author asked for with a wrong request %s', async (_when, planned, verdict, told) => {
+        const quote = 'An `id` that is no number, as `GET /orders/x`, is refused with 400.';
+        const turn: RecordedTurn = {
+            ...authored('/orders/x'),
+            text: JSON.stringify({ probes: [{ quote, source: 'description', request: { method: 'GET', path: '/orders/x' }, assertions: [{ kind: 'status', status: 400 }] }] }),
+        };
+        const shop: FakeEnvironment = {
+            ...SCENARIOS.shop,
+            probes: {
+                'order-1': { base: () => json(200, order1), pr: () => json(planned, planned === 200 ? order1 : { error: 'invalid id' }) },
+                'intent-1': { base: () => json(422, { error: 'expand is required' }), pr: () => json(422, { error: 'expand is required' }) },
+            },
+        };
+        const h = harness(new FakeEnvironmentRuntime({ ...SCENARIOS, shop }, () => new Date()), [plan(), turn, classified, classified], { pullRequest: { ...shopRunRequest().pullRequest, description: quote } });
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const intent = (await h.projection.get(h.req.runId))!.probes!.find((p) => p.probeId === 'intent-1')!;
+        expect(intent.verdict).toBe(verdict);
+        expect(intent.statedIntents ?? []).toHaveLength(told);
     });
 
     it('the plan\'s probes do not wait for the author, whose probes play after them', async () => {
@@ -504,6 +563,32 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
             expect(report.uncovered).toEqual([expect.objectContaining({ entryPoint: 'POST /orders', reason: 'inconclusive' })]);
         });
 
+        it('a server error of main that is gone stays a recovered finding on both, the text naming the new status included: never a regression, never green', async () => {
+            const broken = () => json(500, { error: 'Internal server error' });
+            const env = new FakeEnvironmentRuntime(
+                {
+                    ...SCENARIOS,
+                    shop: {
+                        ...SCENARIOS.shop,
+                        probes: {
+                            'post-order-omitted-quantity': { base: broken, pr: () => json(201, { id: 3, item: 'widget', quantity: 1 }) },
+                            'intent-1': { base: broken, pr: () => json(201, { id: 4, item: 'mouse', quantity: 1 }) },
+                        },
+                    },
+                },
+                () => new Date(),
+            );
+            const h = harness(env, [ordersPlan, statusOnly], { diff: ORDERS_DIFF, pullRequest: { ...shopRunRequest().pullRequest, description: `Orders default to one unit.\n\n- ${QUOTE}` } });
+            await seed(h);
+            const result = await runRuntimeRun(h.req, h.deps);
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 2 intended changes' });
+            const probes = (await h.projection.get(h.req.runId))!.probes!;
+            expect(probes.map((p) => [p.probeId, p.verdict, p.intent, p.recovered])).toEqual([
+                ['post-order-omitted-quantity', 'finding', 'intended', true],
+                ['intent-1', 'finding', 'intended', true],
+            ]);
+        });
+
         it('the intent probe alone holds its route back: a planned probe of another shape that main and the PR answer alike never makes the Run green', async () => {
             const keyboard = () => json(201, { id: 3, item: 'keyboard', quantity: 2 });
             const env = new FakeEnvironmentRuntime(
@@ -595,12 +680,27 @@ describe('a side that stops answering after a probe already made a finding', () 
         expect(run.uncovered ?? []).toEqual([]);
     });
 
-    it('a Run past its own time carries the findings decided so far, classified', async () => {
+    it('a Run past its own time ends with the finding it decided, classified', async () => {
         const { h, result, run } = await runWithBaseDownOnSecond(undefined, {}, true);
-        expect(result.state).toBe('timed_out');
+        expect(result.state).toBe('regression');
+        expect(run.findings!.map((p) => p.probeId)).toEqual(['order-1']);
         expect(run.timeoutCause).toBe('ran_too_long');
         expect(h.tasks).toContain('runtime.intent');
         expect(run.probes!.find((p) => p.probeId === 'order-1')).toMatchObject({ verdict: 'finding', intent: 'uncertain' });
+    });
+});
+
+describe('a Run whose time ends after a probe that found no difference', () => {
+    it('is partly tested, never green, and says the time ended', async () => {
+        const h = harness(shopWith({ order1Pr: order1 }), [plan('/orders/1', [plannedOrder('order-2', '/orders/2')])], { intentChecks: false });
+        const probe = h.deps.env.probe.bind(h.deps.env);
+        jest.spyOn(h.deps.env, 'probe').mockImplementation(async (claimId, p, ...rest) => (p.id === 'order-2' ? Promise.reject(new RunDeadlineError()) : probe(claimId, p, ...rest)));
+        await seed(h);
+        const result = await runRuntimeRun(h.req, h.deps);
+        expect(result.state).toBe('partly_tested');
+        const run = (await h.projection.get(h.req.runId))!;
+        expect(run.probes!.map((p) => [p.probeId, p.verdict])).toEqual([['order-1', 'not_reproduced']]);
+        expect(reportOf(h.published).diagnosis).toMatchObject({ cause: 'ran_too_long' });
     });
 });
 
