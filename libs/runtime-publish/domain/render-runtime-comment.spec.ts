@@ -550,7 +550,7 @@ describe('renderReportComment (screen 7)', () => {
 
     it('lists an intended change apart, and its check waits for a person', () => {
         const intended = { ...report().paths[0], intent: 'intended' as const, suggestionId: undefined };
-        const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] });
+        const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [], intendedOnly: true });
         const body = renderReportComment(r, links);
         expect(body.split('\n')[0]).toBe('### 🟡 Kody Proof · Tested · 1 change to confirm');
         expect(body).toContain('Confirm it is what you want; nothing needs to run again.');
@@ -562,6 +562,7 @@ describe('renderReportComment (screen 7)', () => {
     });
 
     it.each([
+        ['a hold only the worker knows (a cut diff)', { intendedOnly: undefined }],
         ['a file nothing tested', { uncovered: [{ entryPoint: 'unmapped:src/a.ts', reason: 'no_probe' as const }] }],
         ['a dependency change nothing tested', { dependencyChangeUntested: true }],
         ['a blocked outbound request', { blockedOutbound: [{ host: 'api.example.com' }] }],
@@ -569,7 +570,7 @@ describe('renderReportComment (screen 7)', () => {
         ['too few changed lines run', { exercised: { summary: { measured: true, exercised: 1, changed: 10, threshold: 0.5 }, files: [] } }],
     ])('an intended change beside %s is still partly tested', (_what, patch) => {
         const intended = { ...report().paths[0], intent: 'intended' as const, suggestionId: undefined };
-        const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [], ...(patch as Partial<RuntimeRunReport>) });
+        const r = report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [], intendedOnly: true, ...(patch as Partial<RuntimeRunReport>) });
         expect(renderReportComment(r, links).split('\n')[0]).toContain('Partly tested · 1 intended change');
     });
 

@@ -409,6 +409,12 @@ export const RuntimeRunReportSchema = z.strictObject({
      * reading of the report agreeing. Absent: an older Runtime or another outcome.
      */
     unreachableOnly: z.literal(true).optional(),
+    /**
+     * The worker's decision that this partly tested Run left only changes a person confirms (run-state.ts onlyIntendedLeft),
+     * read with holds the report does not carry (a truncated diff, a drawn-identity mismatch). The comment says "Tested" only
+     * with it and its own reading of the report agreeing.
+     */
+    intendedOnly: z.literal(true).optional(),
     /** Probe and test commands the cells ran for this Run. */
     commands: z.number().int().min(0).max(100_000).optional(),
     machinesDestroyed: z.boolean().optional(),

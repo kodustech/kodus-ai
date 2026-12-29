@@ -167,6 +167,8 @@ export function buildReport(args: {
     dependencyChangeUntested?: boolean;
     /** The gate found that only changes no request reaches are left untested (VerdictOutcome.unreachableOnly). */
     unreachableOnly?: boolean;
+    /** The gate left only changes a person confirms (VerdictOutcome.intendedOnly). */
+    intendedOnly?: boolean;
     bootMs?: number;
     commands?: number;
     cellOwner?: 'kodus' | 'customer';
@@ -254,6 +256,7 @@ export function buildReport(args: {
         blockedOutbound: (args.blockedOutbound ?? []).slice(0, 20).map((h) => ({ host: clipChars(h.host, 253), ...(h.port ? { port: h.port } : {}) })),
         ...(args.dependencyChangeUntested ? { dependencyChangeUntested: true } : {}),
         ...(args.unreachableOnly && args.state === 'partly_tested' ? { unreachableOnly: true as const } : {}),
+        ...(args.intendedOnly && args.state === 'partly_tested' ? { intendedOnly: true as const } : {}),
         ...(args.commands !== undefined ? { commands: args.commands } : {}),
         ...(args.cellOwner ? { cellOwner: args.cellOwner } : {}),
         ...(args.securityEvent ? { securityEvent: true } : {}),

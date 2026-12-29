@@ -706,6 +706,7 @@ export async function publish(
                       blockedOutbound: ctx.blockedOutbound,
                       dependencyChangeUntested: ctx.dependencyChangeUntested,
                       unreachableOnly: !!verdict && 'unreachableOnly' in verdict && verdict.unreachableOnly === true,
+                      intendedOnly: !!verdict && 'intendedOnly' in verdict && verdict.intendedOnly === true,
                       bootMs: ctx.bootMs,
                       commands: ctx.steps.length || undefined,
                       cellOwner: current?.cellOwner,

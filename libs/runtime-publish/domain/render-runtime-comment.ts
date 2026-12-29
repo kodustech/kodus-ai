@@ -681,9 +681,9 @@ function unreachableOnlyOf(report: RuntimeRunReport): boolean {
     return onlyUnreachableLeft(verdict, report.uncovered, () => true);
 }
 
-/** The report of a Run that left only changes a person confirms (onlyIntendedLeft), read again from what it carries: a shortfall or a Run out of time still left something. */
+/** The report of a Run that left only changes a person confirms: the worker's decision (`intendedOnly`, with holds the report does not carry), and what the report carries read again. */
 function intendedOnlyOf(report: RuntimeRunReport): boolean {
-    if (report.state !== 'partly_tested' || !report.verdictState) return false;
+    if (!report.intendedOnly || report.state !== 'partly_tested' || !report.verdictState) return false;
     if (report.blockedOutbound.length || report.prEgressDenied || report.keptChecks?.notRun.length || report.dependencyChangeUntested || report.timeoutCause || exercisedShortfallOf(report)) return false;
     const verdict = { verdictState: report.verdictState, findings: report.paths.filter(isFailing) as any[], intendedFindings: report.paths.filter(isIntended) as any[], intentMismatches: intentMismatchesOf(report) as any[], forcedNeutral: [] };
     return report.verdictState === 'partly_tested' && onlyIntendedLeft({ ...verdict, verdictState: report.verdictState }, report.uncovered.length);
