@@ -336,6 +336,8 @@ describe('classifyIntents', () => {
                 reason: 'intent classifier unavailable: 503 for [redacted:github-pat]',
                 unanswered: true,
             });
+            const odd = { complete: () => Promise.reject({ message: { code: 503 } }) } as unknown as LlmGateway;
+            expect((await new IntentClassifier(odd).classify(finding(), ctx())).intent).toBe('uncertain');
             expect(await new IntentClassifier(llm('no JSON at all').gateway).classify(finding(), ctx())).toEqual({
                 intent: 'uncertain',
                 reason: 'intent classifier answered outside the contract',

@@ -84,7 +84,7 @@ function heldAt(span: string, text: string): Held | undefined {
     let first: Held | undefined;
     // The sentence the walk is in, and where its first denial ends: every later place of that sentence is denied too.
     let [i, read, denial] = [0, -1, Infinity];
-    for (let at = text.indexOf(span); at >= 0; at = text.indexOf(span, at + span.length)) {
+    for (let at = text.indexOf(span); at >= 0; at = text.indexOf(span, at + 1)) {
         while (i + 2 < starts.length && starts[i + 1] <= at) i++;
         if (read !== i) {
             const found = DENIAL.exec(text.slice(starts[i], starts[i + 1]));

@@ -99,6 +99,10 @@ describe('isDeniedBefore', () => {
         expect(isDeniedBefore(RULE, text)).toBe(false);
     });
 
+    it('reads a place that overlaps a denied one', () => {
+        expect(isDeniedBefore('it. Do it.', 'Never do it. Do it. Do it.')).toBe(false);
+    });
+
     it('reads a sentence of thousands of repeats in one pass', () => {
         expect(isDeniedBefore('ids ', `Never ${'ids '.repeat(200_000)}`)).toBe(true);
     }, 2_000);

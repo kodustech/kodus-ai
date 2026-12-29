@@ -243,7 +243,7 @@ export class IntentClassifier implements FindingIntentClassifier {
         } catch (e) {
             if (this.opts.rethrow?.(e)) throw e;
             // ADR-007: an LLM error never hides a finding; it stays uncertain.
-            return { intent: 'uncertain', reason: clipChars(`intent classifier unavailable: ${redactPatterns((e as Error)?.message ?? 'error').text}`, 300), unanswered: true };
+            return { intent: 'uncertain', reason: clipChars(`intent classifier unavailable: ${redactPatterns(String((e as Error)?.message ?? 'error')).text}`, 300), unanswered: true };
         }
 
         return { ...decide(answer, evidence, finding, ctx), usage };
