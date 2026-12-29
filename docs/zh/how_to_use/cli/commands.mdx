@@ -296,7 +296,7 @@ kodus review --branch <remote>/<branch> --fast --fail-on <severity> --format ter
 
 - 当发现的问题达到 `--fail-on` 严重级别时,推送会被阻止(退出码 1);审查本身失败时(例如无法连接 API)也会被阻止。
 - 在 macOS 和 Linux 的交互式终端中,推送继续之前,发现的问题会在 Hunk 查看器中打开,即使没有任何问题也是如此。退出查看器即可继续。
-- 没有交互式终端时(IDE、Git GUI),查看器无法打开,任何发现的问题都会阻止推送。参见[故障排查](/zh/how_to_use/cli/troubleshooting)。
+- 没有交互式终端时(IDE、Git GUI),查看器无法打开。如果推送被阻止,则会改为打印发现的问题。
 - 它只审查您当前检出的分支,并跳过新分支、分支删除和 `git push origin HEAD`。请按名称推送分支。
 - 使用登录或团队密钥时,它与任何其他 `kodus review` 一样进行审查;没有时,则运行试用审查。试用限制(每小时 2 次审查)适用,达到限制后推送会放行。
 - 如果未安装 `kodus`,它会打印警告并放行推送。

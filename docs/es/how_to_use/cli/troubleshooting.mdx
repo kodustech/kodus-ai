@@ -125,7 +125,7 @@ kodus review --verbose    # or any command with --verbose
   <Accordion title="El hook pre-push bloquea un envío">
     El hook bloquea el envío cuando un hallazgo alcanza la severidad de `--fail-on` (`critical` de forma predeterminada), y también cuando la propia revisión falla, por ejemplo cuando no se puede alcanzar la API. Lee el mensaje que aparece encima de la línea "failed to push some refs" de Git. Usa `kodus hook status` para ver la severidad y reinstala con `kodus hook install --fail-on error` para cambiarla.
 
-    Un envío que no se ejecuta en una terminal interactiva, como uno desde un IDE o una GUI de Git, no puede abrir el visor Hunk. El hook muestra entonces la lista interactiva, que necesita una terminal, y termina con "User force closed the prompt". Cualquier hallazgo bloquea ese envío, sea cual sea la severidad de `--fail-on`. Envía desde una terminal, o omite el hook para ese envío con `KODUS_SKIP_HOOK=1`.
+    Un envío que no se ejecuta en una terminal interactiva, como uno desde un IDE o una GUI de Git, no puede abrir el visor Hunk. Si el envío se bloquea, los hallazgos se imprimen encima del mensaje de Git. Si termina con "User force closed the prompt", actualiza el CLI: las versiones anteriores bloqueaban ese envío con cualquier hallazgo, sea cual sea la severidad de `--fail-on`.
   </Accordion>
 
   <Accordion title="Límite de dispositivos alcanzado">

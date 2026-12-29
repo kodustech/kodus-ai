@@ -12,12 +12,7 @@ import {
     checkTrialStatus,
 } from '../../utils/rate-limit.js';
 import { exitWithCode } from '../../utils/cli-exit.js';
-import {
-    cliDebug,
-    cliError,
-    cliInfo,
-    cliWarn,
-} from '../../utils/logger.js';
+import { cliDebug, cliError, cliInfo, cliWarn } from '../../utils/logger.js';
 import { createCommandContext } from '../../utils/command-context.js';
 import {
     buildAgentErrorEnvelope,
@@ -388,8 +383,10 @@ async function reviewAction(
         }
 
         const selectedResult = fields ? applyFieldMask(result, fields) : result;
+        const ttyOut = Boolean(process.stdout.isTTY);
         // git runs hooks with a pipe on stdin, even when stdout is a terminal.
-        const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+        // The hunk viewer still opens there, but the menu needs stdin.
+        const tty = Boolean(process.stdin.isTTY) && ttyOut;
         const platformSupported = isHunkPlatformSupported();
         const hunkScope = buildHunkViewerScope({
             files,
@@ -429,7 +426,7 @@ async function reviewAction(
             noHunk: options.hunk === false,
             output: globalOpts.output,
             format: globalOpts.format,
-            tty,
+            ttyOut,
             scopeSupported,
             platformSupported,
         });
@@ -437,7 +434,7 @@ async function reviewAction(
         if (globalOpts.verbose) {
             cliDebug(
                 chalk.dim(
-                    `[verbose] hunk routing: useHunkViewer=${useHunkViewer} tty=${tty} platformSupported=${platformSupported} scopeSupported=${scopeSupported} format=${globalOpts.format} output=${globalOpts.output ?? '∅'} agent=${ctx.isAgent} interactive=${options.interactive ?? false} hunkOpt=${options.hunk}`,
+                    `[verbose] hunk routing: useHunkViewer=${useHunkViewer} ttyOut=${ttyOut} tty=${tty} platformSupported=${platformSupported} scopeSupported=${scopeSupported} format=${globalOpts.format} output=${globalOpts.output ?? '∅'} agent=${ctx.isAgent} interactive=${options.interactive ?? false} hunkOpt=${options.hunk}`,
                 ),
             );
         }

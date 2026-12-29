@@ -730,8 +730,16 @@ describe('hook integration', () => {
                 expect(push.ok).toBe(!blocked);
                 if (blocked) {
                     // The hook passes --quiet; the reason is still printed.
-                    expect(push.stderr).toContain('Unused variable');
-                    expect(push.stderr).toContain('--fail-on error');
+                    const lines = push.stderr.split('\n').map((l) => l.trim());
+                    const finding = lines.indexOf('2. ❌ ERROR in test.ts:3');
+                    expect(lines.slice(finding, finding + 3)).toEqual([
+                        '2. ❌ ERROR in test.ts:3',
+                        '[code_quality]',
+                        'Unused variable',
+                    ]);
+                    expect(lines).toContain(
+                        'Exiting with code 1 because 1 issue meets or exceeds `--fail-on error`.',
+                    );
                 }
             } finally {
                 await fs.rm(root, { recursive: true, force: true });

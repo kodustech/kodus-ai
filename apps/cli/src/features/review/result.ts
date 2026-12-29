@@ -38,7 +38,7 @@ export function shouldUseHunkViewer(params: {
     noHunk?: boolean;
     output?: string;
     format?: string;
-    tty: boolean;
+    ttyOut: boolean;
     scopeSupported: boolean;
     platformSupported: boolean;
 }): boolean {
@@ -57,7 +57,7 @@ export function shouldUseHunkViewer(params: {
     if (params.format && params.format !== 'terminal') {
         return false;
     }
-    if (!params.tty) {
+    if (!params.ttyOut) {
         return false;
     }
     if (!params.platformSupported) {

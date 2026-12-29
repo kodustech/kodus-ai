@@ -125,7 +125,7 @@ kodus review --verbose    # or any command with --verbose
   <Accordion title="pre-push フックによってプッシュがブロックされる">
     フックは、指摘が `--fail-on` の重大度（デフォルトは `critical`）に達した場合に加えて、API に到達できないなどレビュー自体が失敗した場合にもプッシュをブロックします。Git の "failed to push some refs" の行の上にあるメッセージを読んでください。重大度は `kodus hook status` で確認でき、変更するには `kodus hook install --fail-on error` で再インストールします。
 
-    IDE や Git GUI からのプッシュなど、インタラクティブなターミナルで実行されないプッシュでは、Hunk ビューアーを開けません。その場合、フックはターミナルが必要なインタラクティブなリストを表示し、"User force closed the prompt" で終了します。そのプッシュは、`--fail-on` の重大度にかかわらず、どの指摘でもブロックされます。ターミナルからプッシュするか、`KODUS_SKIP_HOOK=1` でそのプッシュのフックをスキップしてください。
+    IDE や Git GUI からのプッシュなど、インタラクティブなターミナルで実行されないプッシュでは、Hunk ビューアーを開けません。プッシュがブロックされた場合は、代わりに Git のメッセージの上に指摘が出力されます。"User force closed the prompt" で終了する場合は、CLI を更新してください。以前のバージョンでは、`--fail-on` の重大度にかかわらず、どの指摘でもそのようなプッシュがブロックされていました。
   </Accordion>
 
   <Accordion title="デバイス制限に達しました">

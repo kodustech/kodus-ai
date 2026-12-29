@@ -101,7 +101,7 @@ describe('review result helpers', () => {
             noHunk: false,
             output: undefined,
             format: 'terminal',
-            tty: true,
+            ttyOut: true,
             scopeSupported: true,
             platformSupported: true,
         } as const;
@@ -118,7 +118,7 @@ describe('review result helpers', () => {
         expect(shouldUseHunkViewer({ ...baseline, format: 'json' })).toBe(
             false,
         );
-        expect(shouldUseHunkViewer({ ...baseline, tty: false })).toBe(false);
+        expect(shouldUseHunkViewer({ ...baseline, ttyOut: false })).toBe(false);
         expect(
             shouldUseHunkViewer({ ...baseline, scopeSupported: false }),
         ).toBe(false);
