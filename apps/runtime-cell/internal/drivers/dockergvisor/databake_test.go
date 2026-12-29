@@ -150,15 +150,20 @@ func (r *goldenRig) adopted(t *testing.T, image string) driver.MachineRef {
 }
 
 // A PR that gives the recipe a seed seeds an empty database, not the default
-// branch's rows the pool had copied.
+// branch's rows the pool had copied. With recreate the golden copy starts the
+// database first: the pool's volume is gone by then.
 func TestAnAdoptedMachineDropsTheBakesDataWhenThePRAddsASeed(t *testing.T) {
-	r, image := bakeRig(t, unseededRecipe("data-only"))
-	r.ref = r.adopted(t, image)
-	inits := r.docker.inits
-	writeFile(t, filepath.Join(r.dir, recipe.Path), volumeRecipe("data-only"))
-	r.up(t)
-	if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 || r.docker.inits != inits+1 {
-		t.Fatalf("the PR's seed ran %d times over %d new databases, want once over one", n, r.docker.inits-inits)
+	for _, reset := range []string{"data-only", "recreate"} {
+		t.Run(reset, func(t *testing.T) {
+			r, image := bakeRig(t, unseededRecipe("data-only"))
+			r.ref = r.adopted(t, image)
+			inits := r.docker.inits
+			writeFile(t, filepath.Join(r.dir, recipe.Path), volumeRecipe(reset))
+			r.up(t)
+			if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 || r.docker.inits != inits+1 {
+				t.Fatalf("the PR's seed ran %d times over %d new databases, want once over one", n, r.docker.inits-inits)
+			}
+		})
 	}
 }
 

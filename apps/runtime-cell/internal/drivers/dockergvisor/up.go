@@ -701,6 +701,10 @@ func (d *Driver) cellRepositories() map[string]bool {
 // one), and what the environment's bake kept.
 func (b *projectBoot) data() error {
 	d, ctx, ref := b.d, b.ctx, b.ref
+	// Before the golden copy: it starts the database, over whatever volume is there.
+	if err := b.dropPooledData(); err != nil {
+		return fmt.Errorf("dockergvisor: pool data the recipe no longer bakes: %w", err)
+	}
 	switch {
 	case b.gold != nil && b.sp != nil:
 		at := d.clock.Now()
@@ -749,9 +753,6 @@ func (b *projectBoot) data() error {
 		}
 	}
 	b.restoreAt = d.clock.Now()
-	if err := b.dropPooledData(); err != nil {
-		return fmt.Errorf("dockergvisor: pool data the recipe no longer bakes: %w", err)
-	}
 	restored, err := d.restoreData(ctx, ref, b.name, b.keys)
 	if errors.Is(err, errBakeHoldsNoData) && b.rec != nil && b.rec.ResetStrategy() == recipe.ResetDataOnly {
 		d.log().Info("data.restore.none", "machine", ref.MachineID, "image", ref.ImageID)
