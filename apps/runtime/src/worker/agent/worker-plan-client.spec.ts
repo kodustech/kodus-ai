@@ -13,6 +13,7 @@ import { RuntimeTestPlannerUseCase } from '@libs/runtime/api/application/use-cas
 import { RuntimeModelTurnGatewayUseCase } from '@libs/runtime/api/application/use-cases/model-turn-gateway.use-case';
 import { RuntimePlannerSourceUseCase } from '@libs/runtime/api/application/use-cases/planner-source.use-case';
 import { ByokRuntimeModelTurnProvider } from '@libs/runtime/api/infrastructure/byok-model-turn.provider';
+import { DEFAULT_OUTPUT_TOKENS } from '@libs/runtime/api/domain/budget';
 import { signRunToken } from '@libs/runtime/api/domain/run-token';
 import {
     clock,
@@ -28,7 +29,7 @@ import { canaryKeyFrom, HmacCanaryVault } from '@libs/runtime/canary';
 import { sealingKeyFrom } from '@libs/runtime/run';
 import type { RuntimeGitPort } from '@libs/runtime/api/domain/ports';
 import { SealedSecretOpener } from '../secrets/sealed-tokens';
-import { WorkerRunPlanClient } from './worker-plan-client';
+import { SECOND_ASK, THOUGHT_SO_FAR, WorkerRunPlanClient } from './worker-plan-client';
 import { HttpModelTurnClient } from './http-model-turn';
 import { CanaryLeakError } from '../canary/canary';
 import { configureDegrade } from '../../shared/observability/degrade';
@@ -36,6 +37,7 @@ import { CanaryGuardedRunPlanClient } from './http-run-plan';
 import { RuntimeAgent } from './runtime-agent';
 import { runRolesOf } from '../run/probe-roles';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
+import { answerFailure } from './product-call';
 
 const plan = {
     probes: [
@@ -67,8 +69,11 @@ function script(
         { tool: 'read_file', input: { path: 'src/routes.ts' } },
         { tool: 'submit_plan', input: plan },
     ],
+    /** A turn that comes before `turns[at]` and calls no tool, `times` in a row (once by default). */
+    lost?: { at: number; turn: any; times?: number },
 ) {
     const calls: any[] = [];
+    let given = 0;
     const model = new MockLanguageModelV3({
         doGenerate: async (options) => {
             // The second reader of a live plan (plan-challenger.ts) has no tool: it goes through the same gateway and finds no gap here.
@@ -80,7 +85,8 @@ function script(
                     warnings: [],
                 };
             calls.push(options);
-            const t = turns[calls.length - 1];
+            if (lost && calls.length - 1 >= lost.at && calls.length - 1 < lost.at + (lost.times ?? 1)) return lost.turn;
+            const t = turns[given++];
             if (!t) throw new Error('unexpected extra model call');
             return {
                 content: [
@@ -309,6 +315,25 @@ describe('worker-hosted planner through production gateway', () => {
             client.complete({ ...h.call, request }),
         ).rejects.toBeInstanceOf(CanaryLeakError);
         expect(fetch).not.toHaveBeenCalled();
+    });
+    // Behavior: a turn has all of its time after the API's request limit made it wait.
+    it('waiting for the request limit takes nothing from the time of the turn', async () => {
+        const h = await fixture();
+        const aborted: boolean[] = [];
+        const fetch = jest.fn(async (..._args: Parameters<typeof globalThis.fetch>) => {
+            aborted.push(!!_args[1]?.signal?.aborted);
+            return aborted.length === 1 ? new Response('slow down', { status: 429, headers: { 'content-type': 'text/plain' } }) : new Response('{}', { status: 400 });
+        });
+        const client = new HttpModelTurnClient('https://product.test', { secrets: h.secrets, canaries: h.vault, fetch, timeoutMs: 40, rateLimitWaitsMs: [80] });
+        const request: any = {
+            v: 1,
+            scope: { runId: h.r.runId, attempt: 1, turnId: randomUUID() },
+            task: 'runtime.plan',
+            toolset: 'runtime-planner-v1',
+            call: { tools: [], prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+        };
+        await expect(client.complete({ ...h.call, request })).rejects.toEqual(new LlmUnavailableError(answerFailure('the Runtime model gateway', 400, {})));
+        expect(aborted).toEqual([false, false]);
     });
     it('refuses oversized streamed responses and never follows a redirect with authorization', async () => {
         const h = await fixture();
@@ -822,7 +847,7 @@ it('leases failed primary and fallback independently, preserves measured usage i
         measurement: 'partial',
     });
     expect(caps).toHaveLength(6);
-    expect(caps.every((cap) => cap <= 8192)).toBe(true);
+    expect(caps.every((cap) => cap <= DEFAULT_OUTPUT_TOKENS)).toBe(true);
     expect(
         h.usage.rows.filter((row) => !row.pending).map((row) => row.model),
     ).toEqual(['fallback-model', 'fallback-model', 'fallback-model']);
@@ -995,6 +1020,13 @@ describe('a planner that works on the running base machine', () => {
         expect(JSON.stringify(logged)).not.toContain('curl');
     });
 
+    it('still gives the machine to a planning that has little time left', async () => {
+        const h = await fixture();
+        const calls = script([{ tool: 'submit_plan', input: signedIn('proof-7@example.com') }]);
+        await agentOf(h, machine('')).plan({ ...agentInput(h), deadline: Date.now() });
+        expect(calls[0].tools.map((t: any) => t.name)).toContain('exec_on_base');
+    });
+
     it('tells the model that commands are off once a submission used an account of the environment', async () => {
         const h = await fixture();
         const roles = runRolesOf(undefined, { admin: { service: 'api', header: 'X-Admin' } } as any)!;
@@ -1064,6 +1096,67 @@ describe('a planner that works on the running base machine', () => {
         expect(logged.filter((l) => l.msg === 'run.plan.model_retry')).toHaveLength(2);
         down = Infinity;
         await expect(agent().plan(agentInput(h))).rejects.toBeInstanceOf(LlmUnavailableError);
+    });
+
+    // Behavior: a turn cut while the model still thinks, or one that answers in words, is asked once more with more room; the plan is not lost.
+    it.each([
+        ['cut before a tool was called', { content: [{ type: 'reasoning', text: 'still thinking' }], finishReason: { unified: 'length', raw: 'length' } }, true],
+        ['answered in words', { content: [{ type: 'text', text: 'I would call GET /orders.' }], finishReason: { unified: 'stop', raw: 'stop' } }, false],
+    ])('asks a turn again when it was %s', async (_what, lost, cut) => {
+        const h = await fixture();
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+        const calls = script([{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-5@example.com') }], { at: 1, turn: { ...lost, usage, warnings: [] } });
+        const logged: Record<string, unknown>[] = [];
+        const out = await agentOf(h, machine('ok'), { info: (f) => logged.push(f) }).plan(agentInput(h));
+        expect(out.probes).toHaveLength(1);
+        expect(logged.filter((l) => l.msg === 'run.plan.asked_again')).toEqual([expect.objectContaining({ cut })]);
+        const again = calls.at(-1);
+        expect(again.maxOutputTokens).toBe(32_000);
+        expect(again.prompt.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${lost.content[0].text}` }] });
+        // The lost turn was paid for too: three turns of the plan and the second reader's.
+        expect(out.usage).toEqual({ inputTokens: 400, outputTokens: 40 });
+    });
+
+    // Behavior (seen on a real PR): after 18 steps the last turn was cut, the second ask thought from scratch and was cut too, and the
+    // whole plan was lost: "Nothing tested". It goes on from the end of what it thought, and is asked twice before it gives up.
+    it('hands a cut turn the end of its own thinking, and asks twice before the plan is lost', async () => {
+        const h = await fixture();
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+        const cut = { content: [{ type: 'reasoning', text: `${'😀'.repeat(10_000)} so probe GET /orders` }], finishReason: { unified: 'length', raw: 'length' }, usage, warnings: [] };
+        const turns = [{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn('proof-6@example.com') }];
+        const calls = script(turns, { at: 1, turn: cut, times: 2 });
+        expect((await agentOf(h, machine('ok')).plan(agentInput(h))).probes).toHaveLength(1);
+        const said = calls.at(-1).prompt.at(-1).content[0].text as string;
+        // The cut falls inside a character of two units here: its half is left out.
+        expect(said.isWellFormed()).toBe(true);
+        expect(said.endsWith('so probe GET /orders')).toBe(true);
+        expect(said.length).toBeLessThan(13_000);
+        // The words of the ask before are not carried along: each one is the plan's conversation and one message.
+        expect(calls.at(-1).prompt).toHaveLength(calls.at(-2).prompt.length);
+    });
+
+    // Behavior (seen on a real PR): the model answered three turns in words, and the plan was lost with commands and time left.
+    it('takes only a tool call in the last ask, and asks as before where the model refuses that', async () => {
+        const usage = { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } };
+        const words = { content: [{ type: 'text', text: 'I would call GET /orders.' }], finishReason: { unified: 'stop', raw: 'stop' }, usage, warnings: [] };
+        const turns = (n: number) => [{ tool: 'exec_on_base', input: { commands: ['ls'] } }, { tool: 'submit_plan', input: signedIn(`proof-${n}@example.com`) }];
+        const h = await fixture();
+        const calls = script(turns(10), { at: 1, turn: words, times: 2 });
+        expect((await agentOf(h, machine('ok')).plan(agentInput(h))).probes).toHaveLength(1);
+        expect(calls.slice(1, 4).map((c) => c.toolChoice?.type)).toEqual(['auto', 'auto', 'required']);
+
+        const refuses = await fixture();
+        script(turns(11), { at: 1, turn: words, times: 2 });
+        const real = refuses.fetch;
+        const asked: unknown[] = [];
+        refuses.fetch = async (url: string, init: RequestInit) => {
+            if (!url.endsWith('/model-turn')) return real(url, init);
+            const choice = JSON.parse(String(init.body)).call?.toolChoice?.type;
+            asked.push(choice);
+            return choice === 'required' ? new Response(JSON.stringify({ code: 'llm_unavailable' }), { status: 502, headers: { 'content-type': 'application/json' } }) : real(url, init);
+        };
+        expect((await agentOf(refuses, machine('ok')).plan(agentInput(refuses))).probes).toHaveLength(1);
+        expect(asked.filter((c) => c === 'required')).toHaveLength(1);
     });
 
     it('offers the browser for a change of a screen, in a turn the gateway accepts', async () => {

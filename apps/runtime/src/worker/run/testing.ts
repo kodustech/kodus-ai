@@ -89,7 +89,7 @@ export function recordingEnvironment(env: EnvironmentRuntime, claims: InMemoryRu
             }
             return r;
         },
-        probe: (c, p, s) => env.probe(c, p, s),
+        probe: (c, p, s, evidence) => env.probe(c, p, s, evidence),
         exec: (c, r) => env.exec(c, r),
         reset: (c, imageId, round) => env.reset(c, imageId, round),
         ...(env.snapshotRound ? { snapshotRound: (c, stepId) => env.snapshotRound!(c, stepId) } : {}),

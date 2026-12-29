@@ -199,7 +199,7 @@ function quoteSpan(value: string): string {
 }
 
 /** Where a quoted sentence comes from, as the reader knows it. */
-const sourceWords = (source: string) => (source.startsWith('task:') ? `task ${code(source.slice('task:'.length))}` : source === 'kody-summary' ? "Kody's summary of this pull request" : 'the description');
+const sourceWords = (source: string) => (source.startsWith('task:') ? `task ${code(source.slice('task:'.length))}` : source === 'kody-summary' ? "Kody's summary of this pull request" : source === 'title' ? 'the title' : 'the description');
 
 /**
  * A code span inside a table row: a pipe would end the cell. The splitter reads
@@ -606,9 +606,15 @@ const isNewEndpointError = (p: ReportPath) =>
 const isIntended = (p: ReportPath) =>
     provedFinding(p) && p.intent === 'intended';
 /** Why Kody reads a finding as intended: never page text, only which evidence holds. */
-const INTENDED_BY_TEXT: Record<NonNullable<ReportPath['intendedBy']>, string> = {
+const INTENDED_BY_TEXT: Record<Exclude<NonNullable<ReportPath['intendedBy']>, 'text'>, string> = {
     diff: "What differs is what this PR's diff changes: main shows what a changed line removes, this PR what it adds.",
     test: 'A test that already existed on main expects it.',
+    recovered: 'Main fails this request with a server error and this PR does not, so nothing that worked broke. Confirm the new answer is the right one.',
+};
+/** One sentence on what an intended change rests on. A quote is the PR author's, so the reader is asked to confirm it. */
+const intendedByText = (p: ReportPath): string => {
+    if (p.intendedBy !== 'text') return INTENDED_BY_TEXT[p.intendedBy ?? 'test'];
+    return p.intendedQuote ? `This change is what ${sourceWords(p.intendedQuote.source)} asks for: ${quoteSpan(p.intendedQuote.quote)}. Confirm this is the change you want.` : "Kody read it as asked for by this PR's text, but the sentence is not available. Confirm whether this is the change you want.";
 };
 /** A route the PR adds, absent on main and answered on the PR: new behavior, informational. */
 const isNewEndpoint = (p: ReportPath) => p.verdict === 'new_endpoint';
@@ -751,6 +757,12 @@ export function actionRequiredLine(report: RuntimeRunReport, check: Pick<CheckOu
 const OUTSIDE_DIFF = 'unmapped';
 export const OUTSIDE_DIFF_MARKER = "outside this PR's paths";
 
+/** The changed files a route reaches: the first by name, the others by how many they are. */
+const filesReached = (p: ReportPath, wrap: (value: string) => string) => {
+    const more = p.alsoVia?.length ?? 0;
+    return `${wrap(p.via!)}${more ? ` and ${more} more changed ${more === 1 ? 'file' : 'files'}` : ''}`;
+};
+
 /**
  * The path as the developer reads it. A probe outside the diff's entry points
  * shows its declared target (`exercised`, from its typed spec) with a marker; it still
@@ -758,7 +770,7 @@ export const OUTSIDE_DIFF_MARKER = "outside this PR's paths";
  */
 const shownPath = (p: ReportPath, wrap: (value: string) => string = code) => {
     // A route that reaches a changed file with no route of its own names that file: the mapping is Kody's.
-    if (p.entryPoint !== OUTSIDE_DIFF) return p.via ? `${wrap(p.entryPoint)} (reaches ${wrap(p.via)})` : wrap(p.entryPoint);
+    if (p.entryPoint !== OUTSIDE_DIFF) return p.via ? `${wrap(p.entryPoint)} (reaches ${filesReached(p, wrap)})` : wrap(p.entryPoint);
     return p.exercised ? `${wrap(p.exercised)} (${OUTSIDE_DIFF_MARKER})` : `A path ${OUTSIDE_DIFF_MARKER}`;
 };
 
@@ -956,8 +968,16 @@ export function behaviorChange(base: Observed | undefined, pr: Observed | undefi
     return undefined;
 }
 
+/** The most files the likely cause names; the rest are counted. */
+const LIKELY_CAUSE_FILES = 5;
+
 /** Where the regression most likely comes from, from the mapping the Run kept: the changed file the route reaches, else the route's own code. */
 const likelyCause = (p: ReportPath) => {
+    if (p.via && p.alsoVia?.length) {
+        const files = [p.via, ...p.alsoVia];
+        const more = files.length - LIKELY_CAUSE_FILES;
+        return `Likely cause: this PR's change to one of the files this route reaches: ${files.slice(0, LIKELY_CAUSE_FILES).map(code).join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+    }
     if (p.via) return `Likely cause: this PR's change to ${code(p.via)}, which this route reaches.`;
     if (p.entryPoint !== OUTSIDE_DIFF) return "Likely cause: this PR's change to the code behind this route.";
     return undefined;
@@ -1802,7 +1822,7 @@ export function renderReportComment(
         }
         for (const p of intended) {
             items.push({
-                full: [`- 🟡 **Intended change** ${pathLine(p, links, report.paths)} ${INTENDED_BY_TEXT[p.intendedBy ?? 'test']}`],
+                full: [`- 🟡 **Intended change** ${pathLine(p, links, report.paths)} ${intendedByText(p)}`],
                 short: [`- 🟡 **Intended change** ${shownPath(p)}`],
             });
         }

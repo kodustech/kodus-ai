@@ -15,7 +15,7 @@ import type { EnvironmentRecipeRecord } from '@libs/runtime/run/environment-setu
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { PartlyTestedCheck } from '@libs/runtime/contracts/enums';
 
-import { forkMayRunUnheld, forkRunMaxTokens } from '../domain/fork-policy';
+import { forkMayRunUnheld } from '../domain/fork-policy';
 import { RUN_TOKEN_DEFAULT_TTL_SECONDS, signRunToken } from '../domain/run-token';
 import {
     RUNTIME_API_CONFIG,
@@ -241,7 +241,7 @@ export class RuntimeRunRequestBuilder {
             throw new BaseEnvironmentChangedException(changedOnBase);
         }
         const now = this.now();
-        const maxTokens = this.maxTokensFor(head.fork);
+        const maxTokens = this.config.llmBudget.perRun;
         // Every commit is pinned before any token is minted: a repository Kodus cannot read stops the Run with nothing issued.
         const pins = members.length > 1 ? await this.pinWorkspace({ ...orgTeam, members, own: own.repositoryId, head, pinned: input.workspace }) : undefined;
         // The environment's primary repository carries the recipe's submodules: their tokens ride with its own (submodule-tokens.ts).
@@ -303,7 +303,7 @@ export class RuntimeRunRequestBuilder {
             },
             ...diffForRun(diff),
             ...tokens,
-            budget: { maxTokens },
+            ...(maxTokens === undefined ? {} : { budget: { maxTokens } }),
             // The org's setting as it is now: the Run is judged by it even if the org changes it later.
             ...(exercisedThreshold !== undefined ? { exercisedLinesThresholdPercent: exercisedThreshold } : {}),
             // Only the org's neutral fallback travels: absent, the Run's partly tested check needs action (the default).
@@ -503,7 +503,7 @@ export class RuntimeRunRequestBuilder {
                 teamId: input.teamId,
                 repositoryId: input.repositoryId,
                 prNumber: input.prNumber,
-                maxTokens: this.maxTokensFor(input.fork),
+                ...(this.config.llmBudget.perRun === undefined ? {} : { maxTokens: this.config.llmBudget.perRun }),
                 ...(input.fork ? { fork: true as const } : {}),
                 exp: Math.floor(this.now().getTime() / 1000) + RUN_TOKEN_DEFAULT_TTL_SECONDS,
             },
@@ -525,11 +525,6 @@ export class RuntimeRunRequestBuilder {
         // One per side: each claim revokes the token it fetched with. With `checkout`, each bundles the submodules its commit pins.
         const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue({ ...repo, ...(c ? side(c.baseSha) : {}) }), this.repoTokens.issue({ ...repo, ...(c ? side(c.headSha) : {}) })]);
         return { repoToken: sealForRuntime(this.config, repoToken, input.runId), prRepoToken: sealForRuntime(this.config, prRepoToken, input.runId) };
-    }
-
-    /** A fork's code runs on a smaller LLM budget than the plan's per-Run one (ADR-030). */
-    private maxTokensFor(fork: boolean): number {
-        return fork ? forkRunMaxTokens(this.config.llmBudget.perRun) : this.config.llmBudget.perRun;
     }
 
     /**

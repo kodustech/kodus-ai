@@ -52,13 +52,10 @@ func (a *Agent) holdCaptured(c *claims.Claim, epoch int, b *protocol.ProbeRunBod
 	if res.Probe == nil || res.Probe.HTTP == nil || res.Probe.HTTP.Status < 200 || res.Probe.HTTP.Status > 299 {
 		return
 	}
-	raw, ok := decodeBody(res.Probe.HTTP.Body)
-	if !ok {
-		return
-	}
+	raw := answerOf(res.Probe.HTTP.Body)
 	// The whole body, as the frame will carry it: a rule may match on the key beside the value.
 	clean, _ := redactorOf(c).String(res.Probe.HTTP.Body)
-	masked, readable := decodeBody(clean)
+	masked := answerOf(clean)
 	derived := probeCarriesCredential(c, b)
 	registered := false
 	for _, capture := range b.Hold.Capture {
@@ -66,10 +63,8 @@ func (a *Agent) holdCaptured(c *claims.Claim, epoch int, b *protocol.ProbeRunBod
 		if !ok || value == "" || len(value) > protocol.MaxHeldValueBytes || strings.ContainsAny(value, "\r\n\x00") {
 			continue
 		}
-		if readable {
-			if shown, ok := textAt(masked, capture.Path); ok && shown == value {
-				continue
-			}
+		if shown, ok := textAt(masked, capture.Path); ok && shown == value {
+			continue
 		}
 		_, token, schemed := strings.Cut(value, " ")
 		if len(value) < minSessionSecret || (schemed && len(token) < minSessionSecret) {
@@ -147,6 +142,18 @@ func fillHeld(c *claims.Claim, body *protocol.ProbeRunBody) error {
 		out.Headers[name] = text
 	}
 	body.Probe.Spec.HTTP = &out
+	return nil
+}
+
+// answerOf is what a capture's path reads: the JSON answer, else the text itself (a route that answers a bare token), which
+// only the empty path reaches. A page is never a value. The worker reads it the same way (probe-given.ts bareText).
+func answerOf(body string) any {
+	if v, ok := decodeBody(body); ok {
+		return v
+	}
+	if text := strings.TrimSpace(body); !strings.HasPrefix(text, "<") {
+		return text
+	}
 	return nil
 }
 

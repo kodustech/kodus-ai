@@ -1,4 +1,5 @@
-import { decideProbe, GateDecision, GateStep, StabilityPolicy, type StatedIntentCheck } from '@libs/runtime/gate';
+import { decideProbe, GateDecision, type GateOptions, GateStep, StabilityPolicy, type StatedIntentCheck, stoppedOnTheWayAt } from '@libs/runtime/gate';
+import { withoutPlaces } from '@libs/runtime/gate/varying-leaves';
 import { EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
@@ -14,6 +15,7 @@ import { answered, exitedMessage, type ReadyTarget, RUN_READY_INTERVAL_MS, START
 import { checkClaimLease, type ClaimLeaseFailed, throwClaimLeaseFailure } from '../env/claim-liveness';
 import type { StepRunner } from './ports';
 import { playGiven } from './given';
+import { untilDeadline } from './run-deadline';
 import { prepareRole, type RunRoles } from './probe-roles';
 import { toGateStep } from './probe-fields';
 import { type BrowserBaseline, checkUploadedRefs, envErrorEvidence, evidenceRequestOf, putStepOutput as putEvidence, type RunEvidence } from './run-evidence';
@@ -56,11 +58,11 @@ const ROUND_CAPTURE = ['logs', 'db', 'outbound'] as const;
 const BROWSER_ROUND_CAPTURE = ['logs', 'outbound', 'browser'] as const;
 
 /**
- * The clock a browser probe's page reads when the probe sets none: one
- * fixed instant for every round of both sides, so a date on the page is
- * never the difference.
+ * The clock a browser probe's page reads when neither the probe nor the Run says when. A Run says it:
+ * each side's page reads the moment that side's app was ready, the same on every round.
  */
 export const BROWSER_DEFAULT_CLOCK = '2030-01-01T00:00:00.000Z';
+const DAY_MS = 86_400_000;
 
 /**
  * After a reset (and a passing ready check) the app can still be cold for the
@@ -88,10 +90,21 @@ export function warmupOf(probe: Probe, i: number): Probe | undefined {
     return { ...probe, id, spec: { ...rest, method: i % 2 === 0 ? 'OPTIONS' : 'HEAD' } };
 }
 
-/** The probe as the cell plays it: a browser probe always on a fixed clock. */
-function probeToPlay(probe: Probe): Probe {
+/**
+ * The probe as the cell plays it: a browser probe always on a fixed clock, set to when its side's app was ready. The app's
+ * data is seeded a little before that, so a screen that lists "the last 30 days" finds it (a made-up date showed an empty
+ * list on both sides), "5 minutes ago" reads the same on both, and a clock on the page moves as the boots did
+ * (gate/seeded-clock.ts).
+ */
+function probeToPlay(probe: Probe, side: 'base' | 'pr', readyAt: ReplayArgs['readyAt']): Probe {
     if (probe.spec.kind !== 'browser' || probe.spec.clock) return probe;
-    return { ...probe, spec: { ...probe.spec, clock: BROWSER_DEFAULT_CLOCK } };
+    return { ...probe, spec: { ...probe.spec, clock: readyAt ? pageClockOf(side, readyAt) : BROWSER_DEFAULT_CLOCK } };
+}
+
+/** The PR's page stays on main's day (UTC, the browser's zone): apps ready one before and one after midnight showed two dates of today. */
+function pageClockOf(side: 'base' | 'pr', readyAt: NonNullable<ReplayArgs['readyAt']>): string {
+    const dayStart = Math.floor(readyAt.base / DAY_MS) * DAY_MS;
+    return new Date(Math.min(Math.max(readyAt[side], dayStart), dayStart + DAY_MS - 1)).toISOString();
 }
 
 /** The screenshots a healthy baseline round uploaded, by the step that took each. */
@@ -102,7 +115,7 @@ function baselineShots(result: ProbeOutcome, refs: Array<{ type: string }>): Bro
         .map((s) => ({ step: s.index, screenshot: s.screenshot! }));
 }
 
-/** The Run's own time (RUN_TIMEOUT_MS) was up when a round was about to ask the machine: thrown by the replay, the Run ends timed_out. */
+/** The Run's time to test was up before a round ended: thrown by the replay, the Run ends with what it decided. */
 export class RunDeadlineError extends Error {
     constructor() {
         super('the Run reached its time limit');
@@ -112,7 +125,7 @@ export class RunDeadlineError extends Error {
 
 /**
  * What one round recorded: the gate's step and what the replay applies from it, a claim that could not run it, or the
- * Run's deadline reached before it asked the machine anything (recorded in the round's step, so a resumed workflow stops at the same round).
+ * Run's deadline reached before it ended (recorded in the round's step, so a resumed workflow stops at the same round).
  */
 export type RoundOut = ClaimLeaseFailed | { pastDeadline: true } | { gate: GateStep; leaked: boolean; violation?: string; lane?: ReplayLane; text?: ResponseSample['text']; baseline?: BrowserBaseline };
 
@@ -132,6 +145,8 @@ export interface ReplayArgs {
     securityOf?: (claimId: string) => Promise<string | undefined>;
     claims: { base: string; pr: string };
     pinnedImageId: string;
+    /** When each side's app was ready (GateOptions.readyAt). */
+    readyAt?: GateOptions['readyAt'];
     /** Each side's round snapshot: its resets restore it instead of the compose volumes. */
     rounds?: { base?: string; pr?: string };
     env: EnvironmentRuntime;
@@ -176,7 +191,7 @@ export interface ReplayArgs {
     startingErrors?: Map<string, number>;
     /**
      * When the Run's time is up (epoch ms), derived by the caller from durable facts (the Run's start), never read from the
-     * process clock at replay. A round that starts, or a ready wait that is still going, at or after it ends `pastDeadline`.
+     * process clock at replay. A round that starts, or is still going, at or after it ends `pastDeadline`.
      */
     deadlineAt?: number;
     /** The Run's cancellation (read at each call): a stopped Run's round throws it before another call to the machine or a write of evidence. */
@@ -186,7 +201,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'startingErrors' | 'deadlineAt' | 'cancellation'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'readyAt' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'startingErrors' | 'deadlineAt' | 'cancellation'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -195,12 +210,10 @@ const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr'
  * The body of one round (one durable step of the replay): the side's claim
  * lease, the reset, the ready wait, the probe, its evidence and canary checks.
  * knownBaseline: the browser baseline known when the round starts;
- * sideHasLane: whether an earlier round of the side already gave its lane.
+ * keepsLines: whether the lines of a body that is not JSON are kept (the side's first two healthy rounds: the gate sets aside at most the first).
  */
-async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, sideHasLane: boolean): Promise<RoundOut> {
+async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, keepsLines: boolean): Promise<RoundOut> {
     const { probe, claims } = args;
-    // The Run's time is up: no reset, no ready wait and no probe. The round's step records it, so a replay stops at the same place.
-    if (args.deadlineAt !== undefined && (args.now ?? Date.now)() >= args.deadlineAt) return { pastDeadline: true };
     // Every call to the machine and every write of evidence first asks whether the Run was stopped: a stopped Run's round writes nothing.
     const stopped = args.cancellation;
     const env = new Proxy(args.env, {
@@ -221,7 +234,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const now = args.now ?? Date.now;
     const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const browser = probe.spec.kind === 'browser';
-    const toPlay = probeToPlay(probe);
+    const toPlay = probeToPlay(probe, side, args.readyAt);
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries ?? []);
     const masked = <T,>(out: T): T => (args.roles ? args.roles.redact(out) : out);
     const name = roundName(args, side, round);
@@ -288,6 +301,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     // request that does not answer 2xx ends the round without the probe: the gate reads why.
     let sent = toPlay;
     let hold: ProbeHold | undefined;
+    let givenWrites: GateStep['givenWrites'];
     if (args.given?.length) {
         const g = await playGiven({ env, claimId: claims[side], probe: toPlay, given: args.given, stepIdOf: (i, t) => stableStepId(args.run.runId, args.run.attempt, `${name}:given:${i}:${t}`), sleep, ...(args.roles ? { roles: args.roles } : {}) });
         if ('error' in g) {
@@ -301,6 +315,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         }
         sent = g.probe;
         hold = g.hold;
+        givenWrites = g.writes;
     }
     // The probe's own role: its header read from this side's machine, the copy sent without `role`. The recorded round keeps the planned probe.
     const roleRead = await prepareRole(args.roles, { env, claimId: claims[side], probe: sent, stepId: stableStepId(args.run.runId, args.run.attempt, `${name}:role`) });
@@ -352,19 +367,31 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ publicService: target, ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
+    const gate = toGateStep({ publicService: target, ...(givenWrites ? { givenWrites } : {}), ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
-    if (args.evidence) {
+    // A leak found once the Run was stopped is told, not written: the refused write would lose it.
+    if (args.evidence && !(leaked && stopped?.()?.aborted)) {
         const body = 'code' in result ? { ...head(gate.stepId), stage: 'probe', error: envErrorEvidence(result) } : { ...head(gate.stepId), result };
         await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId: gate.stepId }, body);
     }
     // A lane only from a round that answered on a healthy machine: it shows what the app did, not a lost link.
     const lane = !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' ? laneOf({ side, round, stepId: gate.stepId, result, probe }) : undefined;
-    // A body that is not JSON has no fields to diff: the lines of the side's first healthy round are kept, cleaned and cut.
-    const text = lane && !sideHasLane && !('code' in result) && result.http && gate.fields.json === 'not_json' ? responseTextSample(result.http.body, clean) : undefined;
+    // A body that is not JSON has no fields to diff: the lines of the side's first two healthy rounds are kept, cleaned and cut.
+    const text = lane && keepsLines && !('code' in result) && result.http && gate.fields.json === 'not_json' ? responseTextSample(result.http.body, clean) : undefined;
     const nextBaseline = isBaseline && !('code' in result) ? { stepId: gate.stepId, shots: baselineShots(result, result.evidence?.refs ?? []) } : undefined;
     return { gate, leaked, ...(lane ? { lane } : {}), ...(text ? { text } : {}), ...(nextBaseline ? { baseline: nextBaseline } : {}) };
+}
+
+/** What a round answered that stops the Run whenever it is known, its deadline passed or not. */
+const haltsRun = (r: RoundOut) => 'leaked' in r && (r.leaked || r.violation !== undefined);
+
+/**
+ * One round, never past the Run's deadline: at it, a round still going (a slow reset, a browser flow) ends `pastDeadline`,
+ * as one that has not started does. The round's step records it, so a replay stops at the same place.
+ */
+function playRound(args: RoundArgs, side: 'base' | 'pr', round: number, knownBaseline: BrowserBaseline | undefined, keepsLines: boolean): Promise<RoundOut> {
+    return untilDeadline<RoundOut>(args, (cancellation) => playRoundBody({ ...args, ...(cancellation ? { cancellation } : {}) }, side, round, knownBaseline, keepsLines), () => ({ pastDeadline: true }), haltsRun);
 }
 
 /**
@@ -374,10 +401,10 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
  * caller runs it inside one, and replayProbe applies what it returned
  * (ReplayArgs.firstBaseRound).
  */
-export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaimId: string }): Promise<RoundOut> {
-    const { baseClaimId, ...rest } = args;
-    // Only the base side plays here: no PR claim is read.
-    return playRoundBody({ ...rest, claims: { base: baseClaimId, pr: '' } }, 'base', 1, undefined, false);
+export function playFirstBaseRound(args: Omit<RoundArgs, 'claims' | 'readyAt'> & { baseClaimId: string; baseReadyAt?: number }): Promise<RoundOut> {
+    const { baseClaimId, baseReadyAt, ...rest } = args;
+    // Only the base side plays here: no PR claim is read, nor when the PR's app was ready.
+    return playRound({ ...rest, claims: { base: baseClaimId, pr: '' }, ...(baseReadyAt === undefined ? {} : { readyAt: { base: baseReadyAt, pr: baseReadyAt } }) }, 'base', 1, undefined, false);
 }
 
 /**
@@ -408,7 +435,8 @@ class ProbeReplay {
     /** The rounds of the current batch not started yet. */
     pending = { base: 0, pr: 0 };
     private readonly lanes: { base?: ReplayLane; pr?: ReplayLane } = {};
-    private readonly answers: { base?: ResponseSample; pr?: ResponseSample } = {};
+    /** What each side answered on its healthy rounds, in order; only the first two keep the lines of a body that is not JSON. */
+    private readonly answers: Record<'base' | 'pr', Array<{ round: number; sample: ResponseSample }>> = { base: [], pr: [] };
     /** A browser probe's baseline round (main's first healthy one): every later round diffs its screenshots against it. */
     private baseline: BrowserBaseline | undefined;
     private readonly browser: boolean;
@@ -453,6 +481,11 @@ class ProbeReplay {
         return this.pending.base === 0 && this.pending.pr === 0;
     }
 
+    /** No round of it was started or played ahead. */
+    get untouched(): boolean {
+        return this.rounds.base === 0 && this.rounds.pr === 0;
+    }
+
     /** Starts one round's durable step. No await before step(): the step is numbered when this is called, so the caller decides the order. */
     launch(side: 'base' | 'pr'): Promise<Launched> {
         throwIfStopped(this.args.cancellation);
@@ -460,8 +493,8 @@ class ProbeReplay {
         const round = ++this.rounds[side];
         // The baseline this round diffs against, and whether its side has a lane: what is known when it starts.
         const knownBaseline = this.baseline;
-        const sideHasLane = !!this.lanes[side];
-        const played = this.args.step(roundName(this.args, side, round), () => playRoundBody(this.roundArgs, side, round, knownBaseline, sideHasLane));
+        const keepsLines = this.answers[side].length < 2;
+        const played = this.args.step(roundName(this.args, side, round), () => playRound(this.roundArgs, side, round, knownBaseline, keepsLines));
         return played.then((out) => ({ probe: this, side, out }));
     }
 
@@ -470,7 +503,7 @@ class ProbeReplay {
      * as this probe's fault and nothing after it is applied; it is thrown once every earlier probe is decided.
      */
     async absorb(side: 'base' | 'pr', out: RoundOut, keepNow = side === 'base'): Promise<void> {
-        if (this.fault) return;
+        if (this.fault && !haltsRun(out)) return;
         try {
             if ('claimFailure' in out) throwClaimLeaseFailure(out.claimFailure);
             // Thrown from what the step recorded, so a resumed workflow stops at the same round.
@@ -485,9 +518,9 @@ class ProbeReplay {
             return;
         }
         const s = out.gate;
-        if (out.lane && !this.lanes[side]) {
-            this.lanes[side] = out.lane;
-            this.answers[side] = { fields: s.fields, ...(out.text ? { text: out.text } : {}) };
+        if (out.lane) {
+            this.lanes[side] ??= out.lane;
+            this.answers[side].push({ round: s.round, sample: { fields: s.fields, ...(out.text ? { text: out.text } : {}) } });
         }
         if (keepNow) await this.keepStep(s);
         else this.batchPr.push(s);
@@ -495,6 +528,8 @@ class ProbeReplay {
 
     /** Nothing more of this probe is played or applied: the first halt is kept and thrown when the probe is first undecided. */
     halt(error: unknown, side?: 'base' | 'pr'): void {
+        // The Run's time ending says less than what the other side found: a canary or a security violation takes its place.
+        if (this.fault?.error instanceof RunDeadlineError && (error instanceof CanaryLeakError || error instanceof SecurityViolationError)) this.fault = undefined;
         this.fault ??= { error, ...(side ? { side } : {}) };
         this.pending = { base: 0, pr: 0 };
     }
@@ -522,8 +557,8 @@ class ProbeReplay {
                 unreachable,
             };
         }
-        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}) });
-        if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields) };
+        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.args.readyAt ? { readyAt: this.args.readyAt } : {}), ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}), ...this.namesAnswer() });
+        if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields, d.coldStart) };
         this.decisions++;
         if (this.decisions < this.maxRounds * 2 + 2 && this.rounds.base + d.base <= this.maxRounds && this.rounds.pr + d.pr <= this.maxRounds) {
             this.pending = { base: d.base, pr: d.pr };
@@ -537,13 +572,25 @@ class ProbeReplay {
         };
     }
 
-    /** Shown only: the verdict is already decided, this never changes it. */
-    private diffOf(differing: string[], masked: string[]): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
-        const { answers } = this;
-        if (!answers.base || !answers.pr) return {};
-        const responseDiff = responseDiffOf({ base: answers.base, pr: answers.pr, differing, masked, clean: this.clean });
-        const statusChange = statusChangeOf(answers.base, answers.pr);
-        const sameClientError = agreedClientErrorOf(answers.base, answers.pr);
+    /** Who said what the body holds, if anyone did: a status alone says nothing of a refusal inside a 200. */
+    private namesAnswer(): { namesAnswer?: 'planner' | 'author' } {
+        if (this.args.intent?.some((i) => i.assertions.some((a) => a.kind !== 'status'))) return { namesAnswer: 'author' };
+        return this.args.assertions?.bodyIncludes ? { namesAnswer: 'planner' } : {};
+    }
+
+    /**
+     * What the two sides answered, from the first round of each the gate decided on: a cold one it set aside is not what the
+     * finding is about. Shown, and read by the intent classifier; the verdict is already decided.
+     */
+    private diffOf(differing: string[], masked: string[], cold: ReadonlyArray<{ side: 'base' | 'pr'; round: number }> = []): { responseDiff?: ResponseDiff; statusChange?: { base: number; pr: number }; sameClientError?: number } {
+        const setAside = new Set(cold.map((c) => `${c.side}:${c.round}`));
+        const answerOf = (side: 'base' | 'pr') => this.answers[side].find((a) => !setAside.has(`${side}:${a.round}`))?.sample;
+        const [base, pr] = [answerOf('base'), answerOf('pr')];
+        if (!base || !pr) return {};
+        const shown = (s: ResponseSample) => ({ ...s, fields: withoutPlaces(s.fields, masked) });
+        const responseDiff = responseDiffOf({ base: shown(base), pr: shown(pr), differing, masked, clean: this.clean });
+        const statusChange = statusChangeOf(base, pr);
+        const sameClientError = agreedClientErrorOf(base, pr);
         return { ...(responseDiff ? { responseDiff } : {}), ...(statusChange ? { statusChange } : {}), ...(sameClientError ? { sameClientError } : {}) };
     }
 
@@ -553,6 +600,39 @@ class ProbeReplay {
         return { lanes: replayLanesOf(lanes.base, lanes.pr, { responseDiffers: differingFields.length > 0 }) };
     }
 }
+
+/**
+ * The first steps of browser probes that both sides stopped at on every round. Every round starts from the same reset
+ * state, so a later probe that opens with those same steps stops there too: it is settled without a round. A plan often
+ * sends several checks through one door (open the page, wait for the list), and each one that finds it shut costs three
+ * full browser rounds.
+ */
+class ShutDoors {
+    private readonly reasons = new Map<string, string>();
+
+    private keyOf(args: ReplayArgs, steps: number): string | undefined {
+        const { spec } = args.probe;
+        return spec.kind === 'browser' ? JSON.stringify([{ ...spec, steps: spec.steps.slice(0, steps) }, args.given]) : undefined;
+    }
+
+    learn(args: ReplayArgs, r: ReplayResult): void {
+        const at = stoppedOnTheWayAt(r.decision, r.steps);
+        const key = at === undefined ? undefined : this.keyOf(args, at);
+        if (key) this.reasons.set(key, r.decision.reason);
+    }
+
+    /** The decision of a probe that opens with steps known to stop, or undefined: it plays. */
+    settle(args: ReplayArgs): ReplayResult | undefined {
+        if (this.reasons.size === 0 || args.probe.spec.kind !== 'browser') return undefined;
+        for (let n = 1; n <= args.probe.spec.steps.length; n++) {
+            const reason = this.reasons.get(this.keyOf(args, n)!);
+            if (reason) return { decision: { kind: 'verdict', verdict: 'inconclusive', reason: `${reason}; ${SAME_FIRST_STEPS}`, differingFields: [], maskedFields: [] }, steps: [] };
+        }
+        return undefined;
+    }
+}
+/** Closes the reason of a probe settled by an earlier one's rounds. */
+export const SAME_FIRST_STEPS = 'an earlier check of this Run opened with the same steps and stopped there, so this one was not played';
 
 /**
  * How many probes past the first undecided one may play rounds: a side the first one does not need starts the next
@@ -581,6 +661,7 @@ export const REPLAY_PROBES_AHEAD = 1;
 export async function* replaySequence(probes: readonly ReplayArgs[], opts: { prior?: readonly GateStep[] } = {}): AsyncGenerator<ReplayResult, void, undefined> {
     const prior: GateStep[] = [...(opts.prior ?? [])];
     const open: ProbeReplay[] = [];
+    const doors = new ShutDoors();
     let next = 0;
     for (const p of probes) throwIfStopped(p.cancellation);
 
@@ -615,9 +696,12 @@ export async function* replaySequence(probes: readonly ReplayArgs[], opts: { pri
         while (open.length > 0) {
             const head = open[0];
             if (head.fault) throw (securityHalt() ?? head.fault).error;
-            if (!head.batchDone) break;
-            const result = await head.decide(prior);
+            // Decided by what earlier probes recorded, so a resumed workflow settles the same probes.
+            const known = head.untouched ? doors.settle(head.args) : undefined;
+            if (!known && !head.batchDone) break;
+            const result = known ?? (await head.decide(prior));
             if (!result) break;
+            doors.learn(head.args, result);
             open.shift();
             // The replay stops here: a leak or a violation a probe ahead already recorded still halts the Run.
             const security = result.unreachable ? securityHalt() : undefined;

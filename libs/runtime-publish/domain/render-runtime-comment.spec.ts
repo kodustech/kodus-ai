@@ -480,6 +480,31 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).toContain('`GET /api/health` (reaches `pkg/api/health.go`)');
     });
 
+    it('counts the other changed files the same request reaches', () => {
+        const body = renderReportComment(
+            report({
+                state: 'regression',
+                verdictState: 'regression',
+                paths: [
+                    {
+                        entryPoint: 'GET /api/health',
+                        via: 'pkg/api/health.go',
+                        alsoVia: ['pkg/api/ping.go', 'pkg/db/ping.go', 'c.go', 'd.go', 'e.go', 'f.go'],
+                        probeId: 'health',
+                        verdict: 'finding',
+                        findingKind: 'behavior_change',
+                        base: { status: 200 },
+                        pr: { status: 503 },
+                    },
+                ],
+                uncovered: [],
+            }),
+            links,
+        );
+        expect(body).toContain('`GET /api/health` (reaches `pkg/api/health.go` and 6 more changed files)');
+        expect(body).toContain('one of the files this route reaches: `pkg/api/health.go`, `pkg/api/ping.go`, `pkg/db/ping.go`, `c.go`, `d.go` and 2 more.');
+    });
+
     it("shows what a probe outside the PR's paths sent, with the marker, and keeps it out of coverage", () => {
         const outside = (exercised: string | undefined, verdict: 'not_reproduced' | 'pre_existing') => ({
             entryPoint: 'unmapped',
@@ -539,6 +564,22 @@ describe('renderReportComment (screen 7)', () => {
         const body = renderReportComment(r, links);
         expect(body).toContain("What differs is what this PR's diff changes: main shows what a changed line removes, this PR what it adds.");
         expect(body).not.toContain('A test that already existed on main expects it.');
+    });
+
+    it('says main was the side that failed when its server error is gone', () => {
+        const intended = { ...report().paths[0], intent: 'intended' as const, intendedBy: 'recovered' as const, suggestionId: undefined };
+        const r = RuntimeRunReportSchema.parse(report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] }));
+        expect(renderReportComment(r, links)).toContain('Main fails this request with a server error and this PR does not, so nothing that worked broke. Confirm the new answer is the right one.');
+        expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
+    });
+
+    it("quotes the sentence of the PR an intended change rests on, and asks the author to confirm it", () => {
+        const intended = { ...report().paths[0], intent: 'intended' as const, intendedBy: 'text' as const, intendedQuote: { quote: 'An empty cart is refused.', source: 'description' }, suggestionId: undefined };
+        const r = RuntimeRunReportSchema.parse(report({ state: 'partly_tested', verdictState: 'partly_tested', paths: [intended], uncovered: [] }));
+        const body = renderReportComment(r, links);
+        expect(body).toMatch(/This change is what the description asks for: .*An empty cart is refused\..* Confirm this is the change you want\./);
+        expect(body).not.toContain('A test that already existed on main expects it.');
+        expect(renderCheckOutput(r, links).conclusion).toBe('action_required');
     });
 
     it('blocked outbound requests and an untested dependency change hold the check for a person and are listed', () => {

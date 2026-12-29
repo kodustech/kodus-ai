@@ -190,6 +190,7 @@ type runnerResult struct {
 		Value      *string `json:"value"`
 		Error      *string `json:"error"`
 		Screenshot *int64  `json:"screenshot"`
+		Page       *string `json:"page"`
 	} `json:"steps"`
 	// SessionEnd is the storage state a signed-in context ended with (cookies and local storage the app may have
 	// rotated): read only to be masked, never kept.
@@ -233,7 +234,7 @@ var stepErrors = map[string]protocol.BrowserStepError{}
 
 func init() {
 	for _, e := range []protocol.BrowserStepError{
-		protocol.BrowserStepErrorTimeout, protocol.BrowserStepErrorNotFound, protocol.BrowserStepErrorMismatch,
+		protocol.BrowserStepErrorTimeout, protocol.BrowserStepErrorNotFound, protocol.BrowserStepErrorCovered, protocol.BrowserStepErrorMismatch,
 		protocol.BrowserStepErrorNavigation, protocol.BrowserStepErrorRefused, protocol.BrowserStepErrorSkipped, protocol.BrowserStepErrorError,
 	} {
 		stepErrors[string(e)] = e
@@ -264,7 +265,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	// The test user's values are known to this round's redactor: the console, the step values, the network URLs, the HAR
 	// and the trace are read through it, whatever the runner already masked.
 	if l := req.Probe.Login; l != nil {
-		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email, Fold: true}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
+		c.Redactor = loginMask(l, c.Redactor)
 	}
 	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState, req.PrivacyMask)
 	if err != nil {
@@ -330,6 +331,10 @@ type withLogin struct {
 	claim Redactor
 }
 
+func loginMask(l *protocol.BrowserProbeLogin, claim Redactor) Redactor {
+	return withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email, Fold: true}, redact.Known{Label: "login", Value: l.Password}), claim: claim}
+}
+
 func (w withLogin) String(s string) (string, int) {
 	out, n := w.login.String(s)
 	out, m := w.claim.String(out)
@@ -348,10 +353,13 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	if err := json.Unmarshal(f.result, &rr); err != nil {
 		return nil, fmt.Errorf("browser: result: %w", err)
 	}
-	if req.Probe.Role != nil && c.Rotated != nil {
-		// A token the app rotated during the round is a value the claim's redactor has never seen.
+	if (req.Probe.Role != nil || req.Probe.Login != nil) && c.Rotated != nil {
+		// A token the app rotated during the round, or gave the test user's sign-in, is a value the claim's redactor has never seen.
 		if values := append(RotatedValues(f.har, rr.SessionEnd), minSessionValues(rr.RotatedCookies)...); len(values) > 0 {
 			c.Redactor = c.Rotated(values)
+			if l := req.Probe.Login; l != nil {
+				c.Redactor = loginMask(l, c.Redactor)
+			}
 		}
 	}
 	if len(rr.Steps) != len(req.Probe.Steps) {
@@ -395,6 +403,10 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 		if s.Value != nil {
 			v := c.red(*s.Value, maxValue, &textRedactions)
 			o.Value = &v
+		}
+		if s.Page != nil {
+			p := c.red(observer.Route(*s.Page), maxRoute, &textRedactions)
+			o.Page = &p
 		}
 		if s.Error != nil {
 			e, ok := stepErrors[*s.Error]
@@ -446,7 +458,7 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	}
 	if rr.Network != nil {
 		if !partial && (rr.NetworkComplete == nil || !*rr.NetworkComplete || rr.NetworkTruncated == nil || *rr.NetworkTruncated || len(rr.Network) > maxEntries) {
-			return nil, errors.New("browser: incomplete network measurement")
+			return nil, incompleteNetwork(rr)
 		}
 		for _, n := range rr.Network {
 			if partial && (n.Complete == nil || !*n.Complete || n.Status == nil || n.Ms == nil) {
@@ -588,6 +600,35 @@ func harEntryProblem(urlErr error, rawURL, method string, status *int64, ms *flo
 
 var networkMethod = regexp.MustCompile(`^[A-Z]{1,16}$`)
 
+// incompleteNetwork says why a round's requests were not all measured: how many are open, and the first ones by method,
+// moment and whether the server had answered. Never a URL: it goes to the host's log.
+func incompleteNetwork(rr runnerResult) error {
+	const named = 3
+	var open []string
+	count := 0
+	for _, n := range rr.Network {
+		if n.Complete != nil && *n.Complete {
+			continue
+		}
+		if count++; count > named {
+			continue
+		}
+		method, at := "?", int64(0)
+		if validNetworkMethod(n.Method) {
+			method = n.Method
+		}
+		if n.At != nil {
+			at = *n.At
+		}
+		open = append(open, fmt.Sprintf("%s sent at %d ms, answered=%t", method, at, n.Status != nil))
+	}
+	truncated := "unknown"
+	if rr.NetworkTruncated != nil {
+		truncated = strconv.FormatBool(*rr.NetworkTruncated)
+	}
+	return fmt.Errorf("browser: incomplete network measurement: %d of %d open (%s), truncated=%s", count, len(rr.Network), strings.Join(open, "; "), truncated)
+}
+
 func validNetworkMethod(method string) bool { return networkMethod.MatchString(method) }
 
 // urlShape says what kind of URL failed, never the URL: its scheme when it
@@ -665,7 +706,7 @@ func (c Capture) network(req Request, entry protocol.BrowserNetworkEntry, out *O
 func (c Capture) request(req Request, entry protocol.BrowserNetworkEntry, out *Outcome) {
 	var n int64
 	if pu, err := url.Parse(entry.URL); err == nil && pu.Host == AppHost+":"+strconv.Itoa(req.Spec.Port) && len(out.Requests) < maxEntries {
-		route := c.red(observer.Route(pu.Path), maxRoute, &n)
+		route := c.red(observer.Route(pu.EscapedPath()), maxRoute, &n)
 		out.Requests = append(out.Requests, protocol.RequestLogEntry{Method: entry.Method, Route: route, Status: entry.Status, At: entry.At})
 	}
 }

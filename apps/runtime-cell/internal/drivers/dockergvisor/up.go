@@ -276,8 +276,11 @@ type projectBoot struct {
 
 	restoreAt, upAt, upped time.Time
 	restored               int
-	cs                     []dockercli.Container
-	sources                []string
+	// dataFromBake: every data volume holds the bake's copy, put there by
+	// this Up or by the pool before it.
+	dataFromBake bool
+	cs           []dockercli.Container
+	sources      []string
 	// files are the compose files this boot rendered, removed when it ends.
 	files []string
 	// pins are, by service, the image ids the label check read (imageLabels):
@@ -698,6 +701,10 @@ func (d *Driver) cellRepositories() map[string]bool {
 // one), and what the environment's bake kept.
 func (b *projectBoot) data() error {
 	d, ctx, ref := b.d, b.ctx, b.ref
+	// Before the golden copy: it starts the database, over whatever volume is there.
+	if err := b.dropPooledData(); err != nil {
+		return fmt.Errorf("dockergvisor: pool data the recipe no longer bakes: %w", err)
+	}
 	switch {
 	case b.gold != nil && b.sp != nil:
 		at := d.clock.Now()
@@ -747,14 +754,73 @@ func (b *projectBoot) data() error {
 	}
 	b.restoreAt = d.clock.Now()
 	restored, err := d.restoreData(ctx, ref, b.name, b.keys)
+	if errors.Is(err, errBakeHoldsNoData) && b.rec != nil && b.rec.ResetStrategy() == recipe.ResetDataOnly {
+		d.log().Info("data.restore.none", "machine", ref.MachineID, "image", ref.ImageID)
+		restored, err = 0, nil
+	}
 	if err != nil {
 		return fmt.Errorf("dockergvisor: data from the bake: %w", err)
 	}
 	b.restored = restored
+	b.dataFromBake = len(b.keys) > 0 && (restored == len(b.keys) || restored+b.pooledData() == len(b.keys))
+	if b.dataFromBake && b.sp == nil {
+		d.mu.Lock()
+		d.machineLocked(ref.MachineID).poolData = b.keys
+		d.mu.Unlock()
+	}
 	if restored > 0 {
 		d.log().Info("data.restored", "machine", ref.MachineID, "volumes", restored)
 	}
 	return nil
+}
+
+// dropPooledData removes the volumes the pool filled that this checkout's
+// recipe does not take from the bake: a PR that gives a data-only recipe a
+// data.seed starts empty, or the seed would run over the default branch's
+// rows. No container of the machine exists yet.
+func (b *projectBoot) dropPooledData() error {
+	if b.sp != nil {
+		return nil
+	}
+	b.d.mu.Lock()
+	pooled := b.d.machineLocked(b.ref.MachineID).poolData
+	b.d.mu.Unlock()
+	var names []string
+	for _, k := range pooled {
+		if !slices.Contains(b.keys, k) {
+			names = append(names, projectVolume(b.name, k))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if err := b.d.d.VolumeRemove(b.ctx, names...); err != nil {
+		return err
+	}
+	b.d.mu.Lock()
+	b.d.machineLocked(b.ref.MachineID).poolData = b.keys
+	b.d.mu.Unlock()
+	b.d.log().Info("pool.data.dropped", "machine", b.ref.MachineID, "volumes", len(names))
+	return nil
+}
+
+// pooledData counts the data volumes that hold the bake's copy already, from
+// the machine's pool or an Up that failed after it: restoreData leaves them as
+// they are.
+func (b *projectBoot) pooledData() int {
+	if b.sp != nil {
+		return 0
+	}
+	b.d.mu.Lock()
+	defer b.d.mu.Unlock()
+	m := b.d.machineLocked(b.ref.MachineID)
+	n := 0
+	for _, k := range b.keys {
+		if slices.Contains(m.poolData, k) {
+			n++
+		}
+	}
+	return n
 }
 
 // announce tells a spare's caller the addresses its containers will take
@@ -892,7 +958,7 @@ func (b *projectBoot) record() error {
 		m.exec = &at
 	}
 	// Every data volume came from the bake: its seed is in them already.
-	m.restoredData = len(b.keys) > 0 && b.restored == len(b.keys)
+	m.restoredData, m.poolData = b.dataFromBake, nil
 	m.seedAtInit = b.seedAtInit
 	m.dataPlan, m.dataWhy = planDataReset(b.canonical, b.rec, b.opts.Built)
 	if b.seedInData != nil {
@@ -928,7 +994,7 @@ func (b *projectBoot) recordSpare() error {
 			sp.repoExec[alias] = t
 		}
 	}
-	sp.restoredData = len(b.keys) > 0 && b.restored == len(b.keys)
+	sp.restoredData = b.dataFromBake
 	sp.seedAtInit = b.seedAtInit
 	if b.seedInData != nil {
 		sp.seedInData = *b.seedInData

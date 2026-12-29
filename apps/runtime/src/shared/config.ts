@@ -1,7 +1,7 @@
 import { type IsolationMinimum, IsolationMinimumSchema } from '@libs/runtime/contracts/isolation';
 import { createHash, createPublicKey } from 'crypto';
 import { envInteger, requireEnvInt } from '@libs/runtime/contracts/env-int';
-import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
+import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
 import { readFileSync } from 'fs';
 import { isIP } from 'net';
 
@@ -113,7 +113,8 @@ export interface RuntimeConfig {
     imageStoreSigningKey?: string;
     /** Hub: the longest a suite shard's claim waits for the PR image its builder is pushing, in ms (RUNTIME_PR_IMAGE_WAIT_SECONDS; default 1800). After it, or when the builder ends without one, the shard builds. */
     prImageWaitMs: number;
-    maxTokensPerRun: number;
+    /** What a Run may spend in tokens (RUNTIME_MAX_TOKENS_PER_RUN), when an operator set it; absent, no limit. */
+    maxTokensPerRun?: number;
     /** Product API base URL of the LLM gateway (RUNTIME_LLM_GATEWAY_URL); unset → recorded responses. */
     llmGatewayUrl?: string;
     /**
@@ -429,7 +430,7 @@ export function loadRuntimeConfig(env: Env = process.env): RuntimeConfig {
         productSecretsReadUrl: env.RUNTIME_PRODUCT_SECRETS_READ_URL || undefined,
         imageStoreSigningKey: file(env, 'RUNTIME_IMAGE_STORE_SIGNING_KEY'),
         prImageWaitMs: boundedInt(env, 'RUNTIME_PR_IMAGE_WAIT_SECONDS', 1800, 0, 7200) * 1000,
-        maxTokensPerRun: int(env, 'RUNTIME_MAX_TOKENS_PER_RUN', DEFAULT_MAX_TOKENS_PER_RUN, 1),
+        ...(env.RUNTIME_MAX_TOKENS_PER_RUN?.trim() ? { maxTokensPerRun: int(env, 'RUNTIME_MAX_TOKENS_PER_RUN', 1, 1) } : {}),
         llmGatewayUrl: env.RUNTIME_LLM_GATEWAY_URL || undefined,
         sourceLinks: onOff(env, 'RUNTIME_SOURCE_LINK', true),
         ...previewSettings(env),

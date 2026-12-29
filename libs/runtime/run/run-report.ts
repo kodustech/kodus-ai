@@ -72,7 +72,7 @@ export const ReportBrowserStepSchema = z.strictObject({
 });
 export type ReportBrowserStep = z.infer<typeof ReportBrowserStepSchema>;
 
-export const INTENDED_BY = ['diff', 'test'] as const;
+export const INTENDED_BY = ['diff', 'test', 'text', 'recovered'] as const;
 
 /** The verdict source of a probe the intent author wrote (ProbeVerdict.source). */
 export const INTENT_PROBE_SOURCE = 'intent' as const;
@@ -160,6 +160,9 @@ export const ReportLeafChangesSchema = z.strictObject({
 });
 export type ReportLeafChanges = z.infer<typeof ReportLeafChangesSchema>;
 
+/** The most further files one path names. */
+export const REPORT_ALSO_VIA_MAX = 20;
+
 /** One tested path: an entry point of the diff, the probe that exercised it and what each side did. */
 export const ReportPathSchema = z.strictObject({
     entryPoint: label,
@@ -168,6 +171,8 @@ export const ReportPathSchema = z.strictObject({
     exercised: z.string().min(1).max(256).optional(),
     /** The changed file with no route of its own that this route reaches, by the agent's mapping (never coverage). */
     via: label.optional(),
+    /** The other changed files the same request reaches, by the same mapping. */
+    alsoVia: z.array(label).min(1).max(REPORT_ALSO_VIA_MAX).optional(),
     /**
      * What the probe checks, in the planner's words (its `purpose`), for a finding only: the comment names the
      * scenario with it. Model text, so the comment reduces it to plain words (render-runtime-comment.ts scenarioText).
@@ -188,8 +193,10 @@ export const ReportPathSchema = z.strictObject({
     verdict: z.enum(VERDICTS),
     findingKind: z.enum(FINDING_KINDS).optional(),
     intent: z.enum(FINDING_INTENTS).optional(),
-    /** What shows an intended change: the PR's diff spells it out (gate/intended-change.ts), or a test that existed on main expects it. */
+    /** What shows an intended change: the PR's diff spells it out (gate/intended-change.ts), a test that existed on main expects it, or a sentence of the PR's own text asks for it (`intendedQuote`). */
     intendedBy: z.enum(INTENDED_BY).optional(),
+    /** With `intendedBy: 'text'`: the sentence, found in that source by the worker. PR text: the comment escapes it. */
+    intendedQuote: z.strictObject({ source: z.string().min(1).max(300), quote: z.string().min(1).max(500) }).optional(),
     base: ObservedSchema.optional(),
     pr: ObservedSchema.optional(),
     differingFields: z.array(z.string().min(1).max(128)).max(5).optional(),

@@ -103,7 +103,7 @@ test('the Authorization kept is the session\'s: never a guest token sent before 
 });
 
 test('an IndexedDB too large for the cell loses its largest database, and the signed-in user stays', async () => {
-    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login-job.mjs');
+    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login.mjs');
     const auth = { name: 'firebaseLocalStorageDb', stores: [{ name: 'firebaseLocalStorage', records: [{ value: { uid: 'synthetic-uid-0001' } }] }] };
     const big = { cookies: [{ name: 's', value: 'v' }], origins: [{ origin: ORIGIN, localStorage: [], indexedDB: [auth, { name: 'cache', stores: [{ name: 'x', records: [{ value: 'x'.repeat(MAX_STATE_WITH_INDEXEDDB) }] }] }] }] };
     const asked = [];
@@ -117,7 +117,7 @@ test('an IndexedDB too large for the cell loses its largest database, and the si
 // The cell reads session.json up to a size in bytes: a state under the bound in characters but over it in UTF-8 bytes
 // (non-ASCII IndexedDB content) is trimmed too.
 test('the IndexedDB bound counts UTF-8 bytes, not characters', async () => {
-    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login-job.mjs');
+    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login.mjs');
     const value = '\u4f1a\u8a71'.repeat(190000);
     const big = { cookies: [{ name: 's', value: 'v' }], origins: [{ origin: ORIGIN, localStorage: [], indexedDB: [{ name: 'cache', stores: [{ name: 'x', records: [{ value }] }] }] }] };
     assert.ok(JSON.stringify(big).length <= MAX_STATE_WITH_INDEXEDDB && Buffer.byteLength(JSON.stringify(big)) > MAX_STATE_WITH_INDEXEDDB);

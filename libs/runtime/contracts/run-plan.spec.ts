@@ -1,4 +1,4 @@
-import { checkPlanSubmission, RUN_PLAN_LIMITS, RunPlanRequestSchema, RunPlanResponseSchema, validUnreachableTargets } from './run-plan';
+import { checkPlanSubmission, lineCovers, planProblems, RUN_PLAN_LIMITS, RunPlanRequestSchema, RunPlanResponseSchema, validUnreachableTargets } from './run-plan';
 
 const scope = { mapped: ['POST /orders'], unmappedFiles: [] };
 const probe = {
@@ -88,6 +88,33 @@ describe('the compare list of an HTTP probe', () => {
         expect(check({ ...get, compare: 'body' }).probes).toEqual([]);
         const browser = { id: 'b', purpose: 'p', expected: 'e', compare: ['pixels', 'body'], spec: { kind: 'browser', steps: [{ goto: '/' }, { screenshot: 's' }], viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 } };
         expect(checkPlanSubmission({ probes: [{ entryPoint: 'POST /orders', probe: browser }] }, scope).rejected).toEqual([{ reason: expect.stringContaining('compare.1') }]);
+    });
+});
+
+// Behavior (seen on a real PR, twice): three screen checks were refused three times for no time limit and for an expectText
+// that was only the text, and the Run tested nothing.
+describe('what a planner leaves out of a probe and can only mean one way', () => {
+    const planned = (spec: object) => checkPlanSubmission({ probes: [{ entryPoint: 'GET /x', probe: { id: 'home', purpose: 'opens', expected: 'it shows', compare: ['status'], spec } }] }, { mapped: ['GET /x'], unmappedFiles: [] });
+    const target = { service: 'web', port: 3000 };
+
+    it('a screen check takes the time limit and the window of the prompt, and reads the element that shows a bare text', () => {
+        const { probes, rejected } = planned({ kind: 'browser', steps: [{ goto: '/' }, { expectText: 'Paused "now"' }] });
+        expect(rejected).toEqual([]);
+        expect(probes[0].probe.spec).toEqual({ kind: 'browser', steps: [{ goto: '/' }, { expectText: [':text("Paused \\"now\\"")', 'Paused "now"'] }], viewport: { width: 1280, height: 720 }, timeoutMs: 60_000 });
+    });
+
+    it('a request takes the time limit of the prompt', () => {
+        const { probes, rejected } = planned({ kind: 'http', target, method: 'GET', path: '/x' });
+        expect(rejected).toEqual([]);
+        expect(probes[0].probe.spec).toMatchObject({ timeoutMs: 30_000 });
+    });
+
+    it('what it did write stays, and a wrong value is still refused', () => {
+        const { probes } = planned({ kind: 'http', target, method: 'GET', path: '/x', timeoutMs: 5_000 });
+        expect(probes[0].probe.spec).toMatchObject({ timeoutMs: 5_000 });
+        expect(planned({ kind: 'http', target, method: 'GET', path: '/x', timeoutMs: 'long' }).probes).toEqual([]);
+        expect(planned({ kind: 'browser', steps: 'open the page' }).probes).toEqual([]);
+        expect(planned({ kind: 'browser', steps: [{ goto: '/' }, { expectText: 'Orders >> Paid' }] }).rejected).toEqual([{ reason: 'probe home: spec.steps.1.expectText: must be a list of two, ["selector", "text"]' }]);
     });
 });
 
@@ -336,6 +363,14 @@ describe('a probe whose labels were written inside it', () => {
     // probes ("Unrecognized keys"), the last submission stood without them and two regressions went untested.
     const viaScope = { mapped: ['POST /orders'], unmappedFiles: ['src/services/cart-service.js'] };
 
+    it('names the route without the query the probe sends; the mark of an optional segment stays', () => {
+        const labels = (entryPoint: string, via?: string) => checkPlanSubmission({ probes: [{ entryPoint, ...(via ? { via } : {}), probe: declared }] }, viaScope).probes[0];
+        expect(labels('GET /carts?next=/a&page=2', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts', via: viaScope.unmappedFiles[0] });
+        expect(labels('GET /carts/:id?', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts/:id?' });
+        expect(labels('GET /carts/:id??page=2', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts/:id?' });
+        expect(labels('POST /orders?dry=1')).toMatchObject({ entryPoint: 'POST /orders' });
+    });
+
     it('reads entryPoint and via written inside the probe as the item labels', () => {
         const plan = checkPlanSubmission(
             { probes: [{ probe: { ...declared, entryPoint: 'POST /carts/:id/items', via: 'src/services/cart-service.js' } }] },
@@ -490,5 +525,60 @@ describe('captured names written as code writes them', () => {
         const plan = checkPlanSubmission(signedIn({ token: 'token', team: 'teamId', org: 'team_id' }), scope);
         expect(plan.probes).toEqual([]);
         expect(plan.rejected[0].reason).toContain('capture');
+    });
+});
+
+describe('what a plan declines (cannotProve)', () => {
+    const files = Array.from({ length: 80 }, (_, i) => `apps/mobile/owner/screen${i}.tsx`);
+    const declines = (cannotProve: unknown[], unmappedFiles = files, mapped: string[] = []) => planProblems(checkPlanSubmission({ probes: [], cannotProve }, { mapped, unmappedFiles }));
+
+    it('takes one line for a folder, and still asks for a file outside it', () => {
+        expect(declines(['apps/mobile/owner/: the environment does not serve the owner app'])).toEqual([]);
+        expect(declines(['unmapped:apps/mobile/owner/**: the environment does not serve the owner app'])).toEqual([]);
+        expect(declines(['apps/mobile/owner/: the environment does not serve the owner app'], [...files, 'apps/api/orders.ts'])).toEqual(['apps/api/orders.ts: no probe tests it and it is not in cannotProve']);
+    });
+
+    it('refuses a folder that is most of a repository', () => {
+        expect(declines(['apps/: no route reaches it'], files.slice(0, 1))).toEqual([`${files[0]}: no probe tests it and it is not in cannotProve`]);
+    });
+
+    it('never declines a route by its folder', () => {
+        expect(declines(['apps/mobile/owner/: no route reaches it'], [], ['GET /orders'])).toEqual(['GET /orders: no probe tests it and it is not in cannotProve']);
+    });
+
+    // Behavior: a later Run reuses the plan only for files a line names, so no line may cover a file the planner never declared.
+    it('keeps each line as written: files of one folder that share a reason do not become the folder', () => {
+        const out = checkPlanSubmission({ probes: [], cannotProve: files.map((f) => `${f}: only the owner app shows it`) }, { mapped: [], unmappedFiles: files });
+        expect(planProblems(out)).toEqual([]);
+        expect(out.cannotProve).toHaveLength(files.length);
+        expect(out.cannotProve.some((line) => lineCovers(line, 'unmapped:apps/mobile/owner/undeclared.tsx'))).toBe(false);
+    });
+
+    it('a long line is never cut inside a character', () => {
+        const [line] = checkPlanSubmission({ probes: [], cannotProve: [`${'a'.repeat(499)}😀 later`] }, { mapped: [], unmappedFiles: [] }).cannotProve;
+        expect(line).toBe('a'.repeat(499));
+    });
+
+    it('accepts more lines than a plan keeps, and the answer to the worker still fits its contract', () => {
+        const many = Array.from({ length: 250 }, (_, i) => `apps/mobile/owner/screen${i}.tsx`);
+        const out = checkPlanSubmission({ probes: [], cannotProve: many.map((f) => `${f}: only the owner app shows it`) }, { mapped: [], unmappedFiles: many });
+        expect(planProblems(out)).toEqual([]);
+        expect(out.cannotProve).toHaveLength(200);
+        const plan = { probes: [], tests: [], claims: [], cannotProve: out.cannotProve };
+        expect(RunPlanResponseSchema.safeParse({ status: 'planned', plan, rejected: [], usage: { inputTokens: 0, outputTokens: 0 }, steps: 1 }).error).toBeUndefined();
+    });
+
+    it('says a folder line is possible when many files are left out', () => {
+        expect(declines([]).at(-1)).toContain('One cannotProve line may name a folder');
+    });
+
+    it.each([['x'], ['n/a'], ['']])('refuses the reason "%s"', (why) => {
+        expect(declines([`${files[0]}: ${why}`], files.slice(0, 1))).toEqual([expect.stringContaining(`cannotProve gives no reason for ${files[0]}:`)]);
+    });
+
+    it('reads the reason of a route and of a path with a parameter', () => {
+        expect(declines(['GET /orders/:id: needs a login'], [], ['GET /orders/:id'])).toEqual([]);
+        expect(declines(['GET /orders/:id: x'], [], ['GET /orders/:id'])).toEqual([expect.stringContaining('gives no reason for GET /orders/:id:')]);
+        expect(declines(['app/(shop)/[id]/page.tsx: only a browser shows it'], ['app/(shop)/[id]/page.tsx'])).toEqual([]);
     });
 });

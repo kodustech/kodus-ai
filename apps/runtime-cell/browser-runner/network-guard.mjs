@@ -31,13 +31,15 @@ export async function onLoginWall(page){
     try{if(LOGIN_PATH.test(new URL(page.url()).pathname))return true;}catch{/* no readable URL: the password input decides */}
     try{return await page.locator('input[type=password]').first().isVisible();}catch{return false;}
 }
+/** The page's own machine. 0.0.0.0 is where a server listens, and a page built from that same setting calls it (a firebase.json's emulator host): the browser goes to its own machine. */
+const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]','0.0.0.0']);
 /** Why a request that is not the app's service was denied. Reads the URL's parts, keeps none. */
 function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
     if(fenced||denied)return 'late_request';
     if(!owned||!ownPage)return 'foreign_page';
     if(url.username||url.password)return 'credentialed_url';
     const host=url.hostname.toLowerCase();
-    return url.protocol==='https:'&&(host===app.hostname.toLowerCase()||['127.0.0.1','localhost','[::1]'].includes(host)||routedService(network,host)!==undefined)?'service_https':'foreign_host';
+    return url.protocol==='https:'&&(host===app.hostname.toLowerCase()||LOOPBACK.has(host)||routedService(network,host)!==undefined)?'service_https':'foreign_host';
 }
 /**
  * How long one request of the page may take upstream. Past it the top-level document denies the round; a subresource is
@@ -100,10 +102,9 @@ export function publicThirdParty(url,app){
     const tld=host.slice(host.lastIndexOf('.')+1);
     return /^[a-z]{2,63}$/.test(tld)&&!PRIVATE_SUFFIX.has(tld);
 }
-const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]']);
 /**
  * Where a request to the app's own service is fetched, or null for any other. In the claim each service is its own
- * host, so a page calling its own machine (127.0.0.1, localhost: the Firebase emulators, a dev API) or the app's host
+ * host, so a page calling its own machine (127.0.0.1, localhost, 0.0.0.0: the Firebase emulators, a dev API) or the app's host
  * on another port means the app's service at that port: fetched from it, answered inside the claim.
  */
 export function serviceURL(url,app,network={services:{},loopback:{}}){
@@ -120,7 +121,8 @@ export function serviceURL(url,app,network={services:{},loopback:{}}){
 /**
  * followRedirects (the sign-in context only, which records nothing): a top-level navigation answered with a 3xx whose
  * Location is the app's own origin becomes a page that refreshes to it, so the browser asks for it next through this
- * same guard (a fulfilled 3xx would be followed without the route). A subresource answered with a redirect is aborted
+ * same guard (a fulfilled 3xx would be followed without the route). Not a 307 or 308 of a form: it asks for the same post
+ * again, which a page that refreshes cannot send. A subresource answered with a redirect is aborted
  * and counted as failed, never followed, without a denial (the sign-in context records nothing). Any other redirect (a
  * top-level one to another host, a loopback name or https, a streamed request) is denied as always; a probe's context
  * never follows one and denies a subresource's.
@@ -136,7 +138,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
     const deny=category=>{if(!denied&&!retired){denied=true;why=category;onDenied(category);}};
     const check=()=>{if(denied)throw new NetworkPolicyError(why);};
     const abort=async route=>{try{await route.abort('blockedbyclient');}catch{}};
-    const followed=(req,headers)=>{if(!followRedirects||!headers.location)return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
+    const followed=(req,headers,status)=>{if(!followRedirects||!headers.location||(status>=307&&!['GET','HEAD'].includes(req.method())))return false;try{if(req.isNavigationRequest?.()!==true||req.frame().parentFrame?.())return false;const to=new URL(headers.location,req.url());return to.origin===app.origin&&!to.username&&!to.password;}catch{return false;}};
     // The response of a streamed request is checked when it comes (Chromium follows its redirect without the route).
     const streaming=new WeakSet();
     context.on?.('response',response=>{
@@ -175,7 +177,7 @@ export async function installNetworkGuard(context,{origin,remaining,network:give
             if(response.status()>=300&&response.status()<400){
                 // Chromium follows a fulfilled redirect without the route: the answer becomes a page that refreshes to the
                 // Location instead (its cookies kept), so the next hop is a new navigation the guard routes again.
-                if(followed(req,headers)&&!denied){
+                if(followed(req,headers,response.status())&&!denied){
                     const to=new URL(headers.location,req.url()).href;const kept=Object.fromEntries(Object.entries(headers).filter(([k])=>!['location','content-length','content-type','content-encoding','transfer-encoding'].includes(k.toLowerCase())));
                     await route.fulfill({status:200,headers:{...kept,'content-type':'text/html; charset=utf-8','cache-control':'no-store'},body:`<!doctype html><meta http-equiv="refresh" content="0;url=${to.replace(/[&"<>]/g,c=>`&#${c.charCodeAt(0)};`)}">`});return;
                 }

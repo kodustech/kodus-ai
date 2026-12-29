@@ -1,6 +1,6 @@
 import { DEV_SECRET_SEAL_KEY_HEX } from '../testing/dev-seal-key';
 import { AUTO_EXECUTOR_ID, loadRuntimeConfig, loadSetupConfig, loadWorkerConfig, PG_POOL_HEADROOM, workflowSlotsPerReplica } from './config';
-import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
+import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
 import { signUploadGrant } from '@libs/runtime/contracts/evidence';
 import { UploadGrantSchema } from '@libs/runtime/protocol/messages';
 
@@ -548,9 +548,10 @@ describe('RUNTIME_SETUP_AUTHOR_REPAIRS', () => {
 });
 
 describe('tokens per Run', () => {
-    it('defaults to the one shared limit on the worker side', () => {
-        expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX }).maxTokensPerRun).toBe(DEFAULT_MAX_TOKENS_PER_RUN);
-        expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, RUNTIME_MAX_TOKENS_PER_RUN: '  ' }).maxTokensPerRun).toBe(DEFAULT_MAX_TOKENS_PER_RUN);
+    it('sets no limit on the worker side unless an operator does', () => {
+        expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX }).maxTokensPerRun).toBeUndefined();
+        expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, RUNTIME_MAX_TOKENS_PER_RUN: '  ' }).maxTokensPerRun).toBeUndefined();
+        expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, RUNTIME_MAX_TOKENS_PER_RUN: '500000' }).maxTokensPerRun).toBe(500_000);
     });
 });
 

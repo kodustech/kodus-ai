@@ -1,4 +1,4 @@
-import { coveredEntryPoint, routeShapeOf, requestMatchesEntryPoint } from './coverage';
+import { coverageOf, coveredEntryPoint, routeShapeOf, requestMatchesEntryPoint } from './coverage';
 
 describe('entry-point coverage from the observer log (S-32)', () => {
     it('normalizes a concrete path like the cell observer', () => {
@@ -82,6 +82,12 @@ describe('entry-point coverage from the observer log (S-32)', () => {
         expect(coveredEntryPoint('POST /orders', ids, { base: [], pr: [] }, { prCrashed: true })).toBe('unmapped');
     });
 
+    it('takes the route asked for whole before one matched below a mount, whatever their order', () => {
+        const api = sent('GET', '/api/reports');
+        expect(coveredEntryPoint('unmapped:src/reader.ts', ['GET /reports', 'GET /api/reports'], { base: api, pr: api })).toBe('GET /api/reports');
+        expect(coveredEntryPoint('unmapped:src/reader.ts', ['GET /reports'], { base: api, pr: api })).toBe('GET /reports');
+    });
+
     it('covers a diff route only when both sides logged the emulator path; unmapped when only one side did', () => {
         const emu = sent('POST', '/demo-project/us-central1/orders-api/stock-checks');
         const eids = ['POST /stock-checks'];
@@ -90,5 +96,35 @@ describe('entry-point coverage from the observer log (S-32)', () => {
         expect(coveredEntryPoint('POST /stock-checks', eids, { base: [], pr: emu })).toBe('unmapped');
         const odd = sent('POST', '/demo-project/notaregion/orders-api/stock-checks');
         expect(coveredEntryPoint('POST /stock-checks', eids, { base: emu, pr: odd })).toBe('unmapped');
+    });
+});
+
+describe('coverageOf: a probe that writes in its given requests and reads the effect', () => {
+    const ids = ['POST /reconcile', 'POST /login'];
+    const round = (side: 'base' | 'pr', writes: string[], own = '/logs') => ({ side, requests: [{ method: 'GET', route: own }], givenWrites: writes.map((route) => ({ method: 'POST', route })) });
+    const both = (writes: string[], own?: string) => [round('base', writes, own), round('pr', writes, own)];
+
+    it('tests the route it was planned for', () => {
+        expect(coverageOf('POST /reconcile', ids, both(['/finance-api/reconcile']), 'finding')).toBe('POST /reconcile');
+    });
+
+    it('does not test a route it only passed through, nor one written to on one side', () => {
+        expect(coverageOf('unmapped:src/a.ts', ids, both(['/login']), 'finding')).toBe('unmapped');
+        expect(coverageOf('POST /reconcile', ids, both(['/login']), 'finding')).toBe('unmapped');
+        expect(coverageOf('POST /reconcile', ids, [round('base', ['/reconcile']), round('pr', [])], 'finding')).toBe('unmapped');
+        expect(coverageOf('POST /other', ids, both(['/other']), 'finding')).toBe('unmapped');
+    });
+
+    it('settles nothing when both answers are the same: it may not read the effect at all', () => {
+        expect(coverageOf('POST /login', ids, both(['/login'], '/health'), 'not_reproduced')).toBe('unmapped');
+        expect(coverageOf('POST /login', ids, both(['/login'], '/health'), 'pre_existing')).toBe('unmapped');
+    });
+
+    it('keeps a probe with no conclusion on its route, so another probe does not settle it alone', () => {
+        expect(coverageOf('POST /reconcile', ids, both(['/reconcile']), 'inconclusive')).toBe('POST /reconcile');
+    });
+
+    it("takes the probe's own request first", () => {
+        expect(coverageOf('POST /reconcile', ['GET /logs', ...ids], both(['/reconcile']), 'finding')).toBe('GET /logs');
     });
 });
