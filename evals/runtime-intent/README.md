@@ -53,6 +53,7 @@ deepseek-v4.1-flash through LiteLLM, slot default (wire `low`), concurrency 8.
 | 26 cases × 3, a screen's finding without its values | 77/78 | 71/78 | 77/78 | 25/26 | 1.9 s | 3.7 s | 1 (`shop-1-orders-page`) |
 | 27 cases × 3, with `shop-1-orders-page-values` | 81/81 | 75/81 | 81/81 | 27/27 | 2.0 s | 4.2 s | 0 |
 | 29 cases × 3, a quote copied wrong is asked for once more, with the `pair-pattern-*` pair | 87/87 | 81/87 | 87/87 | 29/29 | 1.8 s | 4.1 s | 0 |
+| 29 cases × 20, the code of 2026-12-29 (flag removal included), concurrency 20 | 580/580 | 540/580 | 580/580 | 29/29 | 2.0 s | 4.7 s | 0 |
 
 The second copy: on one finding of a live Run (a Portuguese description with regular expressions in backticks, not in this set) the model answered `intended` 80 times out of 80 and dropped a character of the sentence in 10, so the check failed on a change the author wrote. With one more turn, 80 of 80 shipped as `intended`; 11 used it. The synthetic pair does not reproduce the slip (0 of 40): it holds the pattern rule, both ways.
 
