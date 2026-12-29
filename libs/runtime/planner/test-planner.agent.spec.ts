@@ -697,6 +697,9 @@ describe('browser probes in the plan (ADR-071)', () => {
         expect(touchesUi(['public/app.js'])).toBe(true);
         expect(touchesUi(['src/components/OrderList.tsx'])).toBe(true);
         expect(touchesUi(['web/styles/main.scss'])).toBe(true);
+        expect(touchesUi(['chat/src/composables/standBy.ts'])).toBe(true);
+        expect(touchesUi(['chat/src/useStandBy.ts'])).toBe(true);
+        expect(touchesUi(['src/orders/user.ts', 'src/usecases/refund.ts'])).toBe(false);
         expect(touchesUi(['server.js', 'pkg/api/health.go', 'src/orders.service.ts'])).toBe(false);
         expect(testPlannerSystemPrompt(['public/index.html'])).toContain('{"screenshot":"name"}');
         expect(testPlannerSystemPrompt(['server.js'])).not.toContain('{"screenshot":"name"}');

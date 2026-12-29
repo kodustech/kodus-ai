@@ -261,9 +261,11 @@ Each HTTP probe item: {"entryPoint":"GET /x","via":"<unmapped file, only for a r
  */
 const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|hbs|handlebars|ejs|erb|twig|jinja2?|njk|liquid|mustache)$/i;
 const UI_DIR = /(^|\/)(public|static|assets|templates|views|pages|components|app\/ui|ui|web|www|frontend|client)\//i;
+/** A script only a page runs, by the name front-end code gives it: `composables/`, or a hook's `useThing.ts`. */
+const UI_SCRIPT = /(^|\/)(composables\/.+|use[A-Z]\w*)\.(m?js|ts)$/;
 
 export function touchesUi(changedPaths: readonly string[]): boolean {
-    return changedPaths.some((p) => UI_FILE.test(p) || (UI_DIR.test(p) && /\.(m?js|ts)$/i.test(p)));
+    return changedPaths.some((p) => UI_FILE.test(p) || (UI_DIR.test(p) && /\.(m?js|ts)$/i.test(p)) || UI_SCRIPT.test(p));
 }
 
 export const BROWSER_PROBE_RULES = `
