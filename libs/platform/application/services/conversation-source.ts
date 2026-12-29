@@ -122,9 +122,10 @@ function hostFactsOf(params: CommentWebhook): HostFacts | undefined {
     }
 }
 
-/** Data Center sends no comment link: the PR page opens one by its id. */
-// A Bitbucket Cloud user may have no nickname: then its display name, as
-// commenter-access names the sender, or its account id.
+/**
+ * A Bitbucket Cloud user may have no nickname: then its display name, as
+ * commenter-access names the sender, or its account id.
+ */
 function bitbucketCloudFacts(payload: any): HostFacts {
     const user = payload.comment?.user ?? payload.actor;
     return {
@@ -139,6 +140,7 @@ function bitbucketCloudFacts(payload: any): HostFacts {
     };
 }
 
+/** Data Center sends no comment link: the PR page opens one by its id. */
 function bitbucketDataCenterFacts(payload: any): HostFacts {
     const pullRequestUrl = webUrlOf(
         payload.pullrequest?.links?.self?.[0]?.href,
