@@ -490,6 +490,7 @@ func TestCaptureStillRejectsAnIncompleteNetworkOfARunnerThatDidNotFail(t *testin
 	var rr map[string]any
 	_ = json.Unmarshal(resultWithNetwork(t, "x", true), &rr)
 	rr["networkComplete"] = false
+	delete(rr, "networkTruncated")
 	rr["network"] = append(rr["network"].([]any), map[string]any{"method": "GET", "url": "http://app.localhost:3000/private/ana", "at": 2812, "complete": false})
 	body, _ := json.Marshal(rr)
 	r := &fakeRunner{stream: tarOf(t, entry{"result.json", body}, entry{"screenshot-0.png", pngOf(t, 10, 10, white)})}
@@ -497,7 +498,7 @@ func TestCaptureStillRejectsAnIncompleteNetworkOfARunnerThatDidNotFail(t *testin
 	if err == nil {
 		t.Fatal("an incomplete network without a runner failure was accepted")
 	}
-	if !strings.Contains(err.Error(), "(GET sent at 2812 ms, answered=false)") || strings.Contains(err.Error(), "private") {
+	if !strings.Contains(err.Error(), "(GET sent at 2812 ms, answered=false), truncated=unknown") || strings.Contains(err.Error(), "private") {
 		t.Fatalf("the error does not say which request stayed open, or says its address: %v", err)
 	}
 }

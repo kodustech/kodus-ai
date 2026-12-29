@@ -622,8 +622,11 @@ func incompleteNetwork(rr runnerResult) error {
 		}
 		open = append(open, fmt.Sprintf("%s sent at %d ms, answered=%t", method, at, n.Status != nil))
 	}
-	truncated := rr.NetworkTruncated != nil && *rr.NetworkTruncated
-	return fmt.Errorf("browser: incomplete network measurement: %d of %d open (%s), truncated=%t", count, len(rr.Network), strings.Join(open, "; "), truncated)
+	truncated := "unknown"
+	if rr.NetworkTruncated != nil {
+		truncated = strconv.FormatBool(*rr.NetworkTruncated)
+	}
+	return fmt.Errorf("browser: incomplete network measurement: %d of %d open (%s), truncated=%s", count, len(rr.Network), strings.Join(open, "; "), truncated)
 }
 
 func validNetworkMethod(method string) bool { return networkMethod.MatchString(method) }
