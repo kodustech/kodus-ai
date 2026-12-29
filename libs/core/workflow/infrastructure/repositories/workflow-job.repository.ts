@@ -468,6 +468,9 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
                     'job."leaseExpiresAt"',
                     'job."retryCount"',
                     'job."maxRetries"',
+                    // The reaper's log and the job-loss alert name the PR that
+                    // lost its review from it.
+                    'job."payload"',
                 ])
                 .where('job.status = :status', { status: JobStatus.PROCESSING })
                 // The whole disjunction is wrapped in its own parens so the

@@ -180,6 +180,7 @@ describe('WorkflowJobRepository — lease-based stale-job reclaim (#1830)', () =
             'job."leaseExpiresAt"',
             'job."retryCount"',
             'job."maxRetries"',
+            'job."payload"',
         ]);
     });
 
