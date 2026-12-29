@@ -126,7 +126,8 @@ const CREDENTIAL_NAME =
     /^(?:\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.htpasswd|\.vault-token|application_default_credentials\.json)$/i;
 /**
  * Names too common to pass the screen alone (`config`, `credentials`): only
- * under the folder that makes them a credential file.
+ * under the folder that makes them a credential file. Tested on the resolved
+ * path, as the glob is.
  */
 const NESTED_CREDENTIAL_TAIL =
     /(?:^|[\\/])\.(?:kube[\\/]config|aws[\\/]credentials|docker[\\/]config\.json)$/i;
@@ -189,6 +190,19 @@ class ResolvedSegments {
         const top = this.stack[n - 1];
         if (top !== undefined && top !== '..') return this.stack[n - 2];
         return this.absolute ? undefined : '..';
+    }
+
+    /** The end of the last two segments of the path once `pending` is appended. */
+    tailWith(pending: string): string {
+        let n = this.stack.length;
+        let last = pending;
+        if (pending === '..') n -= 1;
+        if (pending === '' || pending === '.' || pending === '..') {
+            n -= 1;
+            last = this.stack[n] ?? '';
+        }
+        const parent = this.stack[n - 1] ?? '';
+        return `${parent.slice(-NESTED_EDGE)}/${last.slice(-NESTED_EDGE)}`;
     }
 }
 
@@ -275,7 +289,7 @@ function lineFromSecretFile(tagged: string): boolean {
                 segments.lastWith(line.slice(segmentStart, end)),
             ) ||
                 NESTED_CREDENTIAL_TAIL.test(
-                    line.slice(Math.max(0, end - NESTED_EDGE), end),
+                    segments.tailWith(line.slice(segmentStart, end)),
                 )) &&
             isSecretFilePath(line.slice(0, end))
         )

@@ -95,6 +95,39 @@ describe('isSecretFilePath — tool credential files', () => {
         );
     });
 
+    it.each(
+        [
+            ['.aws', 'credentials'],
+            ['.kube', 'config'],
+            ['.docker', 'config.json'],
+        ].flatMap(([folder, name]) =>
+            [
+                `${folder}/${name}`,
+                `${folder}/./${name}`,
+                `${folder}//${name}`,
+                `${folder}/x/../${name}`,
+                `./home/${folder}/././${name}`,
+                `/home/${folder}/x/y/../../${name}`,
+                `${folder}/${name}/.`,
+                `${folder}/${name}/x/..`,
+                `${folder}\\${name}`,
+            ].flatMap((p) => [`${p}:2:value`, `${p}-3-value`]),
+        ),
+    )('drops the grep line %s, however the path is spelled', (line) => {
+        expect(withoutSecretFileLines(`src/a.ts:1:ok\n${line}`)).toBe(
+            'src/a.ts:1:ok',
+        );
+    });
+
+    it.each([
+        '.aws/../credentials:1:x',
+        '.kube/x/config:1:x',
+        '.docker/../app/config.json:1:{}',
+        'docs/aws/./credentials:1:x',
+    ])('keeps the grep line %s', (line) => {
+        expect(withoutSecretFileLines(line)).toBe(line);
+    });
+
     it('keeps grep lines from ordinary config files', () => {
         const out =
             'src/config.ts:3:export const x = 1\napps/web/config.json:2:{}';
