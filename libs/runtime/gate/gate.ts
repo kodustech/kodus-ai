@@ -5,6 +5,7 @@
 import type { BrowserRefusal, FindingKind as SharedFindingKind, ProbeSide, Verdict as SharedVerdict } from '@libs/runtime/contracts/enums';
 import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { parsedJson } from '@libs/runtime/contracts/json-text';
+import { redactPatterns } from '@libs/runtime/redaction/redaction';
 
 import type { IntendedChange } from './intended-change';
 import { linesDiffer } from './screen-lines';
@@ -309,11 +310,11 @@ function keysOfOneSide(field: string, base: readonly GateStep[], pr: readonly Ga
     return [...new Set([...only(onPr, onMain), ...only(onMain, onPr)])];
 }
 
-/** A key's path as a reason may print it: a segment that is no name (the app's own data used as a key) is `*`, never its text. */
+/** A key's path as a reason may print it: a segment that is no name (the app's own data used as a key), or that reads as a credential, is `*`, never its text. */
 const printablePath = (path: string) =>
     path
         .split('.')
-        .map((s) => (isKeyName(s.replace(/(\[\])+$/, '')) || /^(\[\])+$/.test(s) ? s : '*'))
+        .map((s) => ((isKeyName(s.replace(/(\[\])+$/, '')) && redactPatterns(s).text === s) || /^(\[\])+$/.test(s) ? s : '*'))
         .join('.');
 
 /** Whether main failed this request with a 5xx on every round and the PR never did: main was already broken here, so the PR regressed nothing. */

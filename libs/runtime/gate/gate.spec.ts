@@ -91,6 +91,10 @@ describe('a key only one side answers, inside a field whose values vary', () => 
         const main = [1, 2].map((r) => list('base', r, map('').replaceAll('$', `b${r}`)));
         const d = decide([...main, ...both(map(',"added":2'))]);
         expect(d).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].*.*.added, on every round' });
+        // Nor one that is a plain word and reads as a credential.
+        const key = `AKIA${'ABCDEFGH'.repeat(2)}`;
+        const keyed = decide([...[1, 2].map((r) => list('base', r, `[{"id":"b${r}"}]`)), ...both(`[{"id":"$","${key}":1}]`)]);
+        expect(keyed).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].*, on every round' });
     });
 
     it.each([
