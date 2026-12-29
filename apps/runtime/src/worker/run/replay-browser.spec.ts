@@ -144,12 +144,12 @@ describe('replay of a browser probe (ADR-071)', () => {
 
     it("sets the page's clock to when the side's app was ready, on every round, and leaves a clock the probe sets", async () => {
         const readyAt = { base: Date.parse('2026-03-04T12:00:00.250Z'), pr: Date.parse('2026-03-04T12:01:10.500Z') };
-        const played = async (toPlay: Probe) => {
+        const played = async (toPlay: Probe, at = readyAt) => {
             const env = new FakeEnvironmentRuntime(SCENARIOS);
             const claims = await claimsOf(env);
             const store = new InMemoryEvidenceStore();
             const asked = browserCell(env, claims, store, { listShows: 'keyboard × 2\nmonitor × 1', ratio: 0 });
-            await replayProbe({ run: RUN, index: 0, probe: toPlay, claims, pinnedImageId: 'img-shop-1', readyAt, env, step, evidence: evidence(store) });
+            await replayProbe({ run: RUN, index: 0, probe: toPlay, claims, pinnedImageId: 'img-shop-1', readyAt: at, env, step, evidence: evidence(store) });
             return asked.map((a) => [a.side, a.probe.spec.kind === 'browser' && a.probe.spec.clock]);
         };
         const rounds = await played(probe);
@@ -162,6 +162,11 @@ describe('replay of a browser probe (ADR-071)', () => {
         const ahead = browserCell(env, claims, store, { listShows: 'keyboard × 2\nmonitor × 1', ratio: 0 });
         await playFirstBaseRound({ run: RUN, index: 0, probe, baseClaimId: claims.base, pinnedImageId: 'img-shop-1', baseReadyAt: readyAt.base, env, evidence: evidence(store) });
         expect(ahead.map((a) => a.probe.spec.kind === 'browser' && a.probe.spec.clock)).toEqual(['2026-03-04T12:00:00.250Z']);
+        // Ready on two sides of midnight: today is one date on both pages, whichever side was first.
+        const at = (base: string, pr: string) => ({ base: Date.parse(base), pr: Date.parse(pr) });
+        const prClock = async (ready: typeof readyAt) => (await played(probe, ready)).find(([side]) => side === 'pr')![1];
+        expect(await prClock(at('2026-03-04T23:59:30Z', '2026-03-05T00:00:40Z'))).toBe('2026-03-04T23:59:59.999Z');
+        expect(await prClock(at('2026-03-05T00:00:40Z', '2026-03-04T23:59:30Z'))).toBe('2026-03-05T00:00:00.000Z');
         const own = '2027-01-01T00:00:00.000Z';
         for (const [, clock] of await played({ ...probe, spec: { ...probe.spec, clock: own } as Probe['spec'] })) expect(clock).toBe(own);
     });

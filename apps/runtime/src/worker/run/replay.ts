@@ -62,6 +62,7 @@ const BROWSER_ROUND_CAPTURE = ['logs', 'outbound', 'browser'] as const;
  * each side's page reads the moment that side's app was ready, the same on every round.
  */
 export const BROWSER_DEFAULT_CLOCK = '2030-01-01T00:00:00.000Z';
+const DAY_MS = 86_400_000;
 
 /**
  * After a reset (and a passing ready check) the app can still be cold for the
@@ -95,9 +96,15 @@ export function warmupOf(probe: Probe, i: number): Probe | undefined {
  * list on both sides), "5 minutes ago" reads the same on both, and a clock on the page moves as the boots did
  * (gate/seeded-clock.ts).
  */
-function probeToPlay(probe: Probe, readyAt: number | undefined): Probe {
+function probeToPlay(probe: Probe, side: 'base' | 'pr', readyAt: ReplayArgs['readyAt']): Probe {
     if (probe.spec.kind !== 'browser' || probe.spec.clock) return probe;
-    return { ...probe, spec: { ...probe.spec, clock: readyAt === undefined ? BROWSER_DEFAULT_CLOCK : new Date(readyAt).toISOString() } };
+    return { ...probe, spec: { ...probe.spec, clock: readyAt ? pageClockOf(side, readyAt) : BROWSER_DEFAULT_CLOCK } };
+}
+
+/** The PR's page stays on main's day (UTC, the browser's zone): apps ready one before and one after midnight showed two dates of today. */
+function pageClockOf(side: 'base' | 'pr', readyAt: NonNullable<ReplayArgs['readyAt']>): string {
+    const dayStart = Math.floor(readyAt.base / DAY_MS) * DAY_MS;
+    return new Date(Math.min(Math.max(readyAt[side], dayStart), dayStart + DAY_MS - 1)).toISOString();
 }
 
 /** The screenshots a healthy baseline round uploaded, by the step that took each. */
@@ -227,7 +234,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const now = args.now ?? Date.now;
     const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const browser = probe.spec.kind === 'browser';
-    const toPlay = probeToPlay(probe, args.readyAt?.[side]);
+    const toPlay = probeToPlay(probe, side, args.readyAt);
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries ?? []);
     const masked = <T,>(out: T): T => (args.roles ? args.roles.redact(out) : out);
     const name = roundName(args, side, round);
