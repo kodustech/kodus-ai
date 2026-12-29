@@ -154,10 +154,15 @@ describe('decideRunVerdict and checkConclusionFor', () => {
     });
 
     // The write answers a 204 on both sides; the probe that reads what it wrote is what tests the route.
-    it.each([ACKNOWLEDGED_ONLY, ERROR_EXPECTED_BOTH_SIDES])('a probe that showed nothing (%s) settles nothing, and leaves nothing open when another read the effect', (reason) => {
-        const nothing = { probeId: 'write', entryPoint: 'POST /orders', verdict: 'inconclusive' as const, reason: `${reason}: x` };
+    it('a probe only acknowledged settles nothing, and leaves nothing open when another read the effect', () => {
+        const nothing = { probeId: 'write', entryPoint: 'POST /orders', verdict: 'inconclusive' as const, reason: `${ACKNOWLEDGED_ONLY}: x` };
         expect(decideProved({ entryPoints: ['POST /orders'], probes: [nothing] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: ['POST /orders'] });
         expect(decideProved({ entryPoints: ['POST /orders'], probes: [nothing, nr('POST /orders')] })).toMatchObject({ verdictState: 'no_regressions', uncoveredEntryPoints: [] });
+    });
+
+    it('a server error both sides gave leaves its request untested, whatever another probe of the route showed', () => {
+        const errored = { probeId: 'e', entryPoint: 'POST /orders', verdict: 'inconclusive' as const, reason: `${ERROR_EXPECTED_BOTH_SIDES}: x` };
+        expect(decideProved({ entryPoints: ['POST /orders'], probes: [errored, nr('POST /orders')] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: ['POST /orders'] });
     });
 
     it('an entry point with an inconclusive probe stays uncovered, even when another probe settled it', () => {

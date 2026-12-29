@@ -17,7 +17,7 @@ import { ERRORED_ON_BASE } from '@libs/runtime/contracts/run-plan';
 import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-notes';
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
-import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
+import { fenced, livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -828,6 +828,16 @@ describe('environment notes', () => {
         expect(prompts[0]).toContain('POST /__stubs tells the model provider what to answer.');
         expect(prompts[0]).not.toContain('/demo-project/us-central1/');
         expect(prompts[0]).not.toContain(FAKE_SECRET);
+
+        const long = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['pkg/api/health.go: none'] } }]);
+        await planTests({ runner, base: readerOf(BASE), head: readerOf(BASE), live: { ...live, recipeNotes: `start ${'x'.repeat(5_000)} THE-END` } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: request() } as any);
+        expect(long[0]).toContain('[cut at 3000 characters]');
+        expect(long[0]).not.toContain('THE-END');
+    });
+
+    it('fences the notes so that no backticks in them close the fence', () => {
+        expect(fenced('a')).toBe('```\na\n```');
+        expect(fenced('x ```` y')).toBe('`````\nx ```` y\n`````');
     });
 
     // Behavior: a repository with no notes file is planned exactly as before.

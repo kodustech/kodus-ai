@@ -195,7 +195,7 @@ export function workerPlannerInvoker(
             doGenerate: async (options) => {
                 // Seen live: 4 of the 6 readings of a plan thought up to the output limit and answered nothing.
                 if (!options.tools?.length) {
-                    const read = await answered({ ...options, maxOutputTokens: options.maxOutputTokens ?? TEXT_TURN_OUTPUT_TOKENS });
+                    const read = await answered({ ...options, maxOutputTokens: options.maxOutputTokens || TEXT_TURN_OUTPUT_TOKENS });
                     if (read.finishReason.unified !== 'length' && read.content.some((part) => part.type === 'text' && part.text.trim())) return read;
                     retry.onSecondAsk?.(read.finishReason.unified === 'length');
                     const next = await answered({

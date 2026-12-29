@@ -450,10 +450,20 @@ function ownPath(url: unknown): string | undefined {
  * The steps of a browser probe written the way Playwright's own API is: a pause (`{"waitFor": 3000}`) and the page's
  * address beside the steps (`"url"`). A pause means nothing in the replay, which waits for selectors, so it goes; the
  * address is the first `goto`. Refusing them lost a plan whose three probes were right, three submissions in a row.
+ * A pause that is the only thing between an action and a screenshot stays, and is refused: without it the picture is
+ * taken at once, before what the action set off is drawn.
  */
 function playableSteps(spec: any): { steps: unknown; usesUrl: boolean } {
     if (!Array.isArray(spec.steps)) return { steps: spec.steps, usesUrl: false };
-    const steps = spec.steps.filter((s: any) => !(s && typeof s === 'object' && Object.keys(s).length === 1 && (typeof s.waitFor === 'number' || /^\d+$/.test(s.waitFor ?? ''))));
+    const isPause = (s: any) => !!s && typeof s === 'object' && Object.keys(s).length === 1 && (typeof s.waitFor === 'number' || /^\d+$/.test(s.waitFor ?? ''));
+    const readsPage = (s: any) => !!s && typeof s === 'object' && ('waitFor' in s || 'expectText' in s || 'getAttribute' in s);
+    const steps = spec.steps.filter((s: any, i: number) => {
+        if (!isPause(s)) return true;
+        const next = spec.steps.slice(i + 1).find((n: any) => !isPause(n));
+        const before = spec.steps.slice(0, i).findLast((b: any) => !isPause(b));
+        return next?.screenshot !== undefined && !readsPage(before);
+        // As a number it is no selector, in either spelling, so the schema refuses it.
+    }).map((s: any) => (isPause(s) ? { waitFor: Number(s.waitFor) } : s));
     const path = ownPath(spec.url);
     if (path === undefined) return { steps, usesUrl: false };
     return { steps: steps.some((s: any) => typeof s?.goto === 'string') ? steps : [{ goto: path }, ...steps], usesUrl: true };

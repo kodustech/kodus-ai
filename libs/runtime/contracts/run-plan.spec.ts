@@ -119,18 +119,20 @@ describe('what a planner leaves out of a probe and can only mean one way', () =>
 
     // Seen on a real PR: three right screen checks were refused three times for a pause in milliseconds and an address beside the steps.
     it("takes the pauses and the address Playwright's own API has, and opens the page the address names", () => {
-        const steps = [{ waitFor: 3_000 }, { click: '#a' }, { waitFor: '1500' }, { screenshot: 'end' }];
+        const steps = [{ waitFor: 3_000 }, { click: '#a' }, { waitFor: '1500' }, { waitFor: '#done' }, { waitFor: 200 }, { screenshot: 'end' }];
         const opened = (over: object) => {
             const { probes, rejected } = planned({ kind: 'browser', steps, ...over });
             return rejected.length ? rejected.map((r) => r.reason).join() : (probes[0].probe.spec as { steps: unknown[] }).steps;
         };
-        const played = [{ click: '#a' }, { screenshot: 'end' }];
+        const played = [{ click: '#a' }, { waitFor: '#done' }, { screenshot: 'end' }];
         expect(opened({ url: 'http://127.0.0.1:9000/orders?tab=1' })).toEqual([{ goto: '/orders?tab=1' }, ...played]);
         expect(opened({ url: 'http://localhost:9000' })).toEqual([{ goto: '/' }, ...played]);
         expect(opened({ url: '/orders', steps: [{ goto: '/list' }, ...steps] })).toEqual([{ goto: '/list' }, ...played]);
         // Another host's page is not this app's: the refusal says so.
         expect(opened({ url: 'https://shop.example.test/orders' })).toContain('url');
         expect(opened({ url: '//shop.example.test/orders' })).toContain('url');
+        // Without the pause the picture is taken before what the click set off is drawn: the planner names what to wait for.
+        expect(opened({ steps: [{ goto: '/' }, { click: '#a' }, { waitFor: 1_500 }, { screenshot: 'end' }] })).toContain('steps.2');
     });
 });
 

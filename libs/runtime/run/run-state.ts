@@ -1,7 +1,7 @@
 import { type BlockerKind, type BrowserRefusal, type CheckConclusion as SharedCheckConclusion, DEFAULT_PARTLY_TESTED_CHECK, type FindingIntent, type FindingKind, type PartlyTestedCheck, type TimeoutCause, UNPROVEN_SUCCESS_REASONS, type Verdict } from '@libs/runtime/contracts/enums';
 
 import { isNonServableFile } from '@libs/runtime/entry-points/no-effect';
-import { ACKNOWLEDGED_ONLY, ERROR_EXPECTED_BOTH_SIDES } from '@libs/runtime/gate/gate';
+import { ACKNOWLEDGED_ONLY } from '@libs/runtime/gate/gate';
 
 import { type ExercisedSummary, exercisedShortfall } from './exercised-lines';
 import type { LeafChangeSet } from './leaf-changes';
@@ -347,8 +347,11 @@ const SETTLES: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'new_e
 /** A probe both sides answered with the same 4xx: the same refusal says nothing of the changed code, so it settles no entry point. */
 export const validationOnly = (p: Pick<ProbeVerdict, 'verdict' | 'sameClientError'>) => p.verdict === 'not_reproduced' && p.sameClientError !== undefined;
 
-/** A probe both sides answered as planned with nothing the change could show in: an acknowledgment alone, or the server error it expected (gate.ts). */
-const showedNothing = (p: Pick<ProbeVerdict, 'verdict' | 'reason'>) => p.verdict === 'inconclusive' && (p.reason.includes(ACKNOWLEDGED_ONLY) || p.reason.includes(ERROR_EXPECTED_BOTH_SIDES));
+/**
+ * A probe both sides answered with an acknowledgment alone (gate.ts): the write a second probe reads back. The server
+ * error both sides gave is not one: what it asked stays untested, whatever another probe of the route showed.
+ */
+const showedNothing = (p: Pick<ProbeVerdict, 'verdict' | 'reason'>) => p.verdict === 'inconclusive' && p.reason.includes(ACKNOWLEDGED_ONLY);
 
 /** The Run measured its changed lines and some ran, with no shortfall against the org's threshold: evidence the changed code executed. */
 export const changedLinesRan = (s: ExercisedSummary | undefined): boolean => !!s?.measured && s.changed > 0 && s.exercised > 0 && !exercisedShortfall(s);
