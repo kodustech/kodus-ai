@@ -449,12 +449,25 @@ export class CodeManagementTools {
             }),
             execute: wrapToolHandler(
                 async (args: InputType): Promise<CommitsResponse> => {
+                    // The commits of one repository are found by its name. A
+                    // repository given by its id alone is not every
+                    // repository: the call says so instead of listing them.
+                    const named =
+                        args.repository?.id || args.repository?.name
+                            ? args.repository
+                            : undefined;
+                    if (named && !named.name) {
+                        throw new Error(
+                            'Repository name is required to list the commits of one repository',
+                        );
+                    }
+
                     const params = {
                         organizationAndTeamData: {
                             organizationId: args.organizationId,
                             teamId: args.teamId,
                         },
-                        repository: args.repository,
+                        repository: named,
                         filters: {
                             author: args.filters?.author,
                             startDate: args.filters?.since

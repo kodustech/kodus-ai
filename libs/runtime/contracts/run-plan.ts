@@ -1,12 +1,16 @@
 import { z } from 'zod';
 import { BROWSER_EXPLORE_LIMITS, BrowserExploreRequestSchema, BrowserExploreResultSchema, browserSelectorProblem } from './browser-exploration';
+import { MAX_ENVIRONMENT_ACCOUNTS } from './environment-bindings';
+import { ROLE_LIMITS } from '@libs/runtime/protocol/recipe';
 
 import { ANY_METHOD, requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import type { EntryPoint } from '@libs/runtime/entry-points/extract';
 import type { AgentClaim } from '@libs/runtime/gate/gate';
+import { clipChars } from '@libs/runtime/redaction';
 import { CompareFieldSchema, decidesVerdict, type Probe, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { type IntentAssertion, type ProbeAssertions, ProbeAssertionsSchema, type StatedIntent } from './probe-assertions';
-import { type Given, GivenSchema, givenProblem } from './probe-given';
+import { probeIssues } from './probe-issue';
+import { type Given, GivenSchema, givenProblem, withSnakeCaptures } from './probe-given';
 
 // POST /internal/runtime/plan (ADR-069): the Run's test planner, an agent on
 // the product's harness with the org's BYOK (ADR-057). It reads the repository
@@ -19,9 +23,18 @@ import { type Given, GivenSchema, givenProblem } from './probe-given';
 export const RUN_PLAN_PATH = 'internal/runtime/plan';
 
 export const RUN_PLAN_LIMITS = {
-    /** Shell commands on the base machine, over all rounds of one plan. */
-    maxExplore: 5,
-    /** Rounds that ran commands; the round after the last one has no exec tool. */
+    /**
+     * Shell commands on the base machine, over all rounds of one plan. 5 left a planner that tried one wrong request per
+     * candidate route (method, prefix, credential) with nothing to try the route that runs the change. Their output goes
+     * into the later rounds (laterRoundTokens, test-planner.agent.ts), resent on every step: the planner shares what 5 full
+     * outputs took between them (RESENT_OUTPUTS), so 8 long outputs leave a later round the room 5 did. The product validates a request against this,
+     * so it ships before the runtime-worker, and a product rollback goes with the runtime-worker's.
+     */
+    maxExplore: 8,
+    /**
+     * Rounds that ran commands; the round after the last one has no exec tool. Rounds 0, 1 and 2 may spend
+     * 80k + 50k + 50k tokens (plannerRoundTokens); more exploring goes into commands, not rounds.
+     */
     maxExecRounds: 2,
     /** Observed output of one command the model reads. */
     stdoutChars: 4_000,
@@ -29,6 +42,10 @@ export const RUN_PLAN_LIMITS = {
     /** What the agent keeps for itself across a round. */
     notesChars: 4_000,
     diffChars: 20_000,
+    /** The PR's own words and the recipe the planner is shown: the worker clips to them, the API validates them. */
+    titleChars: 1_024,
+    descriptionChars: 4_000,
+    recipeChars: 4_000,
     maxTests: 10,
     maxProbes: 30,
     /** Of each base answer the reconnaissance round shows, the start of the body. */
@@ -39,9 +56,11 @@ export const RUN_PLAN_LIMITS = {
     shownCandidates: 8,
 } as const;
 
-const UNMAPPED_PREFIX = 'unmapped:';
+export const UNMAPPED_PREFIX = 'unmapped:';
 /** `GET /api/health`: the form of a route the agent may name for a file with no route of its own. */
 const ROUTE = /^[A-Z]{3,7} \/\S{0,1023}$/;
+/** `GET /reports?page=2` is the route `GET /reports`; the `?` of an optional segment (`/items/:id?`) is not a query. */
+const routeWithoutQuery = <T>(entryPoint: T) => (typeof entryPoint === 'string' ? entryPoint.replace(/\?[^/?].*$/, '') : entryPoint);
 
 export interface PlannedProbe {
     probe: Probe;
@@ -56,6 +75,8 @@ export interface PlannedProbe {
      * route itself is still covered only by the observer's log (S-32).
      */
     via?: string;
+    /** The other changed files this same request reaches: the worker sends equal probes once (same-probes.ts). */
+    alsoVia?: string[];
     /** An intent probe (docs/runtime/intent-oracle.md): the sentence of the PR it comes from. Absent: the planner's probe. */
     intent?: StatedIntent;
     /** What that sentence says the PR answers, as closed assertions on the PR side (probe-assertions.ts IntentAssertionSchema). */
@@ -167,10 +188,22 @@ export function unmappedFilesOf(entryPoints: Pick<EntryPoint, 'id' | 'kind'>[]):
     ];
 }
 
+/**
+ * The lines a plan keeps, each as the planner wrote it: a later Run reuses the plan only for files these lines name, so none may stand for a
+ * file the planner never declared.
+ */
+const MAX_CANNOT_PROVE = 200;
+
 /** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". */
 export function cannotProveOf(raw: unknown): string[] {
+    return cannotProveLines(raw).slice(0, MAX_CANNOT_PROVE);
+}
+
+/** Every line it gave: what a submission is checked by, so a pull request of more files than a plan keeps lines for can still be accepted. */
+function cannotProveLines(raw: unknown): string[] {
     if (!Array.isArray(raw)) return [];
     return raw
+        .slice(0, 1_000)
         .map((c: any) => {
             if (typeof c === 'string') return c;
             const what = typeof c?.entryPoint === 'string' ? c.entryPoint : typeof c?.file === 'string' ? c.file : undefined;
@@ -178,8 +211,7 @@ export function cannotProveOf(raw: unknown): string[] {
             return what && why ? `${what}: ${why}` : undefined;
         })
         .filter((c): c is string => !!c)
-        .map((c) => c.slice(0, 500))
-        .slice(0, 50);
+        .map((c) => clipChars(c, 500));
 }
 
 /**
@@ -199,13 +231,29 @@ const MAX_UNREACHABLE = 8;
  * Why the planner left an entry point or file without a probe, as a closed word (its `cannotProve` text stays for the
  * comment). Only `no_request_reaches` may let a Run's check be neutral (run-state.ts onlyUnreachableLeft); a missing
  * cause never does. could_not_trace: it searched and found no route; needs_login: the environment declares no test
- * login or credential; port_not_target: a service on a port no target covers; other: anything else.
+ * login or credential; port_not_target: a service on a port no target covers, a webhook handler included; job_only:
+ * only a queue consumer, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so
+ * no probe can reach it from outside (a test account cannot help; a webhook a target serves is a route and gets a
+ * probe); other: anything else.
  */
-export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const;
+export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'job_only', 'other'] as const;
 export type CannotProveCause = (typeof CANNOT_PROVE_CAUSES)[number];
 export interface DeclinedCause {
     entryPoint: string;
     cause: CannotProveCause;
+}
+
+/**
+ * The causes a runtime-worker built before `job_only` accepts in a plan's `declinedCauses` (its schema is a strict enum
+ * of them, and it refuses the whole plan for any other). The API answers with these there, and with every cause in
+ * `allDeclinedCauses`, which such a worker strips and a newer one reads instead. A cause added later goes only in
+ * `allDeclinedCauses` too.
+ */
+export const LEGACY_CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const satisfies readonly CannotProveCause[];
+
+/** The planner's causes as an older runtime-worker reads them: a cause it does not know becomes `other`. */
+export function legacyDeclinedCauses(causes: readonly DeclinedCause[]): DeclinedCause[] {
+    return causes.map((d) => ((LEGACY_CANNOT_PROVE_CAUSES as readonly string[]).includes(d.cause) ? d : { ...d, cause: 'other' }));
 }
 
 /**
@@ -261,9 +309,14 @@ export function validUnreachableTargets(items: readonly UnreachableTarget[], env
     return items.filter((i) => env.booted.includes(i.service) && !env.exposed.some((e) => e.service === i.service && e.port === i.port));
 }
 
+/** Why a screen has no probe when the app holds a secret; the developer reads it in cannotProve. */
+export const NO_BROWSER_WITH_APP_SECRET = 'no browser opens on a machine whose application holds a secret (an App variable of the environment), because the page could show it';
+
 export interface PlanScope {
     /** The names of the probe roles the recipe declares: a probe or a given request naming another is refused. Absent: none declared. */
     roles?: string[];
+    /** Of `roles`, the test accounts Kody signs in as (kind 'session'): the only ones a browser probe may name. Absent: none. */
+    sessionRoles?: string[];
     /** Ids of the diff's entry points the extractor mapped (routes, jobs, CLIs). */
     mapped: string[];
     /** Changed files with no route of their own. */
@@ -279,6 +332,8 @@ export interface PlanScope {
     diff?: string;
     /** The run's http targets: a browser probe naming another target is refused. Absent: that check is off. */
     httpTargets?: { service: string; port: number }[];
+    /** The app holds a secret (Claim.holdsAppSecret): the machine refuses browsers and commands, so neither a browser probe nor a repository test is kept. */
+    holdsAppSecret?: boolean;
 }
 
 export interface ReachCandidate {
@@ -316,6 +371,8 @@ export interface CheckedPlan {
     rejected: { reason: string }[];
     /** Probes kept but labelled `unmapped`: their entry point is neither in the diff nor a route with a known `via`. */
     unlabelled: string[];
+    /** What a `cannotProve` line names without saying why. */
+    unexplained?: string[];
     /** Entry points and unmapped files with no probe and no `cannotProve` line. */
     missing: string[];
     /** Where the code under test is served on a port no target covers (shape-checked; the worker checks it against the booted services). */
@@ -337,15 +394,37 @@ export function changeIntentOf(raw: unknown): { changeIntent?: string } {
 }
 
 /** Whether a `cannotProve` line names this entry point or file ("<it>: why"). */
-const names = (line: string, what: string) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `);
+export const lineNames = (line: string, what: string) => line === what || line.startsWith(`${what}:`) || line.startsWith(`${what} `);
+
+/** A `cannotProve` line for every file below a folder: "<folder>/: why", two folders deep at least. */
+const FOLDER_LINE = /^((?:[^\s:/]+\/){2,})(?:\*{1,2})?\s*:/;
+/** Whether a line gives the reason of an entry point or file, by its name or, for a file, by a folder above it. */
+export const lineCovers = (line: string, what: string) => {
+    const file = what.startsWith(UNMAPPED_PREFIX) ? what.slice(UNMAPPED_PREFIX.length) : what;
+    if (lineNames(line, file) || lineNames(line, `${UNMAPPED_PREFIX}${file}`)) return true;
+    const folder = FOLDER_LINE.exec(line.startsWith(UNMAPPED_PREFIX) ? line.slice(UNMAPPED_PREFIX.length) : line)?.[1];
+    return !!folder && file.startsWith(folder);
+};
+
+/** What a `cannotProve` line is about when it gives no reason: nothing after the name, or one word ("x", "n/a"). */
+function namedWithoutReason(line: string): string | undefined {
+    const route = /^[A-Z]+ \S+/.exec(line)?.[0];
+    const name = route?.replace(/:$/, '') ?? line.split(/:?\s|:$/)[0];
+    return line.slice(name.length).replace(/^:/, '').trim().split(/\s+/).length < 2 ? name : undefined;
+}
+
+/** A path parameter in the notation of a route's declaration ({id}, :id, <id>, <int:id>), whatever the framework. */
+const DECLARED_PARAMETER = /(?<!\{)\{[A-Za-z_][^{}/]*\}(?!\})|(?<=\/):[A-Za-z_]\w*|<[A-Za-z_][^<>/]*>/;
 
 /**
- * The plan the agent submitted, checked: each probe against ProbeSchema and
- * the rule that a shell probe cannot decide; each test against
- * PlannedTestSchema, a mapped entry point and a unique id. A probe whose entry
- * point is not one of the diff stays, labelled `unmapped` (coverage is the
- * observer's log, S-32), and is reported in `unlabelled`.
+ * A request whose path still holds the declaration's parameter: the app answers 404 on both sides, which reads as "no
+ * difference". The query is left out: a JSON filter there is a value.
  */
+function unfilledPathProblem(path: string): string | undefined {
+    const found = DECLARED_PARAMETER.exec(path.split('?')[0])?.[0];
+    return found ? `the path holds the route's parameter ${found}, not a value; put a real value there (one the seed or the environment holds, or one a given request creates and captures as {{name}})` : undefined;
+}
+
 /**
  * An item whose entryPoint and via were written inside its probe ({probe: {entryPoint, via, id, spec}}) labelled as
  * if written beside it: the strict probe schema refused the whole probe for those two keys, and a plan whose last
@@ -359,6 +438,27 @@ function withInnerLabels(item: any): any {
     return { ...(entryPoint !== undefined ? { entryPoint } : {}), ...(via !== undefined ? { via } : {}), ...item, probe };
 }
 
+/**
+ * A probe's spec with what the planner left out where there is only one thing it can mean: no time limit or window size
+ * takes the one its own prompt shows, and an expectText that is only the text reads the element that shows it (never the
+ * whole page: only its first 512 characters are compared; a text with the selectors' own `>>` is refused). A text main does not show is still caught when the plan is
+ * rehearsed. A real PR lost its three probes to these two, three times over.
+ */
+function withPlainDefaults(spec: any): any {
+    if (!spec || typeof spec !== 'object' || !['http', 'sql', 'browser'].includes(spec.kind)) return spec;
+    const timed = { ...spec, timeoutMs: spec.timeoutMs ?? (spec.kind === 'browser' ? 60_000 : 30_000) };
+    if (spec.kind !== 'browser') return timed;
+    const steps = Array.isArray(spec.steps) ? spec.steps.map((s: any) => (typeof s?.expectText === 'string' && /^(?!.*>>)[^\r\n]{1,500}$/.test(s.expectText) ? { ...s, expectText: [`:text(${JSON.stringify(s.expectText)})`, s.expectText] } : s)) : spec.steps;
+    return { ...timed, viewport: spec.viewport ?? { width: 1280, height: 720 }, steps };
+}
+
+/**
+ * The plan the agent submitted, checked: each probe against ProbeSchema and
+ * the rule that a shell probe cannot decide; each test against
+ * PlannedTestSchema, a mapped entry point and a unique id. A probe whose entry
+ * point is not one of the diff stays, labelled `unmapped` (coverage is the
+ * observer's log, S-32), and is reported in `unlabelled`.
+ */
 export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan {
     const out: any = raw && typeof raw === 'object' ? raw : {};
     const probes: PlannedProbe[] = [];
@@ -370,8 +470,11 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
     for (const raw of items.slice(0, RUN_PLAN_LIMITS.maxProbes)) {
         const item = withInnerLabels(raw);
         // A probe written flat in the item ({entryPoint, id, spec, ...}) is the same probe.
-        const { entryPoint: _ep, via: _via, assertions: rawAssertions, given: rawGiven, ...flat } = item ?? {};
+        const { entryPoint: _ep, via: _via, assertions: rawAssertions, given: writtenGiven, ...flat } = item ?? {};
         const rawProbe = { ...(item?.probe ?? flat) };
+        const { given: rawGiven, spec: namedSpec } = withSnakeCaptures(writtenGiven, rawProbe.spec);
+        if (rawProbe.spec !== undefined) rawProbe.spec = namedSpec;
+        rawProbe.spec = withPlainDefaults(rawProbe.spec);
         // `expected` is the agent's prediction in words; a structured one is kept as its JSON text.
         if (rawProbe.expected !== undefined && typeof rawProbe.expected !== 'string') rawProbe.expected = JSON.stringify(rawProbe.expected);
         // An HTTP probe compares its floor whatever it lists (status, the JSON body, an HTML page's text and markup:
@@ -389,8 +492,8 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         }
         const parsed = ProbeSchema.safeParse({ ...rawProbe, origin: 'agent' });
         if (!parsed.success) {
-            const issue = parsed.error.issues[0];
-            rejected.push({ reason: issue ? `${issue.path.join('.') || 'probe'}: ${issue.message}` : 'invalid probe' });
+            const id = ProbeSchema.shape.id.safeParse(rawProbe.id);
+            rejected.push({ reason: `${id.success ? `probe ${id.data}: ` : ''}${probeIssues(parsed.error)}` });
             continue;
         }
         const asserted = ProbeAssertionsSchema.optional().safeParse(rawAssertions);
@@ -414,6 +517,10 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
             rejected.push({ reason: `probe ${parsed.data.id}: duplicate id` });
             continue;
         }
+        if (scope.holdsAppSecret && spec.kind === 'browser') {
+            rejected.push({ reason: `probe ${parsed.data.id}: ${NO_BROWSER_WITH_APP_SECRET}; plan an http probe, or put the file in cannotProve with that reason` });
+            continue;
+        }
         const browserProblem = browserProbeProblem(parsed.data);
         if (browserProblem) {
             rejected.push({ reason: `probe ${parsed.data.id}: ${browserProblem}` });
@@ -432,6 +539,11 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
                 continue;
             }
             given = g.data;
+        }
+        const unfilled = [spec.kind === 'http' ? unfilledPathProblem(spec.path) : undefined, ...(given ?? []).map((g, i) => { const problem = unfilledPathProblem(g.path); return problem && `given[${i}]: ${problem}`; })].find(Boolean);
+        if (unfilled) {
+            rejected.push({ reason: `probe ${parsed.data.id}: ${unfilled}` });
+            continue;
         }
         if (spec.kind === 'http') {
             const candidates = typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) ? scope.reach?.[item.via] : undefined;
@@ -461,19 +573,27 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
             rejected.push({ reason: `probe ${parsed.data.id}: role "${roleNamed}" is not declared in the recipe${declared.length ? ` (declared: ${declared.join(', ')})` : ' (it declares none)'}; use one of the roles you were told, or none` });
             continue;
         }
+        // A browser starts signed in only from a test account's session: a header role sets a header, which a page's own requests never carry.
+        const sessions = scope.sessionRoles ?? [];
+        if (spec.kind === 'browser' && spec.role !== undefined && !sessions.includes(spec.role)) {
+            rejected.push({ reason: `probe ${parsed.data.id}: role "${spec.role}" is not a test account a browser can sign in as${sessions.length ? ` (accounts: ${sessions.join(', ')})` : ' (the environment has none)'}; use one of those, or none` });
+            continue;
+        }
         ids.add(parsed.data.id);
         const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}), ...(given ? { given } : {}) };
-        if (scope.mapped.includes(item.entryPoint)) {
-            probes.push({ ...checkedProbe, entryPoint: item.entryPoint });
-        } else if (typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) && typeof item.entryPoint === 'string' && ROUTE.test(item.entryPoint)) {
-            probes.push({ ...checkedProbe, entryPoint: item.entryPoint, via: item.via });
+        const route = routeWithoutQuery(item.entryPoint);
+        if (scope.mapped.includes(route)) {
+            probes.push({ ...checkedProbe, entryPoint: route });
+        } else if (typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) && typeof route === 'string' && ROUTE.test(route)) {
+            probes.push({ ...checkedProbe, entryPoint: route, via: item.via });
         } else {
             probes.push({ ...checkedProbe, entryPoint: 'unmapped' });
             unlabelled.push(parsed.data.id);
         }
     }
     const tests: PlannedTest[] = [];
-    for (const item of (Array.isArray(out.tests) ? out.tests : []).slice(0, RUN_PLAN_LIMITS.maxTests)) {
+    // A repository test is a command: on such a machine none runs, so none is kept and none is a problem to fix.
+    for (const item of (Array.isArray(out.tests) && !scope.holdsAppSecret ? out.tests : []).slice(0, RUN_PLAN_LIMITS.maxTests)) {
         const parsed = PlannedTestSchema.safeParse(item);
         if (!parsed.success) {
             rejected.push({ reason: `test: ${parsed.error.issues[0]?.message ?? 'invalid test'}` });
@@ -493,12 +613,14 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         .filter((c: any) => typeof c?.text === 'string')
         .slice(0, 50)
         .map((c: any) => ({ text: c.text.slice(0, 2_000), probeId: typeof c.probeId === 'string' ? c.probeId : undefined }));
-    const cannotProve = cannotProveOf(out.cannotProve);
+    const declined = cannotProveLines(out.cannotProve);
+    const cannotProve = declined.slice(0, MAX_CANNOT_PROVE);
     const missing = [
-        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
-        ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
+        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !declined.some((c) => lineCovers(c, e))),
+        ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !declined.some((c) => lineCovers(c, f))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
+    const unexplained = declined.map(namedWithoutReason).filter((n): n is string => n !== undefined);
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, ...(unexplained.length ? { unexplained } : {}), unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.allDeclinedCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
 
 /**
@@ -518,6 +640,8 @@ function browserProbeProblem(p: Probe): string | undefined {
     return undefined;
 }
 
+const FOLDER_HINT = 'One cannotProve line may name a folder for every changed file below it that shares the reason: "apps/reports/: the environment does not serve it"; a file a request reaches still gets a probe';
+
 /** What the agent must fix before its plan is accepted; empty when it may stand. */
 export function planProblems(plan: CheckedPlan): string[] {
     return [
@@ -526,6 +650,10 @@ export function planProblems(plan: CheckedPlan): string[] {
             (id) => `probe ${id}: its entryPoint is not one of the diff; name one of entryPoints, or a route ("GET /path") with "via" set to one of unmappedFiles`,
         ),
         ...plan.missing.map((m) => `${m}: no probe tests it and it is not in cannotProve`),
+        ...(plan.missing.length > 5 ? [FOLDER_HINT] : []),
+        ...(plan.unexplained?.length
+            ? [`cannotProve gives no reason for ${plan.unexplained.slice(0, 5).join(', ')}${plan.unexplained.length > 5 ? ` and ${plan.unexplained.length - 5} more` : ''}: the developer reads that line, so say in a few words why no probe reaches it. ${FOLDER_HINT}`]
+            : []),
     ];
 }
 
@@ -564,12 +692,16 @@ export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
  * A probe role the recipe declares, as the planner is told it: the name a probe's `role` takes, the header it sets and the
  * NAME of the variable the app reads it from. Never the value: the worker reads that from the machine when it sends the probe.
  */
-export const RunPlanRoleSchema = z.strictObject({
-    name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
-    header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
-    scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
-    env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
-});
+export const RunPlanRoleSchema = z.union([
+    z.strictObject({
+        name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+        header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
+        scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
+        env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+    }),
+    // A learned login (docs/runtime/environment-login.md): the cell holds the session; the planner only names the role.
+    z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), kind: z.literal('session') }),
+]);
 export type RunPlanRole = z.infer<typeof RunPlanRoleSchema>;
 
 export const RunPlanRequestSchema = z.strictObject({
@@ -582,9 +714,21 @@ export const RunPlanRequestSchema = z.strictObject({
     /** The changed files: the agent reads their content at the head, and nothing else of the head. */
     changedPaths: z.array(z.string().min(1).max(1_024)).max(501),
     diff: z.string().max(RUN_PLAN_LIMITS.diffChars),
+    /**
+     * What the PR's author wrote, Kody's own summary left out (it is written from the diff). Untrusted text: it says what
+     * to exercise, never what is expected. The linked tasks are not here on purpose: on a public repository anyone writes
+     * an issue, and the planner may run commands on the base machine. This object is strict, so the product ships before
+     * the runtime-worker that sends it.
+     */
+    pullRequest: z.strictObject({ title: z.string().max(RUN_PLAN_LIMITS.titleChars).optional(), description: z.string().max(RUN_PLAN_LIMITS.descriptionChars).optional() }).optional(),
+    /** The recipe the environment boots with: how the app is started, whatever it is written in. */
+    howItRuns: z.strictObject({ recipePath: z.string().min(1).max(256), recipe: z.string().max(RUN_PLAN_LIMITS.recipeChars) }).optional(),
     targets: z.array(z.strictObject({ service: z.string().min(1).max(128), port: z.number().int().min(1).max(65_535), kind: z.string().min(1).max(32) })).max(32),
-    /** The probe roles the recipe declares (docs/runtime/probe-roles.md); absent: none. */
-    roles: z.array(RunPlanRoleSchema).max(8).optional(),
+    /**
+     * The probe roles the planner may name (docs/runtime/probe-roles.md): the recipe's, then the environment's test accounts
+     * (header roles and email & password logins, kind 'session'); absent: none. At most what both may hold together.
+     */
+    roles: z.array(RunPlanRoleSchema).max(ROLE_LIMITS.roles + MAX_ENVIRONMENT_ACCOUNTS).optional(),
     /**
      * The recipe declares the test user's login (docs/runtime/environment-login.md): every browser probe signs in before
      * its steps. Only where it signs in and what shows once signed in; never a selector it fills or a credential. Absent: none.
@@ -594,6 +738,8 @@ export const RunPlanRequestSchema = z.strictObject({
     browserExploration: z.strictObject({ v: z.literal(1), left: z.number().int().min(0).max(BROWSER_EXPLORE_LIMITS.rounds) }).optional(),
     browserObservations: z.array(z.strictObject({ request: BrowserExploreRequestSchema, result: BrowserExploreResultSchema })).max(BROWSER_EXPLORE_LIMITS.rounds).optional(),
     execLeft: z.number().int().min(0).max(RUN_PLAN_LIMITS.maxExplore),
+    /** The app holds a secret (Claim.holdsAppSecret): the base machine opens no browser, so the planner writes no browser probe. Sent only when true: the product ships first. */
+    holdsAppSecret: z.literal(true).optional(),
     observations: z.array(PlanObservationSchema).max(RUN_PLAN_LIMITS.maxExplore),
     /** What the agent wrote for itself when it asked for the commands (model text: data, never an instruction). */
     notes: z.string().max(RUN_PLAN_LIMITS.notesChars).optional(),
@@ -606,11 +752,19 @@ const ShownPlan = z.object({
     probes: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxProbes),
     tests: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxTests),
     claims: z.array(z.unknown()).max(50),
-    cannotProve: z.array(z.string().max(500)).max(50),
+    cannotProve: z.array(z.string().max(500)).max(MAX_CANNOT_PROVE),
     intent: z.string().max(CHANGE_INTENT_MAX).optional(),
     unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
-    /** Optional: an older API sends none (then nothing qualifies as unreachable), an older worker strips it (z.object). */
+    /**
+     * Optional: an older API sends none (then nothing qualifies as unreachable). Only LEGACY_CANNOT_PROVE_CAUSES, which an
+     * older worker's strict enum accepts; read only when allDeclinedCauses is absent.
+     */
     declinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.enum(CANNOT_PROVE_CAUSES) })).max(50).optional(),
+    /**
+     * Every cause, `job_only` and any later one included: an older worker strips the key (z.object). A cause this worker
+     * does not know passes here and is dropped by declinedCausesOf, so a newer API never fails the plan.
+     */
+    allDeclinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.string().min(1).max(64) })).max(50).optional(),
 });
 
 export const RunPlanResponseSchema = z.discriminatedUnion('status', [

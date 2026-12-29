@@ -3,6 +3,14 @@ import { createLogger } from '@libs/core/log/logger';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
+    IIntegrationConfigService,
+    INTEGRATION_CONFIG_SERVICE_TOKEN,
+} from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
+import {
+    selectedRepositoriesOf,
+    selectedRepositoryById,
+} from '@libs/integrations/domain/integrations/utils/selected-repositories';
+import {
     AUTOMATION_EXECUTION_SERVICE_TOKEN,
     type IAutomationExecutionService,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
@@ -42,6 +50,8 @@ export class GetPrDecisionUseCase {
         @Inject(AUTOMATION_EXECUTION_SERVICE_TOKEN)
         private readonly executions: IAutomationExecutionService,
         private readonly codeManagementService: CodeManagementService,
+        @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
+        private readonly integrationConfigService: IIntegrationConfigService,
     ) {}
 
     /**
@@ -187,8 +197,10 @@ export class GetPrDecisionUseCase {
     /**
      * The PR's head from the Git provider, so a decision made for an older
      * commit shows right after a push, before the stored snapshot catches up.
-     * Unknown (undefined) when the repository name is missing, the call fails
-     * or is slow: the card then says nothing rather than guess.
+     * Read on the repository the workspace selected with this id, whatever
+     * name the request carries. Unknown (undefined) when the workspace did
+     * not select it, the call fails or is slow: the card then says nothing
+     * rather than guess.
      */
     private currentHeadSha(
         params: {
@@ -201,7 +213,7 @@ export class GetPrDecisionUseCase {
         decidedAt: number,
     ): Promise<string | undefined> {
         if (!params.repositoryName) return Promise.resolve(undefined);
-        const key = `${params.organizationId}:${params.repositoryId}:${params.prNumber}`;
+        const key = `${params.organizationId}:${params.teamId}:${params.repositoryId}:${params.prNumber}`;
         const now = Date.now();
         const cached = this.heads.get(key);
         // A decision stored after the cached read may be for a push the read
@@ -227,20 +239,33 @@ export class GetPrDecisionUseCase {
         repositoryName?: string;
         prNumber: number;
     }): Promise<string | undefined> {
-        if (!params.repositoryName) return undefined;
         let timer: NodeJS.Timeout | undefined;
         try {
+            const organizationAndTeamData = {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+            };
             const pullRequest = await Promise.race([
-                this.codeManagementService.getPullRequest({
-                    organizationAndTeamData: {
-                        organizationId: params.organizationId,
-                        teamId: params.teamId,
-                    },
-                    repository: {
-                        id: params.repositoryId,
-                        name: params.repositoryName,
-                    },
-                    prNumber: params.prNumber,
+                selectedRepositoriesOf(
+                    this.integrationConfigService,
+                    organizationAndTeamData,
+                ).then((repositories) => {
+                    const selected = selectedRepositoryById(
+                        repositories,
+                        params.repositoryId,
+                    );
+                    if (!selected) return null;
+                    return this.codeManagementService.getPullRequest({
+                        organizationAndTeamData: {
+                            ...organizationAndTeamData,
+                            integrationId: selected.integrationId,
+                        },
+                        repository: {
+                            id: String(selected.repository.id),
+                            name: selected.repository.name,
+                        },
+                        prNumber: params.prNumber,
+                    });
                 }),
                 new Promise<null>((resolve) => {
                     timer = setTimeout(() => resolve(null), HEAD_LOOKUP_MS);

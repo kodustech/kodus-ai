@@ -6,7 +6,7 @@ import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contrac
 import { EXERCISED_LINES_LIMITS, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
-import type { ReportExercised } from '@libs/runtime/run/run-report';
+import { declinedCauseOf, type ReportExercised } from '@libs/runtime/run/run-report';
 import type { RunCapacityTimeline, RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 import { AcquireRequest, Blocked, buildCacheLogFields, cacheNotReaching, Claim, isBlocked, isCapacityWait, readyDeadlineOf, readyTimeoutMinutes } from '@libs/runtime/environment';
 import {
@@ -16,7 +16,8 @@ import {
 } from '@libs/runtime/gate';
 import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { DeclinedCause, IntentProbe } from '@libs/runtime/contracts/run-plan';
-import { hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from '@libs/runtime/planner/intent-author';
+import type { Probe } from '@libs/runtime/probe/probe.schema';
+import { authorTextOf, hasStatedIntent, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf, servedRoutesOf } from '@libs/runtime/planner/intent-author';
 import {
     canTransition,
     decideRunVerdict,
@@ -49,18 +50,18 @@ import {
 import { bootFailureOf, deniedHostsBootFailureOf, type RunBootFailure } from '@libs/runtime/run/boot-failure';
 import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 import { prOnlyDeniedHosts } from '@libs/runtime/blockers/catalog';
-import { redactPatterns } from '@libs/runtime/redaction';
+import { clipChars, redactPatterns } from '@libs/runtime/redaction';
 import { ATTR, withRunSpan } from '@libs/runtime/telemetry';
 import { safeFailure } from '@libs/runtime/telemetry/failure';
 
 import { BUDGET_CAUSES, type BudgetCause, type ErrorCause, type TimeoutCause } from '@libs/runtime/contracts/enums';
 import { RunPlanRequestRefusedError } from '../agent/http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from '../agent/llm-gateway';
-import type { AgentPlan } from '../agent/runtime-agent';
+import type { AgentInput, AgentPlan } from '../agent/runtime-agent';
 import { loginOfRecipe, rolesOfRecipe, type RunRoles, runRolesOf } from './probe-roles';
-import { Canary, canaryLeakSite, containsCanary, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
+import { Canary, canaryLeakSite, containsCanary, isCanaryLeak, LeakSite, redactCanaries, redactDeep } from '../canary/canary';
 import { acquireWaitingForRoom, capacityWaitReason } from '../env/capacity-wait';
-import { classifyIntents, INTENT_READS_PR_DESCRIPTION, INTENT_READS_PR_TITLE } from '../intent/intent-classifier';
+import { classifyIntents, type IntentDecision, intentSourcesOf } from '../intent/intent-classifier';
 import { runPlannedTests, TestRun } from '../intent/test-runs';
 import { buildComment } from './comment';
 import { diagnosisOf } from './run-diagnosis';
@@ -74,6 +75,7 @@ import { isCancellation } from '../workflow-cancellation';
 import { type SecurityViolation, SecurityViolationError } from './security-violation';
 import { bootProofOf } from './probe-proof';
 import { playFirstBaseRound, RunDeadlineError, type RoundOut } from './replay';
+import { RUN_CLASSIFY_GRACE_MS, RUN_REPORT_RESERVE_MS, untilDeadline } from './run-deadline';
 import { givenWithRunIdentity, type RunIdentityMismatch, runIdentityMismatchOf, runIdentityOf, withRunIdentity } from './run-identity';
 import { stableStepId } from './step-id';
 import { claimIdFor } from '../../shared/claim-id';
@@ -84,10 +86,14 @@ import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, unc
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
+import { attachLoginSessions, noteDroppedLogins, precheckLogins } from './login-sessions';
+import { learnLogin } from '../agent/login-learner';
+import { workerLoginLoop } from '../agent/login-model-loop';
+import { CanaryLeakError } from '../canary/canary';
 import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-probes';
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
-import { addTokens, finishedLine, newTally, phaseLine, tallyProbeCounts, type RunTally } from './run-log';
+import { addTokens, declinedCountsOf, finishedLine, newTally, phaseLine, tallyProbeCounts, type RunTally } from './run-log';
 import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoots, prBuildBegun } from './early-plan';
 import { DEFAULT_SHARD_TIMEOUT_MS } from '../suite/suite-config';
 import { RERUN_TIMEOUT_MS } from '../suite/suite-engine';
@@ -297,6 +303,13 @@ interface RoomBudget {
     onWait: (side: 'base' | 'pr', w: { blocked: Blocked; waitedMs: number }) => Promise<void>;
 }
 
+/** The claims whose acquire ran in this process, by the Run's request: a resumed workflow reads its acquire from the record. */
+const startedHere = new WeakMap<RuntimeRunRequested, Set<string>>();
+const noteStarted = <C extends Claim | Blocked>(req: RuntimeRunRequested, claim: C): C => {
+    if (!isBlocked(claim)) startedHere.set(req, (startedHere.get(req) ?? new Set<string>()).add(claim.claimId));
+    return claim;
+};
+
 /**
  * One acquire as one durable step; a thrown error (lost cell) comes back as
  * a value. A claim refused for room (no slot, no memory) is asked again
@@ -320,7 +333,7 @@ async function tryAcquire(
             const env = await creditedEnv(deps, req, request);
             const waitedFrom = deps.now().toISOString();
             if (!room || room.noCapacityWait) {
-                const claim = await env.acquire(request);
+                const claim = noteStarted(req, await env.acquire(request));
                 return withRound(deps, req, side, attempt, { claim, readyAt: deps.now().toISOString(), waitedFrom, ...(isCapacityWait(claim) ? {} : { admittedAt: waitedFrom }), rounds: 1 });
             }
             const r = await acquireWaitingForRoom(env, request, {
@@ -331,7 +344,7 @@ async function tryAcquire(
                 onWait: (w) => room.onWait(side, w),
             });
             const admittedAt = isCapacityWait(r.claim) ? undefined : new Date(Date.parse(waitedFrom) + r.waitedMs).toISOString();
-            return withRound(deps, req, side, attempt, { claim: r.claim, readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
+            return withRound(deps, req, side, attempt, { claim: noteStarted(req, r.claim), readyAt: deps.now().toISOString(), ...(r.rounds > 1 ? { waitedMs: r.waitedMs } : {}), waitedFrom, ...(admittedAt ? { admittedAt } : {}), rounds: r.rounds });
         });
     } catch (e) {
         if (isCancellation(e)) throw e;
@@ -703,6 +716,7 @@ export async function publish(
                       bootFailure: current?.bootFailure,
                       noRuntimeEffect: current?.noRuntimeEffect,
                       coldBuild: current?.coldBuild,
+                      undeliveredAccounts: current?.undeliveredAccounts,
                       budgetCause: current?.budgetCause,
                       providerQuota: current?.providerQuota,
                       timeoutCause: current?.timeoutCause,
@@ -904,7 +918,7 @@ export interface RunScope {
     reportingAt?: number;
     /** When both sides had room: the machines' 45 minutes (RUN_TIMEOUT_MS) count from here. Set once booted. */
     roomAt?: string;
-    /** When the Run's time is up (epoch ms): roomAt (or the start) plus RUN_TIMEOUT_MS, derived from durable records when testing starts. */
+    /** When the Run's time to test is up (epoch ms): roomAt (or the start) plus RUN_TIMEOUT_MS less RUN_REPORT_RESERVE_MS, derived from durable records when testing starts. */
     deadlineAt?: number;
     /** The plan the agent makes while the PR side boots (early-plan.ts); absent once taken or dropped, or when the plan is given. */
     early?: { result: Promise<EarlyPlan>; abort: AbortController };
@@ -934,6 +948,8 @@ export interface ReadySides {
     pinnedImageId: string;
     /** Each side's round snapshot (Booted.roundSnapshotId), which its resets name. */
     rounds: { base?: string; pr?: string };
+    /** When each side's app was ready, as its acquire's own step recorded it. */
+    readyAt: { base: number; pr: number };
     baseMs: number;
     applyMs: number;
     /**
@@ -966,7 +982,7 @@ export interface TestedRun {
     intentChecks?: NonNullable<RuntimeRunProjection['intentChecks']>;
     /** A side whose app did not answer after its reset on the last rounds: the replay stopped and the Run ends partly tested (unreachable.ts). */
     unreachable?: UnreachableSide;
-    /** The replay reached the Run's deadline (RunDeadlineError): no new round was started, the Run ends timed_out with what was decided. */
+    /** The replay reached the Run's deadline (RunDeadlineError): the round in flight was left and no other started; the Run ends with what was decided. */
     pastDeadline?: boolean;
 }
 
@@ -991,9 +1007,10 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     const declared = rolesOfRecipe(req.environment.recipe?.content);
     // The test user's login is withheld the same way: a fork's or a bot's probe never signs in.
     const login = loginOfRecipe(req.environment.recipe?.content);
-    const withheld = (!!declared || !!req.configuredRoles || !!login) && unreviewedPullRequest(req);
+    const withheld = (!!declared || !!req.configuredRoles || !!req.configuredLogins || !!login) && unreviewedPullRequest(req);
     if (withheld) deps.log?.info({ msg: 'run.roles.withheld', runId: req.runId, reason: req.pullRequest.fork ? 'fork' : 'bot_author' });
-    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles, login);
+    const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles, login, req.configuredLogins);
+    if (roles?.loginOverrides.length) deps.log?.info({ msg: 'run.roles.login_wins', runId: req.runId, roles: roles.loginOverrides });
     return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 
@@ -1354,7 +1371,7 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
     // The probes are played with the base's identity on both sides (S-36): a PR cell that set none, or another, skews them.
     const identityMismatch = runIdentityMismatchOf(base, pr);
     if (identityMismatch) deps.log?.warn({ msg: 'run.identity_mismatch', runId: req.runId, mismatch: identityMismatch, baseCellId: base.cellId, prCellId: pr.cellId });
-    return { base, pr, pinnedImageId, rounds, baseMs: b.baseMs, applyMs: b.applyMs, ...(identityMismatch ? { identityMismatch } : {}) };
+    return { base, pr, pinnedImageId, rounds, readyAt: { base: Date.parse(booted.base.readyAt), pr: Date.parse(booted.pr.readyAt) }, baseMs: b.baseMs, applyMs: b.applyMs, ...(identityMismatch ? { identityMismatch } : {}) };
 }
 
 /**
@@ -1391,6 +1408,8 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     const verdict = decided.verdictState === 'no_regressions' ? { ...decided, verdictState: 'partly_tested' as const, forcedNeutral: [...decided.forcedNeutral, 'a side stopped answering'] } : decided;
     await deps.step('uncovered:unreachable', async () => {
         await deps.projection.upsert(req.runId, {
+            // What was tested before the cutoff is said, as on any other Run.
+            probes,
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
             uncovered: uncoveredOf(probes, verdict.uncoveredEntryPoints, true),
         });
@@ -1399,14 +1418,20 @@ async function sideUnreachable(run: RunScope, t: TestedRun, u: UnreachableSide):
     return finishRun(run, verdict.verdictState === 'regression' ? 'regression' : 'partly_tested', verdict, unreachableReason(u, clean));
 }
 
+/** The fixed phrase of a Run whose time ended with checks left, on one that would otherwise be green. */
+const TIME_ENDED_PHRASE = "the Run's time ended before every check played";
+
+/** A probe of the Run was decided, one way or the other: enough for the Run to end with a verdict once its time is over. */
+const decidedSome = (t: TestedRun) => t.verdicts.some((v) => v.verdict !== 'inconclusive' && v.verdict !== 'blocker');
+
 /**
- * The Run's own 45 min (RUN_TIMEOUT_MS) ended while it tested: no round is started past it. It ends timed_out as the sweeper
- * ends one (cause ran_too_long, reason `45 min`), with the probes decided so far on the page; none of them is a verdict of the Run.
+ * The Run's time to test ended before any probe was decided: it ends timed_out as the sweeper ends one (cause ran_too_long,
+ * reason `45 min`), with the undecided probes on the page. One that decided some ends with their verdict (reportVerdict).
  */
 async function ranTooLong(run: RunScope, t: TestedRun): Promise<RunResult> {
     const { deps, req, canaries } = run;
     deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
-    // The probes decided so far, classified (testSides): none of them is a verdict of the Run. It does not wait for its e2e suite, which publishes its own check.
+    // It does not wait for its e2e suite, which publishes its own check.
     const probes = redactDeep(t.classified.map(sealProbe), canaries);
     return finishRun(run, 'timed_out', undefined, `${Math.round(RUN_TIMEOUT_MS / 60_000)} min`, { timeoutCause: 'ran_too_long', ...(probes.length ? { probes } : {}) });
 }
@@ -1594,7 +1619,7 @@ async function planProbes(
                           if (claimFailure) return { claimFailure };
                       }
                       if (providedPlan) return providedPlan;
-                      return planOrReuse(run, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, deps.cancellationSignal?.())));
+                      return planOrReuse(run, base, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, deps.cancellationSignal?.())));
                   }),
               );
     if ('claimFailure' in planned) throwClaimLeaseFailure(planned.claimFailure);
@@ -1621,8 +1646,10 @@ async function planProbes(
  * one, keyed so a later Run can take it. Inside the plan step, so a resumed
  * workflow reads what it chose.
  */
-async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], make: () => Promise<AgentPlan>): Promise<AgentPlan> {
+async function planOrReuse(run: RunScope, base: Claim, behavior: TestedRun['entryPoints'], make: () => Promise<AgentPlan>): Promise<AgentPlan> {
     const { deps, req } = run;
+    // Before the key and the planner: an account the machine cannot receive is not one the plan may count on.
+    const undelivered = new Set(run.roles?.withholdUndelivered(base));
     const key = planReuseKey({
         headSha: req.pullRequest.headSha,
         baseSha: req.pullRequest.baseSha,
@@ -1631,6 +1658,16 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
         targets: req.environment.expose,
         plannerVersion: TEST_PLANNER_VERSION,
         recipe: req.environment.recipe?.content,
+        pullRequest: statedByAuthor(req),
+        ...(base.holdsAppSecret ? { holdsAppSecret: true } : {}),
+        // The accounts the planner is told (names, never a value or a reference): one added since makes a new plan.
+        accounts: {
+            roles: Object.entries(req.configuredRoles ?? {})
+                .filter(([name]) => !undelivered.has(name))
+                .map(([name, r]): [string, string, string, string?] => [name, r.service, r.header, ...(r.scheme ? [r.scheme] : [])] as [string, string, string, string?])
+                .sort((a, b) => a[0].localeCompare(b[0])),
+            logins: Object.keys(req.configuredLogins ?? {}).filter((name) => !undelivered.has(name)).sort(),
+        },
     });
     const past = deps.pastPlans
         ? await deps.pastPlans
@@ -1650,9 +1687,24 @@ async function planOrReuse(run: RunScope, behavior: TestedRun['entryPoints'], ma
     return { ...made, reuseKey: key, plannerVersion: TEST_PLANNER_VERSION };
 }
 
+/** What the planner is told beside the diff: the author's words (statedByAuthor) and the recipe the app boots with. */
+function plannerContext(req: RuntimeRunRequested): Pick<Parameters<RunDeps['agent']['plan']>[0], 'pullRequest' | 'howItRuns'> {
+    const pullRequest = statedByAuthor(req);
+    const { path, content } = req.environment.recipe ?? {};
+    return { ...(pullRequest ? { pullRequest } : {}), ...(path && content ? { howItRuns: { recipePath: path, recipe: content } } : {}) };
+}
+
+/** The title and what the author wrote in the description: never Kody's summary, never a linked task (run-plan.ts pullRequest). */
+function statedByAuthor(req: RuntimeRunRequested): { title?: string; description?: string } | undefined {
+    const title = req.pullRequest.title?.trim();
+    const description = authorTextOf(req.pullRequest.description);
+    return title || description ? { ...(title ? { title } : {}), ...(description ? { description } : {}) } : undefined;
+}
+
 /** What the agent plans from: the diff, the base machine it may explore, the Run's canaries and evidence. */
 function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPoints'], signal: AbortSignal | undefined): Parameters<RunDeps['agent']['plan']>[0] {
     const { deps, req, canaries } = run;
+    if (startedHere.get(req)?.has(base.claimId)) run.roles?.noteStartedHere(base.claimId);
     // The planner's retries stop before the Run's 45 minutes, and before the base machine's hard ceiling.
     const deadline = Math.min(Date.parse(run.roomAt ?? run.startedAt.at) + RUN_TIMEOUT_MS, Date.parse(base.hardExpiresAt));
     return {
@@ -1664,12 +1716,16 @@ function agentPlanInput(run: RunScope, base: Claim, behavior: TestedRun['entryPo
         runToken: req.runToken,
         entryPoints: behavior,
         diffSummary: req.diff.map((d) => `--- ${d.path}\n${d.patch}`).join('\n'),
+        ...plannerContext(req),
         files: req.diff.flatMap((d) => (d.content ? [{ path: d.path, content: d.content }] : [])),
         baseClaimId: base.claimId,
         canaries,
         // A fork's or a bot's diff steers the planner: it runs no command and no browser on the base machine, which holds the org's secrets.
         ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
         ...(base.capabilities ? { baseCapabilities: base.capabilities } : {}),
+        ...(base.holdsAppSecret ? { holdsAppSecret: true } : {}),
+        ...accessOf(run),
+        ...signInOf(run, base),
         targets: req.environment.expose,
         ...(run.roles ? { roles: run.roles } : {}),
         ...(deps.evidence ? { evidence: { ...runEvidence(deps, req, 'exploration')!, canaries } } : {}),
@@ -1757,7 +1813,7 @@ function startEarlyPlan(run: RunScope, first: { base: Promise<AcquireTry>; pr: P
             plan: (base, signal) => {
                 // Read inside the step: the workflow's cancellation is the running step's.
                 const cancel = deps.cancellationSignal?.();
-                return planOrReuse(run, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, cancel ? AbortSignal.any([signal, cancel]) : signal)));
+                return planOrReuse(run, base, behavior, () => deps.agent.plan(agentPlanInput(run, base, behavior, cancel ? AbortSignal.any([signal, cancel]) : signal)));
             },
             whileThePrBoots: (plan, base, prAnswered, signal) => baseAhead(run, first.base, plan, base, prAnswered, signal),
             signal: abort.signal,
@@ -1783,6 +1839,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
     // firstBase's failure reaches the workflow through bootBoth.
     const booted = await observed(firstBase);
     const roundSnapshotId = booted && 'claim' in booted ? booted.roundSnapshotId : undefined;
+    const baseReadyAt = booted && 'claim' in booted ? Date.parse(booted.readyAt) : undefined;
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     const rounds: RoundOut[] = [];
     for (const [index, planned] of plan.probes.entries()) {
@@ -1799,6 +1856,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
                 securityOf,
                 baseClaimId: base.claimId,
                 pinnedImageId: base.manifest.imageId,
+                ...(baseReadyAt === undefined ? {} : { baseReadyAt }),
                 ...(roundSnapshotId ? { rounds: { base: roundSnapshotId } } : {}),
                 env: deps.env,
                 canaries,
@@ -1865,6 +1923,8 @@ function intentAuthorInput(req: RuntimeRunRequested, behavior: EntryPoint[], tar
         ...(req.pullRequest.linkedTasks?.length ? { linkedTasks: req.pullRequest.linkedTasks } : {}),
         entryPoints: [...routes].map(([id, added]) => ({ id, ...(added ? { added } : {}) })),
         target,
+        ...(req.environment.expose.filter((e) => e.kind === 'http').length > 1 ? { severalTargets: true } : {}),
+        servedRoutes: servedRoutesOf(planned, [...routes.keys()]),
         ...requestTemplatesIn(planned, [...routes.keys()]),
         ...pageTemplatesIn(planned),
     };
@@ -1881,12 +1941,14 @@ const requestTemplatesIn = (planned: AgentPlan['probes'], routes: string[]) => {
 };
 
 /**
- * The intent author, after the plan and before the replay, in the step
+ * The intent author, from the plan on and beside the replay, in the step
  * `intent:author`: probes written from the PR's description and linked tasks.
+ * It reads nothing the replay finds, and the replay needs nothing of it before
+ * its own probes (replayIntentProbes), so the Run waits for it only there.
  * The org's switch off, no HTTP target, or a PR that states nothing: no step
  * and no turn. A failed turn leaves the Run with its base comparison only.
  */
-async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[]): Promise<void> {
+async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[], halted: AbortSignal): Promise<void> {
     const { deps, req, tally } = run;
     const none = (state: NonNullable<TestedRun['intentChecks']>['state']) => (t.intentChecks = { state, probes: 0, dropped: 0 });
     const author = deps.intentAuthor;
@@ -1897,11 +1959,13 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     if (!hasStatedIntent(input)) return void none('no_stated_intent');
     const out = await run.span('runtime.run.intent_author')(() =>
         deps.step('intent:author', async () => {
+            // Read inside the step: the workflow's cancellation is the running step's.
+            const cancel = deps.cancellationSignal?.();
             const authored = await author.author(
                 input,
                 { runId: req.runId, organizationId: req.organizationId, runToken: req.runToken },
                 // The repair turn starts only while the Run is neither stopped nor out of time.
-                { signal: deps.cancellationSignal?.(), ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}) },
+                { signal: cancel ? AbortSignal.any([halted, cancel]) : halted, ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}) },
             );
             // Counts only, from inside the step so a resumed workflow never logs it twice.
             if (authored.status === 'authored' && authored.repair) deps.log?.info({ msg: 'run.intent.repair', runId: req.runId, ...authored.repair });
@@ -1932,6 +1996,27 @@ async function authorIntent(run: RunScope, t: TestedRun, behavior: EntryPoint[])
     });
 }
 
+/** What a probe sends, as the classifier reads it: never its headers (a credential may be there), purpose or expectation (the planner read the diff). */
+const sentBy = ({ spec }: Probe): unknown =>
+    spec.kind === 'http' ? { method: spec.method, path: spec.path, ...(spec.body ? { body: clipChars(spec.body, 2_000) } : {}) } : spec.kind === 'browser' ? { browserSteps: spec.steps } : undefined;
+
+/** As text, credential patterns redacted before it reaches the model. A canary stays: the gateway meets it and stops the Run. */
+const redactedText = (value: unknown) => (value === undefined ? undefined : redactPatterns(JSON.stringify(value)).text);
+
+/** The classifier held to its part of the Run's reserve: a turn that has not answered by then leaves the finding `uncertain`, and the Run still publishes. */
+function withinReserve({ deps, deadlineAt }: RunScope): RunDeps['intent'] {
+    if (deadlineAt === undefined) return deps.intent;
+    return {
+        classify: (finding, ctx) =>
+            untilDeadline<IntentDecision>(
+                { deadlineAt: deadlineAt + RUN_CLASSIFY_GRACE_MS, now: () => deps.now().getTime() },
+                () => deps.intent.classify(finding, ctx),
+                () => ({ intent: 'uncertain', reason: "the Run's time ended before the intent classifier answered", unanswered: true }),
+                () => false,
+            ),
+    };
+}
+
 /** A finding the diff already explains is intended: no classifier turn is spent on it. */
 const needsIntent = (v: ProbeVerdict) => v.verdict === 'finding' && v.intent !== 'intended';
 
@@ -1956,8 +2041,10 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
             env: deps.env,
             step: deps.step,
             canaries,
+            ...(run.roles ? { roles: run.roles } : {}),
             // A fork's or a bot's diff chose these commands: none of them runs on the base machine, which holds the org's secrets.
             ...(unreviewedPullRequest(req) ? { unreviewed: true } : {}),
+            ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
             ...(deps.evidence ? { evidence: runEvidence(deps, req, 'test') } : {}),
         });
     }
@@ -1974,11 +2061,12 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
                     organizationId: req.organizationId,
                     runToken: req.runToken,
                     diff: req.diff.map((d) => ({ path: d.path, patch: d.patch })),
-                    title: INTENT_READS_PR_TITLE ? req.pullRequest.title : undefined,
-                    description: INTENT_READS_PR_DESCRIPTION ? req.pullRequest.description : undefined,
+                    sources: intentSourcesOf(req.pullRequest),
+                    requests: new Map([...t.plan.probes, ...t.intentProbes].map((p) => [p.probe.id, redactedText(sentBy(p.probe))])),
+                    serverErrors: new Set(t.allSteps.filter((s) => s.side === 'pr' && Number(s.fields.status) >= 500).map((s) => s.probeId)),
                     tests: t.testRuns,
                 },
-                classifier: deps.intent,
+                classifier: withinReserve(run),
                 step: deps.step,
                 onUsage: (u) => addTokens(tally, u),
             });
@@ -1994,11 +2082,20 @@ async function classifyFindings(run: RunScope, ready: ReadySides, t: TestedRun, 
  */
 async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPlan | undefined): Promise<TestedRun> {
     const { deps, req, startedAt, ctx } = run;
-    // The same 45 min the sweeper counts (runPastLimit), from records a replay reads back: never the process clock.
-    run.deadlineAt = Date.parse(run.roomAt ?? startedAt.at) + RUN_TIMEOUT_MS;
+    // The same 45 min the sweeper counts (runPastLimit), from records a replay reads back: never the process clock. The tests stop
+    // RUN_REPORT_RESERVE_MS before it: a Run still testing at the 45 min is cancelled by the sweeper, and what it decided is lost.
+    run.deadlineAt = Date.parse(run.roomAt ?? startedAt.at) + RUN_TIMEOUT_MS - RUN_REPORT_RESERVE_MS;
     await transition(deps, req, 'testing');
     const testingAt = await deps.step('testing:at', async () => deps.now().getTime());
     await progress(deps, req, startedAt.at, 'testing', { bootMs: ready.baseMs, applyMs: ready.applyMs });
+    // An account either side's machine cannot receive is withheld on both: signed in on one side only would read as a regression.
+    run.roles?.withholdUndelivered(ready.base);
+    const undelivered = run.roles?.withholdUndelivered(ready.pr) ?? [];
+    if (undelivered.length)
+        await deps.step('roles:undelivered', async () => {
+            deps.log?.warn({ msg: 'run.roles.undelivered', runId: req.runId, accounts: undelivered.length });
+            await deps.projection.upsert(req.runId, { undeliveredAccounts: undelivered });
+        });
     const { entryPoints } = await diffAnalysisOf(run);
     const behavior = entryPoints.filter((e) => e.kind !== 'dependency_surface');
     const verdicts: ProbeVerdict[] = [];
@@ -2018,18 +2115,45 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         browserIntents: [],
     };
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
+    const halt = new AbortController();
+    let intent: Promise<void> | undefined;
     try {
+        const loginDigest = loginDigestOf(req);
+        attachLogins(run, ready.base);
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
-        if (!providedPlan) await authorIntent(run, t, behavior);
+        // Its step starts here, before the replay's, so a resumed workflow numbers them alike; it is awaited before its own probes.
+        if (!providedPlan) void observed((intent = authorIntent(run, t, behavior, halt.signal)));
         // The kept checks play after the plan's probes (none on an external finding's closed plan): the replay phase counts them.
+        if (run.roles && deps.loginScripts) {
+            // A role that cannot sign in on either side is withheld on both: its probes are not sent (probe_not_sent, with the closed code).
+            // A role only a given request names needs its script too: the request is played (signed in) before the probe.
+            const used = t.plan.probes.flatMap((p) => [
+                ...[(p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []].flat(),
+                ...((p as { given?: ReadonlyArray<{ role?: string }> }).given ?? []).flatMap((g) => g.role ?? []),
+            ]);
+            const logins = { roles: run.roles, used, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest };
+            if (!providedPlan) await noteDroppedLogins(logins);
+            // Learn first, on the BASE claim only, a role whose stored script is missing or stale; a fork's or a bot's Run has no roles at all.
+            if (used.length && (deps.loginModel || deps.loginLoop))
+                await learnUsedLogins(run, ready, used, loginDigest);
+            if (used.length)
+                await precheckLogins({ ...logins, env: deps.env, claims: { base: ready.base.claimId, pr: ready.pr.claimId }, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}),
+                    // Each sign-in waits up to its own timeout: a stopped or late Run does not start the next role's.
+                    stopped: () => deps.cancellationSignal?.()?.aborted === true || (run.deadlineAt !== undefined && deps.now().getTime() >= run.deadlineAt) });
+        }
         await replayProbes(run, ready, t, behavior, securityOf, providedPlan ? 0 : (req.keptChecks?.length ?? 0));
         // A side that never answers stops the replay (the kept checks and intent probes would only wait for it), but what the probes
         // before the cutoff decided is still classified: a finding does not keep its default 'unintended'.
         if (!t.unreachable && !providedPlan) await replayKeptChecks(run, ready, t, securityOf);
+        await intent;
         if (!t.unreachable) await replayIntentProbes(run, ready, t, securityOf);
         await classifyFindings(run, ready, t, providedPlan, securityOf, { tests: !t.unreachable });
     } catch (e) {
+        // A stopped replay spends no more on the author's turn; what it did is still told in the report.
+        halt.abort();
+        // Awaited whatever stopped the replay: a rethrown error must not leave its step writing after the Run ended.
+        if (intent) await observed(intent);
         if (e instanceof SecurityViolationError) {
             ctx.securityViolation = { side: e.side, signature: e.signature };
         } else if (e instanceof RunDeadlineError) {
@@ -2093,7 +2217,9 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     let leak = t.leak;
     const unverifiedClaims = markUnbackedClaims(plan.claims, allSteps).filter((c) => !c.backedByProbe);
     // Only a leak or a security violation stops the suite; an unreachable side only ends the replay (the suite uses its own hosts).
-    ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable;
+    // So does the Run's time: what was decided is its verdict, what was not is `not_reached`, and it is never a green one.
+    ctx.stoppedEarly = !!leak || !!ctx.securityViolation || !!t.unreachable || !!t.pastDeadline;
+    if (t.pastDeadline) deps.log?.info({ msg: 'run.replay.past_deadline', runId: req.runId, decided: t.verdicts.length });
     tallyProbeCounts(tally, { planner: plan.probes.length, intent: t.intentProbes.length, kept: t.kept.length }, verdicts);
     run.reportingAt = await deps.step('reporting:at', async () => {
         const at = deps.now().getTime();
@@ -2132,7 +2258,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     const exercised = await exercisedOnPr(run, pr);
     // Every kept check of the request has an outcome, from the final verdicts (after intent): a halt leaves the rest skipped.
     const kept = req.keptChecks?.length ? keptOutcomesOf(req.keptChecks, t.kept, probes) : undefined;
-    const decided = decideRunVerdict({
+    const gate = decideRunVerdict({
         entryPoints: t.verdictEntryPoints,
         probes,
         blockedOutbound: egress.hosts.filter((e) => e.phase === 'test').length,
@@ -2143,6 +2269,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         ...(exercised ? { exercised: exercised.summary } : {}),
         ...(kept ? { keptChecksNotRun: kept.filter(isKeptCheckNotRun).length } : {}),
     });
+    const decided = t.pastDeadline && gate.verdictState === 'no_regressions' ? { ...gate, verdictState: 'partly_tested' as const, forcedNeutral: [...gate.forcedNeutral, TIME_ENDED_PHRASE] } : gate;
     // Why each entry point stayed uncovered, built once: the projection stores it and the check reads it.
     const uncovered = uncoveredOf(
         probes,
@@ -2158,9 +2285,13 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         },
         (probeId) => {
             const spec = plan.probes.find((p) => p.probe.id === probeId)?.probe.spec;
-            return spec?.kind === 'http' ? spec.role : undefined;
+            return spec?.kind === 'http' || spec?.kind === 'browser' ? spec.role : undefined;
         },
+        (entryPoint) => declinedCauseOf(plan.declinedCauses, entryPoint),
     );
+    // Counted from what the report keeps: a file of a service that did not boot carries that cause, not the planner's.
+    const reportedUncovered = attributeToNotBootedServices(uncovered, req.environment.services, base.manifest.services.map((x) => x.name));
+    tally.declined = declinedCountsOf(reportedUncovered);
     // Only changes no request reaches are left: a neutral check that says to review them as code. The detail must be whole (uncoveredOf keeps 100),
     // and each file must be one the PR edits or adds in place: a renamed or deleted file, or one whose patch cannot be read, never qualifies.
     const inPlace = new Map<string, boolean>();
@@ -2187,7 +2318,6 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         recipe: req.environment.recipe,
     });
     // A changed file of a service this environment does not boot says so (after the verdict: it never changes what the gate decided).
-    const reportedUncovered = attributeToNotBootedServices(uncovered, req.environment.services, base.manifest.services.map((x) => x.name));
     await deps.step('verdict', async () => {
         await deps.projection.upsert(req.runId, {
             probes,
@@ -2225,7 +2355,7 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
     // halted keeps the computed verdict in verdictState, and the check follows it.
     // A partly tested Run says which side's service exited after its reset (the probes it could not decide carry it too).
     const exitNote = verdict.verdictState === 'partly_tested' ? exitedNoteOf(allSteps, (text) => redactCanaries(redactPatterns(text).text, canaries)) : undefined;
-    return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict, exitNote);
+    return finishRun(run, leak || ctx.securityViolation ? 'halted' : verdict.verdictState, verdict, exitNote, t.pastDeadline ? { timeoutCause: 'ran_too_long' } : undefined);
 }
 
 /** Stops the suite stage the Run started and waits for its step to end: no step is left running past the workflow. */
@@ -2298,7 +2428,7 @@ export async function runRuntimeRun(req: RuntimeRunRequested, deps: RunDeps, opt
             const ready = await settleBoot(run, booted);
             if ('finished' in ready) return ready.finished;
             const tested = await testSides(run, ready, providedPlan);
-            if (tested.pastDeadline) return await ranTooLong(run, tested);
+            if (tested.pastDeadline && !decidedSome(tested)) return await ranTooLong(run, tested);
             if (tested.unreachable && !tested.verdicts.some((v) => v.verdict === 'finding')) return await sideUnreachable(run, tested, tested.unreachable);
             return await reportVerdict(run, ready, tested);
         } catch (e) {
@@ -2399,4 +2529,142 @@ export async function finalizeStoppedRun(
 function unreachableByPlan(causes: readonly DeclinedCause[] | undefined, entryPoint: string): boolean {
     const mine = (causes ?? []).filter((d) => d.entryPoint === entryPoint);
     return mine.length > 0 && mine.every((d) => d.cause === 'no_request_reaches');
+}
+
+/** The environment's known way past the app's login, read and kept for a pull request the org reviewed only: an outsider's diff steers its planner. */
+function accessOf({ deps, req }: RunScope): Pick<AgentInput, 'access'> {
+    const store = deps.knownAccess;
+    if (!store || unreviewedPullRequest(req)) return {};
+    const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId };
+    const failed = (op: string) => (error: unknown) => {
+        deps.log?.warn({ msg: 'run.access.unavailable', runId: req.runId, op, error: error instanceof Error ? error.name : 'unknown' });
+        return undefined;
+    };
+    return {
+        access: {
+            known: async () => {
+                const access = await store.get(scope).catch(failed('get'));
+                if (access) deps.log?.info({ msg: 'run.access.known', runId: req.runId, requests: access.given.length });
+                return access;
+            },
+            proved: async (access) => {
+                await store.save(scope, access).then(() => deps.log?.info({ msg: 'run.access.proved', runId: req.runId, requests: access.given.length }), failed('save'));
+            },
+        },
+    };
+}
+
+/** Whether this Run may learn a login on this base machine; why not is logged. */
+function canLearnLogins(run: RunScope, base: Claim): boolean {
+    const { deps, req, roles } = run;
+    if (!roles || !deps.loginScripts || !(deps.loginModel || deps.loginLoop) || unreviewedPullRequest(req)) return false;
+    // A base cell that does not name loginSessions can never open a session (the hub answers unavailable, and left the login
+    // bindings out of the claim): learning there would explore and ask the model every Run for a script nothing can check.
+    if (base.capabilities?.loginSessions !== 'v1') {
+        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, reason: 'cell_without_login_sessions' });
+        return false;
+    }
+    // A machine that holds another credential refuses only the looks at the page (Claim.refusesLooks): it signs in, and that is what checks a script.
+    return true;
+}
+
+/** The planner's sign-in (AgentInput.signIn): inside the plan's own step, so nothing here starts a step. Each account is tried once a Run. */
+function signInOf(run: RunScope, base: Claim): Pick<AgentInput, 'signIn'> {
+    const { deps, req, roles } = run;
+    if (!roles || !roles.sessionRoleNames().length) return {};
+    // A script an earlier Run stored opens without learning.
+    attachLogins(run, base);
+    if (!canLearnLogins(run, base)) {
+        roles.noteNoLearning();
+        return {};
+    }
+    return {
+        signIn: async (names) => {
+            for (const role of names) {
+                if (roles.loginTried(role)) continue;
+                if (await learnOneLogin(run, base, role, loginDigestOf(req))) return;
+                roles.noteLoginTried(role);
+                const opened = await roles.ensureSession(deps.env, base.claimId, role, 'plan');
+                if ('code' in opened) roles.withholdSession(role, opened);
+                deps.log?.info({ msg: 'login.plan.checked', runId: req.runId, role, ...('code' in opened ? { status: 'withheld', code: opened.code } : { status: 'open' }) });
+            }
+        },
+    };
+}
+
+const loginDigestOf = (req: RuntimeRunRequested): string => req.environment.setupKey ?? req.environment.imageId;
+
+/** Learned login: the stored script of each login role opens on a claim, with no model (login-sessions.ts). */
+function attachLogins({ deps, req, roles }: RunScope, base: Claim): void {
+    if (roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
+        attachLoginSessions({ roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigestOf(req), baseClaimId: base.claimId, runId: req.runId, attempt: req.attempt, ...(deps.log ? { log: deps.log } : {}) });
+}
+
+/** Learned login, base side: each used login role with no learned script for this recipe digest gets one (login-learner.ts). Never fails the Run. */
+async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly string[], recipeDigest: string): Promise<void> {
+    const { deps, roles } = run;
+    if (!roles || !canLearnLogins(run, ready.base)) return;
+    const known = new Set(roles.sessionRoleNames());
+    for (const role of new Set(used)) {
+        if (!known.has(role)) continue;
+        // One step per role: the workflow's cancellation is the running step's (DBOS sets it only inside a step, as for the
+        // planner), so the Run's stop is read in here; a finished learning is not run again when the workflow resumes.
+        // A login the planner's rehearsal tried is not learned twice, and that is read inside the step: only the process that
+        // planned knows it, and a resumed Run must ask for the same steps.
+        const stopped = await deps.step(`login:learn:${role}`, async () => !roles.loginTried(role) && (await learnOneLogin(run, ready.base, role, recipeDigest)));
+        if (stopped) break;
+    }
+}
+
+/** One role's learning, inside its step. True when the Run is stopped or past its deadline: no role after it is learned. */
+async function learnOneLogin(run: RunScope, base: Claim, role: string, recipeDigest: string): Promise<boolean> {
+    const { deps, req } = run;
+    if (!deps.loginScripts) return false;
+    // The Run's stop and its deadline, as the replay reads them: a stopped or late Run learns nothing more, and a learning
+    // under way stops its model turns, explorations and sign-ins.
+    const cancel = deps.cancellationSignal?.();
+    const left = run.deadlineAt === undefined ? undefined : run.deadlineAt - deps.now().getTime();
+    if (cancel?.aborted || (left !== undefined && left <= 0)) {
+        deps.log?.info({ msg: 'login.learn.skipped', runId: req.runId, role, reason: cancel?.aborted ? 'stopped' : 'deadline' });
+        return true;
+    }
+    const signals = [...(cancel ? [cancel] : []), ...(left !== undefined ? [AbortSignal.timeout(left)] : [])];
+    const signal = signals.length ? AbortSignal.any(signals) : undefined;
+    const scope = { organizationId: req.organizationId, environmentId: req.environment.environmentId, role };
+    // The learner stops on a canary and settles as failed; the Run then halts on it, as on a canary anywhere else.
+    let leak: CanaryLeakError | undefined;
+    try {
+        if (await deps.loginScripts.get(scope, recipeDigest)) return false;
+        const canaries = deps.canaries.forRun(req);
+        await learnLogin({
+            env: deps.env,
+            loop: deps.loginLoop
+                ? deps.loginLoop({ role, runId: req.runId, attempt: req.attempt, runToken: req.runToken, ...(signal ? { signal } : {}) })
+                : workerLoginLoop({ client: deps.loginModel!, runId: req.runId, attempt: req.attempt, runToken: req.runToken, role, ...(signal ? { signal } : {}) }),
+            ...(signal ? { signal } : {}),
+            store: deps.loginScripts,
+            scope,
+            recipeDigest,
+            baseClaimId: base.claimId,
+            runId: req.runId,
+            attempt: req.attempt,
+            loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
+            targets: req.environment.expose.filter((e) => e.kind === 'http').map(({ service, port }) => ({ service, port })),
+            ...(base.refusesLooks ? { looksRefused: true } : {}),
+            // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
+            // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
+            // What the worker adds is the canary check: a canary in the text stops the learning.
+            guard: (text) => {
+                if (containsCanary(text, canaries)) throw (leak = new CanaryLeakError('llm_prompt'));
+                return text;
+            },
+            ...(deps.log ? { log: deps.log } : {}),
+        });
+    } catch (e) {
+        if (isCanaryLeak(e)) throw e;
+        // Learning never fails the Run: the role is simply not signed in (precheck withholds it).
+        deps.log?.info({ msg: 'login.learn.error', runId: req.runId, role, error: e instanceof Error ? e.name : 'error' });
+    }
+    if (leak) throw leak;
+    return false;
 }

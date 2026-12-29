@@ -67,6 +67,7 @@ import {
     UsageByReviewResponseDto,
     UsageSummaryResponseDto,
 } from '../dtos/token-usage-response.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Token Usage')
 @ApiBearerAuth('jwt')
@@ -79,6 +80,8 @@ import {
     }),
 )
 @BillingManagersReadEveryConnection()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller({ path: 'usage', scope: Scope.REQUEST })
 export class TokenUsageController {
     constructor(

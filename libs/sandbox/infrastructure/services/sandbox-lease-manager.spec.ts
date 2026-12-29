@@ -1646,7 +1646,7 @@ describe('SandboxLeaseManager', () => {
         // The sync ran BEFORE the sandbox was handed back — exact command
         // built by syncE2BSandboxRepo for a PR-mode, authenticated GitHub sync.
         expect(run.mock.calls[0]).toEqual([
-            "cd /home/user/repo && git fetch --depth=1 'https://github.com/org/repo.git' 'refs/pull/301/head' && git checkout -f FETCH_HEAD && git clean -fd",
+            "cd /home/user/repo && git fetch --depth=1 -- 'https://github.com/org/repo.git' 'refs/pull/301/head' && git checkout -f FETCH_HEAD && git clean -fd",
             {
                 timeoutMs: 300000,
                 envs: {

@@ -66,6 +66,11 @@ func (a *Agent) acquireWith(tctx context.Context, claimID string, acq protocol.C
 			if b.Consumer == "app" && a.cfg.Driver.Capabilities().AppBindingEnv && !recipe.ControlEnvironmentName(b.Name) && secretNameRefused(b.Name) == "" && acq.Side != protocol.SideSetup && (acq.Consumer == protocol.ConsumerRuntime || acq.Consumer == protocol.ConsumerPreview || (acq.Consumer == protocol.ConsumerSuite && b.Service != nil)) {
 				continue
 			}
+			// A login binding opens a session for a role's browser and HTTP probes: runtime claims of a Run's base or PR
+			// side only. Never a setup, a suite or a preview.
+			if b.Consumer == protocol.ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin && acq.Consumer == protocol.ConsumerRuntime && acq.Side != protocol.SideSetup {
+				continue
+			}
 			if (b.Consumer != "probe" || acq.Consumer != protocol.ConsumerRuntime) && (b.Consumer != "suite" || acq.Consumer != protocol.ConsumerSuite) {
 				return nack("environment_binding_unavailable", "unsupported credential consumer")
 			}

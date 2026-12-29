@@ -53,7 +53,7 @@ const makeStage = () => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -128,7 +128,10 @@ describe('AgentReviewStage — formatter input', () => {
         const { stage, reviewOrchestrator } = makeStage();
         reviewOrchestrator.execute.mockResolvedValue(happyEnvelope([sugg()]));
 
-        await run(stage, withGuidelines('Detailed and verifiable issue description'));
+        await run(
+            stage,
+            withGuidelines('Detailed and verifiable issue description'),
+        );
 
         const [, options] = formatterCall();
         expect(options.customWritingGuidelines).toBeUndefined();
@@ -138,7 +141,10 @@ describe('AgentReviewStage — formatter input', () => {
         const { stage, reviewOrchestrator } = makeStage();
         reviewOrchestrator.execute.mockResolvedValue(happyEnvelope([sugg()]));
 
-        await run(stage, withGuidelines('Write like a mentor, with one example.'));
+        await run(
+            stage,
+            withGuidelines('Write like a mentor, with one example.'),
+        );
 
         const [, options] = formatterCall();
         expect(options.customWritingGuidelines).toBe(
@@ -160,7 +166,9 @@ describe('AgentReviewStage — body shape after the formatter', () => {
 
         const [s] = analyzedSuggestions(await run(stage, makeContext()));
 
-        expect(s.suggestionContent).toBe('Reading name throws a 500. Guard it.');
+        expect(s.suggestionContent).toBe(
+            'Reading name throws a 500. Guard it.',
+        );
     });
 
     it('removes fences but keeps the length a team asked for', async () => {
@@ -171,7 +179,10 @@ describe('AgentReviewStage — body shape after the formatter', () => {
         );
 
         const [s] = analyzedSuggestions(
-            await run(stage, withGuidelines('Explain in detail, like a mentor.')),
+            await run(
+                stage,
+                withGuidelines('Explain in detail, like a mentor.'),
+            ),
         );
 
         expect(s.suggestionContent).toBe(
@@ -191,16 +202,30 @@ describe('AgentReviewStage — logs for QA and prod', () => {
             happyEnvelope([sugg({ oneSentenceSummary: '' })]),
         );
 
-        await run(stage, withGuidelines('Detailed and verifiable issue description'));
+        await run(
+            stage,
+            withGuidelines('Detailed and verifiable issue description'),
+        );
 
         const logs = logMessages(stage);
-        const titled = logs.find((l: any) => l.message.startsWith('[AGENT] Titled'));
-        const shaped = logs.find((l: any) => l.message.startsWith('[AGENT] Shaped'));
+        const titled = logs.find((l: any) =>
+            l.message.startsWith('[AGENT] Titled'),
+        );
+        const shaped = logs.find((l: any) =>
+            l.message.startsWith('[AGENT] Shaped'),
+        );
         expect(titled.metadata).toEqual(
-            expect.objectContaining({ fromBody: 1, fromSummary: 0, prNumber: 7 }),
+            expect.objectContaining({
+                fromBody: 1,
+                fromSummary: 0,
+                prNumber: 7,
+            }),
         );
         expect(shaped.metadata).toEqual(
-            expect.objectContaining({ shaped: 1, writingGuidelines: 'saved-default' }),
+            expect.objectContaining({
+                shaped: 1,
+                writingGuidelines: 'saved-default',
+            }),
         );
     });
 });

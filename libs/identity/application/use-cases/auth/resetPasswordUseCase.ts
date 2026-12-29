@@ -1,3 +1,4 @@
+import { EMAIL_PROOF } from '@libs/identity/domain/user/email-proof';
 import {
     BadRequestException,
     Inject,
@@ -86,6 +87,7 @@ export class ResetPasswordUseCase implements IUseCase {
                 {
                     password,
                     emailVerifiedAt: new Date(),
+                    emailVerifiedBy: EMAIL_PROOF.EMAIL,
                     ...(AWAITING_CONFIRMATION.includes(account.status)
                         ? { status: STATUS.ACTIVE }
                         : {}),

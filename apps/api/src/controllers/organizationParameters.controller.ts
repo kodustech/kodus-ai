@@ -303,6 +303,14 @@ export class OrganizationParametersController {
     }
 
     @Get('/list-models')
+    // Lists through the organization's saved provider key and endpoint.
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.OrganizationSettings,
+        }),
+    )
     @ApiOperation({
         summary: 'List models',
         description: 'Return supported models for a provider.',

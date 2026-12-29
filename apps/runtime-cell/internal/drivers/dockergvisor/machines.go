@@ -61,8 +61,13 @@ type machineState struct {
 	// flight when cleanup forgot the account, even before it was installed.
 	observerSQLGeneration uint64
 	// restoredData: the last Up gave every data volume the environment's
-	// baked copy (data.reset: snapshot), which holds the seed already.
+	// baked copy (data.reset: snapshot, data-only), which holds the seed
+	// already.
 	restoredData bool
+	// poolData are the data volumes filled from the bake by PoolCreate or by
+	// an Up that failed later, until an Up of the claim succeeds: a retry
+	// must not seed them again.
+	poolData []string
 	// seedAtInit: the project binds the recipe's seed file into postgres's
 	// initdb directory, so every new data volume is seeded at its start.
 	seedAtInit bool

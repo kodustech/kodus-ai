@@ -8,7 +8,8 @@ import {
     type LangfuseSpanAttributes,
 } from '@langfuse/tracing';
 import { LangfuseVercelAiSdkIntegration } from '@langfuse/vercel-ai-sdk';
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
+import { registerTracerProvider } from '@libs/core/observability/register-tracer-provider';
 import type { AttributeValue } from '@opentelemetry/api';
 import { registerTelemetry, type TelemetryOptions } from 'ai';
 import { createLogger } from '@libs/core/log/logger';
@@ -16,7 +17,7 @@ import { createLogger } from '@libs/core/log/logger';
 const langfuseLogger = createLogger('Langfuse');
 
 let spanProcessor: LangfuseSpanProcessor | null = null;
-let ownTracerProvider: NodeTracerProvider | null = null;
+let ownTracerProvider: TracerProvider | null = null;
 let beforeExitInstalled = false;
 let aiSdkTelemetryRegistered = false;
 
@@ -70,7 +71,7 @@ export function keepSpanContentOutOfLogs(): void {
  * removed `addSpanProcessor` from `BasicTracerProvider`, so processors can
  * only be passed via constructor `spanProcessors`. And once Sentry calls
  * `trace.setGlobalTracerProvider(...)`, the OTel ProxyTracerProvider
- * silently ignores any later `register()` — meaning a NodeTracerProvider
+ * silently ignores any later registration — meaning a TracerProvider
  * spun up after Sentry never receives spans. This function defers that
  * choice to the caller, where the order is known.
  *
@@ -94,7 +95,7 @@ export function createLangfuseSpanProcessor(): LangfuseSpanProcessor | null {
 }
 
 /**
- * Register the Langfuse span processor on a dedicated `NodeTracerProvider`
+ * Register the Langfuse span processor on a dedicated `TracerProvider`
  * and install it as the global provider. Must be the first provider to
  * register: a second `trace.setGlobalTracerProvider` is silently rejected by
  * the OTel ProxyTracerProvider and spans never reach Langfuse. Sentry's init
@@ -108,10 +109,10 @@ export function registerLangfuseStandalone(): void {
     const processor = createLangfuseSpanProcessor();
     if (!processor) return;
 
-    ownTracerProvider = new NodeTracerProvider({
+    ownTracerProvider = new TracerProvider({
         spanProcessors: [processor],
     });
-    ownTracerProvider.register();
+    registerTracerProvider(ownTracerProvider);
 }
 
 /**

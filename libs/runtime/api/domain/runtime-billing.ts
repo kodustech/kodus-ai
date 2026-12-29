@@ -1,8 +1,10 @@
-import { INCLUDED_MACHINE_MINUTES_PER_MONTH, MACHINE_SIZES, MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING } from '../../contracts/machine-size';
+import { INCLUDED_MACHINE_MINUTES_PER_MONTH, MACHINE_SIZES, MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, type MachineSizePreset } from '../../contracts/machine-size';
 import type { RuntimeBillingSummary } from '../../contracts/views/billing';
 import type { UsageMonth } from './usage-report';
 
 export interface BillingMachineTime {
+    /** The size the environment chose; null on a claim recorded before it was kept, or that asked none. */
+    size: MachineSizePreset | null;
     memoryMb: number | null;
     minutes: number;
 }
@@ -19,8 +21,10 @@ export function runtimeBillingSummary(month: UsageMonth, usage: BillingMachineTi
     const allowance = INCLUDED_MACHINE_MINUTES_PER_MONTH;
     const includedMinutes = plan === 'free' ? allowance.freeOrg : paidSeats * (plan === 'teams' ? allowance.teamsPerSeat : allowance.enterprisePerSeat);
     const rates = MACHINE_SIZE_PRESETS.map(preset => ({ preset, ...MACHINE_SIZES[preset], ...MACHINE_SIZE_PRICING[preset] }));
-    // Older claims without a catalog size consume at the minimum rate.
-    const usedStandardMinutes = usage.reduce((total, row) => total + row.minutes * (rates.find(rate => rate.memoryMb === row.memoryMb)?.multiplier ?? 1), 0);
+    // Billed at the size the environment chose, never at the host that served it: an S that ran on a larger machine, because no
+    // S one existed, still pays S. A claim with no recorded size counts at its exact catalog memory, else at the minimum rate.
+    const rateOf = (row: BillingMachineTime) => rates.find(rate => (row.size ? rate.preset === row.size : rate.memoryMb === row.memoryMb))?.multiplier ?? 1;
+    const usedStandardMinutes = usage.reduce((total, row) => total + row.minutes * rateOf(row), 0);
     return {
         period: { start: month.start.toISOString(), end: month.end.toISOString() },
         plan, paidSeats, includedMinutes, usedStandardMinutes, rates, prepaidBalanceUsd,

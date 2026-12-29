@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
@@ -157,5 +158,13 @@ func TestABuilderSilentInAProjectStepPastTheHardCeilingIsStopped(t *testing.T) {
 	_, _, err := d.build(ctx, machine("claim-pr", bakeEnv), []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil)
 	if !errors.Is(err, driver.ErrBuilderFailed) || !strings.Contains(err.Error(), "ceiling") {
 		t.Fatalf("a project step silent past the ceiling was not stopped: %v", err)
+	}
+}
+
+// The prune after a good build prints nothing: were it allowed as long as the
+// watch waits, a finished build would be stopped as hung.
+func TestTheStatePruneEndsBeforeTheStallWatch(t *testing.T) {
+	if dockercli.BuilderPruneMax+defaultBuildStallEvery >= defaultBuildStallAfter {
+		t.Errorf("the prune may take %s of the %s a builder may be silent", dockercli.BuilderPruneMax, defaultBuildStallAfter)
 	}
 }

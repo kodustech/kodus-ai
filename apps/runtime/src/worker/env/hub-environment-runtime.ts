@@ -1,3 +1,4 @@
+import { LOGIN_SESSION_LIMITS, SessionOpenRequestSchema, SessionOpenResultSchema, type SessionOpenRequest, type SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema, type ClaimBinding, type SealedEnvironmentBindings } from '@libs/runtime/contracts/environment-bindings';
 import { DEFAULT_RESET_TIMEOUT_MS } from './ready-check';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
@@ -11,12 +12,12 @@ import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { bootTimedOut, environmentHealthOf, isBlocked, isolationUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { typedBlocked } from '@libs/runtime/environment/typed-blocker';
 import type { Probe } from '@libs/runtime/probe';
-import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
+import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, ProbeHold, RepoRef } from '@libs/runtime/protocol';
 import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs/runtime/run';
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfPreview, boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
 import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
@@ -25,7 +26,7 @@ import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubNotFound, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
 export { HubRefused } from '../../shared/errors';
 import { type PhysicalAdmissionTicket, ticketOfSide } from '../../shared/admission/admission-contract';
-import type { CellDataPurger, ClaimReleaser, RunEventSink } from '../run/ports';
+import type { CellDataPurger, ClaimReleaser, RunEventSink, RunStreamPurger } from '../run/ports';
 import { evidenceReadUrl, type EvidenceUploads } from '../run/run-evidence';
 import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store';
 import { degrade, settled } from '../../shared/observability/degrade';
@@ -398,9 +399,10 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
 }
 
 /** The acquire as the hub takes it: placement-only fields (boundKey) stay on the worker. */
-function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId'> {
-    const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, ...wire } = req;
-    return wire;
+function wireOf(req: AcquireRequest): Omit<AcquireRequest, 'boundKey' | 'suiteRunId' | 'shard' | 'setupKey' | 'templateHostId' | 'previewStart'> & { contractedSize?: MachineSize } {
+    const { boundKey: _placementOnly, suiteRunId: _suitePlacement, shard: _shardPlacement, setupKey: _setupPlacement, templateHostId: _templateHost, previewStart: _previewPlacement, ...wire } = req;
+    // `size` becomes the host's own grant on a host bound to the claim (sizeOnOwnHost); what the customer chose is billed.
+    return { ...wire, ...(req.size ? { contractedSize: req.size } : {}) };
 }
 
 /**
@@ -419,11 +421,12 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
     return [other, `${other}:renewed`].map((key) => claimIdFor(req.organizationId, key));
 }
 
-/** The key of the host that serves this claim alone: a suite shard's, or one side's of a Run split across hosts. */
-function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey'>): string | undefined {
+/** The key of the host that serves this claim alone: a suite shard's, a preview's, or one side's of a Run split across hosts. */
+function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey' | 'previewStart'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
     // A template build's setup runs on the host bound to its template key; an environment's own setup on its perRun host.
     if (req.consumer === 'setup') return setupHostKey(req.organizationId, req.boundKey, req.setupKey) ?? undefined;
+    if (req.consumer === 'preview' && req.previewStart) return boundKeyOfPreview(req.organizationId, req.previewStart);
     const side = runSideOf(req);
     if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;
@@ -583,7 +586,14 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         const asked = req.isolation || !min || min === 'any' ? req : { ...req, isolation: min };
         const out = await this.acquireUntyped(asked, opts);
         // The border with the hub (docs §5): a kind this worker does not know reads unknown, and every blocker carries the catalog's card.
-        return isBlocked(out) ? typedBlocked(out) : out;
+        if (isBlocked(out)) return typedBlocked(out);
+        // From the same list the claim was sent with: what its cell will refuse is known before anything is planned on it.
+        const bindings = this.bindingsOf(asked);
+        return {
+            ...out,
+            ...(bindings.some((b) => b.consumer === 'app') ? { holdsAppSecret: true as const } : {}),
+            ...(bindings.some((b) => b.consumer !== 'login') ? { refusesLooks: true as const } : {}),
+        };
     }
 
     private async acquireUntyped(req: AcquireRequest, opts: AcquireOptions): Promise<Claim | Blocked> {
@@ -700,6 +710,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             ...(req.consumer === 'setup' && !req.boundKey && req.setupKey ? { setupKey: req.setupKey } : {}),
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
+            // A preview: its own perRun host, one per start (boundKeyOfPreview).
+            ...(req.consumer === 'preview' && req.previewStart ? { previewStart: req.previewStart } : {}),
             // A repository fetched from the hub, or from the forge's link: only a cell whose hello names the feature may take the claim.
             ...(needsHubSource(fetch) || needsLinkSource(fetch) || fetch.submodules?.length
                 ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : []), ...(fetch.submodules?.length ? [SUBMODULES_FEATURE] : [])] }
@@ -728,19 +740,30 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         const grants = this.run.bindings;
         if (!grants || req.forkPullRequest || req.ref.side === 'setup' || (req.consumer !== 'runtime' && req.consumer !== 'suite' && !(req.consumer === 'preview' && req.previewSecrets))) return [];
         const rows: ClaimBinding[] = [];
-        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string } = {}) => {
+        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string; emailReference?: string } = {}) => {
             const ref = JSON.parse(this.secrets.open(sealed, this.run.tokenBinding));
             if (ref.organizationId !== req.organizationId || ref.environmentId !== req.environmentId || ref.consumer !== consumer || ref.destination !== name)
                 throw new Error('Environment credential binding does not match this claim');
             if (consumer === 'probe' && (ref.header !== target.header || ref.service !== target.service || ref.scheme !== target.scheme))
                 throw new Error('Credential target does not match this probe');
-            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...target }));
+            const { emailReference, ...rest } = target;
+            // A login's email is a second vault entry the cell reads: only its immutable path (a uuid) rides the frame.
+            let emailRef: string | undefined;
+            if (emailReference !== undefined) {
+                const email = JSON.parse(this.secrets.open(emailReference, this.run.tokenBinding));
+                if (email.organizationId !== req.organizationId || email.environmentId !== req.environmentId || email.consumer !== 'login' || email.destination !== name + '.email' || email.version !== 1)
+                    throw new Error('Environment credential binding does not match this claim');
+                emailRef = email.ref;
+            }
+            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...rest, ...(emailRef ? { emailRef } : {}) }));
         };
         for (const [name, reference] of Object.entries(grants.app ?? {})) add('app', name, reference, req.consumer === 'suite' ? { service: grants.suiteService } : {});
         if (req.consumer === 'suite') {
             for (const [name, reference] of Object.entries(grants.suite ?? {})) add('suite', name, reference, { service: grants.suiteService });
         } else if (req.consumer === 'runtime') {
             for (const [name, { reference, ...target }] of Object.entries(grants.roles ?? {})) add('probe', name, reference, target);
+            // Learned login: both sides carry it (the PR side only replays); never setup, never a fork's PR side (returned above).
+            for (const [name, { reference, emailReference }] of Object.entries(grants.logins ?? {})) add('login', name, reference, { emailReference });
         }
         return rows;
     }
@@ -828,11 +851,11 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         }
     }
 
-    probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError> {
+    probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest, hold?: ProbeHold): Promise<ProbeOutcome | EnvError> {
         // A browser round with browser evidence also starts the runner container and uploads its artifacts:
         // the hub gives the cell the same grace (step-dispatcher.ts), so the worker waits past it.
         const grace = probe.spec.kind === 'browser' && evidence?.capture.includes('browser') ? BROWSER_ROUND_GRACE_MS : 0;
-        return this.onClaim(claimId, '/probe', { probe, stepId, ...(evidence ? { evidence } : {}) }, TIMEOUT.step(probe.spec.timeoutMs + grace));
+        return this.onClaim(claimId, '/probe', { probe, stepId, ...(evidence ? { evidence } : {}), ...(hold ? { hold } : {}) }, TIMEOUT.step(probe.spec.timeoutMs + grace));
     }
 
     async exploreBrowser(claimId: string, request: BrowserExploreRequest, stepId: string): Promise<BrowserExploreResult | EnvError> {
@@ -841,6 +864,14 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         if ('code' in result) return result;
         const valid = BrowserExploreResultSchema.safeParse(result);
         return valid.success ? valid.data : { status: 'unavailable', snapshot: '', candidates: [], actionsCompleted: 0, durationMs: 0, cliCalls: 0, truncated: false };
+    }
+
+    async openSession(claimId: string, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError> {
+        const parsed = SessionOpenRequestSchema.parse(request);
+        const result = await this.onClaim<SessionOpenResult>(claimId, '/session-open', { request: parsed, stepId }, TIMEOUT.step(parsed.timeoutMs + LOGIN_SESSION_LIMITS.runnerGraceMs));
+        if ('code' in result && !('status' in result)) return result as EnvError;
+        const valid = SessionOpenResultSchema.safeParse(result);
+        return valid.success ? valid.data : { status: 'failed', code: 'unavailable', durationMs: 0 };
     }
 
     exec(claimId: string, req: ExecRequest): Promise<StepResult | EnvError> {
@@ -1018,6 +1049,25 @@ export class HubCellDataPurger implements CellDataPurger {
             }
         }
         return { cellsPending, cellsPurged };
+    }
+}
+
+/**
+ * The organization purge's stream leg (RunStreamPurger): the hub removes the stream files it keeps for the
+ * organization. One call to the hub's address: the file store is a single host's directory. A hub without the route
+ * answers 404, which is null here; an unreachable hub rejects.
+ */
+export class HubRunStreamPurger implements RunStreamPurger {
+    constructor(private readonly hub: HubClient) {}
+
+    async purge(organizationId: string): Promise<number | null> {
+        try {
+            const r = await this.hub.post<{ deleted: number }>(this.hub.hubBaseUrl, `/internal/organizations/${encodeURIComponent(organizationId)}/run-streams-purge`, {});
+            return r.deleted;
+        } catch (e) {
+            if (e instanceof HubNotFound) return null;
+            throw e;
+        }
     }
 }
 

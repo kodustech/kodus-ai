@@ -115,6 +115,19 @@ type FetchOptions struct {
 	MaxBytes  int64 // compressed download cap
 	Extractor Extractor
 	Revoker   Revoker
+	// Cache keeps the downloaded tarball by RepoKey (the repository's
+	// identity) and SHA (the commit URL names), so another claim of the
+	// repository on this host, or on one made from its template, starts from
+	// it: the same commit extracts it, another one downloads only what
+	// differs (Delta). Nil: every fetch downloads the whole tarball.
+	Cache   *RepoCache
+	RepoKey string
+	SHA     string
+	Delta   DeltaSource
+	// Whole downloads a commit the cache does not hold instead of taking its
+	// difference, and keeps it: a setup's, since later claims start from it
+	// and a difference grows with every commit since.
+	Whole bool
 }
 
 // revokeAttempts and revokeBackoff: a revocation is tried again on a
@@ -160,6 +173,20 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 	if o.MaxBytes == 0 {
 		o.MaxBytes = 2 << 30
 	}
+	cached := o.Cache != nil && o.RepoKey != "" && cacheSHA.MatchString(o.SHA)
+	fallback := ""
+	if cached {
+		defer o.Cache.lock(o.RepoKey)()
+		if err := os.MkdirAll(o.Dest, 0o755); err != nil { //nolint:gosec // G301: as extractInto's
+			return st, err
+		}
+		dest, _ := filepath.Abs(o.Dest)
+		got, ok, why := fromCache(ctx, o, dest)
+		if ok {
+			return got, nil
+		}
+		fallback = why
+	}
 	c := o.Client
 	if c == nil {
 		c = &http.Client{Timeout: 10 * time.Minute}
@@ -177,7 +204,19 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 	if resp.StatusCode != http.StatusOK {
 		return st, fmt.Errorf("tarball: download status %d", resp.StatusCode)
 	}
-	return saveExtract(ctx, resp.Body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor)
+	if !cached {
+		return saveExtract(ctx, resp.Body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor, nil)
+	}
+	st, err = saveExtract(ctx, resp.Body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor, func(path string) {
+		// A cache that cannot keep it costs the next fetch, not this one.
+		if o.Cache.put(o.RepoKey, o.SHA, path) == nil && o.Delta != nil {
+			if err := o.Delta.Seed(ctx, o.Token, o.Cache.stateDir(o.RepoKey), o.SHA); err != nil && fallback == "" {
+				fallback = "seed: " + err.Error()
+			}
+		}
+	})
+	st.Source, st.Fallback = SourceDownload, fallback
+	return st, err
 }
 
 // Retry a transient forge response before writing anything or revoking the
@@ -333,8 +372,9 @@ func downloadHub(ctx context.Context, o HubFetchOptions, want []byte, dir string
 }
 
 // saveExtract writes at most maxBytes of body to a temp file in workDir and
-// extracts it into dest with ex; a body past maxBytes extracts nothing.
-func saveExtract(ctx context.Context, body io.Reader, dest, workDir string, maxBytes int64, ex Extractor) (st Stats, err error) {
+// extracts it into dest with ex; a body past maxBytes extracts nothing. keep,
+// when set, gets the file once it extracted, and may move it away.
+func saveExtract(ctx context.Context, body io.Reader, dest, workDir string, maxBytes int64, ex Extractor, keep func(path string)) (st Stats, err error) {
 	tmp, err := os.CreateTemp(workDir, "repo-*.tar.gz")
 	if err != nil {
 		return st, err
@@ -350,7 +390,11 @@ func saveExtract(ctx context.Context, body io.Reader, dest, workDir string, maxB
 	if n > maxBytes {
 		return st, fmt.Errorf("tarball: download larger than %d bytes", maxBytes)
 	}
-	return extractInto(ctx, tmp.Name(), dest, ex)
+	st, err = extractInto(ctx, tmp.Name(), dest, ex)
+	if err == nil && keep != nil {
+		keep(tmp.Name())
+	}
+	return st, err
 }
 
 // extractInto extracts the tarball at path into dest (created) with ex.

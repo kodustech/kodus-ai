@@ -1,3 +1,4 @@
+import { formatHeavyLensesNotices } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import {
     ultraDegradedNotice,
     ultraFallbackInfoLine,
@@ -592,9 +593,14 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         const kodyRulesReusedLine = context.kodyRulesReusedFrom
             ? KODY_RULES_REUSED_LINE
             : undefined;
+        const heavyLensLines = formatHeavyLensesNotices(
+            context.reviewWarnings,
+            { ultra: Boolean(context.ultra) },
+        ).map((line) => `> ${line}`);
         const extraLine =
             [
                 ultraInfoLine,
+                ...heavyLensLines,
                 kodyRulesReusedLine,
                 summaryMissingLine,
                 riskNoAccessLine(context.riskAssessment),

@@ -229,4 +229,54 @@ describe('auth integration identity (real Postgres)', () => {
         expect(key).toContain(authId);
         expect(key).not.toContain(auth.authToken);
     });
+
+    it('keeps the webhook signing state when the details are rewritten for the same host, and drops it for another host', async () => {
+        if (!reachable) return;
+
+        await dataSource.query(
+            `UPDATE auth_integrations
+                SET "authDetails" = "authDetails" || '{"host":"https://git.example.test","webhookVersion":2,"webhookUpgradeAt":"2026-01-01T00:00:00.000Z"}'::jsonb
+              WHERE uuid = $1`,
+            [authId],
+        );
+
+        await authRepository.update(
+            { uuid: authId },
+            {
+                authDetails: {
+                    authMode: 'token',
+                    authToken: 'encrypted-token-v3',
+                    host: 'https://git.example.test',
+                },
+            },
+        );
+
+        const [same] = await dataSource.query(
+            `SELECT "authDetails" AS d FROM auth_integrations WHERE uuid = $1`,
+            [authId],
+        );
+        expect(same.d.authToken).toBe('encrypted-token-v3');
+        expect(same.d.webhookVersion).toBe(2);
+        expect(same.d.webhookUpgradeAt).toBe('2026-01-01T00:00:00.000Z');
+        expect(same.d.org).toBeUndefined();
+
+        await authRepository.update(
+            { uuid: authId },
+            {
+                authDetails: {
+                    authMode: 'token',
+                    authToken: 'encrypted-token-v4',
+                    host: 'https://other.example.test',
+                },
+            },
+        );
+
+        const [other] = await dataSource.query(
+            `SELECT "authDetails" AS d FROM auth_integrations WHERE uuid = $1`,
+            [authId],
+        );
+        expect(other.d.authToken).toBe('encrypted-token-v4');
+        expect(other.d.webhookVersion).toBeUndefined();
+        expect(other.d.webhookUpgradeAt).toBeUndefined();
+    });
 });

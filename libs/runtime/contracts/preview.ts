@@ -21,7 +21,7 @@ export const PreviewSideSchema = z.enum(PREVIEW_SIDES);
  * A preview's life (§5.2). starting: a claim is booting; ready: routed and
  * served; sleeping: no claim (idle or past its ceiling), the next request
  * wakes it; blocked: it could not boot (capacity, setup); stopped: someone
- * stopped it, or a security event; expired: its record ended (1 day, PR
+ * stopped it, or a security event; expired: its record ended (its age, PR
  * closed or merged, a newer Run of the PR, a newer bake).
  */
 export const PREVIEW_STATES = ['starting', 'ready', 'sleeping', 'blocked', 'stopped', 'expired'] as const;
@@ -33,6 +33,12 @@ export const isOpenPreviewState = (s: string): boolean => s === 'starting' || s 
 export const PREVIEW_IDLE_MINUTES = 15;
 export const PREVIEW_CEILING_MINUTES = 120;
 export const PREVIEW_RECORD_DAYS = 1;
+/**
+ * The record of a preview kept while its pull request is open (the org's
+ * whilePullRequestOpen): this long from its last open, so a close the product
+ * never heard of still ends it.
+ */
+export const PREVIEW_OPEN_PR_RECORD_DAYS = 30;
 /** The edge reports a preview's traffic at most this often; the worker renews the lease on it. */
 export const PREVIEW_ACTIVITY_EVERY_MS = 60_000;
 
@@ -104,13 +110,23 @@ export const PreviewDomainSchema = z
 export const previewHost = (label: string, domain: string) => `${label}.${domain}`;
 
 /**
+ * A request's Host header lower-cased and without its port, or null when it
+ * holds anything but printable ASCII: lower-casing folds some other characters
+ * into ASCII ones (the Kelvin sign into "k"), so they are refused first.
+ */
+export function previewHostOf(hostHeader: string | undefined): string | null {
+    if (!hostHeader || !/^[\x21-\x7e]+$/.test(hostHeader)) return null;
+    return hostHeader.toLowerCase().replace(/:\d{1,5}$/, '');
+}
+
+/**
  * The preview host label of a request's Host, or null: exactly one label
  * matching the scheme directly under the domain, no port beyond the edge's
  * own, nothing else. A wrong host and an unknown one get the same 404.
  */
 export function previewLabelOf(hostHeader: string | undefined, domain: string): string | null {
-    if (!hostHeader) return null;
-    const host = hostHeader.toLowerCase().replace(/:\d{1,5}$/, '');
+    const host = previewHostOf(hostHeader);
+    if (!host) return null;
     const suffix = `.${domain}`;
     if (!host.endsWith(suffix)) return null;
     const label = host.slice(0, -suffix.length);
@@ -472,7 +488,7 @@ export const PREVIEW_REASONS = {
     newerSetup: 'The environment was set up again at a newer commit. Open its preview again.',
     security: 'Stopped by a security event on the preview machine. An owner can see it in the preview activity.',
     stopped: 'Stopped by a member.',
-    record: 'This preview has ended (it is kept 1 day). Open the newest Run.',
+    record: 'This preview reached the end of its time. Open the newest Run, or run Proof again.',
 } as const;
 
 // the org's preview settings (§8.4, §9.5), stored by the API (runtime_settings.preview)
@@ -495,8 +511,13 @@ export const PreviewSettingsSchema = z.strictObject({
     ceilingMinutes: minutes(PREVIEW_CEILING_RANGE),
     /** Machine-minutes of previews per UTC month for the org; null: no cap. */
     monthlyMachineMinutes: minutes(PREVIEW_MONTHLY_RANGE).nullable(),
+    /** A Run's preview opens for as long as its pull request is open (asleep when nobody uses it), not for one day. */
+    whilePullRequestOpen: z.boolean(),
 });
 export type PreviewSettings = z.infer<typeof PreviewSettingsSchema>;
+/** What a client writes: one from before whilePullRequestOpen leaves it out, and the stored value stays. */
+export const PreviewSettingsUpdateSchema = PreviewSettingsSchema.partial({ whilePullRequestOpen: true });
+export type PreviewSettingsUpdate = z.infer<typeof PreviewSettingsUpdateSchema>;
 /** On by default where the deployment has a preview domain (§8.4); forks off (decision 6); decision 3's times; no cap. */
 export const DEFAULT_PREVIEW_SETTINGS: PreviewSettings = {
     enabled: true,
@@ -504,6 +525,7 @@ export const DEFAULT_PREVIEW_SETTINGS: PreviewSettings = {
     idleMinutes: PREVIEW_IDLE_MINUTES,
     ceilingMinutes: PREVIEW_CEILING_MINUTES,
     monthlyMachineMinutes: null,
+    whilePullRequestOpen: false,
 };
 /** The stored settings with a default for every field that is missing or no longer valid: a bad row never turns previews into something an owner did not set. */
 export function previewSettingsOf(stored: unknown): PreviewSettings {
@@ -529,6 +551,8 @@ export const PreviewPolicySchema = z.strictObject({
     secrets: z.boolean(),
     forkPullRequest: z.boolean(),
     monthlyMachineMinutes: minutes(PREVIEW_MONTHLY_RANGE).optional(),
+    /** The API read the pull request as open and the org keeps its previews: sent only when true (an older worker refuses it). */
+    whilePullRequestOpen: z.literal(true).optional(),
 });
 export type PreviewPolicy = z.infer<typeof PreviewPolicySchema>;
 export const DEFAULT_PREVIEW_POLICY: PreviewPolicy = { idleMinutes: PREVIEW_IDLE_MINUTES, ceilingMinutes: PREVIEW_CEILING_MINUTES, secrets: false, forkPullRequest: false };

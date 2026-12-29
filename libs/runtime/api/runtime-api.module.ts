@@ -62,6 +62,7 @@ import { credentialsReady } from '@libs/runtime/contracts/container-credentials'
 import { HttpEvidenceObjectReader } from './infrastructure/http-evidence-object.reader';
 import { RuntimePoolController } from './application/pool-controller.service';
 import { RuntimePoolSchedulerCron } from './infrastructure/runtime-pool-scheduler.cron';
+import { RuntimeTemplateSetupsCron } from './infrastructure/runtime-template-setups.cron';
 import { RuntimePullRequestSessionSweepCron } from './infrastructure/runtime-pr-session-sweep.cron';
 import { PgPullRequestSessionsReader } from './infrastructure/pg-pull-request-sessions.reader';
 import { RuntimePullRequestSessionSweep } from './application/use-cases/pull-request-session-sweep.use-case';
@@ -158,6 +159,7 @@ import {
     RUNTIME_FINDING_FEEDBACK_STORE,
     RUNTIME_FINDING_INTENT_STORE,
     RUNTIME_KEPT_CHECK_RESULTS_READER,
+    RUNTIME_LOGIN_SCRIPTS_READER,
     RUNTIME_KEPT_CHECK_STORE,
     RUNTIME_PR_AUTHOR_DESCRIPTION_STORE,
     RUNTIME_LLM_SPEND_READER,
@@ -243,6 +245,7 @@ import { MergeUnavailableCheck } from './infrastructure/merge-unavailable-check'
 import { RuntimeSuiteRequester } from './application/suite-requester.service';
 import { RuntimeTemplateSetupRequests } from './application/template-setup-requests.service';
 import { PgExternalStopReader } from './infrastructure/pg-external-stop.reader';
+import { PgLoginScriptsReader } from './infrastructure/pg-login-scripts.reader';
 import { PgKeptCheckResultsReader } from './infrastructure/pg-kept-check-results.reader';
 import { TypeOrmKeptCheckStore } from './infrastructure/typeorm-kept-checks.store';
 import { API_RUNTIME_A2A_BASE_URL, RuntimeA2AAdapter } from './infrastructure/a2a/runtime-a2a.adapter';
@@ -386,6 +389,7 @@ const useCases = [
         { provide: RUNTIME_LINKED_TASKS, useFactory: (mcp: MCPManagerService) => LinkedTasksAdapter.fromMcp(mcp), inject: [MCPManagerService] },
         RuntimePoolController,
         RuntimePoolSchedulerCron,
+        RuntimeTemplateSetupsCron,
         // A lost PR close: the sessions that hold its code are checked against the PR's state.
         {
             provide: RuntimePullRequestSessionSweep,
@@ -593,6 +597,11 @@ const useCases = [
         { provide: RUNTIME_KEPT_CHECK_STORE, useClass: TypeOrmKeptCheckStore },
         { provide: RUNTIME_PR_AUTHOR_DESCRIPTION_STORE, useClass: TypeOrmPullRequestAuthorDescriptionStore },
         {
+            provide: RUNTIME_LOGIN_SCRIPTS_READER,
+            inject: [RuntimeReadDb],
+            useFactory: (db: RuntimeReadDb) => new PgLoginScriptsReader(db),
+        },
+        {
             provide: RUNTIME_KEPT_CHECK_RESULTS_READER,
             inject: [RuntimeReadDb],
             useFactory: (db: RuntimeReadDb) => new PgKeptCheckResultsReader(db),
@@ -719,6 +728,8 @@ const useCases = [
         RuntimeA2ABearerGuard,
         ...useCases,
     ],
-    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard],
+    exports: [RUNTIME_RUN_PROJECTION_STORE, RUNTIME_SANDBOX_CELL_FACTS_READER, RuntimeReleaseGateModule, RUNTIME_CLOCK, RUNTIME_WEBHOOK_RECONCILER_CONFIG, RuntimeWebhookReconciler, RuntimeDefaultBranchPushSetup, ...useCases, RuntimeReaderAuthGuard, RuntimeCliOrJwtGuard, RuntimeRunEnqueuer, RuntimeEnvToolsService, RuntimePoolController, RuntimeA2AAdapter, RuntimeA2ABearerGuard,
+        // Kody's repair of e2e tests (RuntimeTriggerModule): only the product worker runs it.
+        RuntimeReadDb, IntegrationConfigRepositoryResolver, RUNTIME_API_CONFIG, RUNTIME_PRODUCT_ENVIRONMENT_STORE, RUNTIME_GIT_PORT, RUNTIME_AGENT_RUNNER_FACTORY, RUNTIME_LLM_USAGE_STORE, RUNTIME_SETTINGS_STORE, RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER],
 })
 export class RuntimeApiModule {}

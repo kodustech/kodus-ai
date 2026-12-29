@@ -1,6 +1,11 @@
 import axios, { AxiosInstance } from 'axios';
 
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('AxiosAzureReposService');
 
 export class AxiosAzureReposService {
     private axiosInstance: AxiosInstance;
@@ -28,7 +33,11 @@ export class AxiosAzureReposService {
             const { data } = await this.axiosInstance.get(url, config);
             return data;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'get failed',
+                context: 'AxiosAzureReposService',
+                error,
+            });
         }
     }
 

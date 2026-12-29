@@ -71,6 +71,14 @@ func (a *Agent) bindProbe(ctx context.Context, c *claims.Claim, body *protocol.P
 	if c.Acquire.Consumer != protocol.ConsumerRuntime {
 		return errBinding
 	}
+	if _, ok := loginBindingOf(c, *http.Role); ok {
+		outgoing, err := bindSession(c, *http.Role, http)
+		if err != nil {
+			return err
+		}
+		body.Probe.Spec.HTTP = outgoing
+		return nil
+	}
 	for _, b := range c.Acquire.EnvironmentBindings {
 		if b.Consumer != "probe" || b.Name != *http.Role {
 			continue

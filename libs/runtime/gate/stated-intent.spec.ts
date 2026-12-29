@@ -4,7 +4,7 @@ import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 import { decideNewEndpoint, decideProbe, type GateDecision, type GateStep } from './gate';
 import { expectedHolds, normalizeFields } from './probe-fields';
 import { leafSpelledByDiff } from './intended-change';
-import { claimsNoAuth, decideStatedIntent, INTENT_AUTH_REFUSED, leavesOfFinding, type StatedIntentCheck, statedIntentChecksFor } from './stated-intent';
+import { claimsNoAuth, decideStatedIntent, INTENT_AUTH_REFUSED, leavesOfFinding, refusedForAnotherReason, type StatedIntentCheck, statedIntentChecksFor } from './stated-intent';
 
 // The kr-shop pairs of docs/runtime/intent-oracle.md, 2026-11-18: each feature
 // as a PR with a planted bug and as a correct PR with the same description.
@@ -80,6 +80,14 @@ function replay(p: Probe, base: Answer, pr: Answer, opts: { added?: boolean; int
 
 const assertion = (a: unknown): IntentAssertion => IntentAssertionSchema.parse(a);
 const check = (probeId: string, quote: string, ...assertions: unknown[]): StatedIntentCheck => ({ probeId, intent: { quote, source: 'description' }, assertions: assertions.map(assertion) });
+
+it('a check whose given requests failed on the PR was never sent: it says nothing of what the PR does', () => {
+    const said = check('intent-1', 'GET /orders/a%2Fb answers 400.', { kind: 'status', status: 400 });
+    const given = 'given request 3 (GET /stores/1) answered 404';
+    const notSent = (['base', 'pr'] as const).flatMap((side) => [1, 2].map((r) => ({ ...round(probe('intent-1', 'GET', '/orders/a%2Fb'), side, r, 200, {}), fields: { given }, given }) as GateStep));
+    const decision = { kind: 'verdict' as const, verdict: 'inconclusive' as const, reason: `the given requests failed on main: ${given}` };
+    expect(decideStatedIntent(decision, notSent, [said], { entryPoint: 'GET /orders/:id', mismatch: true, pinnedImageId: IMAGE })).toEqual({ decision, statedIntents: [] });
+});
 
 describe('decideStatedIntent on kr-shop (docs/runtime/intent-oracle.md)', () => {
     describe('#7/#8 quote with a coupon: POST /orders/quote, a route the PR adds', () => {
@@ -625,6 +633,15 @@ describe('a held status explains a planned probe of the same request shape (kr-s
         expect(out.decision).not.toHaveProperty('findingKind');
     });
 
+    it('main failing the same request with a 5xx keeps the finding: the text naming the new status takes nothing from an error that is gone', () => {
+        const planned = probe('post-order-omitted-quantity', 'POST', '/orders', { item: 'widget' });
+        const { checks } = statedIntentChecksFor({ probe: planned, entryPoint: 'POST /orders' }, intents);
+        const { decision, steps } = replay(planned, { status: 500, body: { error: 'Internal server error' } }, { status: 201, body: { id: 3, item: 'widget', quantity: 1 } });
+        const out = decideStatedIntent(decision, steps, checks, { entryPoint: 'POST /mapped', mismatch: false, pinnedImageId: IMAGE });
+        expect(decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        expect(out.decision).toEqual(decision);
+    });
+
     it('another key set, another query or another route gets nothing', () => {
         for (const planned of [
             { probe: probe('p', 'POST', '/orders', { item: 'widget', quantity: 2 }), entryPoint: 'POST /orders' },
@@ -699,6 +716,23 @@ describe('a list the PR reorders as its text says (kr-shop #40 on release v1f)',
 
     it("main's orders in the order every position of the text states: described", () => {
         expect(verdictOf([keyboard, monitor], [monitor, keyboard], byPosition)).toBe('described_change');
+    });
+
+    it('the order by a field that tells every element apart: described; with a tie, or a changed element, a finding', () => {
+        const by = check({ kind: 'sorted', path: '$[*].quantity', order: 'asc' });
+        expect(verdictOf([keyboard, monitor, mouse], [monitor, keyboard, mouse], by)).toBe('described_change');
+        expect(verdictOf([mouse, keyboard, { ...monitor, quantity: 2 }], [{ ...monitor, quantity: 2 }, keyboard, mouse], by)).toBe('finding');
+        expect(verdictOf([keyboard, monitor], [{ ...monitor, item: 'sofa' }, keyboard], by)).toBe('finding');
+    });
+
+    it('two spellings of one instant are a tie of a stated date order: a finding', () => {
+        const by = check({ kind: 'sorted', path: '$[*].at', order: 'asc' });
+        const early = { ...keyboard, at: '2026-12-02T08:00:00Z' };
+        const same = { ...monitor, at: '2026-12-02T10:00:00+02:00' };
+        const first = { ...mouse, at: '2026-12-02T07:00:00Z' };
+        const later = { ...monitor, at: '2026-12-02T09:00:00Z' };
+        expect(verdictOf([first, same, early], [first, early, same], by)).toBe('finding');
+        expect(verdictOf([first, later, early], [first, early, later], by)).toBe('described_change');
     });
 
     it('an element the PR changes, or a position no assertion states, stays a finding', () => {
@@ -953,5 +987,178 @@ describe('a rule-only intent: a quoted sentence whose request needs data made fi
             expect(out.before).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
             expect(out.decision).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
         });
+    });
+});
+
+describe('decideStatedIntent: a request nothing answers on either side', () => {
+    // Seen live 2026-12-28: a pull request's text says a card answers 200, the check asked for its route through an
+    // environment whose stand-in does not serve it, and both sides answered the same 404: published as "not what the PR describes".
+    const p = probe('intent-1', 'GET', '/till/history');
+    const answered = (side: 'base' | 'pr', r: number, status: number, body: string): GateStep => {
+        const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status, headers: { 'content-type': 'application/json' }, body } } as unknown as ProbeResult;
+        return { stepId: `nf${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+    };
+    const NOTHING = '{"error":"nothing answers GET /till/history here"}';
+    const said = check('intent-1', 'The card answers 200.', { kind: 'status', status: 200 });
+    const same = { verdict: 'not_reproduced' as const, reason: 'same on both sides' };
+    const decide = (steps: GateStep[], entryPoint = 'unmapped') => decideStatedIntent(same, steps, [said], { entryPoint, mismatch: true, pinnedImageId: IMAGE });
+
+    it.each([404, 405])('is no intent mismatch when both sides give the same %i on a request no entry point of the diff backs', (status) => {
+        const out = decide([answered('base', 1, status, NOTHING), answered('base', 2, status, NOTHING), answered('pr', 1, status, NOTHING)]);
+        expect(out.decision.verdict).toBe('not_reproduced');
+        expect(out.statedIntents).toEqual([{ probeId: 'intent-1', source: 'description', quote: 'The card answers 200.', assertions: 1, rounds: 1, held: 0, failures: [], inconclusive: 1 }]);
+    });
+
+    it('a round of main that lost its machine cancels nothing, and alone proves nothing', () => {
+        const lost = { ...answered('base', 2, 404, NOTHING), vmHealth: 'lost' as const, fields: {} } as GateStep;
+        expect(decide([answered('base', 1, 404, NOTHING), lost, answered('pr', 1, 404, NOTHING)]).decision.verdict).toBe('not_reproduced');
+        expect(decide([lost, answered('pr', 1, 404, NOTHING)]).decision.verdict).toBe('intent_mismatch');
+    });
+
+    it('still decides on a route the diff changes', () => {
+        const out = decide([answered('base', 1, 404, NOTHING), answered('base', 2, 404, NOTHING), answered('pr', 1, 404, NOTHING)], 'GET /till/history');
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    it.each([
+        ['main answered it', 200, '{"rows":[]}'],
+        ['main refused it with another body', 404, '{"error":"no such store"}'],
+    ])('still decides when %s', (_name, status, body) => {
+        const out = decide([answered('base', 1, status, body), answered('base', 2, status, body), answered('pr', 1, 404, NOTHING)]);
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    it('still decides when both sides fail alike with another status', () => {
+        const out = decide([answered('base', 1, 400, NOTHING), answered('base', 2, 400, NOTHING), answered('pr', 1, 400, NOTHING)]);
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+});
+
+describe('decideStatedIntent: an HTML page answered where the text names an API route', () => {
+    // A single-page app's static server answers its index.html for any path. A probe of `GET /till/history`
+    // sent to it gets that page, 200 on both sides, main and the PR differing only in the bundle's hash. A sentence
+    // that says the route answers 401 is then neither held nor failed: the request never reached that route.
+    const page = (bundle: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/index.${bundle}.js"></script></head><body><div id="app"></div></body></html>`;
+    const p = probe('intent-1', 'GET', '/till/history');
+    const htmlRound = (side: 'base' | 'pr', r: number, bundle: string): GateStep => {
+        const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'text/html' }, body: page(bundle) } } as unknown as ProbeResult;
+        return { stepId: `h${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+    };
+    const steps = [htmlRound('base', 1, 'ad2027a1'), htmlRound('base', 2, 'ad2027a1'), htmlRound('pr', 1, 'ed95d1f4')];
+    const said = check('intent-1', '`GET /till/history` responde 401 e o modal fica no erro.', { kind: 'status', status: 401 });
+    const decision = { verdict: 'not_reproduced' as const, reason: 'same on both sides' };
+
+    it('is no intent mismatch on a request no entry point of the diff backs', () => {
+        const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('not_reproduced');
+        expect(out.statedIntents).toEqual([expect.objectContaining({ assertions: 1, held: 0, inconclusive: 1, failures: [] })]);
+    });
+
+    it('still decides when only the PR answers a page (main answered JSON)', () => {
+        const json = (r: number): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 401, headers: { 'content-type': 'application/json' }, body: '{"error":"unauthorized"}' } } as unknown as ProbeResult;
+            return { stepId: `j${++n}`, probeId: p.id, side: 'base', round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+        };
+        const out = decideStatedIntent(decision, [json(1), json(2), htmlRound('pr', 1, 'ed95d1f4')], [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    it('still decides on a route of the diff that serves the page itself', () => {
+        const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+
+    // Seen live: the diff changes the API's route, and the environment serves only the app's pages: `POST .../rule-requests`
+    // answered the app's index on both sides, published as "not what the PR describes".
+    it('is not decided on a route of the diff when the text reads a field of its JSON answer', () => {
+        const field = check('intent-1', 'O status `applied` passa a sair de pedidos novos.', { kind: 'equals', path: '$.status', value: 'applied' });
+        const on = (of: GateStep[], c = field) => decideStatedIntent(decision, of, [c], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
+        const out = on(steps);
+        expect(out.decision).toMatchObject({ verdict: 'inconclusive', reason: expect.stringContaining('not served in this environment') });
+        expect(out.statedIntents).toEqual([expect.objectContaining({ held: 0, inconclusive: 1, failures: [] })]);
+        // What the page itself says is still read on it.
+        expect(on(steps, check('intent-1', 'The page says `Till closed`.', { kind: 'includes', path: '$', value: 'Till closed' })).decision.verdict).toBe('intent_mismatch');
+        // Main served the route: a page the PR alone answers is its own.
+        const json = { ...steps[0], fields: normalizeFields(p, { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'application/json' }, body: '{"status":"waiting"}' } } as unknown as ProbeResult) };
+        expect(on([json, { ...json, stepId: 'other', round: 2 }, steps[2]]).decision.verdict).toBe('intent_mismatch');
+    });
+
+    // Every page below answers a request no entry point of the diff backs, on both sides, through the real gate: the
+    // page server's answer, whatever the PR did to that page, decides no claim about the API route the text names
+    // (review of #3187). Telling a changed view from a changed fallback page would need another signal (the diff
+    // touching a view on that path), which the gate does not have: a server-rendered view the PR changed, reached by
+    // a route the diff does not map, is not decided either.
+    const pageReplay = (base: (r: number) => { status?: number; body: string }, pr: (r: number) => { status?: number; body: string }) => {
+        const at = (side: 'base' | 'pr', r: number, a: { status?: number; body: string }): GateStep => {
+            const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: a.status ?? 200, headers: { 'content-type': 'text/html' }, body: a.body } } as unknown as ProbeResult;
+            return { stepId: `pg${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), expectedHolds: expectedHolds(p, result, undefined, [said]), readyStatus: READY };
+        };
+        const steps: GateStep[] = [];
+        let b = 0;
+        let r = 0;
+        const playBase = () => steps.push(at('base', ++b, base(b)));
+        const playPr = () => steps.push(at('pr', ++r, pr(r)));
+        playBase();
+        playBase();
+        playPr();
+        let d: GateDecision = decideProbe(steps, { pinnedImageId: IMAGE });
+        while (d.kind === 'more_rounds') {
+            for (let i = 0; i < d.base; i++) playBase();
+            for (let i = 0; i < d.pr; i++) playPr();
+            d = decideProbe(steps, { pinnedImageId: IMAGE });
+        }
+        const gated = decideNewEndpoint(d, steps, { addedByDiff: false });
+        return { gated, out: decideStatedIntent(gated, steps, [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE }) };
+    };
+    const spa = (head = '<title>Till</title>', extra = '') => `<!doctype html><html><head>${head}<script type="module" crossorigin src="/assets/index.ad2027a1.js"></script>${extra}</head><body><div id="app"></div></body></html>`;
+
+    it.each([
+        ['the PR adds a modulepreload link to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="modulepreload" crossorigin href="/assets/vendor.c0ffee12.js">') }), 'pre_existing'],
+        ['the PR adds a stylesheet to the index', () => ({ body: spa() }), () => ({ body: spa(undefined, '<link rel="stylesheet" href="/assets/vendor.c0ffee12.css">') }), 'finding'],
+        [
+            "the PR changed an SSR 404 page's layout",
+            () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><main><h1>Not found</h1></main></body></html>' }),
+            () => ({ status: 404, body: '<!doctype html><html><head><title>Not found</title></head><body><div class="shell"><nav><a href="/">Home</a></nav><main><h1>Not found</h1></main></div></body></html>' }),
+            'finding',
+        ],
+        [
+            'the page carries per-request text, the same code on both sides',
+            (r: number) => ({ body: `<!doctype html><html><head><title>Till</title></head><body><main><p>Request ${(r * 7919).toString(36)}</p></main></body></html>` }),
+            (r: number) => ({ body: `<!doctype html><html><head><title>Till</title></head><body><main><p>Request ${(r * 104729).toString(36)}</p></main></body></html>` }),
+            'pre_existing',
+        ],
+        ['the PR edits only the index title', () => ({ body: spa() }), () => ({ body: spa('<title>Till POS</title>') }), 'finding'],
+        ['main and the PR differ only in the bundle hash', () => ({ body: spa() }), () => ({ body: spa().replace('ad2027a1', 'ed95d1f4') }), 'pre_existing'],
+    ] as const)('is no intent mismatch when %s: the gate\'s verdict stands', (_what, base, pr, verdict) => {
+        // The rounds carry the claim's expectation, as an intent probe's do (it fails on both sides: 200, not 401).
+        const { gated, out } = pageReplay(base, pr);
+        expect(gated.verdict).toBe(verdict);
+        expect(out.decision.verdict).toBe(verdict);
+        expect(out.statedIntents.every((s) => s.failures.length === 0)).toBe(true);
+    });
+});
+
+// Seen live (2026-12-28): the text gave `GET /menu` a 400 for a bad id. The planner's requests got it; the author's sent both ids at once, or left a
+// field out, and were refused with 422 on main and on the PR alike: four "not what the PR describes" on a PR that does what it says.
+describe('refusedForAnotherReason', () => {
+    const p = probe('intent-1', 'GET', '/menu?storeId=..&slug=..');
+    const steps = (base: number, pr: number, more: GateStep[] = []) => [round(p, 'base', 1, base, {}), round(p, 'base', 2, base, {}), round(p, 'pr', 1, pr, {}), ...more];
+    const says = (status: number, over = {}): IntentAssertion[] => [{ kind: 'status', status, ...over }];
+    const HELD = [{ base: 502, pr: 400 }];
+
+    it('a request both sides refuse alike proves nothing once the route gave the stated status to another one', () => {
+        expect(refusedForAnotherReason(says(400), steps(422, 422), HELD)).toBe('both sides refused this request with 422, for something else in it; another request to this route got the 400 the text describes');
+    });
+
+    it.each<[string, IntentAssertion[], GateStep[], Array<{ base: number; pr: number }>]>([
+        ['no other request got it', says(400), steps(422, 422), []],
+        ['main gave it to the other request too', says(400), steps(422, 422), [{ base: 400, pr: 400 }]],
+        ['the sides answered differently', says(400), steps(502, 422), HELD],
+        ['the PR let the request through', says(400), steps(200, 200), HELD],
+        ['a round answered another status', says(400), steps(422, 422, [round(p, 'pr', 2, 500, {})]), HELD],
+        ['the text also states what the answer holds', [...says(400), { kind: 'includes', path: '$.error', value: 'bad id' } as IntentAssertion], steps(422, 422), HELD],
+        ['the text states a success', says(201), steps(422, 422), [{ base: 404, pr: 201 }]],
+    ])('stays a mismatch when %s', (_when, assertions, played, onRoute) => {
+        expect(refusedForAnotherReason(assertions, played, onRoute)).toBeUndefined();
     });
 });

@@ -15,7 +15,6 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/drivers/dockergvisor"
-	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/policy"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/test/conformance"
 )
 
@@ -43,7 +42,8 @@ func TestGVisorKeepsTheConformanceBehaviours(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := startEgress(t, dir, "kodus-egress-conf", "-injector-addr", injectorAddr)
-	secrets := conformance.StartInjector(t, l, []string{ipOn(t, e.name, "bridge")}, e.push.Push, secretHost, notSecretHost)
+	pushed := conformance.NewPushedEgress(e.push)
+	secrets := conformance.StartInjector(t, l, []string{ipOn(t, e.name, "bridge")}, pushed.Push, secretHost, notSecretHost)
 	// Each sandbox's network is bounded low enough that the host's link is
 	// never what bounds a noisy one (the neighbour behaviour).
 	limits := driver.IOLimits{NetMbps: 50}
@@ -67,7 +67,7 @@ func TestGVisorKeepsTheConformanceBehaviours(t *testing.T) {
 	conformance.Run(t, conformance.Target{
 		Reaper: reap, ReaperOrphans: reap, Orphan: gvisorOrphan(work), Limits: &limits, DownloadURL: "https://" + allowed + "/alpine/v3.20/releases/x86_64/alpine-standard-3.20.3-x86_64.iso",
 		Name: "gvisor", CellID: "cell-conf", Driver: d, Parts: d.Parts(), Boundary: true,
-		Egress: pushedEgress{e}, AllowedHost: allowed, DeniedHost: "example.com",
+		Egress: pushed, AllowedHost: allowed, DeniedHost: "example.com",
 		Secrets: secrets, SecretHost: secretHost, NotSecretHost: notSecretHost,
 		Leftovers: dockerLeftovers, MachineMemory: containerMemory,
 		// Memory snapshots are the microVM backend's (P3); gVisor keeps none.
@@ -100,17 +100,6 @@ func containerMemory(t *testing.T, ref driver.MachineRef) (int, int) {
 		t.Fatalf("the container's cgroup reads %q", raw)
 	}
 	return conformance.CgroupMemory(t, "/sys/fs/cgroup"+filepath.Clean(path))
-}
-
-// pushedEgress pushes a claim's allow-list to the running egress, as the
-// agent does after claim.ready.
-type pushedEgress struct{ e egress }
-
-func (p pushedEgress) Allow(ctx context.Context, claimID, orgID string, n driver.ClaimNetwork, sources, hosts []string) error {
-	return p.e.push.Push(ctx, policy.ClaimPolicy{
-		ClaimID: claimID, OrgID: orgID, Phase: policy.PhaseTest, Sources: sources, Allow: hosts,
-		SteerTo: n.EgressAddress, ExpiresAt: time.Now().Add(time.Hour), IssuedAt: time.Now(),
-	})
 }
 
 // dockerLeftovers is what this Docker still holds of a machine: its

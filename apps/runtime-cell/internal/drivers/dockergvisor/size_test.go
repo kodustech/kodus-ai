@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/claimlimits"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/compose/sandbox"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/dockercli"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -198,7 +199,7 @@ func TestAClaimsSizeReachesItsServices(t *testing.T) {
 	ref.Tags[driver.TagOrg], ref.Tags[driver.TagRole] = "", ""
 	dir := t.TempDir()
 	// What compose makes of the claim's size: 12288m in bytes, 6 CPUs.
-	r.answers["compose config"] = strings.NewReplacer(`"mem_limit":"4294967296"`, `"mem_limit":"12884901888"`, `"cpus":2`, `"cpus":6`).Replace(canonicalFor(dir))
+	r.answers["compose config"] = strings.NewReplacer(`"mem_limit":"4294967296"`, `"mem_limit":"12884901888"`, `"cpus":2`, `"cpus":6`, `"pids_limit":2048`, `"pids_limit":3072`).Replace(canonicalFor(dir))
 	r.answers["ps"] = "s1\n"
 	r.answers["inspect"] = `[{"Id":"s1","Name":"/kodus-claim-1-workload-a-1","Config":{"Labels":{"kodus.cell":"cell-1"}},"NetworkSettings":{"Networks":{"kodus-claim-1":{"IPAddress":"172.30.0.9"}}}}]`
 	if _, err := d.Up(context.Background(), driver.UpRequest{Ref: ref, Compose: []byte("services:\n  a:\n    image: x\n"), ProjectDir: dir}); err != nil {
@@ -309,5 +310,43 @@ func TestAClaimAskingMoreCPUsThanTheHostHasBuildsOnTheHostsCPUs(t *testing.T) {
 	s2.ClaimID, s2.ClaimGroupID, s2.ClaimSize = "claim-2", n.WorkloadGroupID, driver.ClaimSize{MemoryMB: 40 * 1024, CPUs: 4}
 	if _, err := d.Create(ctx, s2); !errors.Is(err, driver.ErrSizeUnavailable) {
 		t.Fatalf("a size above the memory ceiling: err %v, want ErrSizeUnavailable", err)
+	}
+}
+
+// The task cap follows the claim's memory above 8 GiB, so an environment that runs its emulators and its test runner in one
+// container does not fill it; the holder's budget and each service get the same number, and a set PidsLimit wins.
+func TestPidsFollowTheClaimSize(t *testing.T) {
+	d := &Driver{defaultMemMB: 4096, machines: map[string]*machineState{"big": {size: driver.ClaimSize{MemoryMB: 28672, CPUs: 8}}, "small": {}}}
+	for mem, want := range map[int]int{1024: 2048, 8192: 2048, 16384: 4096, 28672: 7168, 65536: 16384} {
+		if got := d.pidsFor(mem); got != want {
+			t.Errorf("pidsFor(%d) = %d, want %d", mem, got, want)
+		}
+	}
+	if big, small := d.pidsOf("big", limitGroup{}), d.pidsOf("small", limitGroup{}); big != 7168 || small != 2048 {
+		t.Errorf("pidsOf big %d, small %d; want 7168, 2048", big, small)
+	}
+	// After a cell restart nothing is known of the machine but its holder's group.
+	if got := d.pidsOf("adopted", limitGroup{limits: claimlimits.Limits{Pids: 7168}}); got != 7168 {
+		t.Errorf("an adopted claim's containers got %d, want the group's 7168", got)
+	}
+	d.cfg.PidsLimit = 1024
+	if got := d.pidsOf("big", limitGroup{}); got != 1024 {
+		t.Errorf("a set PidsLimit gave %d, want 1024", got)
+	}
+}
+
+// A review sandbox holds the tasks of its claim's size too: the claim's budget alone does not raise its own cap.
+func TestASizedSandboxHoldsTheTasksOfItsSize(t *testing.T) {
+	for memMB, want := range map[int]string{0: "2048", 12288: "3072"} {
+		d, r := trustDriver(t)
+		d.maxSize = driver.ClaimSize{MemoryMB: 28672, CPUs: 8}
+		s := spec()
+		s.ClaimSize = driver.ClaimSize{MemoryMB: memMB}
+		if _, err := d.CreateSandbox(context.Background(), driver.SandboxRequest{Spec: s}); err != nil {
+			t.Fatal(err)
+		}
+		if run := strings.Join(r.find("run"), " "); !strings.Contains(run, "--pids-limit "+want+" ") {
+			t.Errorf("a %d MB sandbox runs with %q, want --pids-limit %s", memMB, run, want)
+		}
 	}
 }

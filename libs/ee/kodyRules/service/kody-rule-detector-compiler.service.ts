@@ -51,7 +51,7 @@ export class KodyRuleDetectorCompilerService implements IKodyRuleDetectorCompile
 
     constructor(
         private readonly permissionValidationService: PermissionValidationService,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         @Inject(KODY_RULES_SERVICE_TOKEN)
         private readonly kodyRulesService: IKodyRulesService,
     ) {}

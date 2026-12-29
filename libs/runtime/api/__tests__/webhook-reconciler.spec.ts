@@ -78,6 +78,7 @@ function replica(
         getPullRequestDiff: async () => ({ files: [{ path: 'src/orders/orders.controller.ts', patch: '@@ -1 +1 @@\n-a\n+b' }], truncated: false }),
         userCanWrite: async () => true,
         isOrganizationMember: async () => true,
+        isCommandByIdentity: async () => true,
         listOpenPullRequests: jest.fn(async () => prs),
     } as unknown as RuntimeGitPort & { listOpenPullRequests: jest.Mock; getPullRequestHead: jest.Mock };
     const env = { suiteCiPolicy: { merge: opts.suiteMerge }, suiteCiEvents: opts.suiteCiEvents, suiteCi: !!opts.recovery, environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: '', updatedAt: opts.suiteUpdatedAt ?? '', ...(opts.forkPolicy ? { forkPullRequests: opts.forkPolicy } : {}) };

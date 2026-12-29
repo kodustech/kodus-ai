@@ -1,5 +1,5 @@
 import { SetupServicesSchema } from './service-attribution';
-import { ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
+import { ConfiguredLoginsSchema, ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
@@ -196,7 +196,7 @@ export const RuntimeRunRequestedSchema = z.strictObject({
          * the same way), without the fork's maintainer approval. Absent: not a bot, or an older producer.
          */
         authorIsBot: z.boolean().optional(),
-        /** Untrusted text, read as data by the intent classifier (§4) and the intent author (docs/runtime/intent-oracle.md). */
+        /** Untrusted text, read as data by the intent classifier (§4), the intent author (docs/runtime/intent-oracle.md) and the planner (run-plan.ts pullRequest). */
         title: z.string().max(1_024).optional(),
         description: z.string().max(65_536).optional(),
         /**
@@ -360,6 +360,8 @@ export const RuntimeRunRequestedSchema = z.strictObject({
      * finding's Run, whose plan is closed.
      */
     configuredRoles: ConfiguredRolesSchema.optional(),
+    /** Email and password test accounts for the learned login: the cell signs in, nothing here is a value (environment-login.md). */
+    configuredLogins: ConfiguredLoginsSchema.optional(),
     appCredentials: z.record(z.string(), sealedToken).optional(),
     suite: z
         .strictObject({
@@ -435,6 +437,8 @@ export const RuntimePullRequestObservedSchema = z.strictObject({
     commentId: z.string().min(1).max(128).optional(),
     /** For `comment`: `@kody proof --all` also asked for a Proof Flows run (the e2e suite, its own lifecycle and check). */
     flows: z.literal(true).optional(),
+    /** For `comment`: `@kody proof legacy mobile` named these environments of the repository (lower case); absent: the PR's changes choose. */
+    environments: z.array(z.string().regex(/^[\w.-]{1,128}$/)).min(1).max(8).optional(),
     observedAt: z.iso.datetime(),
     /** The webhook's trace (W3C): the trigger and the Run it starts continue it. */
     traceparent: TraceparentSchema.optional(),

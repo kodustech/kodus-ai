@@ -1,3 +1,6 @@
+import { HttpModelTurnClient } from './agent/http-model-turn';
+import { PgKnownAccess } from './run/pg-known-access';
+import { PgLoginScripts } from './run/pg-login-scripts';
 import type { EvidenceUploads } from './run/run-evidence';
 import { LOCK_SCOPED_PG, LockScopedPg } from '../shared/persistence/lock-scoped-pg';
 import { PR_ADMISSION_STORE, PgPrAdmissionStore } from '../shared/admission/pr-admission-store';
@@ -40,7 +43,7 @@ import { StepPastPlans } from './run/plan-reuse';
 import { HmacCanaryVault } from './canary/canary';
 import { RecordedLlmGateway } from './agent/llm-gateway';
 import { RuntimeCommandConsumer } from './consumer/run-request.consumer';
-import { CELL_DATA_PURGER, CLAIM_RELEASER, CONSUMER_LOCKS, EGRESS_POLICY_PUSHER, POOL_TARGET_SENDER, PR_SESSIONS, RUN_PUBLISH_REQUESTER, runtimeCommandHandlersProvider } from './commands/runtime-command-handlers';
+import { CELL_DATA_PURGER, CLAIM_RELEASER, CONSUMER_LOCKS, EGRESS_POLICY_PUSHER, POOL_TARGET_SENDER, PR_SESSIONS, RUN_PUBLISH_REQUESTER, RUN_STREAM_PURGER, runtimeCommandHandlersProvider } from './commands/runtime-command-handlers';
 import { RUNTIME_RUN_RETRY_EXCHANGE } from '@libs/runtime/run/run-messages';
 import { RuntimeRunRetry } from './consumer/runtime-run-retry';
 import { canaryKeyFrom, hubEnvironments, loadRecordedTurns, poolCellOf, RUN_DEPS_FACTORY, RunDependenciesFactory } from './dbos/run-deps.factory';
@@ -58,7 +61,7 @@ import { buildSuiteService } from './suite/suite-wiring';
 import { PgStuckSource, StuckDetector } from './maintenance/stuck-detector';
 import { ADMISSION_COORDINATOR, AdmissionCoordinator } from './dbos/admission-coordinator';
 import { HubPhysicalAdmissionClient } from './env/physical-admission-client';
-import { HubCellDataPurger, HubClaimReleaser, HubClient, HubEgressPolicyPusher, HubPoolTargetSender, HubRunEventSink } from './env/hub-environment-runtime';
+import { HubCellDataPurger, HubClaimReleaser, HubClient, HubEgressPolicyPusher, HubPoolTargetSender, HubRunEventSink, HubRunStreamPurger } from './env/hub-environment-runtime';
 import { EVIDENCE_CONFIG, EVIDENCE_STORE, RuntimeEvidenceService } from './evidence/evidence.service';
 import { PgRunClaims } from './persistence/pg-run-claims';
 import { PgStabilityHistory } from './run/pg-stability-history';
@@ -253,15 +256,18 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                             pastPlans: new StepPastPlans(projection, async (id) => (await DBOS.listWorkflowSteps(id))?.map((s) => ({ name: s.name, output: s.output }))),
                             stability: new PgStabilityHistory(pool),
                             keptCheckResults: new PgKeptCheckResults(pool),
+                            loginScripts: new PgLoginScripts(pool),
+                            knownAccess: new PgKnownAccess(pool),
+                            ...(config.llmGatewayUrl ? { loginModel: new HttpModelTurnClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) } : {}),
                             templates: new PgEnvTemplates(pool),
                             claims: new PgRunClaims(pool),
                             releaser: new HubClaimReleaser(hub),
                             publisher: new AmqpPublishRequester(amqp),
                             llm: config.llmGatewayUrl
                                 ? new HttpLlmGateway(config.llmGatewayUrl, { secrets, metrics })
-                                : new RecordedLlmGateway(loadRecordedTurns(config.llmFixturePath), { maxTokensPerRun: config.maxTokensPerRun, metrics }),
+                                : new RecordedLlmGateway(loadRecordedTurns(config.llmFixturePath), { maxTokensPerRun: config.maxTokensPerRun ?? Infinity, metrics }),
                             // The test planner runs in the product on the agent harness (ADR-069), with the org's key.
-                            ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)) }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets, log: { warn: (fields) => logger.warn(fields) } }) } : {}),
+                            ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, maxTokensPerRun: config.maxTokensPerRun, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)), log: { info: (fields) => logger.log(fields) } }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets, log: { warn: (fields) => logger.warn(fields) } }) } : {}),
                             metrics,
                             events: new HubRunEventSink(hub, (e, event) => logger.warn({ msg: 'stream.event_dropped', type: event.type, error: e.message })),
                             canaryKey: canaryKeyFrom(config.secretSealKey),
@@ -348,6 +354,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                 { provide: ORGANIZATION_PURGE_STORE, inject: [RUNTIME_PG_POOL], useFactory: (pool: Pool) => new PgOrganizationPurgeStore(pool) },
                 { provide: CLAIM_RELEASER, inject: [HUB_CLIENT], useFactory: (hub: HubClient) => new HubClaimReleaser(hub) },
                 { provide: CELL_DATA_PURGER, inject: [HUB_CLIENT, RUNTIME_PG_POOL], useFactory: (hub: HubClient, pool: Pool) => new HubCellDataPurger(hub, () => new PgRunClaims(pool).connectedReplicas()) },
+                { provide: RUN_STREAM_PURGER, inject: [HUB_CLIENT], useFactory: (hub: HubClient) => new HubRunStreamPurger(hub) },
                 { provide: COMMAND_STORE, inject: [RUNTIME_PG_POOL, LOCK_SCOPED_PG], useFactory: (pool: Pool, sql: LockScopedPg) => new PgCommandStore(pool, sql) },
                 {
                     provide: EGRESS_POLICY_PUSHER,

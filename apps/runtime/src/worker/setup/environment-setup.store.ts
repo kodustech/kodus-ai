@@ -3,11 +3,19 @@ import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/run
 
 export const ENVIRONMENT_SETUP_STORE = Symbol('ENVIRONMENT_SETUP_STORE');
 
+export type { SetupSaveOptions } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+import type { SetupSaveOptions } from '@libs/runtime/run/adapters/pg-environment-setup.store';
+
 /** The latest setup of each environment (Environment Health reads it; a Run boots with its recipe). */
 export interface EnvironmentSetupStore {
     getRevision?(environmentId: string, organizationId: string, key: string): Promise<EnvironmentSetupRecord | null>;
     get(environmentId: string): Promise<EnvironmentSetupRecord | null>;
-    save(record: EnvironmentSetupRecord): Promise<void>;
+    /**
+     * Replaces the environment's record, unless the row holds a setup requested after this one. With `yieldTo`,
+     * also unless the row holds one of those setups: a setup that never started (it waited past its limit for them)
+     * records nothing over theirs, and theirs replace its own.
+     */
+    save(record: EnvironmentSetupRecord, opts?: SetupSaveOptions): Promise<void>;
     /**
      * Sets only the running boot's progress of that setup (key), outside the
      * workflow's journal: a live view, best effort; the setup's own saves
@@ -16,6 +24,10 @@ export interface EnvironmentSetupStore {
     saveProgress?(environmentId: string, key: string, progress: EnvironmentSetupProgress): Promise<void>;
     /** A template build's setup record by its command key (template-routing-setup.store.ts); other stores have none. */
     getTemplate?(key: string): Promise<EnvironmentSetupRecord | null>;
+    /** The environments' setups still running, oldest update first (the setup sweep); template setups are not among them. */
+    running?(limit: number): Promise<EnvironmentSetupRecord[]>;
+    /** Writes a setup that ended only while the row still holds it (its key) running; true when it wrote. */
+    endRunning?(record: EnvironmentSetupRecord): Promise<boolean>;
 }
 
 /** The Runtime Postgres store (runtime.runtime_environment_setups), one row per environment (the latest setup). */

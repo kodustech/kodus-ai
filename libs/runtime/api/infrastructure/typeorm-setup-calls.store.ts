@@ -63,6 +63,14 @@ export class TypeOrmRecipeAuthorReceipts implements RecipeAuthorReceipts {
         ]);
     }
 
+    async answered(prefix: string, now: Date, limit: number) {
+        const { rows } = await this.sql.query(
+            `SELECT key, outcome FROM ${RECIPE_AUTHOR_RECEIPTS_TABLE} WHERE starts_with(key, $1) AND outcome IS NOT NULL AND expires_at > $2 ORDER BY expires_at DESC LIMIT $3`,
+            [prefix, now, limit],
+        );
+        return rows.map((r) => ({ key: r.key as string, outcome: r.outcome as RecipeAuthorOutcome }));
+    }
+
     async release(key: string, owner: string) {
         await this.sql.query(`DELETE FROM ${RECIPE_AUTHOR_RECEIPTS_TABLE} WHERE key = $1 AND owner = $2 AND outcome IS NULL`, [key, owner]);
     }

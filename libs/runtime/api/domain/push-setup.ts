@@ -10,11 +10,28 @@ export const RUNTIME_PUSH_SETUP_CONFIG = Symbol.for('RuntimeApi.PushSetupConfig'
 /** Setups a default-branch push may start per environment per UTC day, when API_RUNTIME_PUSH_SETUP_DAILY_LIMIT does not say. */
 export const DEFAULT_PUSH_SETUP_DAILY_LIMIT = 12;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The least time between two setups a push starts: the day's allowance spread over the day (12 a day: one every 2 hours).
+ * A repository that pushes to main all day spent the allowance by mid-morning, and its template then fell behind main
+ * until the next UTC day; spaced, it is at most this far behind. Null when the push trigger is off.
+ */
+export function pushSetupSpacingMs(dailyLimit: number): number | null {
+    return dailyLimit > 0 ? Math.floor(DAY_MS / dailyLimit) : null;
+}
+
+/** When the environment's latest setup was asked for, whichever asked it (a push, or "Set up again"), in ms; undefined when never. */
+export function latestSetupAskedAt(productSetupRequestedAt: string | undefined, record: Pick<EnvironmentSetupRecord, 'requestedAt'> | null): number | undefined {
+    const at = [productSetupRequestedAt, record?.requestedAt].map((iso) => (iso ? Date.parse(iso) : NaN)).filter(Number.isFinite);
+    return at.length ? Math.max(...at) : undefined;
+}
+
 /** A setup no worker has touched for this long no longer holds a push back (a lost command must not block pushes for good). */
 export const PUSH_SETUP_STALE_MS = 2 * 60 * 60 * 1000;
 
 export interface PushSetupConfig {
-    /** Setups per environment per UTC day; 0 turns the push trigger off. A manual "Set up again" never counts. */
+    /** Setups per environment per UTC day, at most one per pushSetupSpacingMs; 0 turns the push trigger off. A manual "Set up again" never counts. */
     dailyLimit: number;
 }
 

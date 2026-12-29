@@ -10,6 +10,7 @@ import {
     PREVIEW_CEILING_MINUTES,
     PREVIEW_IDLE_MINUTES,
     PREVIEW_OFF_CODE,
+    PREVIEW_OPEN_PR_RECORD_DAYS,
     PREVIEW_REASONS,
     PREVIEW_RECORD_DAYS,
     type PreviewExpiryCause,
@@ -26,7 +27,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { safeFailure } from '@libs/runtime/telemetry/failure';
 import { CatalogMeter } from '@libs/runtime/telemetry/instruments';
 
-import type { PreviewRow, PreviewStore } from '../../shared/persistence/preview-store';
+import { OPEN_STATES, type PreviewRow, type PreviewStill, type PreviewStore } from '../../shared/persistence/preview-store';
 import { acquireWaitingForRoom } from '../env/capacity-wait';
 import type { EnvSessionEnvironmentInput } from '../env-session/env-session.service';
 import { recipeForClaimOf } from '../setup/recipe-for-claim';
@@ -128,6 +129,23 @@ function policyColumns(req: PreviewOpen) {
     };
 }
 
+const DAY = 24 * 60 * MINUTE;
+const oneDayEnd = (createdAt: string) => new Date(Date.parse(createdAt) + PREVIEW_RECORD_DAYS * DAY).toISOString();
+
+/** Whether this open keeps the record for the pull request's life: the API just read it open, with no newer Run. */
+const keepsRecord = (req: PreviewOpen) => !!(req.policy?.whilePullRequestOpen && req.runId && req.prNumber);
+
+/**
+ * When the record ends, decided again at every open: 30 days from this open
+ * while the org keeps a pull request's previews (the API just read the pull
+ * request as open), else one day from its creation, also for a row an
+ * earlier open kept longer.
+ */
+function recordEnd(req: PreviewOpen, createdAt: string, now: Date): string {
+    if (keepsRecord(req)) return new Date(now.getTime() + PREVIEW_OPEN_PR_RECORD_DAYS * DAY).toISOString();
+    return oneDayEnd(createdAt);
+}
+
 const firstHttp = (claim: Claim) => claim.manifest.expose.find((e) => e.kind === 'http');
 
 export class PreviewService {
@@ -176,13 +194,24 @@ export class PreviewService {
         const existing = await this.deps.store.getPreview(req.organizationId, req.previewId);
         if (existing) {
             if (existing.runId !== req.runId || existing.side !== req.side || existing.repositoryId !== req.repositoryId) throw notFound();
-            const row = await this.expireIfDue(existing);
-            if (row.state === 'expired') throw new PreviewError(409, 'preview_expired', row.reason ?? PREVIEW_REASONS.record);
-            const restarts = row.state === 'sleeping' || row.state === 'blocked' || row.state === 'stopped';
+            const expiresAt = recordEnd(req, existing.createdAt, this.now());
+            const row = await this.expireIfDue({ ...existing, expiresAt });
+            // Its age, or a newer Run the API no longer counts (cancelled), ended it: it opens again while the pull request lives. A close ended it for good.
+            const again = row.state === 'expired' && row.reason !== PREVIEW_REASONS.prClosed && keepsRecord(req);
+            if (row.state === 'expired' && !again) throw new PreviewError(409, 'preview_expired', row.reason ?? PREVIEW_REASONS.record);
+            // The machine a security event stopped stays stopped, through any link and for as long as the record lives.
+            if (row.state === 'stopped' && row.reason === PREVIEW_REASONS.security) throw new PreviewError(409, 'preview_expired', PREVIEW_REASONS.security);
+            const restarts = row.state === 'sleeping' || row.state === 'blocked' || row.state === 'stopped' || again;
             if (restarts && (await this.capReached(row.organizationId, policy.monthlyMachineMinutes))) throw new PreviewError(409, PREVIEW_CAP_CODE, PREVIEW_REASONS.cap);
             // A fresh token for this open and any wake within the next 50 minutes; the org's settings as they are now.
-            await this.deps.store.updatePreview(row.organizationId, row.previewId, { ...policy, appBindings: policy.withoutSecrets ? undefined : req.appBindings, sealedRepoToken: req.sealedRepoToken, tokenSealedAt: at, updatedAt: at });
-            if (restarts) await this.startAgain({ ...row, ...policy }, row.state === 'sleeping' ? 'woken' : 'started', req.openedBy);
+            const sealed = { appBindings: policy.withoutSecrets ? undefined : req.appBindings, sealedRepoToken: req.sealedRepoToken, tokenSealedAt: at };
+            const moved = await this.deps.store.updatePreview(row.organizationId, row.previewId, { ...policy, ...sealed, expiresAt, updatedAt: at }, [...OPEN_STATES, ...(restarts ? [row.state] : [])]);
+            if (!moved) {
+                // It ended since it was read: say so, and leave no secret on it.
+                const ended = (await this.deps.store.getPreview(req.organizationId, req.previewId)) ?? row;
+                throw new PreviewError(409, 'preview_expired', ended.reason ?? PREVIEW_REASONS.record);
+            }
+            if (restarts) await this.startAgain({ ...row, ...policy }, row.state === 'sleeping' ? 'woken' : 'started', { actor: req.openedBy, sealed });
             return previewView((await this.deps.store.getPreview(req.organizationId, req.previewId)) ?? row);
         }
         if (await this.capReached(req.organizationId, policy.monthlyMachineMinutes)) throw new PreviewError(409, PREVIEW_CAP_CODE, PREVIEW_REASONS.cap);
@@ -206,7 +235,7 @@ export class PreviewService {
             tokenSealedAt: at,
             createdAt: at,
             updatedAt: at,
-            expiresAt: new Date(this.now().getTime() + PREVIEW_RECORD_DAYS * 24 * 60 * MINUTE).toISOString(),
+            expiresAt: recordEnd(req, at, this.now()),
         };
         if (!(await this.deps.store.insertPreview(row))) {
             // Another open won the insert: answer what it made.
@@ -228,13 +257,14 @@ export class PreviewService {
     }
 
     /**
-     * A newer Run of the pull request (keepRunId: its own previews stay) or the
+     * A newer Run of the pull request (keepRunId: its own previews stay, and so
+     * do those of another environment than its environmentId) or the
      * pull request closing ends its Runs' previews (§5.2): their machines go
      * back and their sessions end; the host says why.
      */
-    async expirePullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; keepRunId?: string; why: 'newer_run' | 'pr_closed' }): Promise<number> {
+    async expirePullRequest(input: { organizationId: string; repositoryId: string; prNumber: number; environmentId?: string; keepRunId?: string; why: 'newer_run' | 'pr_closed' }): Promise<number> {
         let n = 0;
-        for (const row of await this.deps.store.openPreviewsOfPullRequest(input.organizationId, input.repositoryId, input.prNumber)) {
+        for (const row of await this.deps.store.openPreviewsOfPullRequest(input.organizationId, input.repositoryId, input.prNumber, input.environmentId)) {
             if (input.keepRunId && row.runId === input.keepRunId) continue;
             if (await this.end(row, 'expired', input.why === 'pr_closed' ? PREVIEW_REASONS.prClosed : PREVIEW_REASONS.newerRun, { cause: input.why })) n++;
         }
@@ -253,7 +283,8 @@ export class PreviewService {
     async status(ref: PreviewRef): Promise<PreviewView> {
         const row = await this.deps.store.getPreview(ref.organizationId, ref.previewId);
         if (!row) throw notFound();
-        return previewView(await this.expireIfDue(row));
+        // The row may be old by now: an open that renewed it since wins, and is what the caller sees.
+        return previewView(await this.expireIfDue(row, { expiresBy: this.now().toISOString() }));
     }
 
     /** POST /preview/stop: the opener or an owner (checked by the API). Ends its claim and its sessions. */
@@ -269,7 +300,7 @@ export class PreviewService {
     async tick(): Promise<{ woken: number; slept: number; renewed: number; rerouted: number; expired: number }> {
         const out = { woken: 0, slept: 0, renewed: 0, rerouted: 0, expired: 0 };
         const now = this.now().getTime();
-        const rows = await this.deps.store.listOpenPreviews(TICK_BATCH);
+        const rows = await this.deps.store.listDuePreviews(TICK_BATCH, { now: new Date(now).toISOString(), tokenSealedBefore: new Date(now - PREVIEW_TOKEN_WAKE_MS).toISOString() });
         // A security event on a live preview claim stops it before anything else (§5.3), as a Run halts on one.
         const live = rows.filter((r) => r.claimId && (r.state === 'ready' || r.state === 'starting'));
         // An unreadable security read stops nothing this tick (the next reads again, and a renew still answers a violation), but it is told.
@@ -287,12 +318,12 @@ export class PreviewService {
                     continue;
                 }
                 if (Date.parse(row.expiresAt) <= now) {
-                    await this.expireIfDue(row);
-                    out.expired++;
+                    if (await this.endByAge(row, { expiresBy: new Date(now).toISOString() })) out.expired++;
                     continue;
                 }
-                if ((row.state === 'sleeping' || row.state === 'blocked') && row.wakeRequestedAt) {
-                    if (await this.wake(row)) out.woken++;
+                if (row.state === 'sleeping' || row.state === 'blocked') {
+                    if (!row.wakeRequestedAt) await this.forgetSecrets(row);
+                    else if (await this.wake(row)) out.woken++;
                     continue;
                 }
                 if (row.state === 'starting' && now - Date.parse(row.updatedAt) > START_LOST_MS) {
@@ -324,11 +355,27 @@ export class PreviewService {
         return out;
     }
 
-    private async expireIfDue(row: PreviewRow): Promise<PreviewRow> {
+    private async expireIfDue(row: PreviewRow, still?: PreviewStill): Promise<PreviewRow> {
         if (!isOpenPreviewState(row.state) || Date.parse(row.expiresAt) > this.now().getTime()) return row;
-        const reason = PREVIEW_REASONS.record;
-        await this.end(row, 'expired', reason, { cause: 'max_age' });
-        return { ...row, state: 'expired', reason };
+        if (!(await this.endByAge(row, still)) && still) return (await this.deps.store.getPreview(row.organizationId, row.previewId)) ?? row;
+        return { ...row, state: 'expired', reason: PREVIEW_REASONS.record };
+    }
+
+    /** `still`: for a row read a while ago, which an open may have kept since. */
+    private endByAge(row: PreviewRow, still?: PreviewStill) {
+        return this.end(row, 'expired', PREVIEW_REASONS.record, { cause: 'max_age', still });
+    }
+
+    /** Past the wake window the sealed token and app secrets serve nothing: a record kept for weeks does not keep them, and the next open brings new ones. */
+    private async forgetSecrets(row: PreviewRow) {
+        await this.deps.store.updatePreview(
+            row.organizationId,
+            row.previewId,
+            { sealedRepoToken: undefined, appBindings: undefined, ...(row.state === 'sleeping' ? { reason: 'reopen' } : {}) },
+            [row.state],
+            // An open since the tick read the row brought a new token: that one stays.
+            { tokenSealedBefore: new Date(this.now().getTime() - PREVIEW_TOKEN_WAKE_MS).toISOString() },
+        );
     }
 
     private async wake(row: PreviewRow): Promise<boolean> {
@@ -370,12 +417,14 @@ export class PreviewService {
         this.log('error', 'preview.stopped', { previewId: row.previewId, claimId: row.claimId, why: 'security_event', signature });
     }
 
-    private async startAgain(row: PreviewRow, action: 'woken' | 'started', actor?: string): Promise<boolean> {
+    private async startAgain(row: PreviewRow, action: 'woken' | 'started', by: { actor?: string; sealed?: Pick<PreviewRow, 'appBindings' | 'sealedRepoToken' | 'tokenSealedAt'> } = {}): Promise<boolean> {
+        const { actor, sealed } = by;
         const at = this.now();
         const moved = await this.deps.store.updatePreview(
             row.organizationId,
             row.previewId,
-            { state: 'starting', starts: row.starts + 1, wakeRequestedAt: undefined, reason: undefined, claimId: undefined, cellId: undefined, target: undefined, leaseExpiresAt: undefined, claimHardExpiresAt: undefined, readyAt: undefined, routedAt: undefined, updatedAt: at.toISOString() },
+            // With the transition, so a tick forgetting the old token between the open and here never takes the new one.
+            { ...sealed, state: 'starting', starts: row.starts + 1, wakeRequestedAt: undefined, reason: undefined, claimId: undefined, cellId: undefined, target: undefined, leaseExpiresAt: undefined, claimHardExpiresAt: undefined, readyAt: undefined, routedAt: undefined, updatedAt: at.toISOString() },
             [row.state],
         );
         if (!moved) return false;
@@ -407,6 +456,12 @@ export class PreviewService {
         }
     }
 
+    /** Whether the preview is still in this start: not stopped, expired nor started again since. */
+    private async startingStill(row: PreviewRow): Promise<boolean> {
+        const current = await this.deps.store.getPreview(row.organizationId, row.previewId);
+        return current?.state === 'starting' && current.starts === row.starts;
+    }
+
     /** Boots one claim for the preview and routes it; any outcome but ready leaves it blocked with the reason. */
     private async start(row: PreviewRow, startedAt: number) {
         const loaded = servingSetup(await this.deps.setups.get(row.environmentId));
@@ -418,10 +473,18 @@ export class PreviewService {
         // The recipe and build files from the setup's record, as a Run boots them (run-requested.handler.ts): an authored
         // recipe's compose file is not in the repository, and without them the cell answers compose_load.
         const recipe = recipeForClaimOf(setup.recipe);
+        // Ended (or started again) while it waits for its machine: it stops asking, and the fleet drops the host once the ask lapses.
+        const waiting = new AbortController();
+        // Read before every ask, whatever the last one answered. A read that failed ends nothing.
+        const acquire: EnvironmentRuntime['acquire'] = async (req) => {
+            if (!(await this.startingStill(row).catch(() => true))) waiting.abort();
+            waiting.signal.throwIfAborted();
+            return env.acquire(req);
+        };
         let claim: Claim;
         try {
             const r = await acquireWaitingForRoom(
-                env,
+                { acquire },
                 {
                     organizationId: row.organizationId,
                     environmentId: row.environmentId,
@@ -430,6 +493,7 @@ export class PreviewService {
                     ref: { side: row.side, sha: row.sha },
                     consumer: 'preview',
                     idempotencyKey: `preview:${row.previewId}:${row.starts}`,
+                    previewStart: { previewId: row.previewId, start: row.starts },
                     ...(recipe ? { recipe } : {}),
                     ...(setup.machineSize ? { size: setup.machineSize } : {}),
                     // A fork's PR side: none of the environment's approved hosts, none of the org's secrets.
@@ -438,7 +502,7 @@ export class PreviewService {
                     ...(!row.withoutSecrets && !row.forkPullRequest ? { previewSecrets: true } : {}),
                     ...(canaries.length ? { canaries } : {}),
                 },
-                { until: this.now().getTime() + (this.deps.capacityWaitMs ?? 10 * MINUTE), now: this.now, ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}) },
+                { until: this.now().getTime() + (this.deps.capacityWaitMs ?? 10 * MINUTE), now: this.now, signal: waiting.signal, ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}) },
             );
             if (isBlocked(r.claim)) {
                 const capacity = 'capacity' in r.claim && r.claim.capacity;
@@ -446,11 +510,11 @@ export class PreviewService {
             }
             claim = r.claim;
         } catch (e) {
+            if (waiting.signal.aborted) return;
             this.log('warn', 'preview.start_failed', { previewId: row.previewId, error: safeFailure(e) });
             return this.block(row, 'No cell could take this preview now. Open it again in a minute.');
         }
-        const current = await this.deps.store.getPreview(row.organizationId, row.previewId);
-        if (!current || current.state !== 'starting' || current.starts !== row.starts) {
+        if (!(await this.startingStill(row))) {
             // Stopped (or started again) while booting: give the machines back at once.
             await this.giveBack(env, row, claim.claimId);
             return;
@@ -532,14 +596,15 @@ export class PreviewService {
      * redelivered close or a second newer Run ends nothing more): its claim is
      * unrouted and released, its sessions end, and one audit row names the cause.
      */
-    private async end(row: PreviewRow, state: 'stopped' | 'expired', reason: string, by: { actor?: string; cause?: PreviewExpiryCause } = {}): Promise<boolean> {
-        const { actor, cause } = by;
+    private async end(row: PreviewRow, state: 'stopped' | 'expired', reason: string, by: { actor?: string; cause?: PreviewExpiryCause; still?: PreviewStill } = {}): Promise<boolean> {
+        const { actor, cause, still } = by;
         const at = this.now().toISOString();
         const moved = await this.deps.store.updatePreview(
             row.organizationId,
             row.previewId,
             { state, reason, wakeRequestedAt: undefined, claimId: undefined, cellId: undefined, target: undefined, leaseExpiresAt: undefined, claimHardExpiresAt: undefined, routedAt: undefined, appBindings: undefined, sealedRepoToken: undefined, updatedAt: at },
-            ['starting', 'ready', 'sleeping', 'blocked'],
+            OPEN_STATES,
+            still,
         );
         if (!moved) return false;
         this.entered(row, state);

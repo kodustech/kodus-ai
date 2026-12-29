@@ -19,6 +19,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/drivers/dockergvisor/toollayer"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/guest"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/test/conformance"
 )
 
 // A tool layer on runsc (docs/runtime/persistent-state.md sections 4 and 8.2):
@@ -48,6 +49,7 @@ func TestAToolLayerIsBuiltCleanAndMountedReadOnly(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	e := startEgress(t, dir, "kodus-egress-layer")
+	pushed := conformance.NewPushedEgress(e.push)
 	d, err := dockergvisor.New(ctx, dockercli.CLI{}, dockergvisor.Config{
 		CellID: cell, HolderImage: "alpine:3.20", SandboxImage: image,
 		WorkDir: filepath.Join(dir, "cell"), EgressContainer: e.name,
@@ -124,7 +126,7 @@ func TestAToolLayerIsBuiltCleanAndMountedReadOnly(t *testing.T) {
 	prefix := path.Join(driver.ToolLayerMountDir, id)
 	home := "/workspace/.kcli/" + id
 	env := "HOME=" + home + " PATH=" + prefix + "/.local/bin:/usr/local/bin:/usr/bin:/bin NPM_CONFIG_PREFIX=" + prefix + "/.local NPM_CONFIG_CACHE=" + home + "/.cache/npm NPM_CONFIG_REGISTRY=https://" + registry + "/"
-	if err := (pushedEgress{e}).Allow(ctx, "claim-layer-a", org, builderNet, []string{builderRef.PrivateAddress}, []string{registry}); err != nil {
+	if err := pushed.Allow(ctx, "claim-layer-a", org, builderNet, []string{builderRef.PrivateAddress}, []string{registry}); err != nil {
 		t.Fatal(err)
 	}
 	if r := run("set -eu; mkdir -p " + prefix + "/.local/bin " + home + "/.cache/npm; cd " + prefix + "; /usr/bin/env -i " + env + " /usr/bin/timeout -k 5 300 npm install -g --ignore-scripts " + pkg); r.ExitCode != 0 {
@@ -134,7 +136,7 @@ func TestAToolLayerIsBuiltCleanAndMountedReadOnly(t *testing.T) {
 	if r := run("wget -q -T 5 -O /dev/null https://example.com/ 2>&1; echo $?"); strings.TrimSpace(r.Stdout) == "0" {
 		t.Fatal("the builder reached a host that is not its registry")
 	}
-	if err := (pushedEgress{e}).Allow(ctx, "claim-layer-a", org, builderNet, []string{builderRef.PrivateAddress}, nil); err != nil {
+	if err := pushed.Allow(ctx, "claim-layer-a", org, builderNet, []string{builderRef.PrivateAddress}, nil); err != nil {
 		t.Fatal(err)
 	}
 	built, err := layers.Ingest(ctx, org, builderRef, build, driver.ToolLayerIntegrity{LockfileIntegrity: true})

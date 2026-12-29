@@ -26,9 +26,11 @@ export const IMPORT_GRAPH_LIMITS = {
      * Code files one call reads (the changed files at the head not counted), by
      * default; a caller may give another budget (ImportGraphBudget). 400 reads
      * found an HTTP route for 17/61 diffs of the corpus, 2,000 for 30/61; the
-     * wall-clock cap below bounds the call whatever the budget.
+     * wall-clock cap below bounds the call whatever the budget. 1,000 ran out
+     * on most rounds of a large monorepo, before a route of the changed files
+     * was found, and the planner then declined them.
      */
-    reads: 1_000,
+    reads: 2_000,
     /**
      * Reads, past `reads`, the entry finder spends looking above the routes it found (the app that mounts
      * them, the Firebase export and the index that names it): the files nearest those routes.
@@ -36,6 +38,12 @@ export const IMPORT_GRAPH_LIMITS = {
     entryReads: 160,
     /** The most reads a caller's budget may ask for. */
     maxReads: 5_000,
+    /**
+     * The read budget once the base reader has read files one platform call each (RepoReader.singleReads: a Git
+     * platform with no batch read, where every read is a REST call against the installation's rate limit, shared with
+     * the code review): the budget before 2,000, whatever the caller gave, once most of what it read was single calls.
+     */
+    singleCallReads: 1_000,
     /** tsconfig/jsconfig/package.json files read to resolve aliases and workspace packages. */
     configReads: 60,
     /**
@@ -69,9 +77,12 @@ export const IMPORT_GRAPH_LIMITS = {
      * Time one call spends reading before it answers with what it read. A batched Git API read takes about 1.7 s per 50
      * files: a monorepo where the page that renders a shared component sits in another workspace (a component of
      * packages/ rendered by an app's file-routed page, 3 hops) needed 800 reads, about 42 s; 15 s stopped at 350 reads with
-     * no route and the planner gave up on the file. The plan round's own call allows 4 minutes.
+     * no route and the planner gave up on the file. 1,000 reads of a large monorepo took 40-60 s, so 2,000 need about
+     * 100 s. One deadline holds for every reading phase of a call (the tree, the walk, the reads above the routes:
+     * ReachSource.deadline), and the entry finder's own 15 s follow: about 115 s of the plan round's 4 minutes
+     * (TEST_PLANNER_TIMEOUT_MS), leaving the model more than half.
      */
-    millis: 60_000,
+    millis: 100_000,
     /**
      * Reader calls one call makes (tree, listings, reads, batch reads), by
      * default; a caller may give another bound (ImportGraphBudget). With a
@@ -122,6 +133,12 @@ interface CommitGraph {
     ctx: ResolveContext;
     /** Files read at this commit; null when the read gave nothing. */
     nodes: Map<string, GraphNode | null>;
+    /**
+     * The deadline passed, a listing or config read failed, or the calls ran out while the tree and the configs were read:
+     * the tree may be partial and the aliases and workspace packages missing, so the graph serves the call that built it
+     * and is never kept for another.
+     */
+    cut?: true;
 }
 
 /** What the planner kept of the commits it read, by a key that names one commit of one repository. */
@@ -185,6 +202,8 @@ class Spend {
     fetched = 0;
     /** Files whose read failed (a failed readMany counts each file it asked): they read as none, and the round's log says how many. */
     failed = 0;
+    /** A listing or a config read failed, or found no call left: the graph built from it may lack files or aliases. */
+    lost = false;
     scanned = 0;
     private sinceYield = 0;
     constructor(readonly maxCalls: number) {}
@@ -310,7 +329,7 @@ async function treeOf(reader: RepoReader, changed: string[], deadline: number, s
             chunk.forEach((d) => seen.add(d));
             listed += chunk.length;
             spend.calls += chunk.length;
-            const listings = await Promise.all(chunk.map((d) => reader.list(d).catch(() => (failures++, [] as string[]))));
+            const listings = await Promise.all(chunk.map((d) => reader.list(d).catch(() => (failures++, (spend.lost = true), [] as string[]))));
             chunk.forEach((dir, k) => {
                 for (const e of listings[k]) {
                     const full = dir ? `${dir}/${e}` : e;
@@ -328,17 +347,19 @@ async function treeOf(reader: RepoReader, changed: string[], deadline: number, s
     return out;
 }
 
-async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, changed: readonly string[] = [], known?: FileTexts): Promise<ResolveContext> {
+async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, deadline: number, changed: readonly string[] = [], known?: FileTexts): Promise<ResolveContext> {
+    // Past the call's deadline no config is read: an unread config resolves no alias, as an unreadable one.
+    const late = () => Date.now() > deadline;
     const found = paths.filter((p) => CONFIG_FILE.test(p) && !SKIPPED_DIR.test(p)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
     // The declaration of the workspaces (root package.json, pnpm-workspace.yaml) is read first: it says which manifests are packages.
     // A reader of many files at once gets the first configs in one call (the root ones sort first); a config one of them
     // extends is read on its own.
-    const prefetched = reader.readMany ? await readAll(reader, found.slice(0, IMPORT_GRAPH_LIMITS.configReads), spend, known) : new Map<string, string | null>();
+    const prefetched = reader.readMany && !late() ? await readAll(reader, found.slice(0, IMPORT_GRAPH_LIMITS.configReads), spend, known) : new Map<string, string | null>();
     const readFirst = async (p: string) => {
         if (prefetched.has(p)) return prefetched.get(p)!;
-        if (!found.includes(p) || spend.callsLeft <= 0) return null;
+        if (!found.includes(p) || spend.callsLeft <= 0 || late()) return null;
         spend.calls++;
-        const t = await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null);
+        const t = await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => ((spend.lost = true), null));
         prefetched.set(p, t);
         return t;
     };
@@ -356,7 +377,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     const workspaceFirst = [...manifests.filter(holdsChange), ...manifests.filter((p) => !holdsChange(p))].slice(0, WORKSPACE_MANIFEST_READS);
     if (reader.readMany) {
         const missing = workspaceFirst.filter((p) => !prefetched.has(p));
-        if (missing.length) for (const [p, t] of await readAll(reader, missing, spend, known)) prefetched.set(p, t);
+        if (missing.length && !late()) for (const [p, t] of await readAll(reader, missing, spend, known)) prefetched.set(p, t);
     }
     const first = new Set(workspaceFirst);
     const configs = [...workspaceFirst, ...found.filter((p) => !first.has(p) && p !== 'pnpm-workspace.yaml')];
@@ -366,7 +387,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
         if (texts.size >= IMPORT_GRAPH_LIMITS.configReads) return null;
         texts.set(p, null);
         // An unreadable config resolves no alias: imports through it stay unresolved, never invented.
-        const t = prefetched.has(p) ? prefetched.get(p)! : spend.callsLeft > 0 ? (spend.calls++, await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null)) : null;
+        const t = prefetched.has(p) ? prefetched.get(p)! : spend.callsLeft > 0 && !late() ? (spend.calls++, await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => ((spend.lost = true), null))) : null;
         texts.set(p, t);
         return t;
     };
@@ -386,11 +407,16 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     return { files, aliases, packages };
 }
 
-async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, known?: FileTexts): Promise<CommitGraph | undefined> {
-    const paths = await treeOf(reader, changed, Date.now() + IMPORT_GRAPH_LIMITS.millis, spend);
+async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, deadline: number, known?: FileTexts): Promise<CommitGraph | undefined> {
+    const paths = await treeOf(reader, changed, deadline, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
-    return { paths, files, ctx: await contextOf(reader, paths, files, spend, changed, known), nodes: new Map() };
+    const failedBefore = spend.failed;
+    const ctx = await contextOf(reader, paths, files, spend, deadline, changed, known);
+    // Cut: the deadline passed, a listing or config read failed (a 429 or 5xx), or the calls ran out while the tree and
+    // configs were read. Such a graph may lack aliases or packages, so it serves this call only and is built again next.
+    const cut = Date.now() >= deadline || spend.lost || spend.failed > failedBefore || spend.callsLeft <= 0;
+    return { paths, files, ctx, nodes: new Map(), ...(cut ? { cut: true as const } : {}) };
 }
 
 /** The node of a file read, scanned for imports and routes; the scan's bytes are counted, and the event loop gets a turn between files. */
@@ -514,7 +540,7 @@ export async function routesReaching(
     changedPaths: readonly string[],
     targets: readonly string[] = changedPaths,
 ): Promise<Record<string, ReachedRoute[]>> {
-    return (await reachGraph(source, changedPaths, targets))?.routes ?? {};
+    return (await reachGraph(withDeadline(source), changedPaths, targets))?.routes ?? {};
 }
 
 /**
@@ -530,10 +556,21 @@ type ReachSource = {
     texts?: { base: FileTexts; head: FileTexts };
     signal?: AbortSignal;
     budget?: ImportGraphBudget;
+    /**
+     * When the whole call stops reading (epoch ms): one deadline for every phase (tree, walk, the reads above the
+     * routes), so the call never spends more than IMPORT_GRAPH_LIMITS.millis reading whatever phase it is in.
+     */
+    deadline?: number;
 };
 
+/** A source whose reading deadline is set. */
+type TimedSource = ReachSource & { deadline: number };
+
+/** The source with its one reading deadline, set at the first phase that runs. */
+const withDeadline = <T extends { deadline?: number }>(source: T): T & { deadline: number } => ({ ...source, deadline: source.deadline ?? Date.now() + IMPORT_GRAPH_LIMITS.millis });
+
 /** The routes reaching each target, and the graph they were found in (for the entry finder). */
-async function reachGraph(source: ReachSource, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
+async function reachGraph(source: TimedSource, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
     const wanted = targets.filter(isGraphFile);
     if (!wanted.length) return undefined;
     try {
@@ -541,15 +578,14 @@ async function reachGraph(source: ReachSource, changedPaths: readonly string[], 
         const spend = new Spend(importGraphCallsOf(source.budget));
         let pending = source.cacheKey ? cache.get(source.cacheKey) : undefined;
         if (pending === undefined) {
-            pending = commitGraph(source.base, [...changedPaths], spend, source.texts?.base);
+            pending = commitGraph(source.base, [...changedPaths], spend, source.deadline, source.texts?.base);
             if (source.cacheKey) cache.set(source.cacheKey, pending);
         }
         // No graph adds no route, so the plan is unchanged and the file stays unmapped (never settled).
         const g = await pending.catch(() => undefined);
-        if (!g) {
-            if (source.cacheKey) cache.delete(source.cacheKey);
-            return undefined;
-        }
+        // No graph, or a cut one (deadline, failed read, calls out), is not kept: the next round builds it again.
+        if ((!g || g.cut) && source.cacheKey) cache.delete(source.cacheKey);
+        if (!g) return undefined;
         return await reach(source, g, changedPaths, wanted, spend);
     } catch {
         // Same fail-safe as an unlistable tree: nothing found leaves the prompt and the unmapped files as they were.
@@ -568,7 +604,7 @@ interface Reached {
 }
 
 /**
- * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the 60 s cap
+ * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the time cap
  * (`time`), the read budget (`reads`), the call bound (`calls`), the byte bound (`scan`), nothing left to read
  * (`exhausted`), or no graph at all (`no_graph`: no tree, no JS/TS target). Logged with the planner round, so an
  * empty answer says which bound cut it short.
@@ -582,6 +618,9 @@ export interface GraphOutcome {
     /** Files whose read failed and so read as none (an edge the graph lost); absent when none failed. */
     readFailures?: number;
 }
+
+/** The stops where the walk ran out of a budget before the routes or the end of the repository: what it did not read could still reach a route. */
+export const GRAPH_BUDGET_STOPS: ReadonlySet<GraphOutcome['stopped']> = new Set<GraphOutcome['stopped']>(['reads', 'time', 'calls', 'scan']);
 
 /**
  * The HTTP entry points that reach each changed target: the routes of the
@@ -597,14 +636,15 @@ export async function entriesReaching(
     targets: readonly string[],
     changedLines: (path: string) => readonly number[] = () => [],
 ): Promise<{ routes: Record<string, ReachedRoute[]>; entries: Record<string, EntryCandidate[]>; graph: GraphOutcome }> {
-    const reached = await reachGraph(source, changedPaths, targets);
+    const timed = withDeadline(source);
+    const reached = await reachGraph(timed, changedPaths, targets);
     if (!reached) return { routes: {}, entries: {}, graph: { stopped: 'no_graph', reads: 0, calls: 0 } };
     const entries: Record<string, EntryCandidate[]> = {};
     const routes: Record<string, ReachedRoute[]> = { ...reached.routes };
     try {
         const { nodes, view, changedTexts, spend } = reached;
         const started = Date.now();
-        await readAbove(source, reached, Object.values(reached.routes).flat().map((r) => r.file), IMPORT_GRAPH_LIMITS.entryReads, started);
+        await readAbove(timed, reached, Object.values(reached.routes).flat().map((r) => r.file), IMPORT_GRAPH_LIMITS.entryReads);
         const rev = reverseEdges(nodes);
         const bindings = bindingsOf(nodes);
         const read = async (paths: string[]) => {
@@ -654,7 +694,7 @@ export async function entriesReaching(
  * `reads` files: the app that mounts a router and the index that exports a function live near it and are
  * never read when the routes alone settle the plan.
  */
-async function readAbove(source: ReachSource, r: Reached, routeFiles: string[], reads: number, started: number): Promise<void> {
+async function readAbove(source: TimedSource, r: Reached, routeFiles: string[], reads: number): Promise<void> {
     const { nodes, view: g, spend } = r;
     const near = [...new Set(routeFiles)];
     if (!near.length) return;
@@ -662,7 +702,7 @@ async function readAbove(source: ReachSource, r: Reached, routeFiles: string[], 
     const dirSegs = new Map<string, string[]>();
     const segsOf = (d: string) => dirSegs.get(d) ?? (dirSegs.set(d, d ? d.split('/') : []), dirSegs.get(d)!);
     let done = 0;
-    while (done < reads && Date.now() - started < IMPORT_GRAPH_LIMITS.millis && source.signal?.aborted !== true && spend.callsLeft > 0 && spend.scanLeft > 0) {
+    while (done < reads && Date.now() < source.deadline && source.signal?.aborted !== true && spend.callsLeft > 0 && spend.scanLeft > 0) {
         const rest = unread();
         if (!rest.length) return;
         // Files above a route: the importers known so far of every file the routes sit in, up to a few hops.
@@ -702,15 +742,20 @@ function projectOf(text: string | null): string | undefined {
 }
 
 async function reach(
-    source: Pick<ReachSource, 'base' | 'head' | 'texts' | 'signal' | 'budget'>,
+    source: Pick<TimedSource, 'base' | 'head' | 'texts' | 'signal' | 'budget' | 'deadline'>,
     g: CommitGraph,
     changedPaths: readonly string[],
     wanted: string[],
     spend: Spend,
 ): Promise<Reached> {
-    const started = Date.now();
     const maxReads = importGraphReadsOf(source.budget);
-    const outOfTime = () => Date.now() - started > IMPORT_GRAPH_LIMITS.millis || source.signal?.aborted === true;
+    // A platform that reads one call a file spends the shared rate limit: once most reads were single calls (a batch that
+    // leaves out a few large files does not count), the walk keeps the lower budget.
+    const readCap = () => {
+        const mostlySingle = (source.base.singleReads?.() ?? 0) * 2 > Math.max(reads, IMPORT_GRAPH_LIMITS.batch);
+        return mostlySingle ? Math.min(maxReads, IMPORT_GRAPH_LIMITS.singleCallReads) : maxReads;
+    };
+    const outOfTime = () => Date.now() > source.deadline || source.signal?.aborted === true;
     const changed = new Set(changedPaths.filter(isGraphFile));
     // The changed files as the PR has them; the base graph never stores them.
     const nodes = new Map(g.nodes);
@@ -727,7 +772,7 @@ async function reach(
     const segsOf = (d: string) => dirSegs.get(d) ?? (dirSegs.set(d, d ? d.split('/') : []), dirSegs.get(d)!);
     let reads = 0;
     let stopped: GraphOutcome['stopped'] | undefined;
-    while (reads < maxReads && !outOfTime() && spend.callsLeft > 0 && spend.scanLeft > 0) {
+    while (reads < readCap() && !outOfTime() && spend.callsLeft > 0 && spend.scanLeft > 0) {
         // Read next the unread files nearest what the walk has reached so far (routes-looking files first).
         const rev = reverseEdges(nodes);
         const reached = new Set<string>();
@@ -761,7 +806,7 @@ async function reach(
         const batch = unread
             .map((p) => [p, rank(p)] as const)
             .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
-            .slice(0, Math.min(IMPORT_GRAPH_LIMITS.batch, maxReads - reads))
+            .slice(0, Math.min(IMPORT_GRAPH_LIMITS.batch, readCap() - reads))
             .map(([p]) => p);
         // A reader of many files at once reads the whole batch in one call; else one call a file, a few at a time,
         // the clock checked between them.
@@ -786,6 +831,6 @@ async function reach(
         const routes = walk(t, nodes, rev).routes.slice(0, IMPORT_GRAPH_LIMITS.routesPerFile);
         if (routes.length) out[t] = routes;
     }
-    stopped ??= outOfTime() ? 'time' : reads >= maxReads ? 'reads' : spend.callsLeft <= 0 ? 'calls' : spend.scanLeft <= 0 ? 'scan' : 'routes';
+    stopped ??= outOfTime() ? 'time' : reads >= readCap() ? 'reads' : spend.callsLeft <= 0 ? 'calls' : spend.scanLeft <= 0 ? 'scan' : 'routes';
     return { routes: out, nodes, view, changedTexts, spend, graph: { stopped, reads, calls: spend.calls } };
 }

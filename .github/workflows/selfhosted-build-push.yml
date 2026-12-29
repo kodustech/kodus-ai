@@ -63,6 +63,10 @@ concurrency:
     group: selfhosted-release
     cancel-in-progress: false
 
+# Least privilege by default; each job declares what it needs.
+permissions:
+    contents: read
+
 jobs:
     # ----------------------------------------------------------------
     # Cloud gate (scheduled Friday train only): run the FULL cloud matrix

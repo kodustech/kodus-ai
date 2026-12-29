@@ -424,6 +424,39 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect((await pool.query(`SELECT snapshot_gone_at FROM runtime.runtime_env_templates WHERE snapshot_name = 'snap-g-f'`)).rows[0].snapshot_gone_at).toBeNull();
     });
 
+    it("names a purged organization's snapshots once due, counts them as held, and ends each when it is gone (a second removal when a build was in flight)", async () => {
+        const store = new PgTemplateStore(pool);
+        const mine = async () => (await store.strandedSnapshots(100)).filter((n) => n.startsWith('snap-u-')).sort();
+        const queued = async () => (await pool.query(`SELECT snapshot_name, again_at IS NOT NULL AS again, remove_after > now() AS later FROM runtime.runtime_snapshot_removals WHERE snapshot_name LIKE 'snap-u-%' ORDER BY 1`)).rows;
+        const before = await store.savedSnapshots();
+        await pool.query(
+            `INSERT INTO runtime.runtime_snapshot_removals (snapshot_name, remove_after, again_at) VALUES
+               ('snap-u-now', now(), NULL), ('snap-u-later', now() + interval '1 hour', NULL), ('snap-u-twice', now(), now() + interval '3 hours'), ('snap-u-served', now(), NULL)`,
+        );
+        // A template that serves the same name again (the organization came back) is never cut under it.
+        const served = { organizationId: 'org-u', environmentId: 'env-u', poolId: 'p', cellBase: 'v47', fingerprint: 'e1'.repeat(32), name: 'snap-u-served' };
+        await store.begin(served);
+        await store.promote(served);
+        expect(await mine()).toEqual(['snap-u-now', 'snap-u-twice']);
+        expect(await store.savedSnapshots()).toBe(before + 4);
+        // The purged names come before the rest when the pass takes only a few.
+        expect((await store.strandedSnapshots(2)).sort()).toEqual(['snap-u-now', 'snap-u-twice']);
+
+        await store.markSnapshotGone('snap-u-now');
+        await store.markSnapshotGone('snap-u-twice');
+        expect(await mine()).toEqual([]);
+        expect(await queued()).toEqual([
+            { snapshot_name: 'snap-u-later', again: false, later: true },
+            { snapshot_name: 'snap-u-served', again: false, later: false },
+            { snapshot_name: 'snap-u-twice', again: false, later: true },
+        ]);
+        await pool.query(`UPDATE runtime.runtime_snapshot_removals SET remove_after = now() WHERE snapshot_name = 'snap-u-twice'`);
+        expect(await mine()).toEqual(['snap-u-twice']);
+        await store.markSnapshotGone('snap-u-twice');
+        expect((await queued()).map((r) => r.snapshot_name)).toEqual(['snap-u-later', 'snap-u-served']);
+        await pool.query(`DELETE FROM runtime.runtime_snapshot_removals WHERE snapshot_name LIKE 'snap-u-%'`);
+    });
+
     it('a failed freshness rebuild backs off, a watchdog-ended one does not, and the ready template keeps serving', async () => {
         const store = new PgTemplateStore(pool);
         const inputKey = '5'.repeat(64);

@@ -25,6 +25,11 @@ import { IntegrationConfigEntity } from '@libs/integrations/domain/integrationCo
 import { IIntegrationConfig } from '@libs/integrations/domain/integrationConfigs/interfaces/integration-config.interface';
 
 import { IntegrationConfigModel } from './schemas/integrationConfig.model';
+import { createLogger } from '@libs/core/log/logger';
+
+// A failure is reported through the logger, which keeps a statement's
+// bound values and a request's headers out of the output.
+const failureLogger = createLogger('IntegrationConfigRepository');
 
 @Injectable()
 export class IntegrationConfigRepository implements IIntegrationConfigRepository {
@@ -86,7 +91,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 )
                 .execute();
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'savePrivateChannel failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
         }
     }
 
@@ -126,7 +135,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 IntegrationConfigEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'find failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
         }
     }
 
@@ -171,7 +184,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 IntegrationConfigEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findOne failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
         }
     }
 
@@ -198,7 +215,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
 
             return mapSimpleModelToEntity(response, IntegrationConfigEntity);
         } catch (err) {
-            console.log(err);
+            failureLogger.error({
+                message: 'findByOrganizationName failed',
+                context: 'IntegrationConfigRepository',
+                error: err,
+            });
         }
     }
 
@@ -221,7 +242,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
 
             return mapSimpleModelToEntity(response, IntegrationConfigEntity);
         } catch (err) {
-            console.log(err);
+            failureLogger.error({
+                message: 'findByInstallId failed',
+                context: 'IntegrationConfigRepository',
+                error: err,
+            });
         }
     }
 
@@ -241,7 +266,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 IntegrationConfigEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findById failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
         }
     }
 
@@ -285,7 +314,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 IntegrationConfigEntity,
             );
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'findIntegrationConfigWithTeams failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
             return [];
         }
     }
@@ -327,7 +360,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
                 );
             }
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'create failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
         }
     }
 
@@ -379,7 +416,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
 
             return undefined;
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'update failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
         }
     }
 
@@ -427,7 +468,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
             // a configuration problem and send the operator hunting for an
             // integration that exists. Empty result and failed query have to
             // stay distinguishable.
-            console.log(error);
+            failureLogger.error({
+                message: 'findByOrganizationAndConfigKey failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
             throw error;
         }
     }
@@ -479,7 +524,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
             // failed query as a missing configuration. A read that fails has
             // to stay distinguishable from a read that found nothing - the
             // caller decides what its own surface does with the rejection.
-            console.log(error);
+            failureLogger.error({
+                message: 'findOneIntegrationConfigWithIntegrations failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
             throw error;
         }
     }
@@ -585,7 +634,11 @@ export class IntegrationConfigRepository implements IIntegrationConfigRepository
         try {
             await this.integrationConfigRepository.delete(uuid);
         } catch (error) {
-            console.log(error);
+            failureLogger.error({
+                message: 'delete failed',
+                context: 'IntegrationConfigRepository',
+                error,
+            });
             // Surface the failure so the integration delete that depends on
             // these rows being gone doesn't proceed against a stale config.
             throw error;

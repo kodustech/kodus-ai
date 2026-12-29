@@ -409,29 +409,6 @@ export class GitHubProvider extends BaseProvider {
         };
     }
 
-    private async closeOpenPRsBetween(
-        head: string,
-        base: string,
-    ): Promise<void> {
-        // GitHub's list-PRs `head` filter expects `owner:branch` form.
-        const owner = this.repoFullName.split('/')[0];
-        const headRef = `${owner}:${head}`;
-        const resp = await http<Array<{ number: number; state: string }>>(
-            `${this.apiBase}/repos/${this.repoFullName}/pulls?state=open&head=${encodeURIComponent(headRef)}&base=${encodeURIComponent(base)}&per_page=10`,
-            { headers: this.headers() },
-        );
-        for (const pr of resp.body ?? []) {
-            await http(
-                `${this.apiBase}/repos/${this.repoFullName}/pulls/${pr.number}`,
-                {
-                    method: 'PATCH',
-                    headers: this.headers(),
-                    body: { state: 'closed' },
-                },
-            );
-        }
-    }
-
     async cleanupStaleE2EArtifacts(): Promise<{ closed: number }> {
         // Paginate /pulls?state=open until we've seen them all. The test
         // repo is small (~10s of historical PRs) so a single page of 100

@@ -13,6 +13,11 @@ path "sys/mounts/runtime-kv" {
   capabilities = ["create", "update"]
 }
 
+# The mount's settings (versions kept per secret), never a secret: no data or metadata path is here.
+path "runtime-kv/config" {
+  capabilities = ["read", "update"]
+}
+
 path "sys/auth/approle" {
   capabilities = ["create", "update", "sudo"]
 }

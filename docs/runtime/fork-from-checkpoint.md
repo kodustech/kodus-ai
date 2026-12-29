@@ -344,8 +344,8 @@ ceiling, refresh trigger, placement wait) depends on it.
    review closes, or wait. Everything in idea 1 is gated by it.
 2. **Refresh the template on default-branch pushes** (step 9): **decided, yes** (owner approved). Limits: default branch of a
    repository already in an environment only; coalesced per environment; 12 setups per environment per UTC day
-   (`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`; a manual "Set up again" is not counted); GitHub only until setup reads the other
-   platforms (R6).
+   (`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`; a manual "Set up again" is not counted), at most one per 24 h / limit after the
+   latest setup so a busy main does not spend the day by mid-morning; GitHub only until setup reads the other platforms (R6).
 3. **Placement strictness.** Soft rank with a cold fallback (this design), a bounded wait for the holder, or both sides
    required on the same cell.
 4. **Round ceiling** (step 8): how many seconds of boot path a round may cost before the environment keeps compose resets.

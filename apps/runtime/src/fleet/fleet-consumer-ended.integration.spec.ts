@@ -127,6 +127,8 @@ const GRACE = 5 * 60_000;
         await demand('p-wait', 'run:org-a/r-lapsed/pr', { expiresIn: '-1 minute' });
         await demand('p-wait', 'run:org-a/r-failed/pr', { failed: true });
         await demand('p-other', 'run:org-a/r-other/pr');
+        // A preview waits for room like a suite does: it never takes a push's host.
+        await demand('p-wait', 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1');
         expect(await store.runWaitingForRoom('p-wait')).toBe(false);
         await demand('p-wait', 'run:org-a/r-waiting/pr');
         expect(await store.runWaitingForRoom('p-wait')).toBe(true);

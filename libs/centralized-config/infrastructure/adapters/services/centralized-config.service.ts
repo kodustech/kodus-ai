@@ -2620,6 +2620,7 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                         organizationAndTeamData.organizationId,
                         actor,
                         true,
+                        organizationAndTeamData.teamId,
                     );
 
                     syncedCount++;

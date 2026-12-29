@@ -1,4 +1,7 @@
-import type { UpdateSuggestionOptions } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
+import type {
+    SuggestionWrite,
+    UpdateSuggestionOptions,
+} from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
@@ -51,6 +54,12 @@ export interface IPullRequestsService extends IPullRequestsRepository {
         updateData: Partial<ISuggestion>,
         organizationAndTeamData: OrganizationAndTeamData,
         options?: UpdateSuggestionOptions,
+    ): Promise<PullRequestsEntity | null>;
+
+    updateSuggestionsOfPullRequest(
+        writes: SuggestionWrite[],
+        organizationAndTeamData: OrganizationAndTeamData,
+        options: { pullRequestId?: string; projection?: string[] },
     ): Promise<PullRequestsEntity | null>;
 
     aggregateAndSaveDataStructure(

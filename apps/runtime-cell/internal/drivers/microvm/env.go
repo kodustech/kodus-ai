@@ -185,11 +185,7 @@ func stderrOf(r protocol.SandboxResult) string {
 	if r.Exec == nil {
 		return ""
 	}
-	s := r.Exec.Stderr
-	if len(s) > 500 {
-		s = s[len(s)-500:]
-	}
-	return s
+	return tailOf(r.Exec.Stderr, 500)
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -435,9 +431,10 @@ func (d *Driver) Up(ctx context.Context, req driver.UpRequest) ([]string, error)
 	emitLines(req.Output, r.Stderr, r.Stdout)
 	if r.ExitCode != 0 {
 		tail := r.Stderr
-		if len(tail) > 2000 {
-			tail = tail[len(tail)-2000:]
+		if req.Redact != nil {
+			tail = req.Redact(tail) // whole, before the cut
 		}
+		tail = tailOf(tail, 2000)
 		if withBuilder && (r.ExitCode == builderMissingExit || r.ExitCode == builderDownExit) {
 			// The cell's own builder in the VM, not the repository's project.
 			return nil, fmt.Errorf("%w: the VM's builder in %s exited %d: %s", driver.ErrBuilderFailed, ref.MachineID, r.ExitCode, tail)

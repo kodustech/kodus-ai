@@ -34,6 +34,11 @@ export interface RetrievedSlice {
     content: string;
     /** True when the per-shard budget cut this slice short (KRC-29). */
     truncated: boolean;
+    /**
+     * Written by Kodus, not read from the repository: the judge gets it as a
+     * fact about the file, outside the repository-text fence.
+     */
+    fact?: boolean;
 }
 
 export interface ShardContext {
@@ -48,6 +53,10 @@ export interface ShardContext {
      * on the diff. Counted by the caller so the case stays visible.
      */
     noSymbolToSearch?: boolean;
+    /** The names a `symbol-references` need searched, in search order. */
+    symbolsSearched?: string[];
+    /** How many names the hunk carried before the per-file cap. */
+    symbolsNamed?: number;
 }
 
 /**
@@ -63,6 +72,10 @@ const ENCLOSING_TRAILING_LINES = 20;
 /** Bounded window used when no enclosing scope can be resolved (KRC-27). */
 const FALLBACK_WINDOW_RADIUS = 20;
 const MAX_HUNKS_PER_FILE = 3;
+/**
+ * Names searched per file. The extractor lists what the change touches first,
+ * so the cap drops untouched neighbours before a changed definition.
+ */
 const MAX_SYMBOLS_PER_FILE = 3;
 
 /**
@@ -263,15 +276,19 @@ const asLiteralPattern = (name: string): string =>
 async function retrieveSymbolReferences(
     file: FileChange,
     lookup: RepoLookup,
-): Promise<{ slices: RetrievedSlice[]; noSymbolToSearch: boolean }> {
-    const symbols = extractModifiedFunctionNames([
+): Promise<{
+    slices: RetrievedSlice[];
+    noSymbolToSearch: boolean;
+    searched: string[];
+    named: number;
+}> {
+    const named = extractModifiedFunctionNames([
         { filename: file.filename, patch: diffOf(file) },
-    ])
-        .map((symbol) => symbol.name)
-        .slice(0, MAX_SYMBOLS_PER_FILE);
+    ]).map((symbol) => symbol.name);
+    const symbols = named.slice(0, MAX_SYMBOLS_PER_FILE);
 
     if (symbols.length === 0) {
-        return { slices: [], noSymbolToSearch: true };
+        return { slices: [], noSymbolToSearch: true, searched: [], named: 0 };
     }
 
     const slices: RetrievedSlice[] = [];
@@ -298,7 +315,12 @@ async function retrieveSymbolReferences(
             truncated: false,
         });
     }
-    return { slices, noSymbolToSearch: false };
+    return {
+        slices,
+        noSymbolToSearch: false,
+        searched: symbols,
+        named: named.length,
+    };
 }
 
 /**
@@ -436,6 +458,20 @@ function siblingCandidates(filename: string): string[] {
 }
 
 /**
+ * A test file reaches a companion-test rule with no slice, and the judge then
+ * treats it as a module missing its own test (#2313). Say what it is instead.
+ */
+function testFileSlice(file: FileChange): RetrievedSlice {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${file.filename}`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+        fact: true,
+    };
+}
+
+/**
  * Whether the expected sibling path exists, and whether this PR changed it
  * (KRC-26).
  */
@@ -444,9 +480,11 @@ async function retrieveSiblingFile(
     lookup: RepoLookup,
     changedFilenames: string[],
 ): Promise<RetrievedSlice[]> {
+    if (isTestLikePath(file.filename)) return [testFileSlice(file)];
+
     const candidates = siblingCandidates(file.filename);
-    // The file is itself a test, or carries no extension to build a companion
-    // path from: there is no sibling to report on, and nothing is hidden.
+    // The file carries no extension to build a companion path from: there is
+    // no sibling to report on, and nothing is hidden.
     if (candidates.length === 0) return [];
 
     const changed = new Set(changedFilenames);
@@ -480,6 +518,9 @@ function applyBudget(
 ): RetrievedSlice[] {
     let used = 0;
     return slices.map((slice) => {
+        // A fact is a fixed sentence, not repository text: it must survive
+        // a budget the slices before it used up.
+        if (slice.fact) return slice;
         const remaining = Math.max(0, budgetChars - used);
         if (slice.content.length <= remaining) {
             used += slice.content.length;
@@ -545,12 +586,20 @@ export async function retrieveForShard(
     if (wanted.length === 0) return { slices: [], unmet: [] };
 
     // A file this PR ADDED is already whole inside the diff, so there is
-    // nothing outside it to retrieve and nothing to skip the rule over.
-    if (file.status === 'added') return { slices: [], unmet: [] };
+    // nothing outside it to retrieve and nothing to skip the rule over. A new
+    // test file still has to be named as one, or the judge asks for its test.
+    if (file.status === 'added') {
+        const slices =
+            declared.has('sibling-file') && isTestLikePath(file.filename)
+                ? [testFileSlice(file)]
+                : [];
+        return { slices, unmet: [] };
+    }
 
     const failed = new Map<KodyRuleContextNeed, RepoLookupCause>();
     const collected: RetrievedSlice[] = [];
     let noSymbolToSearch = false;
+    let symbols: { searched: string[]; named: number } | null = null;
 
     for (const need of wanted) {
         try {
@@ -565,6 +614,9 @@ export async function retrieveForShard(
                 const found = await retrieveSymbolReferences(file, lookup);
                 collected.push(...found.slices);
                 noSymbolToSearch = found.noSymbolToSearch;
+                if (found.searched.length) {
+                    symbols = { searched: found.searched, named: found.named };
+                }
             } else {
                 collected.push(
                     ...(await retrieveSiblingFile(file, lookup, changedFilenames)),
@@ -594,6 +646,9 @@ export async function retrieveForShard(
         unmet: rules.filter((rule) => failed.has(needOf(rule))),
         ...(failed.size ? { unmetCauses: Object.fromEntries(failed) } : {}),
         ...(noSymbolToSearch ? { noSymbolToSearch } : {}),
+        ...(symbols
+            ? { symbolsSearched: symbols.searched, symbolsNamed: symbols.named }
+            : {}),
     };
 }
 

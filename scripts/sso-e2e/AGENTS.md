@@ -24,7 +24,7 @@ directly) when:
 
 - Modifying `auth.controller.ts` SSO callback path
 - Modifying `derive-sso-cookie-domain.ts` (logic or signature)
-- Modifying `apps/web/src/app/(auth)/sso-callback/page.tsx`
+- Modifying `apps/web/src/app/(auth)/sso-callback/route.ts`
 - Modifying `libs/ee/sso/strategies/saml-auth.strategy.ts`
 - Bumping `passport-saml`, `next-auth`, `@nestjs/passport`
 
@@ -53,9 +53,10 @@ serves both name patterns from the same TLS material.
 
 ### `secure: true` cookie + http drops silently
 
-If you see `Set-Cookie` in the API response but
-`document.cookie` in the browser is empty, you're hitting an http URL
-in production-mode. The `Secure` flag tells Chrome to drop on receive.
+If you see `Set-Cookie` in the API response but the browser's cookie
+jar (DevTools > Application, or Playwright `context.cookies()`) has no
+`sso_handoff`, you're hitting an http URL in production-mode. The cookie
+is `HttpOnly`, so `document.cookie` never shows it. The `Secure` flag tells Chrome to drop on receive.
 This stack uses Caddy + mkcert exactly to avoid this. If you build a
 variant without TLS, instrument the controller with a `console.log`
 (see "Method A" in README) instead of trying to read the cookie.

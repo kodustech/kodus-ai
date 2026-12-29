@@ -215,6 +215,8 @@ export interface RuntimeRunProjection {
     workloadStates?: Array<{ side: 'base' | 'pr'; signature: string; message: string }>;
     /** A side whose builds ran with no cache: the cell had evicted the environment's build state (when). The comment and the page say so. */
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
+    /** The environment's test accounts (names, never a value) this Run's machines could not receive: withheld on both sides. Shown only. */
+    undeliveredAccounts?: string[];
     /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */
     budgetCause?: BudgetCause;
     /** An errored Run: why, as a closed cause chosen by the worker from code (ERROR_CAUSES). Absent on Runs written before it. */
@@ -274,6 +276,7 @@ export interface PlanReportProbe {
     id: string;
     entryPoint: string;
     via?: string;
+    alsoVia?: string[];
     kind: string;
     /** "METHOD /path" of an http probe's own request; absent for the other kinds. */
     request?: string;
@@ -303,7 +306,7 @@ export interface RunPlanReport {
     cannotProve: string[];
     rejected: string[];
     /** The reconnaissance pass: probes sent to base once, how many had a doubt, whether a round revised the plan. */
-    recon?: { probes: number; doubts: number; revised: boolean };
+    recon?: { probes: number; doubts: number; revised: boolean; unplayed?: number };
     /** The entry candidates the planner was shown per unmapped file (route and whether its handler calls the changed function); cut before probes when the block is over budget. */
     candidates?: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>>;
     exploration: Array<{ index: number; command: string; exitCode?: number; error?: string; stepId: string }>;
@@ -351,6 +354,8 @@ export interface RunListFilter {
     requestedSince?: string;
     /** Only Runs started this way. */
     trigger?: RunTrigger;
+    /** Never Runs in these states (dropped before the limit). */
+    exceptStates?: readonly RunState[];
     limit?: number;
 }
 

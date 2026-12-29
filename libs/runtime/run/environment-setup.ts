@@ -239,6 +239,14 @@ export interface EnvironmentSetupRecord {
     requestedAt: string;
     updatedAt: string;
     finishedAt?: string;
+    /**
+     * When a later setup was requested that ended without a record of its own: it waited past its limit for this one
+     * (`setup:turn_timeout`), whose workflow still runs. This record is then the answer to that request too.
+     * Written by the store alone (PgEnvironmentSetupStore.save, `yieldTo`).
+     */
+    yieldedRequestedAt?: string;
+    /** The setups (keys) this one gave way to when it ended before any of them had a record: their saves replace it. */
+    yieldedTo?: string[];
 }
 
 /**

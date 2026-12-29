@@ -2,7 +2,7 @@ import { isWarmupProbe, ProbeSchema, type Probe, WARMUP_PROBE_SUFFIX } from '@li
 
 import { CanaryLeakError } from '../canary/canary';
 import type { StepRunner } from './ports';
-import { replayProbe, type ReplayArgs, type ReplayResult, replaySequence } from './replay';
+import { replayProbe, type ReplayArgs, type ReplayResult, replaySequence, SAME_FIRST_STEPS } from './replay';
 
 // Probes replayed in sequence (replay.ts replaySequence): while the first
 // undecided probe needs rounds of one side only, the other side starts the
@@ -272,5 +272,66 @@ describe('probes replayed in sequence', () => {
             })(),
         ).rejects.toThrow('the step failed for good');
         expect(seen.map((r) => r.decision.verdict)).toEqual(['finding']);
+    });
+});
+
+describe('browser probes that open with steps both sides already stopped at', () => {
+    type Steps = Extract<Probe['spec'], { kind: 'browser' }>['steps'];
+    const DOOR: Steps = [{ goto: '/menu' }, { waitFor: '[aria-label=dishes]' }];
+    const page = (id: string, steps: Steps, extra: { timeoutMs?: number } = {}): Probe =>
+        ProbeSchema.parse({ id, origin: 'agent', purpose: id, expected: 'it shows', compare: ['pixels'], spec: { kind: 'browser', steps, viewport: { width: 1280, height: 720 }, timeoutMs: extra.timeoutMs ?? 30_000 } });
+
+    /** A cell whose page never shows an element of `shut` on that side: the step fails and the ones after it are closed out. */
+    const cell = (shut: Partial<Record<'base' | 'pr', string>>) =>
+        ({
+            async reset() {},
+            async probe(claim: string, p: Probe, stepId: string) {
+                const steps = p.spec.kind === 'browser' ? p.spec.steps : [];
+                const never = shut[claim as 'base' | 'pr'];
+                const at = never ? steps.findIndex((s) => JSON.stringify(s).includes(never)) : -1;
+                return {
+                    stepId, executor: 'observer', imageId: 'img', transport: 'ok', vmHealth: 'ok', durationMs: 1, requests: [],
+                    browser: {
+                        network: [], console: [], videoStartMs: 0,
+                        steps: steps.map((s, index) => ({ index, kind: Object.keys(s)[0], ok: at < 0 || index < at, startMs: index, endMs: index + 1, ...(at >= 0 && index >= at ? { error: index === at ? 'timeout' : 'not_run' } : {}) })),
+                    },
+                };
+            },
+        }) as any;
+
+    async function play(probes: Array<{ probe: Probe; given?: ReplayArgs['given'] }>, env: any) {
+        const { names, step } = counting();
+        const args = probes.map(({ probe, given }, index) => ({ ...argsOf([probe.id], env, step)[0], index, probe, ...(given ? { given } : {}) }));
+        const results: ReplayResult[] = [];
+        for await (const r of replaySequence(args)) results.push(r);
+        return { results, played: [...new Set(names.map((n) => n.split(':')[2]))], names };
+    }
+
+    it('settles them without a round, with the reason of the one that was played', async () => {
+        const { results, played, names } = await play(
+            [{ probe: page('list', DOOR) }, { probe: page('sold-out', [...DOOR, { click: '#soda' }]) }, { probe: page('price', [...DOOR, { expectText: ['#price', '10'] }]) }],
+            cell({ base: 'dishes', pr: 'dishes' }),
+        );
+        expect(played).toEqual(['list']);
+        expect(names).toHaveLength(3);
+        expect(results.map((r) => [r.decision.verdict, r.steps.length])).toEqual([['inconclusive', 3], ['inconclusive', 0], ['inconclusive', 0]]);
+        expect(results[2].decision.reason).toBe(`${results[0].decision.reason}; ${SAME_FIRST_STEPS}`);
+    });
+
+    it('plays a probe that opens another way, waits longer, or prepares its own data', async () => {
+        const given = { requests: [{ method: 'POST', path: '/dishes', body: '{}' }] } as unknown as ReplayArgs['given'];
+        const { played } = await play(
+            [{ probe: page('list', DOOR) }, { probe: page('home', [{ goto: '/' }, ...DOOR.slice(1)]) }, { probe: page('longer', DOOR, { timeoutMs: 60_000 }) }],
+            cell({ base: 'dishes', pr: 'dishes' }),
+        );
+        expect(played).toEqual(['list', 'home', 'longer']);
+        const withData = await play([{ probe: page('list', DOOR) }, { probe: page('seeded', DOOR), given }], cell({ base: 'dishes', pr: 'dishes' }));
+        expect(withData.played).toContain('seeded');
+    });
+
+    it('plays every probe when only one side stops: that is what the PR changed', async () => {
+        const { results, played } = await play([{ probe: page('list', DOOR) }, { probe: page('sold-out', [...DOOR, { click: '#soda' }]) }], cell({ base: 'dishes' }));
+        expect(played).toEqual(['list', 'sold-out']);
+        expect(results.every((r) => r.steps.length > 0)).toBe(true);
     });
 });

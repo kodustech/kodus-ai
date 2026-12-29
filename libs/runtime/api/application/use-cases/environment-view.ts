@@ -23,6 +23,7 @@ import type {
 } from '@libs/runtime/contracts/views/environments';
 
 import { effectiveForkPolicy, forkPolicyOf } from '../../domain/fork-policy';
+import { setupRecordAnswering } from '../../domain/setup-in-flight';
 import { effectivePoolSize } from '../../domain/pool';
 import {
     RUNTIME_API_CONFIG,
@@ -159,6 +160,8 @@ export interface EnvironmentSource {
     poolSize?: number | null;
     /** Set only for an environment of the product table: the org's secrets in its previews. */
     previewSecrets?: PreviewSecrets;
+    /** Set only for an environment of the product table: which PRs of its repository need it (null: every PR). */
+    scope?: ProductEnvironment['scope'];
     /** The product table's pool state (policy, activity, applied size, usage), for the pool view. */
     pool?: Pick<ProductEnvironment, 'poolSize' | 'poolPolicy' | 'poolActivityAt' | 'poolAppliedSize' | 'poolUsage'> & Pick<ProductEnvironment, 'environmentId' | 'organizationId'>;
     createdAt?: string;
@@ -394,7 +397,7 @@ export class EnvironmentViewBuilder {
         const rows = await (this.setups?.statuses
             ? this.setups.statuses(organizationId, ids)
             : Promise.all(ids.map((id) => this.setups?.get(organizationId, id) ?? null)).then((list) =>
-                  list.filter((r): r is EnvironmentSetupRecord => !!r).map((r) => ({ environmentId: r.environmentId, state: r.state, requestedAt: r.requestedAt, updatedAt: r.updatedAt, ...(r.progress?.updatedAt ? { progressAt: r.progress.updatedAt } : {}) })),
+                  list.filter((r): r is EnvironmentSetupRecord => !!r).map((r) => ({ environmentId: r.environmentId, state: r.state, requestedAt: r.requestedAt, updatedAt: r.updatedAt, ...(r.yieldedRequestedAt ? { yieldedRequestedAt: r.yieldedRequestedAt } : {}), ...(r.progress?.updatedAt ? { progressAt: r.progress.updatedAt } : {}) })),
               )
         ).catch(() => {
             throw new ServiceUnavailableException('The environment setups could not be read. Try again.');
@@ -406,6 +409,7 @@ export class EnvironmentViewBuilder {
             return {
                 environmentId: e.environmentId,
                 ...(state ? { state } : {}),
+                ...(e.setupRequestedAt ? { setupRequestedAt: e.setupRequestedAt } : {}),
                 ...(ours
                     ? { setup: { state: ours.state, requestedAt: ours.requestedAt, updatedAt: ours.updatedAt, ...(ours.progressAt ? { progress: { updatedAt: ours.progressAt } } : {}) } }
                     : {}),
@@ -471,6 +475,7 @@ export class EnvironmentViewBuilder {
             managed: env.managed === true,
             ...(repositories ? { repositories } : {}),
             ...(state ? { state } : {}),
+            ...(env.setupRequestedAt ? { setupRequestedAt: env.setupRequestedAt } : {}),
             ...(env.diagnosticHold !== undefined ? { diagnosticHold: env.diagnosticHold } : {}),
             ...(env.machineSize !== undefined ? { machineSize: env.machineSize } : {}),
             ...(machineSizeOffer ? { machineSizeOffer } : {}),
@@ -478,6 +483,7 @@ export class EnvironmentViewBuilder {
                 ? { forkPullRequests: env.forkPullRequests, effectiveForkPullRequests: effectiveForkPolicy(env.forkPullRequests, repositories?.length ?? 1) }
                 : {}),
             ...(env.previewSecrets !== undefined ? { previewSecrets: env.previewSecrets } : {}),
+            ...(env.scope !== undefined ? { scope: env.scope } : {}),
             // Only an environment of the product table has settings to change.
             ...(this.config && env.pool
                 ? { pool: this.poolView(env.pool as ProductEnvironment) }
@@ -567,11 +573,15 @@ export class EnvironmentViewBuilder {
     }
 }
 
-/** The worker's record wins once it answers the latest request (setup_requested → setting_up → active | blocked). */
+/**
+ * The worker's record wins once it answers the latest request (setup_requested → setting_up → active | blocked), the
+ * API's in-flight rule (setupRecordAnswering): an earlier setup is the answer once the requested one ended without a
+ * record of its own, never "Setting up" for ever; one still queued stays requested.
+ */
 const effectiveState = (
     env: Pick<EnvironmentSource, 'setupRequestedAt' | 'state'>,
-    ours: Pick<EnvironmentSetupRecord, 'requestedAt' | 'state'> | null,
-): RuntimeEnvironmentState | undefined => (ours && (!env.setupRequestedAt || ours.requestedAt >= env.setupRequestedAt) ? ours.state : env.state);
+    ours: Pick<EnvironmentSetupRecord, 'requestedAt' | 'state' | 'yieldedRequestedAt'> | null,
+): RuntimeEnvironmentState | undefined => setupRecordAnswering(env, ours)?.state ?? env.state;
 
 /**
  * GET /runtime/environments/status: an environment of the product table, its
@@ -581,6 +591,8 @@ const effectiveState = (
 export interface RuntimeEnvironmentStatusView {
     environmentId: string;
     state?: RuntimeEnvironmentState;
+    /** When the product row last asked for a setup (RuntimeEnvironmentView.setupRequestedAt). */
+    setupRequestedAt?: string;
     setup?: Pick<EnvironmentSetupRecord, 'state' | 'requestedAt' | 'updatedAt'> & { progress?: { updatedAt: string } };
     updatedAt?: string;
 }
@@ -603,6 +615,7 @@ const fromProduct = (e: ProductEnvironment): EnvironmentSource => ({
     machineSize: e.machineSize ?? null,
     forkPullRequests: forkPolicyOf(e.forkPullRequests),
     previewSecrets: e.previewSecrets === 'run' ? 'run' : 'none',
+    scope: e.scope ?? null,
     poolSize: e.poolSize ?? null,
     pool: {
         environmentId: e.environmentId,

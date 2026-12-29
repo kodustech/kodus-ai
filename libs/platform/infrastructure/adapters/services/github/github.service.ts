@@ -45,7 +45,7 @@ import {
     devPatDownloadAllowed,
     COMMIT_SHA_PATTERN,
 } from './repository-download-token';
-import { hunkNewRanges, keepHunksWithin } from './pr-owned-hunks';
+import { hunkNewRanges, keepHunksWithin, prOwnedLines } from './pr-owned-hunks';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -73,6 +73,10 @@ import pLimit from 'p-limit';
 import { v4 as uuidv4 } from 'uuid';
 
 import { createLogger } from '@libs/core/log/logger';
+import {
+    deriveWebhookSecret,
+    signsExistingWebhooks,
+} from '@libs/common/utils/webhooks/webhookSignature';
 import {
     GitHubReaction,
     Reaction,
@@ -168,6 +172,10 @@ import {
     ICodeManagementService,
     PullRequestFileChange,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { GitCloneParams } from '@libs/platform/domain/platformIntegrations/types/codeManagement/gitCloneParams.type';
 import {
     OneSentenceSummaryItem,
@@ -204,6 +212,7 @@ import { listingFailed } from '../repository-listing';
 import {
     failWebhookSetupForAll,
     runWebhookSetup,
+    webhookSetupReachedEveryRepository,
     WebhookSetupResult,
 } from '../webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from '../webhook-setup/webhook-setup-failures.service';
@@ -1206,29 +1215,6 @@ export class GithubService
     }
 
     /**
-     * Verifica se um identificador é uma organização ou uma conta pessoal
-     * @param identifier - nome da organização ou usuário
-     * @param octokit - instância do Octokit
-     * @returns true se for organização, false se for conta pessoal
-     */
-    private async isOrganization(
-        identifier: string,
-        octokit: any,
-    ): Promise<boolean> {
-        try {
-            await octokit.rest.orgs.get({ org: identifier });
-            return true;
-        } catch (error) {
-            // Se der erro 404, é conta pessoal
-            if (error.status === 404) {
-                return false;
-            }
-            // Para outros erros, re-propaga
-            throw error;
-        }
-    }
-
-    /**
      * Obtém o owner correto para operações de API GitHub
      * Para organizações: usa o nome da organização
      * Para contas pessoais: usa o nome do usuário autenticado
@@ -1897,25 +1883,6 @@ export class GithubService
                 status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
             };
         }
-    }
-
-    private async filterMembers(
-        organizationAndTeamData: OrganizationAndTeamData,
-        membersToFilter: string[],
-    ) {
-        const members = await this.getListMembers({ organizationAndTeamData });
-
-        return members?.filter((member) => {
-            const normalizedMemberName = member.name.toLowerCase();
-
-            return membersToFilter?.some((filter) => {
-                const normalizedFilter = filter.toLowerCase();
-                return (
-                    normalizedMemberName.includes(normalizedFilter) ||
-                    normalizedFilter.includes(normalizedMemberName)
-                );
-            });
-        });
     }
 
     // `User.suspendedAt` only exists on GitHub Enterprise schemas — on
@@ -3475,7 +3442,10 @@ export class GithubService
         );
         if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
             // Dev stacks only (refused in production): the raw PAT, for a cell run with -dev.
-            if (devPatDownloadAllowed(process.env) && githubAuthDetail?.authToken) {
+            if (
+                devPatDownloadAllowed(process.env) &&
+                githubAuthDetail?.authToken
+            ) {
                 this.logger.warn({
                     message:
                         'Runtime download token is the organization PAT (dev stack, not scoped to a single repository)',
@@ -3590,7 +3560,10 @@ export class GithubService
             organizationAndTeamData,
         );
         if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
-            if (devPatDownloadAllowed(process.env) && githubAuthDetail?.authToken) {
+            if (
+                devPatDownloadAllowed(process.env) &&
+                githubAuthDetail?.authToken
+            ) {
                 return {
                     token: decrypt(githubAuthDetail.authToken),
                     expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
@@ -3747,13 +3720,18 @@ export class GithubService
             );
             if (response.status !== 200 || !response.body) {
                 await response.body?.cancel().catch(() => undefined);
-                return { status: response.status === 200 ? 502 : response.status };
+                return {
+                    status: response.status === 200 ? 502 : response.status,
+                };
             }
             const length = Number(response.headers.get('content-length'));
             return {
                 status: 200,
                 body: response.body,
-                contentLength: Number.isSafeInteger(length) && length > 0 ? length : undefined,
+                contentLength:
+                    Number.isSafeInteger(length) && length > 0
+                        ? length
+                        : undefined,
                 apiHost,
             };
         } finally {
@@ -3812,7 +3790,10 @@ export class GithubService
             return { kind: 'none', reason: 'self_hosted_server' };
         }
         const signal = params.signal
-            ? AbortSignal.any([params.signal, AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS)])
+            ? AbortSignal.any([
+                  params.signal,
+                  AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS),
+              ])
             : AbortSignal.timeout(INTEGRATION_REQUEST_TIMEOUT_MS);
         let response: Response;
         try {
@@ -3829,7 +3810,10 @@ export class GithubService
                 },
             );
         } catch (error) {
-            return { kind: 'none', reason: `request_failed:${(error as Error)?.name ?? 'Error'}` };
+            return {
+                kind: 'none',
+                reason: `request_failed:${(error as Error)?.name ?? 'Error'}`,
+            };
         }
         await response.body?.cancel().catch(() => undefined);
         const location = response.headers.get('location');
@@ -5756,11 +5740,18 @@ export class GithubService
         // the last reviewed commit also carries what a merge of the base
         // branch brought in, and a line comment there is rejected with 422;
         // `pulls.listFiles` holds the PR's diff against the current base, so
-        // its hunks are the lines a comment can sit on (#2838).
+        // its hunks are the lines a comment can sit on (#2838). Inside those
+        // hunks, a line the PR diff shows as context is not the PR's change
+        // even when the base merge changed it since the review.
+        //
+        // A deletion is the PR's own when the PR diff makes it, or when it
+        // reworks a line the PR had added at the reviewed commit, which the
+        // PR diff at that commit shows.
         //
         // Implementation tracking reads the compare as it is: a push can
         // revert a reviewed change back to base, and that hunk is no longer
         // in the current PR diff (#2838).
+        let patchesAtReview: Promise<Map<string, string>> | undefined;
         const files: Array<{
             filename: string;
             status: string;
@@ -5781,7 +5772,21 @@ export class GithubService
                 const prPatch = patchOf(prFilesByName.get(file.filename) ?? {});
                 const ranges = hunkNewRanges(prPatch);
                 if (ranges.length) {
-                    const restricted = keepHunksWithin(patch, ranges);
+                    patchesAtReview ??= this.prPatchesAtCommit(octokit, {
+                        owner: this.ownerOf(repository, githubAuthDetail),
+                        repo: repository.name,
+                        prNumber,
+                        sha: baseSha,
+                        organizationAndTeamData,
+                    });
+                    const patchAtReview = (await patchesAtReview).get(
+                        file.filename,
+                    );
+                    const restricted = keepHunksWithin(
+                        patch,
+                        ranges,
+                        prOwnedLines(prPatch, patchAtReview),
+                    );
                     if (restricted === null) {
                         // Every hunk this compare reported came from the
                         // merge, so the file has no line the PR changed.
@@ -5802,6 +5807,83 @@ export class GithubService
         }
 
         return files;
+    }
+
+    /**
+     * The PR's patch per file as of `sha`, a commit already reviewed: the
+     * diff from the base branch's merge base to it. A rate limit or a
+     * GitHub outage is rethrown so the review is retried; any other failure
+     * gives an empty map, so a deletion the current PR diff does not make is
+     * dropped. Past the compare file cap, files beyond it have no patch and
+     * the same fallback applies to them.
+     */
+    private async prPatchesAtCommit(
+        octokit: any,
+        params: {
+            owner: string;
+            repo: string;
+            prNumber: number;
+            sha: string;
+            organizationAndTeamData: OrganizationAndTeamData;
+        },
+    ): Promise<Map<string, string>> {
+        const { owner, repo, prNumber, sha, organizationAndTeamData } = params;
+        try {
+            const { data: pr } = await octokit.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+            });
+            const { data: comparison } =
+                await octokit.repos.compareCommitsWithBasehead({
+                    owner,
+                    repo,
+                    basehead: `${pr.base.ref}...${sha}`,
+                });
+            const reviewedFiles = comparison.files ?? [];
+            if (reviewedFiles.length >= GITHUB_COMPARE_MAX_FILES) {
+                this.logger.warn({
+                    message: `PR#${prNumber} patch at reviewed commit ${sha} hit the ${GITHUB_COMPARE_MAX_FILES}-file cap`,
+                    context: GithubService.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        teamId: organizationAndTeamData?.teamId,
+                        repository: repo,
+                        prNumber,
+                        sha,
+                        reason: 'compare_file_cap',
+                    },
+                });
+            }
+            const patches = new Map<string, string>();
+            for (const file of reviewedFiles) {
+                if (file.patch) {
+                    patches.set(file.filename, file.patch);
+                }
+            }
+            return patches;
+        } catch (error) {
+            const status = (error as { status?: unknown })?.status;
+            if (
+                this.isRateLimitError(error) ||
+                (typeof status === 'number' && status >= 500)
+            ) {
+                throw error;
+            }
+            this.logger.warn({
+                message: `Could not read PR#${prNumber} patch at reviewed commit ${sha}`,
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repository: repo,
+                    prNumber,
+                    sha,
+                },
+            });
+            return new Map();
+        }
     }
 
     async getPullRequestFilesAtCommit(
@@ -7422,12 +7504,21 @@ This is an experimental feature that generates committable changes. Review the d
             return response.data;
         } catch (error) {
             // A caller that tells a refused permission apart (the Runtime's PR comment) gets it as its own error, never retried.
-            if (params.refusal === 'throw' && isCommentPermissionRefusal(error)) {
+            if (
+                params.refusal === 'throw' &&
+                isCommentPermissionRefusal(error)
+            ) {
                 this.logger.warn({
-                    message: 'Comment not created: the token connected to Kodus cannot write comments on this repository',
+                    message:
+                        'Comment not created: the token connected to Kodus cannot write comments on this repository',
                     context: GithubService.name,
                     serviceName: 'GithubService createIssueComment',
-                    metadata: { organizationId: params.organizationAndTeamData?.organizationId, repository: params.repository?.name, prNumber: params.prNumber },
+                    metadata: {
+                        organizationId:
+                            params.organizationAndTeamData?.organizationId,
+                        repository: params.repository?.name,
+                        prNumber: params.prNumber,
+                    },
                 });
                 throw new CommentPermissionRefusedError();
             }
@@ -7930,6 +8021,12 @@ This is an experimental feature that generates committable changes. Review the d
                 result,
             });
         }
+
+        // Every selected repository's hook now carries its secret, so
+        // unsigned deliveries for this integration can be refused.
+        if (integrationId && webhookSetupReachedEveryRepository(result)) {
+            await this.authIntegrationService.markWebhooksSigned(integrationId);
+        }
     }
 
     async ensureRepositoryWebhooks(params: {
@@ -7949,6 +8046,8 @@ This is an experimental feature that generates committable changes. Review the d
 
         let octokit: any;
         let webhookUrl: string | undefined;
+        let host: string | undefined;
+        let signExisting = false;
 
         try {
             const githubAuthDetail = await this.getGithubAuthDetails(
@@ -7964,6 +8063,8 @@ This is an experimental feature that generates committable changes. Review the d
                 };
             }
 
+            host = githubAuthDetail?.host;
+            signExisting = signsExistingWebhooks(githubAuthDetail);
             webhookUrl = this.getGithubWebhookUrl();
 
             if (!webhookUrl) {
@@ -8012,7 +8113,8 @@ This is an experimental feature that generates committable changes. Review the d
             'pull_request_review_thread',
         ];
 
-        const result = await runWebhookSetup(
+        let unsigned = 0;
+        const setup = await runWebhookSetup(
             repositories,
             async (repo) => {
                 const owner = await ownerOf(repo);
@@ -8025,7 +8127,42 @@ This is an experimental feature that generates committable changes. Review the d
                     (webhook: any) => webhook?.config?.url === webhookUrl,
                 );
 
+                const secret = deriveWebhookSecret({
+                    platformType: PlatformType.GITHUB,
+                    host,
+                    repositoryId: repo.id,
+                });
+
                 if (existing) {
+                    if (signExisting) {
+                        // GitHub never returns a hook's secret, so a hook that
+                        // may predate it is updated rather than compared
+                        // first. GitHub replaces the whole config, so what
+                        // the hook already had is kept.
+                        await octokit.repos.updateWebhook({
+                            owner,
+                            repo: repo.name,
+                            hook_id: existing.id,
+                            config: {
+                                url: webhookUrl,
+                                content_type:
+                                    existing.config?.content_type ?? 'json',
+                                insecure_ssl:
+                                    existing.config?.insecure_ssl ?? '0',
+                                secret,
+                            },
+                            events: [
+                                ...new Set([
+                                    ...events,
+                                    ...(existing.events ?? []),
+                                ]),
+                            ],
+                            active: true,
+                        });
+                        return;
+                    }
+
+                    unsigned += 1;
                     const missingEvents = Array.isArray(existing.events)
                         ? events.filter((e) => !existing.events.includes(e))
                         : [];
@@ -8049,6 +8186,7 @@ This is an experimental feature that generates committable changes. Review the d
                         url: webhookUrl,
                         content_type: 'json',
                         insecure_ssl: '0',
+                        secret,
                     },
                     events,
                     active: true,
@@ -8067,6 +8205,8 @@ This is an experimental feature that generates committable changes. Review the d
             },
             labels,
         );
+
+        const result = unsigned ? { ...setup, unsigned } : setup;
 
         this.logger.log({
             message: 'GitHub webhook setup finished',
@@ -9223,7 +9363,9 @@ This is an experimental feature that generates committable changes. Review the d
             const comments = await octokit.paginate(
                 octokit.issues.listComments,
                 {
-                    ...(params.signal && { request: { signal: params.signal } }),
+                    ...(params.signal && {
+                        request: { signal: params.signal },
+                    }),
                     owner: this.ownerOf(repository, githubAuthDetail),
                     repo: repository.name,
                     issue_number: prNumber,
@@ -9744,42 +9886,93 @@ This is an experimental feature that generates committable changes. Review the d
         headSha: string;
     }): Promise<boolean | null> {
         try {
-            const graphql = await this.instanceGraphQL(params.organizationAndTeamData);
+            const graphql = await this.instanceGraphQL(
+                params.organizationAndTeamData,
+            );
             const result = await graphql<{
                 node?: {
                     state?: string;
                     authorAssociation?: string;
-                    author?: { __typename: string };
+                    author?: { __typename: string; login?: string };
                     commit?: { oid: string };
-                    pullRequest?: { number: number; headRefOid: string; repository: { databaseId: number } };
+                    pullRequest?: {
+                        number: number;
+                        headRefOid: string;
+                        repository: {
+                            databaseId: number;
+                            name?: string;
+                            owner?: { login?: string };
+                        };
+                    };
                 };
-            }>(`query RuntimeApproval($id: ID!) {
-                node(id: $id) {
-                    ... on PullRequestReview {
-                        state
-                        authorAssociation
-                        author { __typename }
-                        commit { oid }
-                        pullRequest { number headRefOid repository { databaseId } }
+            }>(
+                `
+                    query RuntimeApproval($id: ID!) {
+                        node(id: $id) {
+                            ... on PullRequestReview {
+                                state
+                                authorAssociation
+                                author {
+                                    __typename
+                                    login
+                                }
+                                commit {
+                                    oid
+                                }
+                                pullRequest {
+                                    number
+                                    headRefOid
+                                    repository {
+                                        databaseId
+                                        name
+                                        owner {
+                                            login
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-            }`, { id: params.reviewNodeId });
+                `,
+                { id: params.reviewNodeId },
+            );
             const review = result.node;
             const pr = review?.pullRequest;
-            return review?.state === 'APPROVED' &&
+            const current =
+                review?.state === 'APPROVED' &&
                 review.author?.__typename === 'User' &&
-                ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(review.authorAssociation ?? '') &&
+                ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(
+                    review.authorAssociation ?? '',
+                ) &&
                 review.commit?.oid === params.headSha &&
                 pr?.number === params.prNumber &&
                 pr.headRefOid === params.headSha &&
                 String(pr.repository.databaseId) === params.repository.id;
+            if (!current) return false;
+            // The association comes with read access too (see userCanWrite),
+            // and what an approval starts is what a writer starts by hand. The
+            // repository asked about is the one GitHub names for the review.
+            const canWrite = await this.userCanWrite({
+                organizationAndTeamData: params.organizationAndTeamData,
+                repository: {
+                    id: params.repository.id,
+                    name: pr.repository.name,
+                    owner: pr.repository.owner?.login,
+                },
+                login: review.author.login,
+            });
+            return canWrite ?? null;
         } catch (error) {
             const classified = classifyGitHubError(error);
-            if (isRateLimitError(classified) || this.isRateLimitError(error)) throw classified;
+            if (isRateLimitError(classified) || this.isRateLimitError(error))
+                throw classified;
             this.logger.warn({
                 message: 'Could not verify the GitHub review',
                 context: GithubService.name,
-                metadata: { prNumber: params.prNumber, reason: error instanceof Error ? error.name : 'unknown' },
+                metadata: {
+                    prNumber: params.prNumber,
+                    reason: error instanceof Error ? error.name : 'unknown',
+                },
             });
             return null;
         }
@@ -10007,6 +10200,89 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const commentId = Number(params.commentId);
+        if (!Number.isSafeInteger(commentId) || !params.repository.name) {
+            return undefined;
+        }
+        try {
+            const githubAuthDetail = await this.getGithubAuthDetails(
+                params.organizationAndTeamData,
+            );
+            const octokit = await this.instanceOctokit(
+                params.organizationAndTeamData,
+                githubAuthDetail,
+            );
+            const owner =
+                params.repository.owner ||
+                (await this.ownerFor(
+                    params.repository,
+                    githubAuthDetail,
+                    octokit,
+                ));
+            const request = {
+                owner,
+                repo: params.repository.name,
+                comment_id: commentId,
+            };
+            const readDiff = async () => {
+                const { data } =
+                    await octokit.rest.pulls.getReviewComment(request);
+                return { data, url: data.pull_request_url };
+            };
+            const readConversation = async () => {
+                const { data } = await octokit.rest.issues.getComment(request);
+                return { data, url: data.issue_url };
+            };
+            // Not knowing where the comment is (the Runtime's event does not
+            // say), the conversation is read first, then the diff.
+            const { data, url } =
+                params.onDiff === true
+                    ? await readDiff()
+                    : params.onDiff === false
+                      ? await readConversation()
+                      : await readConversation().catch((error) => {
+                            if (
+                                (error as { status?: number })?.status === 404
+                            ) {
+                                return readDiff();
+                            }
+                            throw error;
+                        });
+            const pullRequestNumber = Number(url?.match(/\/(\d+)$/)?.[1]);
+            return {
+                login: data.user?.login ?? '',
+                authorId:
+                    data.user?.id === undefined || data.user?.id === null
+                        ? undefined
+                        : String(data.user.id),
+                body: data.body ?? '',
+                pullRequestNumber: Number.isSafeInteger(pullRequestNumber)
+                    ? pullRequestNumber
+                    : undefined,
+            };
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) {
+                return null;
+            }
+            this.logger.warn({
+                message: 'Could not read a pull request comment',
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    teamId: params.organizationAndTeamData.teamId,
+                    repositoryId: params.repository.id,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
+        }
+    }
+
     /**
      * Write or admin on the repository. A comment's `author_association`
      * can't tell: COLLABORATOR and MEMBER come with read access too. GitHub
@@ -10085,7 +10361,10 @@ This is an experimental feature that generates committable changes. Review the d
         );
         const repo = params.repository.name;
         try {
-            const branch = params.branch ?? (await octokit.rest.repos.get({ owner, repo })).data?.default_branch;
+            const branch =
+                params.branch ??
+                (await octokit.rest.repos.get({ owner, repo })).data
+                    ?.default_branch;
             if (!branch) return null;
             const { data } = await octokit.rest.repos.getBranch({
                 owner,
@@ -10144,6 +10423,47 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    /** The last commits that changed `path`, newest first, up to `ref`: one call. Null when the commit or the repository cannot be seen (404): that is not a file with no history. */
+    async listFileCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<Array<{ sha: string; date?: string; message: string }> | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        try {
+            const { data } = await octokit.rest.repos.listCommits({
+                owner,
+                repo: params.repository.name,
+                sha: params.ref,
+                path: params.path,
+                per_page: params.limit,
+            });
+            return data.map((c) => ({
+                sha: c.sha,
+                ...(c.commit?.committer?.date
+                    ? { date: c.commit.committer.date }
+                    : {}),
+                message: c.commit?.message ?? '',
+            }));
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+    }
+
     /** One file at an exact commit (no fallback to another ref). Null on 404 or a directory. */
     /**
      * The commit a submodule's gitlink pins at `path` in `ref`: the contents
@@ -10152,7 +10472,12 @@ This is an experimental feature that generates committable changes. Review the d
      */
     async getSubmoduleAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string; fullName?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
     }): Promise<{ sha: string } | null> {
@@ -10180,7 +10505,8 @@ This is an experimental feature that generates committable changes. Review the d
             if ((error as { status?: number })?.status === 404) return null;
             throw error;
         }
-        if (!data || Array.isArray(data) || data.type !== 'submodule') return null;
+        if (!data || Array.isArray(data) || data.type !== 'submodule')
+            return null;
         return typeof data.sha === 'string' && /^[0-9a-f]{40}$/.test(data.sha)
             ? { sha: data.sha }
             : null;
@@ -10233,7 +10559,9 @@ This is an experimental feature that generates committable changes. Review the d
         const size = data.size;
         if (data.encoding === 'none') {
             if (!data.sha || !Number.isSafeInteger(size) || size < 0) {
-                throw new Error(`Incomplete GitHub metadata for ${params.path}`);
+                throw new Error(
+                    `Incomplete GitHub metadata for ${params.path}`,
+                );
             }
             const { data: blob } = await octokit.rest.git.getBlob({
                 owner,
@@ -11183,10 +11511,14 @@ This is an experimental feature that generates committable changes. Review the d
             organizationId: organizationAndTeamData?.organizationId ?? '',
             title: pullRequest?.title ?? '',
             body: pullRequest?.body ?? '',
-            ...('mergeable' in pullRequest && pullRequest.mergeable === true && pullRequest.merge_commit_sha
+            ...('mergeable' in pullRequest &&
+            pullRequest.mergeable === true &&
+            pullRequest.merge_commit_sha
                 ? { testMergeSha: pullRequest.merge_commit_sha }
                 : {}),
-            ...('mergeable' in pullRequest && pullRequest.mergeable === null ? { mergePending: true } : {}),
+            ...('mergeable' in pullRequest && pullRequest.mergeable === null
+                ? { mergePending: true }
+                : {}),
             ...('changed_files' in pullRequest &&
             typeof pullRequest.changed_files === 'number'
                 ? { changedFilesCount: pullRequest.changed_files }

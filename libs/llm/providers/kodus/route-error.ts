@@ -37,7 +37,9 @@ export class KodusRouteCooling extends KodusRouteNotStarted {
 // Waiting for another caller's recovery probe should not consume the
 // initial outage budget. Bound both, even when the caller has no signal.
 export class KodusWaitBudget {
+    // oxlint-disable-next-line no-unused-private-class-members -- read and written through this[key]
     private outage = 0;
+    // oxlint-disable-next-line no-unused-private-class-members -- read and written through this[key]
     private probe = 0;
     private lastProbe?: KodusRouteCooling['activeProbe'];
     private lastExpiry = 0;

@@ -42,6 +42,15 @@ describe('hub HTTP', () => {
         expect(purgeOrganizationData).toHaveBeenCalledWith('org-a');
     });
 
+    it("the org purge's stream leg answers how many stream files of the organization this hub removed", async () => {
+        const purgeRunStreams = jest.fn(async () => 3);
+        const c = new InternalController({ purgeRunStreams } as any);
+        expect(await c.purgeRunStreams('org-a')).toEqual({ deleted: 3 });
+        expect(purgeRunStreams).toHaveBeenCalledWith('org-a');
+        expect(await status(c.purgeRunStreams(''))).toBe(400);
+        expect(purgeRunStreams).toHaveBeenCalledTimes(1);
+    });
+
     it('validates physical ticket bodies and rejects cross-cell redemption before the service', async () => {
         const ticket = {
             organizationId: 'org',

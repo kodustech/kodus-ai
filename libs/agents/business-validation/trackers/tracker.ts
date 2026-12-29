@@ -19,6 +19,17 @@ export interface TrackerReadContext {
     organizationAndTeamData: OrganizationAndTeamData;
     /** The PR's repository, for references like `#12`. */
     repository?: { owner?: string; name: string };
+    /**
+     * The run is about a repository the workspace did not select: a
+     * reference like `#12` names no issue that is read.
+     */
+    repositoryOutsideSelection?: boolean;
+    /**
+     * The repositories the workspace selected whose issues a reference to
+     * another repository (`owner/repo#12`, an issue link) may be read from,
+     * named as stored. Absent or empty: only the PR's own repository.
+     */
+    referableRepositories?: Array<{ owner: string; name: string }>;
     /** Fires when the caller gave up: no further call is made. */
     signal?: AbortSignal;
 }

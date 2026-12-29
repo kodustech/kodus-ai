@@ -12,12 +12,17 @@
 
 x-runtime-node: &runtime-node
     # By digest (the multi-arch index), as the Runtime Dockerfiles pin their bases.
-    image: node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
+    image: node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
     working_dir: /app
     volumes:
         - .:/app:delegated
         - ${RUNTIME_NODE_MODULES:-./node_modules}:/app/node_modules:ro
         - ./.runtime-data/streams:/data/streams
+    # The checkout may hold the dev stack's material (.runtime-openbao, .runtime-certs). This stack reads none of it: an empty
+    # read-only tmpfs covers both inside the code mount.
+    tmpfs:
+        - /app/.runtime-openbao:ro
+        - /app/.runtime-certs:ro
     environment: &runtime-env
         TS_NODE_PROJECT: apps/runtime/tsconfig.json
         TS_NODE_TRANSPILE_ONLY: 'true'

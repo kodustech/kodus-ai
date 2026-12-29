@@ -1,5 +1,5 @@
 import { environmentPreviewIdFor, PREVIEW_REASONS, previewIdFor, type PreviewOpen } from '@libs/runtime/contracts/preview';
-import type { AcquireRequest, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
+import type { AcquireRequest, Blocked, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { PreviewError, type PreviewHubPort, PreviewService } from './preview.service';
@@ -29,7 +29,7 @@ const open = (over: Partial<PreviewOpen> = {}): PreviewOpen => ({
 
 const setup = { organizationId: ORG, repositoryId: 'repo-1', state: 'active', imageId: 'img-1', expose: [{ service: 'db', port: 5432, kind: 'postgres' }, { service: 'web', port: 3000, kind: 'http' }] } as unknown as EnvironmentSetupRecord;
 
-function harness(opts: { domain?: string; canaries?: boolean; setup?: EnvironmentSetupRecord } = { domain: 'preview.example' }) {
+function harness(opts: { domain?: string; canaries?: boolean; setup?: EnvironmentSetupRecord; acquire?: () => Claim | Blocked | undefined; sleep?: (ms: number) => Promise<void> } = { domain: 'preview.example' }) {
     const record = opts.setup ?? setup;
     let now = T0;
     let labels = 0;
@@ -52,7 +52,7 @@ function harness(opts: { domain?: string; canaries?: boolean; setup?: Environmen
     const env: EnvironmentRuntime = {
         acquire: async (req) => {
             acquired.push(req);
-            return claim(req);
+            return opts.acquire?.() ?? claim(req);
         },
         release: async (id) => void released.push(id),
         renew: async (id) => {
@@ -75,6 +75,7 @@ function harness(opts: { domain?: string; canaries?: boolean; setup?: Environmen
         isStopped: async () => false,
         ...(opts.domain ? { domain: opts.domain } : {}),
         now: () => new Date(now),
+        ...(opts.sleep ? { sleep: async (ms: number) => ((now += ms), opts.sleep!(ms)) } : {}),
         // One random host per preview: the first is all q, the next r, and so on.
         hostLabel: (side) => `p-${'qrstuvwxyz'[labels++].repeat(26)}-${side}`,
         log: (level, msg, fields) => void logs.push({ level, msg, fields }),
@@ -92,6 +93,20 @@ describe('PreviewService', () => {
         expect(h.acquired).toEqual([expect.objectContaining({ consumer: 'preview', ref: { side: 'pr', sha: 'b'.repeat(40) }, idempotencyKey: `preview:${PREVIEW}:1` })]);
         expect(h.routes).toEqual([{ claimId: 'claim-1', previewId: PREVIEW, target: { service: 'web', port: 3000 }, until: new Date(T0 + 15 * 60_000).toISOString() }]);
         expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
+    });
+
+    it.each<[string, Blocked]>([
+        ['its machine', { status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity', message: 'its host is starting' }], capacity: {} }],
+        ['its cell to come back', { status: 'blocked', blockers: [{ kind: 'platform', signature: 'cell_lost', message: 'the cell disconnected' }] }],
+    ])('stopped while it waits for %s, it asks no more', async (_name, waiting) => {
+        let stop: () => Promise<unknown> = async () => undefined;
+        const h = harness({ domain: 'preview.example', acquire: () => waiting, sleep: async () => void (await stop()) });
+        stop = () => h.service.stop({ organizationId: ORG, previewId: PREVIEW, actor: 'user-1' });
+        await h.service.open(open());
+        await h.service.settle();
+        expect(h.acquired).toHaveLength(1);
+        expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('stopped');
+        expect(h.logs.filter((l) => l.level !== 'info')).toEqual([]);
     });
 
     it("boots an authored recipe with Kody's build files from the setup, as a Run does", async () => {
@@ -147,6 +162,8 @@ describe('PreviewService', () => {
         expect((await h.service.tick()).woken).toBe(1);
         await h.service.settle();
         expect(h.acquired.map((a) => a.idempotencyKey)).toEqual([`preview:${PREVIEW}:1`, `preview:${PREVIEW}:2`]);
+        // Each start names a machine of its own.
+        expect(h.acquired.map((a) => a.previewStart)).toEqual([1, 2].map((start) => ({ previewId: PREVIEW, start })));
         expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
         expect(h.store.audits.map((a) => a.action)).toEqual(['started', 'slept', 'woken']);
     });
@@ -202,6 +219,26 @@ describe('PreviewService', () => {
         await expect(other.service.open(open())).rejects.toMatchObject({ code: 'preview_expired' });
     });
 
+    it('a status read just before an open renewed the record does not end it', async () => {
+        const h = harness();
+        await h.service.open(open());
+        await h.service.settle();
+        h.advance(86_400_000);
+        const read = h.store.getPreview.bind(h.store);
+        let raced = false;
+        h.store.getPreview = async (org, id) => {
+            const row = await read(org, id);
+            if (!raced) {
+                raced = true;
+                h.store.previews.set(id, { ...row!, expiresAt: new Date(Date.parse(row!.expiresAt) + 30 * 86_400_000).toISOString() });
+            }
+            return row;
+        };
+        expect((await h.service.status({ organizationId: ORG, previewId: PREVIEW })).state).toBe('ready');
+        expect(h.store.previews.get(PREVIEW)!.state).toBe('ready');
+        expect(h.released).toEqual([]);
+    });
+
     it('a record that ends at its day while it still holds a machine gives the machine back, once', async () => {
         const h = harness();
         await h.service.open(open());
@@ -214,6 +251,185 @@ describe('PreviewService', () => {
         expect(h.unroutes).toEqual(['claim-1']);
         expect(h.released).toEqual(['claim-1']);
         expect(h.store.audits.filter((a) => a.action === 'expired')).toEqual([expect.objectContaining({ reason: 'max_age' })]);
+    });
+
+    describe('kept while the pull request is open', () => {
+        const DAY = 86_400_000;
+        const kept = (over: Partial<PreviewOpen> = {}) => open({ prNumber: 7, policy: { idleMinutes: 15, ceilingMinutes: 120, secrets: false, forkPullRequest: false, whilePullRequestOpen: true }, ...over });
+        const opened = async (over: Partial<PreviewOpen> = {}) => {
+            const h = harness();
+            await h.service.open(kept(over));
+            await h.service.settle();
+            return h;
+        };
+        const state = (h: ReturnType<typeof harness>) => h.store.previews.get(PREVIEW)!.state;
+
+        it('sleeps when idle, outlives its first day, and boots the same address again when opened days later', async () => {
+            const h = await opened();
+            const host = h.store.previews.get(PREVIEW)!.host;
+            h.advance(16 * 60_000);
+            await h.service.tick();
+            expect(state(h)).toBe('sleeping');
+            expect(h.released).toEqual(['claim-1']);
+            h.advance(5 * DAY);
+            await h.service.tick();
+            expect(state(h)).toBe('sleeping');
+            const again = await h.service.open(kept());
+            await h.service.settle();
+            expect(again.host).toBe(host);
+            expect(state(h)).toBe('ready');
+            expect(h.acquired).toHaveLength(2);
+        });
+
+        it('every open counts the 30 days again, and one nobody opens for 30 days ends', async () => {
+            const h = await opened();
+            h.advance(20 * DAY);
+            await h.service.tick();
+            await h.service.open(kept());
+            await h.service.settle();
+            h.advance(20 * DAY);
+            await h.service.tick();
+            expect(state(h)).toBe('sleeping');
+            h.advance(10 * DAY);
+            await h.service.tick();
+            expect(h.store.previews.get(PREVIEW)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.record });
+        });
+
+        it('ends when the pull request closes and when a newer Run starts, however long it was kept', async () => {
+            for (const why of ['pr_closed', 'newer_run'] as const) {
+                const h = await opened();
+                h.advance(4 * DAY);
+                await h.service.tick();
+                expect(await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, ...(why === 'newer_run' ? { keepRunId: 'run-2' } : {}), why })).toBe(1);
+                expect(state(h)).toBe('expired');
+                if (why === 'pr_closed') await expect(h.service.open(kept())).rejects.toMatchObject({ code: 'preview_expired' });
+            }
+        });
+
+        it('opens again when the newer Run that ended it was cancelled: the API asks for it only while no later Run stands', async () => {
+            const h = await opened();
+            await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, keepRunId: 'run-2', why: 'newer_run' });
+            await expect(h.service.open(open({ prNumber: 7 }))).rejects.toMatchObject({ code: 'preview_expired', message: PREVIEW_REASONS.newerRun });
+            await h.service.open(kept());
+            await h.service.settle();
+            expect(state(h)).toBe('ready');
+        });
+
+        it('opens again after its record ended by age, whether nobody opened it for 30 days or the option came later', async () => {
+            const h = harness();
+            await h.service.open(open({ prNumber: 7 }));
+            await h.service.settle();
+            h.advance(2 * DAY);
+            await h.service.tick();
+            expect(state(h)).toBe('expired');
+            await expect(h.service.open(open({ prNumber: 7 }))).rejects.toMatchObject({ code: 'preview_expired' });
+            await h.service.open(kept());
+            await h.service.settle();
+            expect(state(h)).toBe('ready');
+            h.advance(31 * DAY);
+            await h.service.tick();
+            expect(state(h)).toBe('expired');
+            await h.service.open(kept());
+            await h.service.settle();
+            expect(state(h)).toBe('ready');
+        });
+
+        it('a tick that read the row before an open does not end the preview that open kept', async () => {
+            const h = await opened();
+            h.advance(16 * 60_000);
+            await h.service.tick();
+            h.advance(31 * DAY);
+            const list = h.store.listDuePreviews.bind(h.store);
+            h.store.listDuePreviews = async (...a) => {
+                const rows = await list(...a);
+                await h.service.open(kept());
+                return rows;
+            };
+            const out = await h.service.tick();
+            await h.service.settle();
+            expect(out.expired).toBe(0);
+            expect(state(h)).toBe('ready');
+        });
+
+        it('a tick that read a blocked row before an open does not take the new token of that open', async () => {
+            const h = await opened();
+            await h.store.updatePreview(ORG, PREVIEW, { state: 'blocked' });
+            h.advance(51 * 60_000);
+            const list = h.store.listDuePreviews.bind(h.store);
+            h.store.listDuePreviews = async (...a) => {
+                const rows = await list(...a);
+                await h.store.updatePreview(ORG, PREVIEW, { sealedRepoToken: 'sealed:v1:new', tokenSealedAt: a[1].now });
+                return rows;
+            };
+            await h.service.tick();
+            expect(h.store.previews.get(PREVIEW)).toMatchObject({ state: 'blocked', sealedRepoToken: 'sealed:v1:new' });
+        });
+
+        it('an open that a close overtook answers that the preview ended, and leaves no secret on it', async () => {
+            const h = await opened();
+            const get = h.store.getPreview.bind(h.store);
+            h.store.getPreview = async (...a) => {
+                const row = await get(...a);
+                h.store.getPreview = get;
+                await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, why: 'pr_closed' });
+                return row;
+            };
+            await expect(h.service.open(kept())).rejects.toMatchObject({ code: 'preview_expired', message: PREVIEW_REASONS.prClosed });
+            expect(state(h)).toBe('expired');
+            expect(h.store.previews.get(PREVIEW)).not.toHaveProperty('sealedRepoToken');
+        });
+
+        it('an owner turning the option off gives the next open the one-day record back', async () => {
+            const h = await opened();
+            h.advance(3 * DAY);
+            await h.service.tick();
+            await expect(h.service.open(open({ prNumber: 7 }))).rejects.toMatchObject({ code: 'preview_expired' });
+            expect(state(h)).toBe('expired');
+            expect(h.acquired).toHaveLength(1);
+        });
+
+        it("an environment's own preview has no pull request, so it keeps the one-day record", async () => {
+            const id = environmentPreviewIdFor(ORG, 'env-1', 'c'.repeat(40));
+            const h = harness();
+            await h.service.open(kept({ previewId: id, runId: undefined, prNumber: undefined, side: 'base', sha: 'c'.repeat(40) }));
+            await h.service.settle();
+            h.advance(DAY);
+            await h.service.tick();
+            expect(h.store.previews.get(id)!.state).toBe('expired');
+        });
+
+        it('a sleeping preview keeps no download token or app secret once a wake can no longer use them', async () => {
+            const h = await opened({ policy: { idleMinutes: 15, ceilingMinutes: 120, secrets: true, forkPullRequest: false, whilePullRequestOpen: true }, appBindings: { API_KEY: 'sealed:v1:app' } });
+            h.advance(16 * 60_000);
+            await h.service.tick();
+            expect(h.store.previews.get(PREVIEW)!.sealedRepoToken).toBeDefined();
+            h.advance(40 * 60_000);
+            await h.service.tick();
+            const row = h.store.previews.get(PREVIEW)!;
+            expect(row).toMatchObject({ state: 'sleeping', reason: 'reopen' });
+            expect(row.sealedRepoToken).toBeUndefined();
+            expect(row.appBindings).toBeUndefined();
+        });
+
+        it('a preview a security event stopped does not start again from its link', async () => {
+            const h = await opened();
+            h.store.violations.set('claim-1', { organizationId: ORG, signature: 'canary' });
+            await h.service.tick();
+            await expect(h.service.open(kept())).rejects.toMatchObject({ status: 409, message: PREVIEW_REASONS.security });
+            await h.service.settle();
+            expect(h.acquired).toHaveLength(1);
+        });
+
+        it('hundreds of sleeping previews do not keep a tick from the ones in use', async () => {
+            const h = await opened();
+            const used = h.store.previews.get(PREVIEW)!;
+            for (let i = 0; i < 250; i++) {
+                const id = previewIdFor('org-b', `run-${i}`, 'pr');
+                h.store.previews.set(id, { ...used, organizationId: 'org-b', previewId: id, host: `h${i}`, state: 'sleeping', claimId: undefined, sealedRepoToken: undefined, appBindings: undefined, updatedAt: new Date(T0 - DAY).toISOString(), expiresAt: new Date(T0 + 30 * DAY).toISOString() });
+            }
+            h.advance(16 * 60_000);
+            expect((await h.service.tick()).slept).toBe(1);
+        });
     });
 
     describe('phase 2', () => {
@@ -336,6 +552,17 @@ describe('PreviewService', () => {
             expect(await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, keepRunId: 'run-9', why: 'newer_run' })).toBe(0);
             expect(h.store.audits.filter((a) => a.action === 'expired')).toHaveLength(2);
             expect(h.released).toEqual(['claim-1', 'claim-2']);
+        });
+
+        it("a newer Run of one environment leaves the previews of the pull request's other environments", async () => {
+            const h = harness();
+            await h.service.open(open({ prNumber: 7, environmentId: 'env-1' }));
+            const other = previewIdFor(ORG, 'run-2', 'pr');
+            await h.service.open(open({ prNumber: 7, previewId: other, runId: 'run-2', environmentId: 'env-2' }));
+            await h.service.settle();
+            expect(await h.service.expirePullRequest({ organizationId: ORG, repositoryId: 'repo-1', prNumber: 7, environmentId: 'env-2', keepRunId: 'run-3', why: 'newer_run' })).toBe(1);
+            expect(h.store.previews.get(PREVIEW)!.state).toBe('ready');
+            expect(h.store.previews.get(other)).toMatchObject({ state: 'expired', reason: PREVIEW_REASONS.newerRun });
         });
 
         it("an environment's preview of a newer bake ends the older one", async () => {

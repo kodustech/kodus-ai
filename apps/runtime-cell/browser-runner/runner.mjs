@@ -21,6 +21,7 @@ import { TAR_END, tarEntry } from './tar.mjs';
 import { runJob } from './run-job.mjs';
 import { networkDenialExit } from './network-guard.mjs';
 import { runExplore } from './explore-job.mjs';
+import { runLogin, SessionLoginError } from './login-job.mjs';
 import { parseRunnerJob, runnerDeadlineMs } from './runner-job.mjs';
 
 const MAX_JOB_BYTES = 1 << 20;
@@ -49,8 +50,21 @@ async function main() {
     const hard = setTimeout(() => { log('runner.deadline'); process.exit(3); }, runnerDeadlineMs(dispatch));
     hard.unref();
     try {
+        if (dispatch.mode === 'login') {
+            // The session leaves only as session.json, read by the cell's login mode alone; stderr never carries a value.
+            let out;
+            try {
+                out = { ok: true, ...(await runLogin(dispatch, { chromium })) };
+            } catch (e) {
+                if (!(e instanceof SessionLoginError)) throw e;
+                out = { ok: false, code: e.code, ...(e.step === undefined ? {} : { step: e.step }) };
+                log('login.failed', { code: e.code, step: e.step });
+            }
+            await writeOut([...tarEntry('session.json', Buffer.from(JSON.stringify(out))), TAR_END]);
+            return;
+        }
         if (dispatch.mode === 'explore') {
-            const result = await runExplore(dispatch.request, { origin: dispatch.origin, network: dispatch.network, chromium });
+            const result = await runExplore(dispatch.request, { origin: dispatch.origin, network: dispatch.network, chromium, storageState: dispatch.storageState, privacyMask: dispatch.privacyMask });
             await writeOut([...tarEntry('exploration.json', Buffer.from(JSON.stringify(result))), TAR_END]);
             log('exploration.done', { status: result.status, actionsCompleted: result.actionsCompleted, cliCalls: result.cliCalls });
             return;

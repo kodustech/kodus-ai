@@ -1,4 +1,4 @@
-import { checkClaims, EMPTY_ON_BOTH_SIDES, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { ANSWER_DIFFERS_PAST_THE_CUT, checkClaims, clearsServerError, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -20,7 +20,138 @@ const step = (side: 'base' | 'pr', round: number, fields: Record<string, string>
 });
 
 const opts = { pinnedImageId: IMAGE };
-const decide = (steps: GateStep[]) => decideProbe(steps, opts);
+const decide = (steps: GateStep[], over: Partial<Parameters<typeof decideProbe>[1]> = {}) => decideProbe(steps, { ...opts, ...over });
+
+describe('a field main varies on every round (an id, a date)', () => {
+    // Seen live: main answered another store's record, with a new id each round, and the PR answers null for it.
+    const main = (round: number, id: string) => step('base', round, { status: '200', 'json.data': `[{"id":"${id}","path":"stores/2/${id}"}]` });
+    const pr = (round: number, data: string, over: Partial<GateStep> = {}) => step('pr', round, { status: '200', 'json.data': data }, { expectedHolds: false, ...over });
+    const base = () => [main(1, 'a1'), main(2, 'b2')];
+
+    it('still shows a PR that answers another shape, once it repeats', () => {
+        expect(decide([...base(), pr(1, '[null]')])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        expect(decide([...base(), pr(1, '[null]'), pr(2, '[null]')])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['json.data'], maskedFields: [] });
+    });
+
+    it.each([
+        ['other values of the same shape', '[{"id":"c3","path":"stores/2/c3"}]', false, 'inconclusive'],
+        ['more records of the same shape', '[{"id":"c3","path":"x"},{"id":"d4","path":"y"}]', false, 'inconclusive'],
+        ['another shape the probe expected on both sides', '[null]', true, 'not_reproduced'],
+        ['text that is no JSON', 'gone', false, 'inconclusive'],
+    ])('is no difference with %s', (_, data, expectedHolds, verdict) => {
+        expect(decide([...base(), pr(1, data, { expectedHolds }), pr(2, data, { expectedHolds })])).toMatchObject({ kind: 'verdict', verdict });
+    });
+});
+
+describe('a page text that varies with the clock it shows', () => {
+    // Seen live: the minute turned between two rounds of main, and a rewritten card was "same result".
+    const page = (side: 'base' | 'pr', round: number, text: string) => step(side, round, { steps: 'ok,ok', 'step.1.value': text });
+    const main = (lines: string) => [page('base', 1, `${lines}\nRenews Friday, 01/01, at 00:34`), page('base', 2, `${lines}\nRenews Friday, 01/01, at 00:35`)];
+    const it2 = (lines: string, at = 'Renews Friday, 01/01, at 00:36') => [page('pr', 1, `${lines}\n${at}`), page('pr', 2, `${lines}\n${at}`)];
+
+    it('differs when a line is on every round of one side and on none of the other', () => {
+        const pr = it2('Current plan\n105\nactions left');
+        expect(decide([...main('45 of 150 plan actions'), pr[0]])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        expect(decide([...main('45 of 150 plan actions'), ...pr])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['step.1.value'], maskedFields: [] });
+        expect(decide([...main('Plan\nNo extra actions'), ...it2('Plan')])).toMatchObject({ verdict: 'finding' });
+        expect(decide([...main('Plan'), ...it2('Plan', 'Next charge Friday, 01/01, at 00:36')])).toMatchObject({ verdict: 'finding' });
+    });
+
+    it.each([
+        ['another number', 'Plan\n45 used', 'Plan\n46 used', undefined],
+        ['another id', 'Order AB12\nNew', 'Order EF56\nNew', undefined],
+        ['another day and month', 'Plan\n45 used', 'Plan\n45 used', 'Renews Saturday, 02/01, at 00:01'],
+        ['a relative time', 'Plan\nupdated just now', 'Plan\n2 minutes ago', undefined],
+        ['the same lines in another order', 'Plan\nUsage', 'Usage\nPlan', undefined],
+    ])('is the same with %s', (_, base, pr, at) => {
+        expect(decide([...main(base), ...it2(pr, at)])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('is the same when the line comes and goes on the PR', () => {
+        expect(decide([...main('Plan'), page('pr', 1, 'Plan\nSyncing\nRenews Friday, 01/01, at 00:36'), page('pr', 2, 'Plan\nRenews Friday, 01/01, at 00:36')])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+});
+
+describe('a key only one side answers, inside a field whose values vary', () => {
+    // Seen live: a list with new ids each round is one masked field, and the key a PR added to every item was "same result".
+    const list = (side: 'base' | 'pr', round: number, items: string) => step(side, round, { status: '200', 'json.data': items });
+    const base = (more = '') => [1, 2].map((r) => list('base', r, `[{"id":"b${r}","label":"x"${more}}]`));
+    const both = (items: string) => [1, 2].map((r) => list('pr', r, items.replaceAll('$', `p${r}`)));
+
+    it('is a difference once it repeats, added or dropped', () => {
+        const added = both('[{"id":"$","label":"x","lastSend":null}]');
+        expect(decide([...base(), added[0]])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        expect(decide([...base(), ...added])).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change', differingFields: ['json.data'], maskedFields: [], reason: 'only one side answers with data[].lastSend, on every round' });
+        expect(decide([...base(',"stock":{"left":1}'), ...both('[{"id":"$","label":"x","stock":{}}]')])).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].stock.left, on every round' });
+        expect(decide([...base(), ...both('[{"id":"$","label":"x","oauth2Token":"t","address_line_1":"s"}]')])).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].oauth2Token, data[].address_line_1, on every round' });
+    });
+
+    it('never prints a key that is no name', () => {
+        const map = (more: string) => `[{"id":"$","@someone [x](http://a.b)":{"n":1${more}}}]`;
+        const main = [1, 2].map((r) => list('base', r, map('').replaceAll('$', `b${r}`)));
+        const d = decide([...main, ...both(map(',"added":2'))]);
+        expect(d).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].*.*.added, on every round' });
+        // Nor one that is a plain word and reads as a credential.
+        const key = `AKIA${'ABCDEFGH'.repeat(2)}`;
+        const keyed = decide([...[1, 2].map((r) => list('base', r, `[{"id":"b${r}"}]`)), ...both(`[{"id":"$","${key}":1}]`)]);
+        expect(keyed).toMatchObject({ verdict: 'finding', reason: 'only one side answers with data[].*, on every round' });
+    });
+
+    it.each([
+        ['an empty list', base(), '[]'],
+        ['a null in place of the object', base(',"stock":{"left":1}'), '[{"id":"$","label":"x","stock":null}]'],
+        ['a map each machine keyed by its own short id', base(',"by":{"kqZ7abc":1}'), '[{"id":"$","label":"x","by":{"wTr2xyz":1}}]'],
+        ['a map keyed by an id', base(',"by":{"a1b2c3d4":1}'), '[{"id":"$","label":"x","by":{"e5f6a7b8":1}}]'],
+        ['other values of the same keys', base(), '[{"id":"$","label":"y"},{"id":"z","label":"w"}]'],
+    ])('says nothing of %s', (_, main, items) => {
+        expect(decide([...main, ...both(items)])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('says nothing of a key that comes and goes', () => {
+        const [one, two] = both('[{"id":"$","label":"x","lastSend":null}]');
+        expect(decide([...base(), one, { ...two, fields: { ...two.fields, 'json.data': '[{"id":"p2","label":"x"}]' } }])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+});
+
+describe('an answer the cell cut', () => {
+    const cut = (side: 'base' | 'pr', round: number, whole: string, over: Record<string, string> = {}) =>
+        step(side, round, { status: '200', json: 'not_json', 'body.sha256': 'kept', 'body.cut.sha256': whole, ...over });
+    const base = () => [cut('base', 1, 'a'), cut('base', 2, 'a')];
+
+    it('that differs only past the cut is neither the same result nor a finding', () => {
+        expect(decide([...base(), cut('pr', 1, 'b')])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        for (const last of ['b', 'c']) {
+            expect(decide([...base(), cut('pr', 1, 'b'), cut('pr', 2, last)])).toMatchObject({ verdict: 'inconclusive', reason: ANSWER_DIFFERS_PAST_THE_CUT, differingFields: ['body.cut.sha256'] });
+        }
+    });
+
+    it('that is equal to its last byte is the same result', () => {
+        expect(decide([...base(), cut('pr', 1, 'a')])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
+    it('that also differs before the cut is a finding on what can be read', () => {
+        const pr = (round: number) => cut('pr', round, 'b', { status: '500' });
+        expect(decide([...base(), pr(1), pr(2)])).toMatchObject({ verdict: 'finding', differingFields: ['status'] });
+    });
+});
+
+describe('clearsServerError', () => {
+    const side = (name: 'base' | 'pr', statuses: string[]) => statuses.map((status, i) => step(name, i + 1, { status }));
+    it.each([
+        [['500', '503'], ['200', '200'], true],
+        [['500', '500'], ['422', '422'], true],
+        [['500', '200'], ['200', '200'], false],
+        [['500', '500'], ['200', '500'], false],
+        [['404', '404'], ['200', '200'], false],
+        [['500', '500'], [], false],
+    ])('main %j, the PR %j: %s', (base, pr, expected) => {
+        expect(clearsServerError([...side('base', base), ...side('pr', pr)])).toBe(expected);
+    });
+
+    it('a browser probe answers no status', () => {
+        expect(clearsServerError([step('base', 1, { steps: 'fail:error' }), step('pr', 1, { steps: 'ok' })])).toBe(false);
+    });
+});
 
 describe('decideProbe (ADR-050)', () => {
     it('preserves stable pixel-only evidence without calling it a regression (ADR-017)', () => {
@@ -226,6 +357,45 @@ describe('decideProbe (ADR-050)', () => {
         expect((d as { maskedFields: string[] }).maskedFields).toEqual(expect.arrayContaining(['json.data.uuid', 'json.data.createdAt']));
     });
 
+    describe('a create route, whose answer carries more varying fields than the ceiling', () => {
+        const created = (r: number) => ({
+            status: '201',
+            'json.id': `id${r}`,
+            'json.createdAt': `c${r}`,
+            'json.updatedAt': `u${r}`,
+            'json.org.id': `o${r}`,
+            'json.org.createdAt': `oc${r}`,
+            'json.token': `t${r}`,
+            'json.role': 'owner',
+        });
+        const refused = { status: '400', 'json.message': 'not accepted' };
+
+        it('is a finding when the PR refuses on every round what main always created', () => {
+            const rounds = [step('base', 1, created(1)), step('base', 2, created(2)), step('pr', 1, refused)];
+            expect(decide(rounds)).toMatchObject({ kind: 'more_rounds', pr: 1 });
+            const d = decide([...rounds, step('pr', 2, refused)]);
+            expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', findingKind: 'behavior_change' });
+            expect((d as { differingFields: string[] }).differingFields).toContain('status');
+            expect((d as { differingFields: string[] }).differingFields).not.toContain('json.id');
+        });
+
+        it('is a finding too when main repeated a field earlier Runs saw vary, which the refusal does not carry', () => {
+            const same = { status: '201', 'json.createdAt': 'c1' };
+            const d = decideProbe([step('base', 1, same), step('base', 2, same), step('pr', 1, refused), step('pr', 2, refused)], { ...opts, knownUnstableFields: ['json.createdAt'] });
+            expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: expect.arrayContaining(['status']) });
+        });
+
+        it('stays inconclusive when the status is the same, whatever the body shows', () => {
+            const d = decide([step('base', 1, created(1)), step('base', 2, created(2)), step('pr', 1, { ...created(3), 'json.role': 'member' }), step('pr', 2, { ...created(4), 'json.role': 'member' })]);
+            expect(d).toMatchObject({ verdict: 'inconclusive', reason: 'more than 5 fields vary between base rounds' });
+        });
+
+        it('stays inconclusive when the PR status changes on some rounds only, or the base status varies', () => {
+            expect(decide([step('base', 1, created(1)), step('base', 2, created(2)), step('pr', 1, refused), step('pr', 2, created(3))])).toMatchObject({ verdict: 'inconclusive' });
+            expect(decide([step('base', 1, created(1)), step('base', 2, { ...created(2), status: '409' }), step('pr', 1, refused), step('pr', 2, refused)])).toMatchObject({ verdict: 'inconclusive' });
+        });
+    });
+
     it('fields only the PR carries that vary per round never turn an equal status into not_reproduced', () => {
         const d = decide([
             step('base', 1, { status: '200' }),
@@ -279,13 +449,24 @@ describe('decideProbe (ADR-050)', () => {
         expect(d).toMatchObject({ verdict: 'finding', findingKind: 'pr_destabilizes_machine' });
     });
 
-    it('lost transport on both sides: inconclusive', () => {
-        const d = decide([
-            step('base', 1, {}, { transport: 'lost' }),
-            step('base', 2, { status: '200' }),
-            step('pr', 1, {}, { transport: 'lost' }),
-        ]);
-        expect(d).toMatchObject({ verdict: 'inconclusive' });
+    it('two rounds of a side lost on the link: inconclusive', () => {
+        const lost = (side: 'base' | 'pr', round: number) => step(side, round, {}, { transport: 'lost' });
+        expect(decide([lost('base', 1), lost('base', 2), lost('pr', 1)])).toMatchObject({ verdict: 'inconclusive' });
+        expect(decide([lost('base', 1), lost('base', 2), step('base', 3, { status: '200' }), step('pr', 1, { status: '200' })])).toMatchObject({ verdict: 'inconclusive' });
+    });
+
+    // Seen live: one browser round of five could not be measured, and a changed dialog stayed undecided.
+    it('one round lost on the link is set aside, and the others decide', () => {
+        const lost = (side: 'base' | 'pr', round: number, over: Partial<GateStep> = {}) => step(side, round, {}, { transport: 'lost', ...over });
+        const ok = (side: 'base' | 'pr', round: number, body: string) => step(side, round, { status: '200', body });
+        const base = [lost('base', 1, { warmup: true }), ok('base', 2, 'a'), ok('base', 3, 'a')];
+        expect(decide([...base, ok('pr', 1, 'b'), lost('pr', 2), ok('pr', 3, 'b')])).toMatchObject({ verdict: 'finding', differingFields: ['body'] });
+        expect(decide([...base, ok('pr', 1, 'a')])).toMatchObject({ verdict: 'not_reproduced' });
+        expect(decide([lost('base', 1), ok('pr', 1, 'a')])).toMatchObject({ kind: 'more_rounds', base: 1 });
+        expect(decide([lost('base', 1), ok('base', 2, 'a'), ok('pr', 1, 'b')])).toMatchObject({ kind: 'more_rounds', base: 1 });
+        expect(decide([...base, lost('pr', 1)])).toMatchObject({ kind: 'more_rounds', pr: 1 });
+        // The machine's own failure is never set aside.
+        expect(decide([ok('base', 1, 'a'), ok('base', 2, 'a'), ok('pr', 1, 'a'), step('pr', 2, {}, { transport: 'lost', vmHealth: 'oom' })])).toMatchObject({ verdict: 'inconclusive' });
     });
 
     // An environment that was baked pins `latest`: the cell fixes the bake for
@@ -349,6 +530,42 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
         expect(d).toMatchObject({ verdict: 'inconclusive' });
     });
 
+    describe('a clock reading of the answer', () => {
+        const F = 'json.details.db.responseTime';
+        const run = (base: Record<string, string>[], pr: Record<string, string>[]) =>
+            decide([...base.map((f, i) => step('base', i + 1, { status: '200', ...f })), ...pr.map((f, i) => step('pr', i + 1, { status: '200', ...f }))]);
+
+        it('repeated on each side and different between them is no finding', () => {
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: '5' }, { [F]: '5' }])).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: '5' }, { [F]: '6' }])).toMatchObject({ verdict: 'not_reproduced' });
+        });
+
+        it('does not hide the field that did change, and is not named beside it', () => {
+            expect(run([{ [F]: '2', 'json.total': '10' }, { [F]: '2', 'json.total': '10' }], [{ [F]: '5', 'json.total': '9' }, { [F]: '5', 'json.total': '9' }]))
+                .toMatchObject({ verdict: 'finding', differingFields: ['json.total'] });
+        });
+
+        it('that disappears or stops being a number is still a finding', () => {
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{}, {}])).toMatchObject({ verdict: 'finding', differingFields: [F] });
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: 'null' }, { [F]: 'null' }])).toMatchObject({ verdict: 'finding', differingFields: [F] });
+            expect(run([{ [F]: '2' }, { [F]: '2' }], [{ [F]: '-1' }, { [F]: '-1' }])).toMatchObject({ verdict: 'finding', differingFields: [F] });
+        });
+
+        it('does not count toward the masked ceiling', () => {
+            const many = (v: string) => Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`json.checks.db${i}.latencyMs`, v]));
+            expect(run([many('1'), many('2')], [many('3')])).toMatchObject({ verdict: 'not_reproduced' });
+        });
+
+        it('inside an array is compared with the whole array, as the probe records it', () => {
+            const F2 = 'json.checks';
+            expect(run([{ [F2]: '[{"latencyMs":2}]' }, { [F2]: '[{"latencyMs":2}]' }], [{ [F2]: '[{"latencyMs":5}]' }, { [F2]: '[{"latencyMs":5}]' }])).toMatchObject({ verdict: 'finding', differingFields: [F2] });
+        });
+
+        it.each(['json.duration', 'json.timeout', 'json.bookingTime', 'json.latencyBudget', 'json.maxResponseTime'])('%s can be data of the app: still a finding', (f) => {
+            expect(run([{ [f]: '2' }, { [f]: '2' }], [{ [f]: '5' }, { [f]: '5' }])).toMatchObject({ verdict: 'finding', differingFields: [f] });
+        });
+    });
+
     it('a change in json.version or json.hash is behavior, not a build surface', () => {
         const d = decide([
             step('base', 1, { status: '200', 'json.version': '1' }),
@@ -395,6 +612,37 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
         const d = decide([step('base', 1, empty), step('base', 2, empty), step('pr', 1, empty), step('pr', 2, empty)]);
         expect(d).toMatchObject({ verdict: 'inconclusive' });
         expect(d.kind === 'verdict' && d.reason.startsWith(EMPTY_ON_BOTH_SIDES)).toBe(true);
+    });
+
+    // Behavior (2026-12-28): three tool calls were all told "I did not find this video", in a 200, on both sides, and passed as the same result.
+    it.each([
+        ['a tool result that failed', { 'json.jsonrpc': '"2.0"', 'json.result.structuredContent.status': '"failed"' }],
+        ['a tool error', { 'json.result.isError': 'true', 'json.result.content': '[{"type":"text","text":"no"}]' }],
+        ['a protocol error', { 'json.jsonrpc': '"2.0"', 'json.error.code': '-32602', 'json.error.message': '"Invalid params"' }],
+        ['an envelope that did not succeed', { 'json.success': 'false', 'json.message': '"no such store"' }],
+        ['a JSend error', { 'json.status': '"error"', 'json.message': '"no"' }],
+        ['GraphQL errors', { 'json.data': 'null', 'json.errors': '[{"message":"no"}]' }],
+    ])('%s in a 200 on every round of both sides is inconclusive, unless the probe names it', (_what, fields) => {
+        const refused = { status: '200', ...fields };
+        const steps = [step('base', 1, refused), step('base', 2, refused), step('pr', 1, refused), step('pr', 2, refused)];
+        const d = decide(steps);
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive', reason: REFUSED_ON_BOTH_SIDES });
+        for (const namesAnswer of ['planner', 'author'] as const) expect(decide(steps, { namesAnswer })).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced', reason: 'same result on base and PR' });
+        // The text the planner expected is not in the refusal: its request is what broke, not something main already had. The author's own words are read as they are.
+        const failing = steps.map((s) => ({ ...s, expectedHolds: false }));
+        expect(decide(failing, { namesAnswer: 'planner' })).toMatchObject({ kind: 'verdict', verdict: 'inconclusive', reason: REFUSED_ON_BOTH_SIDES });
+        expect(decide(failing, { namesAnswer: 'author' })).toMatchObject({ kind: 'verdict', verdict: 'pre_existing' });
+    });
+
+    it.each([
+        ['a record that says failed', { 'json.id': '1', 'json.status': '"failed"' }],
+        ['a record whose status is error', { 'json.id': '1', 'json.status': '"error"', 'json.name': '"sync"' }],
+        ['an envelope with no error', { 'json.success': 'true', 'json.error': 'null', 'json.errors': '[]' }],
+        ['a tool result that worked', { 'json.result.isError': 'false', 'json.result.structuredContent.status': '"queued"' }],
+        ['a list whose items carry an error', { 'json.items': '[{"error":"x"}]' }],
+    ])('%s is an answer like any other', (_what, fields) => {
+        const said = { status: '200', ...fields };
+        expect(decide([step('base', 1, said), step('base', 2, said), step('pr', 1, said), step('pr', 2, said)])).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
     });
 
     it('an envelope whose lists are empty and whose counts are zero is as empty as []', () => {
@@ -500,6 +748,21 @@ describe('decideNewEndpoint', () => {
         const fields = { status: '502', 'json.error': '"billing unavailable"' };
         const d = gate([mainAbsent(1), mainAbsent(2), prAnswers(1, fields), prAnswers(2, fields)]);
         expect(d).toMatchObject({ verdict: 'finding', findingKind: 'new_endpoint_error', reason: expect.stringContaining('a route this PR adds answers 502') });
+    });
+
+    // Seen live: the PR admits a call main refused with 400 and relays it to a service the environment does not run; its 502 was published as a regression.
+    it('a request main refused that the PR relays to a service that does not answer is not decided', () => {
+        const both = (base: string, pr: string[]) => [step('base', 1, { status: base }, ready), step('base', 2, { status: base }, ready), ...pr.map((status, i) => step('pr', i + 1, { status }, ready))];
+        for (const status of ['502', '503', '504']) {
+            const d = gate(both('400', [status, status]), false);
+            expect(d).toMatchObject({ verdict: 'inconclusive', differingFields: [], reason: expect.stringContaining(`answers ${status}: a service it calls next did not answer`) });
+            expect(d).not.toHaveProperty('findingKind');
+        }
+        // Main served it, or refused who asked; the PR fails by itself, or on some rounds only.
+        for (const [base, pr] of [['200', ['502', '502']], ['401', ['502', '502']], ['403', ['503', '503']], ['400', ['500', '500']]] as const) {
+            expect(gate(both(base, [...pr]), false)).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        }
+        expect(gate(both('400', ['502', '400', '502']), false)).not.toMatchObject({ reason: expect.stringContaining('did not answer') });
     });
 
     it('a route the PR removes still fails as a regression', () => {
@@ -651,6 +914,18 @@ describe('decideProbe with given requests (contracts/probe-given.ts)', () => {
         ]);
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', findingKind: 'behavior_change', differingFields: ['given'] });
         expect(d.kind === 'verdict' && d.reason).toContain('POST /api/products');
+    });
+
+    it('a sign-in the PR side could not make after main ran signed in is inconclusive, never a finding against the PR', () => {
+        const failed = 'the login of role "admin" failed (not_signed_in at step 3): its probes were not sent';
+        const withheld = { ...given(failed), signInWithheld: true };
+        const every = decide([step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, { given: failed }, withheld), step('pr', 2, { given: failed }, withheld)]);
+        expect(every).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
+        expect(every.kind === 'verdict' && every.reason).toContain(SIGN_IN_WITHHELD);
+        expect(every.kind === 'verdict' && every.findingKind).toBeFalsy();
+        // One PR round is enough: the role stays withheld for the rest of the Run, so another round cannot sign in either.
+        const one = decide([step('base', 1, { status: '200' }), step('base', 2, { status: '200' }), step('pr', 1, { status: '200' }), step('pr', 2, { given: failed }, withheld)]);
+        expect(one).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
     });
 
     it('a given failure on one PR round asks for another round instead of deciding', () => {

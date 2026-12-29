@@ -117,7 +117,10 @@ export class PermissionsAbilityFactory {
         // Roles and their grants are defined declaratively in ROLE_POLICIES
         // (framework-free, shared with the frontend) so there is a single
         // source of truth. Here we just translate each rule into a CASL grant.
-        const policy = ROLE_POLICIES[userRole];
+        // Own keys only: a role string such as "constructor" is not a role.
+        const policy = Object.hasOwn(ROLE_POLICIES, userRole)
+            ? ROLE_POLICIES[userRole]
+            : undefined;
 
         if (!policy) {
             cannot(Action.Manage, ResourceType.All);

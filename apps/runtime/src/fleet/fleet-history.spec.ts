@@ -43,4 +43,43 @@ describe("the fleet's DBOS history", () => {
         await reconciler.tick();
         expect(prune).toHaveBeenCalledTimes(2);
     });
+
+    // A suite's hosts were asked for up to 15 s after its demand (dev 2026-12-22): the pass runs when a new one shows.
+    it('the reconciler runs a pass for a demand it has not seen, once', async () => {
+        let passes = 0;
+        let newest: string | null = null;
+        const locks = { tryWithLock: async (_k: string, fn: () => Promise<unknown>) => { passes++; return fn(); } };
+        const deps = { store: { controlledPools: async () => ({ pools: [], invalid: [] }) }, now: () => 0, log: () => undefined, providerFor: () => undefined } as any;
+        const reconciler = new FleetReconciler(locks as any, deps, 60_000, undefined, async () => newest);
+        await reconciler.wakeOnDemand();
+        expect(passes).toBe(0);
+        newest = '2026-12-22 16:44:43+00';
+        await reconciler.wakeOnDemand();
+        await reconciler.wakeOnDemand();
+        expect(passes).toBe(1);
+        newest = '2026-12-22 16:44:58+00';
+        await reconciler.wakeOnDemand();
+        expect(passes).toBe(2);
+    });
+
+    it('a demand found while another replica holds the lock is tried again at the next look', async () => {
+        let held = true, passes = 0;
+        const locks = { tryWithLock: async (_k: string, fn: () => Promise<unknown>) => { if (held) return undefined; passes++; return fn(); } };
+        const deps = { store: { controlledPools: async () => ({ pools: [], invalid: [] }) }, now: () => 0, log: () => undefined, providerFor: () => undefined } as any;
+        const reconciler = new FleetReconciler(locks as any, deps, 60_000, undefined, async () => '2026-12-22 16:44:43+00');
+        await reconciler.wakeOnDemand();
+        held = false;
+        await reconciler.wakeOnDemand();
+        await reconciler.wakeOnDemand();
+        expect(passes).toBe(1);
+    });
+
+    it('a demand that cannot be read costs only the wait for the timer', async () => {
+        const locks = { tryWithLock: jest.fn() };
+        const log = jest.fn();
+        const reconciler = new FleetReconciler(locks as any, { log } as any, 60_000, undefined, async () => { throw new Error('db'); });
+        await reconciler.wakeOnDemand();
+        expect(log).toHaveBeenCalledWith('fleet.demand_read_failed', { error: 'Error' });
+        expect(locks.tryWithLock).not.toHaveBeenCalled();
+    });
 });

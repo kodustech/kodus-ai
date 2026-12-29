@@ -13,7 +13,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { classifyGraphJobError } from '@libs/code-review/workflow/graph-job-failure';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 import { GraphIndexerService } from '@libs/code-review/infrastructure/adapters/services/graph/graph-indexer.service';
-import { KodusGraphCli } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
+import {
+    KODUS_GRAPH_VERSION,
+    KodusGraphCli,
+} from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
 import { AstGraphRepository } from '@libs/code-review/infrastructure/adapters/repositories/astGraph.repository';
 import { AstGraphStatus } from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
@@ -171,7 +174,7 @@ describe('GraphIndexerService', () => {
         it('should find preinstalled kodus-graph through the Bun global bin path', async () => {
             mockSandbox.run
                 .mockResolvedValueOnce({
-                    stdout: '/home/node/.bun/bin/kodus-graph\n0.3.0',
+                    stdout: `/home/node/.bun/bin/kodus-graph\n${KODUS_GRAPH_VERSION}`,
                     stderr: '',
                     exitCode: 0,
                 })

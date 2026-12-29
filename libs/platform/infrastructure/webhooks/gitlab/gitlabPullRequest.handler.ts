@@ -17,7 +17,7 @@ import {
     hasReviewMarker,
     isForceReviewCommand,
     isKodyMentionNonReview,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isReviewCommand,
     parseReviewDirective,
@@ -322,7 +322,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.GITLAB,
             String(payload?.project?.id),
-            gitlabWebhookSource(payload),
+            {
+                ...gitlabWebhookSource(payload),
+                signature: params.signature,
+            },
         );
 
         // If no active automation found, complete the webhook processing immediately
@@ -714,7 +717,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.GITLAB,
             String(payload?.project?.id),
-            gitlabWebhookSource(payload),
+            {
+                ...gitlabWebhookSource(payload),
+                signature: params.signature,
+            },
         );
 
         // `getContext` returns null for a project with no active automation --
@@ -770,7 +776,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 const runtimeCtx = isRuntimeCommand(comment.body)
                     ? await this.runtime.commandContext(
                           String(payload?.project?.id ?? ''),
-                          gitlabWebhookSource(payload),
+                          {
+                              ...gitlabWebhookSource(payload),
+                              signature: params.signature,
+                          },
                       )
                     : undefined;
                 if (runtimeCtx) {
@@ -981,7 +990,7 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                     : {}),
             },
             commentId: payload?.object_attributes?.id,
-            ...(isRuntimeAllCommand(body) ? { flows: true as const } : {}),
+            ...runtimeCommandOptions(body),
             correlationId: params.correlationId,
         });
     }
@@ -1012,7 +1021,10 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
             branch: push.branch,
             headSha: push.after,
             correlationId: params.correlationId,
-            source: gitlabWebhookSource(params.payload),
+            source: {
+                ...gitlabWebhookSource(params.payload),
+                signature: params.signature,
+            },
         });
     }
 

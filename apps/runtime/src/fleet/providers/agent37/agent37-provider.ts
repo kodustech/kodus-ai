@@ -28,6 +28,7 @@ const SIZES: Record<string, { cpu: number; memoryGb: number; usdPerHour: number 
     '4x8': { cpu: 4, memoryGb: 8, usdPerHour: 0.0301 },
     '4x16': { cpu: 4, memoryGb: 16, usdPerHour: 0.0493 },
     '4x32': { cpu: 4, memoryGb: 32, usdPerHour: 0.0877 },
+    '8x32': { cpu: 8, memoryGb: 32, usdPerHour: 0.0986 },
     '8x64': { cpu: 8, memoryGb: 64, usdPerHour: 0.1753 },
 };
 /** https://www.agent37.com/pricing lists compute separately from disk: performance is 4x the default rate, vm 2.5x. */
@@ -88,7 +89,7 @@ export function networkOf(c: Agent37Class, egressHosts: readonly string[] | unde
 }
 
 /** The env the base's entrypoint reads once: the bootstrap as base64 JSON. */
-export const enrollEnv = (b: BootstrapPayload) => ({ KODUS_ENROLL: Buffer.from(JSON.stringify({ hubUrl: b.hubUrl, hubCa: b.hubCa, token: b.token }), 'utf8').toString('base64') });
+export const enrollEnv = (b: BootstrapPayload) => ({ KODUS_ENROLL: Buffer.from(JSON.stringify({ hubUrl: b.hubUrl, hubCa: b.hubCa, token: b.token, ...(b.vault ? { vault: b.vault } : {}) }), 'utf8').toString('base64') });
 
 export class Agent37HostProvider implements HostProvider {
     readonly kind = 'agent37' as const;

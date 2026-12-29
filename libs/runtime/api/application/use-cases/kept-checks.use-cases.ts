@@ -6,7 +6,7 @@ import { createLogger } from '@libs/core/log/logger';
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
-import { KEPT_CHECK_SOURCE, KeptCheckSchema, MAX_KEPT_CHECKS_PER_REPOSITORY, REDACTION_MARKER } from '@libs/runtime/contracts/kept-check';
+import { KEPT_CHECK_MAX_GIVEN, KEPT_CHECK_SOURCE, KeptCheckSchema, MAX_KEPT_CHECKS_PER_REPOSITORY, REDACTION_MARKER } from '@libs/runtime/contracts/kept-check';
 import type { RuntimeKeepCheckView, RuntimeKeptChecksView, RuntimeKeptCheckView } from '@libs/runtime/contracts/views/kept-checks';
 import { probeKeyOf } from '@libs/runtime/gate/stability';
 import { exercisedOf } from '@libs/runtime/probe/exercised';
@@ -85,6 +85,7 @@ export class KeepRuntimeCheckUseCase {
         if ([JSON.stringify(spec), JSON.stringify(recorded.given ?? []), recorded.purpose, recorded.expected].some((t) => t.includes(REDACTION_MARKER))) {
             throw new UnprocessableEntityException('The probe carried a secret-looking value; it cannot be kept as sent');
         }
+        if ((recorded.given?.length ?? 0) > KEPT_CHECK_MAX_GIVEN) throw new UnprocessableEntityException(`A kept check plays at most ${KEPT_CHECK_MAX_GIVEN} requests before its probe; this one needs ${recorded.given!.length}`);
         let assertions: { kind: 'http'; status: number } | undefined;
         if (spec.kind === 'http') {
             const status = recorded.base?.status;

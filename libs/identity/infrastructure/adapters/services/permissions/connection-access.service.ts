@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { createLogger } from '@libs/core/log/logger';
 import {
     ConnectionRepositoryList,
     UserConnectionAccessRepository,
@@ -88,7 +87,6 @@ const namesOf = (repositories: StoredRepository[]) =>
 /** Who reads which Git connections of the organization. */
 @Injectable()
 export class ConnectionAccessService {
-    private readonly logger = createLogger(ConnectionAccessService.name);
     private readonly scopes = new Map<
         string,
         { scope: ConnectionReadScope; expiresAt: number }

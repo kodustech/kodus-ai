@@ -147,6 +147,10 @@ describe('the dev-agent37 pool templates', () => {
         expect(dev.pool.hostClass).toMatchObject({ provider: 'agent37', agent37: { size: '4x32', diskGb: 100, ttlSeconds: 7200, base: 'kodus-cell-dev' } });
         expect(dev.pool).toMatchObject({ provider: 'agent37', lifecycle: 'perRun', labels: { backend: 'docker-gvisor', isolation: 'sandboxed-container' }, admission: { allowOrgs: [org] } });
     });
+    // An 8x32 host has a large environment's memory and more cores; an xlarge one was sold 64 GB and never lands on it.
+    it('a pool of 8 vCPU / 32 GB hosts serves the large environments', () => {
+        expect(presetOfPoolClass({ provider: 'agent37', agent37: { size: '8x32' } })).toBe('large');
+    });
     // The environment's size IS the VM: the dev stack has one perRun pool per agent37 shape, each on its own class with the
     // same base, fence and limits, so placement finds the pool of every preset.
     it('the dev stack has one perRun pool per machine size shape, same base, fence and limits', () => {

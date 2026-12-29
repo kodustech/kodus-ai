@@ -25,6 +25,11 @@ variable "CACHE_TYPE" {
   default = "gha"
 }
 
+# Downstream builds can reuse a producer's cache without replacing its manifest.
+variable "CACHE_READ_ONLY" {
+  default = "false"
+}
+
 variable "CACHE_REF" {
   default = ""
 }
@@ -108,7 +113,7 @@ target "base" {
   # makes a cache-export failure non-fatal — a release must never fail just
   # because the cache push hiccuped.
   cache-from = CACHE_TYPE == "registry" ? ["type=registry,ref=${CACHE_REF}"] : ["type=gha,scope=${CACHE_SCOPE}"]
-  cache-to = CACHE_TYPE == "registry" ? ["type=registry,ref=${CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true"] : ["type=gha,scope=${CACHE_SCOPE},mode=max"]
+  cache-to = CACHE_READ_ONLY == "true" ? [] : CACHE_TYPE == "registry" ? ["type=registry,ref=${CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true"] : ["type=gha,scope=${CACHE_SCOPE},mode=max"]
 }
 
 target "api" {

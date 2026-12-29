@@ -1,3 +1,6 @@
+import type { WorkerModelTurnClient } from '../agent/http-model-turn';
+import type { KnownAccessStore } from './pg-known-access';
+import type { LoginScripts } from './pg-login-scripts';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { Claim, EnvironmentRuntime } from '@libs/runtime/environment';
@@ -84,6 +87,16 @@ export interface RunClaims {
  */
 export interface CellDataPurger {
     purge(organizationId: string): Promise<{ cellsPending: number; cellsPurged: number }>;
+}
+
+/**
+ * The stream leg of the purge: the Run streams the hub keeps as files (RUNTIME_STREAM_DIR) for the organization. The
+ * worker has no access to that directory, so it asks the hub. Resolves to how many files went, or null when the hub
+ * has no such route (an older hub during a deploy): the purge then goes on as it did before the route existed.
+ * Any other failure rejects, so the purge is retried with every row still in place.
+ */
+export interface RunStreamPurger {
+    purge(organizationId: string): Promise<number | null>;
 }
 
 /** Ends a claim through the hub (no Run context needed: the reaper uses it too). */
@@ -255,4 +268,12 @@ export interface RunDeps {
     templates?: { hasReady(organizationId: string, environmentId: string): Promise<boolean> };
     /** Where each Run's kept-check outcomes go (runtime_kept_check_results); absent: they stay on the Run only. */
     keptCheckResults?: KeptCheckResults;
+    /** The learned logins per role (runtime_login_scripts); absent: no login is learned or replayed. */
+    loginScripts?: LoginScripts;
+    /** How an earlier Run signed in to each environment's app (runtime_known_access); absent: every planner works it out. */
+    knownAccess?: KnownAccessStore;
+    /** The product model-turn gateway the login learner talks to (task runtime.plan); absent: no login is learned. */
+    loginModel?: WorkerModelTurnClient;
+    /** A test seam: replaces the gateway loop of the learner (never set in production). */
+    loginLoop?: (a: { role: string; runId: string; attempt: number; runToken: string; signal?: AbortSignal }) => import('../agent/login-learner').LoginModelLoop;
 }

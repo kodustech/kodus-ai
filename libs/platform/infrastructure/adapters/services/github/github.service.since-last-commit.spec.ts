@@ -27,6 +27,7 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
         prFiles: Array<{ filename: string; patch?: string }> = [
             { filename: 'zz/own.ts' },
         ],
+        reviewedFiles: Array<{ filename: string; patch?: string }> = [],
     ) => {
         const service = new GithubService(
             { findOne: jest.fn() } as any,
@@ -54,20 +55,29 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
                   ]
                 : prFiles,
         );
-        const compareCommitsWithBasehead = jest
+        const compareCommitsWithBasehead = jest.fn(
+            async ({ basehead }: { basehead: string }) => ({
+                data: {
+                    files: basehead.startsWith('main...')
+                        ? reviewedFiles
+                        : compareFiles,
+                },
+            }),
+        );
+        const get = jest
             .fn()
-            .mockResolvedValue({ data: { files: compareFiles } });
+            .mockResolvedValue({ data: { base: { ref: 'main' } } });
         jest.spyOn(service as any, 'getGithubAuthDetails').mockResolvedValue({
             org: 'acme',
         });
         jest.spyOn(service as any, 'instanceOctokit').mockResolvedValue({
             paginate,
-            pulls: { listCommits, listFiles },
+            pulls: { listCommits, listFiles, get },
             repos: { compareCommitsWithBasehead },
         });
         const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
         (service as any).logger = logger;
-        return { service, logger, compareCommitsWithBasehead };
+        return { service, logger, compareCommitsWithBasehead, get };
     };
 
     const read = (
@@ -199,6 +209,108 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
             );
 
             await expect(read(service)).resolves.toEqual([]);
+        });
+
+        // The base branch changed a line inside the context of the PR's hunk:
+        // the PR diff shows it unchanged, so it is not reviewed as a change.
+        it('reads a merged-in line inside a PR hunk as context', async () => {
+            const pr =
+                '@@ -1,3 +1,4 @@\n a\n+added by the pull request\n b\n c';
+            const compare =
+                '@@ -1,3 +1,4 @@\n a\n+added by the pull request\n-old b\n+b\n c';
+            const { service } = makeService(
+                [{ ...file('zz/own.ts'), patch: compare }],
+                [{ filename: 'zz/own.ts', patch: pr }],
+            );
+
+            const files = await read(service);
+
+            expect(files[0].patch).toBe(
+                '@@ -1,3 +1,4 @@\n a\n+added by the pull request\n b\n c',
+            );
+        });
+
+        // The push reworks a line the PR had added at the reviewed commit:
+        // the PR diff no longer deletes it, the PR diff at that commit adds it.
+        it('keeps a reworked PR line, read from the PR patch at the reviewed commit', async () => {
+            const compare = '@@ -1,3 +1,3 @@\n a\n-X\n+Y\n b';
+            const { service, compareCommitsWithBasehead } = makeService(
+                [{ ...file('zz/own.ts'), patch: compare }],
+                [
+                    {
+                        filename: 'zz/own.ts',
+                        patch: '@@ -1,3 +1,3 @@\n a\n-line\n+Y\n b',
+                    },
+                ],
+                [
+                    {
+                        filename: 'zz/own.ts',
+                        patch: '@@ -1,3 +1,3 @@\n a\n-line\n+X\n b',
+                    },
+                ],
+            );
+
+            const files = await read(service);
+
+            expect(compareCommitsWithBasehead).toHaveBeenCalledWith({
+                owner: 'acme',
+                repo: 'repo',
+                basehead: 'main...reviewed-sha',
+            });
+            expect(files[0].patch).toBe(compare);
+        });
+
+        it('rethrows a rate limit while reading the PR patch at the reviewed commit', async () => {
+            const { service, get } = makeService(
+                [
+                    {
+                        ...file('zz/own.ts'),
+                        patch: '@@ -1,3 +1,3 @@\n a\n-X\n+Y\n b',
+                    },
+                ],
+                [
+                    {
+                        filename: 'zz/own.ts',
+                        patch: '@@ -1,3 +1,3 @@\n a\n-line\n+Y\n b',
+                    },
+                ],
+            );
+            const rateLimited = Object.assign(new Error('rate limited'), {
+                status: 429,
+            });
+            get.mockRejectedValue(rateLimited);
+
+            await expect(read(service)).rejects.toBe(rateLimited);
+        });
+
+        it('drops the reworked line when the PR patch at the reviewed commit cannot be read', async () => {
+            const { service, get, logger } = makeService(
+                [
+                    {
+                        ...file('zz/own.ts'),
+                        patch: '@@ -1,3 +1,3 @@\n a\n-X\n+Y\n b',
+                    },
+                ],
+                [
+                    {
+                        filename: 'zz/own.ts',
+                        patch: '@@ -1,3 +1,3 @@\n a\n-line\n+Y\n b',
+                    },
+                ],
+            );
+            get.mockRejectedValue(new Error('boom'));
+
+            const files = await read(service);
+
+            expect(files[0].patch).toBe('@@ -1,2 +1,3 @@\n a\n+Y\n b');
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        organizationId: 'org-1',
+                        teamId: 't',
+                    }),
+                }),
+            );
         });
 
         // A revert of a reviewed change back to base is no longer in the PR

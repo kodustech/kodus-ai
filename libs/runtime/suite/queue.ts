@@ -84,6 +84,36 @@ export function pullSize(i: { totalMs: number | undefined; shards: number; specC
     return { targetMs: Math.max(QUEUE_MIN_PULL_MS, Math.ceil(share / 2)), maxSpecs: Math.max(QUEUE_BATCH_MAX_SPECS, Math.ceil(i.specCount / (2 * n))) };
 }
 
+/** The least estimated work a pull takes at the end of the queue, about what a runner's start costs: below it the starts outweigh the balance. */
+export const QUEUE_TAIL_PULL_MS = 15_000;
+
+/**
+ * The work a pull may take when `restMs` of it is still queued for `shards` shards: at most its fair part of what is left, so the last
+ * specs are shared instead of handed to whichever shard asks first. With a fixed 60 s, one shard took the last six specs of a run and
+ * ran 85 s after its siblings had found the queue empty (dev 2026-12-22). The store applies the same rule in SQL; this is its reference.
+ */
+export function tailTargetMs(targetMs: number, restMs: number, shards: number): number {
+    return Math.min(targetMs, Math.max(QUEUE_TAIL_PULL_MS, Math.ceil(restMs / Math.max(1, shards))));
+}
+
+/** How many hosts that ran out of specs stay to run the last pulls a second time, the one kept for lost work included. */
+export const QUEUE_TAIL_HELPERS = 3;
+
+/**
+ * How long a pull may run before an idle shard runs it too: the runner's start (`startMs`, measured: `SHARD_START_KEY` for a
+ * shard's first pull, `PULL_START_KEY` for a later one; `QUEUE_TAIL_PULL_MS` when it never was) and half its specs' stored times. Undefined with a spec nothing is stored for.
+ * Half, because each spec takes the first result: a second run costs only the idle host's minutes, while one starved host holds the whole
+ * run. At twice the times plus 90 s, the help came after the damage, and 15 of 109 runs ended 45 to 280 s after their other hosts (dev 2026-12-23).
+ */
+export function pullDueMs(estimates: ReadonlyArray<number | undefined>, startMs: number = QUEUE_TAIL_PULL_MS): number | undefined {
+    let sum = 0;
+    for (const ms of estimates) {
+        if (ms === undefined) return undefined;
+        sum += ms;
+    }
+    return startMs + Math.ceil(sum / 2);
+}
+
 /** What a claim that was not finished becomes: back in the queue while it has attempts left, else abandoned (the engine reports it `infra`). */
 export function afterLostClaim(attempts: number, maxAttempts: number = QUEUE_MAX_ATTEMPTS): 'queued' | 'abandoned' {
     return attempts < maxAttempts ? 'queued' : 'abandoned';

@@ -235,10 +235,11 @@ export type RunTrigger = (typeof RUN_TRIGGERS)[number];
 
 /**
  * Which LLM budget stopped a Run: its own, the pull request's lifetime counter
- * (it never resets), or the organization's UTC day. A closed set: the public
+ * (it never resets), the organization's UTC day (only when one is set), or the
+ * UTC day the organization's fork pull requests share. A closed set: the public
  * text is chosen from it, never from the gateway's message.
  */
-export const BUDGET_CAUSES = ['run', 'pull_request', 'org_day'] as const;
+export const BUDGET_CAUSES = ['run', 'pull_request', 'org_day', 'fork_day'] as const;
 export type BudgetCause = (typeof BUDGET_CAUSES)[number];
 
 /**
@@ -421,6 +422,7 @@ export const DEGRADE_FEATURES = [
     'source_token_refresh',
     'run_repo_tokens',
     'planner_source_refusal_body',
+    'planner_route_words',
     'model_turn_refusal_body',
 ] as const;
 export type DegradeFeature = (typeof DEGRADE_FEATURES)[number];

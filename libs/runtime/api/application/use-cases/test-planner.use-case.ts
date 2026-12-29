@@ -243,7 +243,15 @@ export class RuntimeTestPlannerUseCase {
                 round: req.round,
                 status: answer.status,
                 steps: answer.steps,
-                ...(answer.status === 'planned' ? { probes: answer.plan.probes.length, rejected: answer.rejected.length } : {}),
+                ...(answer.status === 'planned'
+                    ? {
+                          probes: answer.plan.probes.length,
+                          rejected: answer.rejected.length,
+                          // Why probes were refused (closed kinds, counted: never a value the plan carried) and the closed causes the planner gave for what it left untested.
+                          ...(answer.rejected.length ? { rejectedKinds: rejectedKindCounts(answer.rejected) } : {}),
+                          ...((answer.plan.allDeclinedCauses ?? answer.plan.declinedCauses)?.length ? { declined: declinedCauseCounts(answer.plan.allDeclinedCauses ?? answer.plan.declinedCauses ?? []) } : {}),
+                      }
+                    : {}),
                 ...(answer.status === 'explore' ? { commands: answer.commands.length } : {}),
                 finder,
                 ...usage,
@@ -251,4 +259,49 @@ export class RuntimeTestPlannerUseCase {
         });
         return { ...answer, usage };
     }
+}
+
+/**
+ * The fixed part of each refusal the plan check writes (libs/runtime/contracts/run-plan.ts `checkPlanSubmission`, `planProblems`), in the
+ * order tried. A refusal quotes the plan (probe ids, routes, roles, services, schema messages), so the log keeps only the
+ * kind: a closed word, never a value.
+ */
+const REJECTED_KINDS: ReadonlyArray<readonly [kind: string, test: RegExp]> = [
+    // The planner's own header over a round whose every submission was refused (test-planner.agent.ts), and the plan
+    // problems (run-plan.ts planProblems): not refusals of the schema, so never counted as one.
+    ['refused_submissions', /^plan: the checks refused \d+ submission\(s\)/],
+    ['not_probed_or_declined', /: no probe tests it and it is not in cannotProve/],
+    ['entry_not_in_diff', /^probe [^:]*: its entryPoint is not one of the diff; /],
+    ['too_many_probes', /^probes: only the first /],
+    ['bad_assertions', /: assertions must be closed HTTP expectations/],
+    ['body_without_content_type', /: a nonempty HTTP body requires one explicit/],
+    ['shell_cannot_decide', /: shell is internal evidence/],
+    ['duplicate_id', /: duplicate id$/],
+    ['browser_target_not_http', /: browser target .* is not one of the http targets/],
+    ['route_misses_change', /does not call the changed function of /],
+    ['expects_refusal', /a refusal before the handler/],
+    ['browser_with_login', /: a browser probe cannot carry a login/],
+    ['undeclared_role', /: role ".*" is not declared in the recipe/],
+    ['test_entry_not_in_diff', /^test [^:]*: entry point is not one of the diff$/],
+    ['invalid_test', /^test: /],
+    ['invalid_browser', /^probe [^:]*: (browser replay|a browser probe)/],
+    ['invalid_given', /^probe [^:]*: given/],
+    ['invalid_probe', /^probe [^:]*: /],
+];
+
+/** How many refusals of each closed kind a round had (`schema` for a probe the schema refused, `other` when no kind matches). */
+export function rejectedKindCounts(rejected: readonly string[]): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const reason of rejected) {
+        const kind = REJECTED_KINDS.find(([, test]) => test.test(reason))?.[0] ?? (/^[^\s:]+: /.test(reason) || reason === 'invalid probe' ? 'schema' : 'other');
+        counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+    return counts;
+}
+
+/** How many entry points the planner declined per closed cause (run-plan.ts CANNOT_PROVE_CAUSES): fixed words and numbers. */
+export function declinedCauseCounts(causes: ReadonlyArray<{ cause: string }>): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const { cause } of causes) counts[cause] = (counts[cause] ?? 0) + 1;
+    return counts;
 }

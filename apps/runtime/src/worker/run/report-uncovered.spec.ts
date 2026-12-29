@@ -257,6 +257,39 @@ describe('blocker causes', () => {
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
     });
 
+    it('a dependency-only PR that could not boot keeps the boot failure: with no uncovered path, the kind comes from the boot', () => {
+        const boot = { side: 'base' as const, kind: 'toolchain' as const, signature: 'compose_up', title: 't', logTail: [], at: '2026-11-06T12:00:00.000Z' };
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: [], uncoveredDetail: [], bootFailure: boot });
+        expect(report.bootFailure).toEqual({ failsOnBase: true, kind: 'toolchain' });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        expect(renderReportComment(report, {})).toContain('the toolchain does not match');
+    });
+
+    // A boot that outlived its wait is kind resources: without its cause, a dependency-only PR (no uncovered path) was told
+    // the machine ran out of resources, in the comment and in the check.
+    it('a base boot that outlived its wait keeps its cause, and never reads as a machine out of resources', () => {
+        const boot = { side: 'base' as const, kind: 'resources' as const, signature: 'boot_timeout', title: 't', logTail: [], at: '2026-11-06T12:00:00.000Z' };
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: [], uncoveredDetail: [], bootFailure: boot });
+        expect(report.bootFailure).toEqual({ failsOnBase: true, kind: 'resources', cause: 'boot_timeout' });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        for (const text of [renderReportComment(report, {}), renderCheckOutput(report, {}).summary]) {
+            expect(text).not.toContain('ran out of resources');
+            expect(text).toContain("Fails on this pull request's base too: the boot did not finish within its wait.");
+        }
+        // With an uncovered path, its blocker gives both the kind and the cause.
+        const evicted = uncoveredByBoot(['GET /a'], { kind: 'resources', cause: 'build_state_evicted' });
+        const withPath = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: ['GET /a'], uncoveredDetail: evicted, bootFailure: boot });
+        expect(withPath.bootFailure).toMatchObject({ kind: 'resources', cause: 'build_state_evicted' });
+        expect(renderReportComment(withPath, {})).not.toContain('ran out of resources');
+    });
+
+    it('a report from before the cause, a boot failure of kind resources alone, still parses and renders as before', () => {
+        const report = buildReport({ req, state: 'could_not_boot', verdictState: 'could_not_boot', probes: [], steps: [], uncovered: [], uncoveredDetail: [] });
+        const older = { ...report, bootFailure: { failsOnBase: true, kind: 'resources' as const } };
+        expect(RuntimeRunReportSchema.safeParse(older).success).toBe(true);
+        expect(renderReportComment(older, {})).toContain('the machine ran out of resources');
+    });
+
     it('keeps a valid suggestion id on its path and drops one the schema would refuse', () => {
         const probes = [
             { ...probe('GET /a', 'finding'), suggestionId: 'sugg_1' },
@@ -295,6 +328,10 @@ describe('entryPointsWithRoutes', () => {
         ).toEqual(['GET /a', 'GET /api/health', 'HEAD /api/health', 'unmapped:pkg/cli.go']);
     });
 
+    it('covers every file one request reaches', () => {
+        expect(entryPointsWithRoutes(['unmapped:a.ts', 'unmapped:b.ts', 'unmapped:c.ts'], [{ entryPoint: 'GET /x', via: 'a.ts', alsoVia: ['b.ts'] }])).toEqual(['GET /x', 'unmapped:c.ts']);
+    });
+
     it('a route reaching a file keeps `via` on the report path', () => {
         const report = buildReport({
             req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' },
@@ -323,6 +360,7 @@ describe('why the planner left an entry point with no probe', () => {
 
     it('says the planner listed it as something no request reaches, even after exploring', () => {
         expect(noProbeCauseOf(plan({ explored: 2, cannotProve: ['functions/order/src/api/utils/bag.ts: only a job calls it'] }), file)).toBe('planner_declined');
+        expect(noProbeCauseOf(plan({ cannotProve: ['functions/order/src/: only a job calls it'] }), file)).toBe('planner_declined');
     });
 
     it('gives no cause once the plan has a probe, so a declined file beside a probed route never reads as planner_declined (the neutral outcome needs a plan with no probe)', () => {
@@ -508,5 +546,40 @@ describe('attributeToNotBootedServices', () => {
     it('makes no claim when the service booted, and none without the setup services (an older record)', () => {
         expect(attributeToNotBootedServices(uncovered, services, ['api', 'web'])).toEqual(uncovered);
         expect(attributeToNotBootedServices(uncovered, undefined, [])).toEqual(uncovered);
+    });
+});
+
+describe('the planner\'s declined cause in uncoveredOf', () => {
+    const file = 'unmapped:src/jobs/sync.ts';
+    const causes = (cause: any) => (_entryPoint: string) => cause as any;
+
+    it('carries the cause only with planner_declined', () => {
+        const [row] = uncoveredOf([], [file], false, () => 'planner_declined', undefined, undefined, undefined, causes('needs_login'));
+        expect(row).toMatchObject({ noProbeCause: 'planner_declined', declinedCause: 'needs_login' });
+        expect(RuntimeRunReportSchema.shape.uncovered.safeParse([row]).success).toBe(true);
+        const [other] = uncoveredOf([], [file], false, () => 'plan_failed', undefined, undefined, undefined, causes('needs_login'));
+        expect(other).not.toHaveProperty('declinedCause');
+        const [none] = uncoveredOf([], [file], false, () => 'planner_declined', undefined, undefined, undefined, causes(undefined));
+        expect(none).not.toHaveProperty('declinedCause');
+    });
+
+    it('drops it when a not booted service becomes the cause', () => {
+        const rows = uncoveredOf([], [file], false, () => 'planner_declined', undefined, undefined, undefined, causes('other'));
+        const out = attributeToNotBootedServices(rows, [{ name: 'worker', sourceRoots: ['src/jobs'] } as any], []);
+        expect(out[0]).toMatchObject({ noProbeCause: 'service_not_booted' });
+        expect(out[0]).not.toHaveProperty('declinedCause');
+    });
+});
+
+describe('test accounts the machines could not receive', () => {
+    const built = (undeliveredAccounts?: string[]) =>
+        buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested', verdictState: 'partly_tested', probes: [], steps: [], uncovered: ['GET /a'], ...(undeliveredAccounts ? { undeliveredAccounts } : {}) } as any);
+    it('are named in the report, which stays valid', () => {
+        expect(built(['admin']).undeliveredAccounts).toEqual(['admin']);
+        expect(RuntimeRunReportSchema.safeParse(built(['admin'])).success).toBe(true);
+        // One name the schema refuses would lose the whole report.
+        expect(RuntimeRunReportSchema.safeParse(built(['Not a name', 'admin'])).success).toBe(true);
+        expect(built([])).not.toHaveProperty('undeliveredAccounts');
+        expect(built()).not.toHaveProperty('undeliveredAccounts');
     });
 });

@@ -31,6 +31,12 @@ describe('GetPrDecisionUseCase', () => {
     const build = (
         rows: ReturnType<typeof run>[],
         getPullRequest: jest.Mock = jest.fn().mockResolvedValue(null),
+        selections: Array<{ connection: string; repositories: object[] }> = [
+            {
+                connection: 'conn-1',
+                repositories: [{ id: 'repo', name: 'web' }],
+            },
+        ],
     ) => {
         const find = jest.fn(async (q: { skip?: number; take?: number }) => ({
             data: rows.slice(q.skip ?? 0, (q.skip ?? 0) + (q.take ?? 30)),
@@ -41,6 +47,14 @@ describe('GetPrDecisionUseCase', () => {
             useCase: new GetPrDecisionUseCase(
                 { findPullRequestExecutionsByOrganizationAndTeam: find } as any,
                 { getPullRequest } as any,
+                {
+                    findAllOfTeamByConfigKey: jest.fn(async () =>
+                        selections.map((selection) => ({
+                            integration: { uuid: selection.connection },
+                            configValue: selection.repositories,
+                        })),
+                    ),
+                } as any,
             ),
         };
     };
@@ -214,6 +228,7 @@ describe('GetPrDecisionUseCase', () => {
                         findPullRequestExecutionsByOrganizationAndTeam: page,
                     } as any,
                     { getPullRequest } as any,
+                    { findAllOfTeamByConfigKey: jest.fn(async () => []) } as any,
                 ),
             };
         };
@@ -381,6 +396,73 @@ describe('GetPrDecisionUseCase', () => {
                     prNumber: 7,
                 }),
             );
+        });
+
+        it('reads it from the repository selected with the id, on its connection, whatever name the request carries', async () => {
+            const getPullRequest = jest
+                .fn()
+                .mockResolvedValue({ head: { sha: 'new2' } });
+            const { useCase } = build(withSha, getPullRequest, [
+                {
+                    connection: 'conn-1',
+                    repositories: [{ id: 'x', name: 'a' }],
+                },
+                {
+                    connection: 'conn-2',
+                    repositories: [{ id: 'repo', name: 'web' }],
+                },
+            ]);
+
+            await useCase.execute({ ...params, repositoryName: 'another' });
+
+            expect(getPullRequest).toHaveBeenCalledTimes(1);
+            expect(getPullRequest).toHaveBeenCalledWith({
+                organizationAndTeamData: {
+                    organizationId: 'org',
+                    teamId: 'team',
+                    integrationId: 'conn-2',
+                },
+                repository: { id: 'repo', name: 'web' },
+                prNumber: 7,
+            });
+        });
+
+        it('does not ask the provider about a repository the workspace did not select', async () => {
+            const getPullRequest = jest
+                .fn()
+                .mockResolvedValue({ head: { sha: 'new2' } });
+            const { useCase } = build(withSha, getPullRequest, [
+                {
+                    connection: 'conn-1',
+                    repositories: [{ id: 'selected', name: 'web' }],
+                },
+            ]);
+
+            const view = await useCase.execute(named);
+
+            expect(getPullRequest).not.toHaveBeenCalled();
+            expect(view?.decision?.kind).toBe('hold');
+            expect(view?.currentHeadSha).toBeUndefined();
+        });
+
+        it('does not ask the provider when two connections select a repository with the id', async () => {
+            const getPullRequest = jest
+                .fn()
+                .mockResolvedValue({ head: { sha: 'new2' } });
+            const { useCase } = build(withSha, getPullRequest, [
+                {
+                    connection: 'conn-1',
+                    repositories: [{ id: 'repo', name: 'web' }],
+                },
+                {
+                    connection: 'conn-2',
+                    repositories: [{ id: 'repo', name: 'api' }],
+                },
+            ]);
+
+            await useCase.execute({ ...params, repositoryName: 'api' });
+
+            expect(getPullRequest).not.toHaveBeenCalled();
         });
 
         it('leaves it out, never guessing, when the provider call fails', async () => {

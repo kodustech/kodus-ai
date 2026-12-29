@@ -2,7 +2,7 @@ import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { Probe } from '@libs/runtime/probe/probe.schema';
 
 import { decideProbe, type GateStep } from './gate';
-import { browserIntentChecksFor, decideBrowserIntent } from './browser-intent';
+import { browserIntentChecksFor, decideBrowserIntent, readsOfPage } from './browser-intent';
 
 // kr-shop#50 (dev VM calibration, 2026-12-08): "The orders page shows each
 // order's status." The planner's browser probe on GET / read `#orders` in its
@@ -133,5 +133,113 @@ describe('browser intent checks', () => {
     it('a check is read only on a planned browser probe of its page', () => {
         expect(browserIntentChecksFor(ordersProbe, [{ ...statusIntent(), page: '/orders' }])).toEqual([]);
         expect(browserIntentChecksFor(ordersProbe, [{ ...statusIntent(), page: '/?tab=all' }])).toHaveLength(1);
+    });
+
+    describe('a label the page does not show as text', () => {
+        const label = (value: string): BrowserIntent => ({ ...statusIntent(), assertions: [{ kind: 'textIncludes', selector: '#orders', value }] });
+        const read = (list: string, files: { patch: string }[]) => {
+            const steps = sides(page(list));
+            const checks = browserIntentChecksFor(ordersProbe, [label('Orders by status')]);
+            const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, checks, { pinnedImageId: IMAGE, files }).statedIntents;
+            return { failures: r.failures.length, inconclusive: r.inconclusive };
+        };
+
+        it.each([
+            ['+    label="Orders by status"', { failures: 0, inconclusive: 1 }],
+            ["+  <ul aria-label={'Orders by status'}>", { failures: 0, inconclusive: 1 }],
+            ['+  <h2>Orders by status</h2>', { failures: 1, inconclusive: 0 }],
+            ["+  const title = 'Orders by status';", { failures: 1, inconclusive: 0 }],
+            ['+    label="Orders by status"\n+  <h2>Orders by status</h2>', { failures: 1, inconclusive: 0 }],
+            ['-    label="Orders by status"', { failures: 1, inconclusive: 0 }],
+            ['-  <h2>Orders by status</h2>\n+    label="Orders by status"', { failures: 1, inconclusive: 0 }],
+            ['+  // aria-label="Orders by status"', { failures: 1, inconclusive: 0 }],
+            ['+  <!-- Orders by status -->\n+    label="Orders by status"', { failures: 0, inconclusive: 1 }],
+            [`+  <p title="Orders by status">${'x'.repeat(2_000)}</p>`, { failures: 1, inconclusive: 0 }],
+        ])('the diff has %j', (patch, expected) => {
+            expect(read(PR_LIST, [{ patch }])).toEqual(expected);
+        });
+
+        // Seen live: "Show remaining actions, renewal and charges together", and the page writes "105 actions left".
+        it.each([
+            ['Show orders by status and their totals together.', "+  title: 'Status'", { failures: 0, inconclusive: 1 }],
+            ['Show orders by status and their totals together.', "+  title: 'Orders By Status'", { failures: 0, inconclusive: 1 }],
+            // Seen live: Slack's text has the words as the description does, the page's new section starts with a capital, and the check read the section next to it.
+            ['Show orders by status in a section of their own.', "+  title: 'Orders by status: open and done'\n+  slack(`(orders by status: ${n})`)", { failures: 0, inconclusive: 1 }],
+            ['Show orders by status and their totals together.', "+  title: 'orders by status'", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', "-  title: 'Orders by status'\n+  title: 'orders by status'", { failures: 1, inconclusive: 0 }],
+            // Main wrote these words and the PR takes them away: another line with a capital does not explain the page without them.
+            ['Show orders by status and their totals together.', "-  title: 'orders by status'\n+  slack('Orders by status')", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', `+  title: 'Orders by status'\n+${'x'.repeat(2_000)} Orders by status`, { failures: 1, inconclusive: 0 }],
+            ['Rename the list to "orders by status".', "+  title: 'Orders by status'", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', '+  // orders by status', { failures: 1, inconclusive: 0 }],
+            ['Rename the list to "Orders by status".', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],
+            ['The list is now **Orders by status**, sorted.', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],
+        ])('the sentence %j over a diff with %j', (quote, patch, expected) => {
+            const steps = sides(page(PR_LIST));
+            const check: BrowserIntent = { ...label('orders by status'), intent: { quote, source: 'description' } };
+            const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, [check], { pinnedImageId: IMAGE, files: [{ patch }] }).statedIntents;
+            expect({ failures: r.failures.length, inconclusive: r.inconclusive }).toEqual(expected);
+        });
+
+        // Seen live (2026-12-29): the new sentence was in the dialog's text, which another check read; the author looked for it in
+        // the analysis panel, and three checks counted as "not what the PR describes".
+        describe('may be in another part of the page', () => {
+            const dialog = { ...ordersProbe, id: 'dialog', spec: { kind: 'browser', steps: [{ goto: '/?tab=paid' }, { expectText: ['[role=dialog]', 'Total'] }], timeoutMs: 30_000 } } as Probe;
+            const both = (base: string, pr: string, probe = dialog) => {
+                const own = sides(page(PR_LIST));
+                const other = (side: 'base' | 'pr', round: number, text: string) => ({ ...step(side, round, { steps: 'ok,ok', 'step.1.value': text }), probeId: probe.id });
+                const all = [...own, other('base', 1, base), other('base', 2, base), other('pr', 1, pr), other('pr', 2, pr)];
+                const reads = readsOfPage(ordersProbe, [ordersProbe, probe], all, IMAGE);
+                const [r] = decideBrowserIntent(decideProbe(own, { pinnedImageId: IMAGE }), own, ordersProbe, [label('Paid with a card')], { pinnedImageId: IMAGE, reads }).statedIntents;
+                return { failures: r.failures.length, inconclusive: r.inconclusive };
+            };
+
+            it('that the PR added it to', () => expect(both('Total', 'Total\nPaid with a card')).toEqual({ failures: 0, inconclusive: 1 }));
+
+            it('but not when main already showed it there, may have, or no other part has it', () => {
+                expect(both('Total\nPaid with a card', 'Total\nPaid with a card')).toEqual({ failures: 1, inconclusive: 0 });
+                expect(both('x'.repeat(512), 'Total\nPaid with a card')).toEqual({ failures: 1, inconclusive: 0 });
+                expect(both('Total', 'Total')).toEqual({ failures: 1, inconclusive: 0 });
+            });
+
+            it('nor when it is on another page', () => {
+                const elsewhere = { ...dialog, spec: { ...dialog.spec, steps: [{ goto: '/help' }, { expectText: ['main', 'Total'] }] } } as Probe;
+                expect(both('Total', 'Total\nPaid with a card', elsewhere)).toEqual({ failures: 1, inconclusive: 0 });
+            });
+
+            it('nor when the check had left for another page by then', () => {
+                const walks = { ...dialog, spec: { ...dialog.spec, steps: [{ goto: '/' }, { goto: '/help' }, { expectText: ['main', 'Total'] }] } } as Probe;
+                const at = (side: 'base' | 'pr', round: number, text: string) => ({ ...step(side, round, { steps: 'ok,ok,ok', 'step.2.value': text }), probeId: walks.id });
+                expect(readsOfPage(ordersProbe, [walks], [at('base', 1, 'Total'), at('pr', 1, 'Paid with a card')], IMAGE)).toEqual([]);
+            });
+        });
+
+        it('may come after the point where the cell cut the text', () => {
+            expect(read('ã'.repeat(256), [])).toEqual({ failures: 0, inconclusive: 1 });
+            expect(read('ã'.repeat(200), [])).toEqual({ failures: 1, inconclusive: 0 });
+        });
+    });
+
+    // Seen live (2026-12-29): "in the list: At the counter, Table 7" was asked of the list's heading and of each price.
+    describe('every line of a list', () => {
+        const list = (where: string) => `LAUNCHED NOW\nBA001\nGil · ${where}\n$ 7.70\nTo charge at the desk`;
+        const read = (base: string, pr: string) => {
+            const steps = sides(page(pr), page(base));
+            const check: BrowserIntent = { ...statusIntent(), assertions: [{ kind: 'eachLineIncludes', selector: '#orders', anyOf: ['At the counter', 'Table 7'] }] };
+            const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, [check], { pinnedImageId: IMAGE }).statedIntents;
+            return { failures: r.failures.length, inconclusive: r.inconclusive };
+        };
+
+        it('says nothing when each row takes several lines and one of them holds the words', () => {
+            expect(read(list('Takeaway'), list('At the counter'))).toEqual({ failures: 0, inconclusive: 1 });
+            expect(read(list('At the counter'), list('At the counter'))).toEqual({ failures: 0, inconclusive: 1 });
+        });
+
+        it.each([
+            ['no line holds them', list('Takeaway'), list('Delivery')],
+            ['a line the PR changed lacks them', list('Takeaway'), `${list('At the counter')}\nBA002\nAna · Delivery`],
+            ['one of two rows lacks them', 'Gil\nAna', 'Gil · Table 7\nAna'],
+            ['two of three rows of one line lack them', 'Gil\nAna\nEva 2nd', 'Gil · Table 7\nAna\nEva 2nd'],
+        ])('still fails when %s', (_, base, pr) => expect(read(base, pr)).toEqual({ failures: 1, inconclusive: 0 }));
     });
 });

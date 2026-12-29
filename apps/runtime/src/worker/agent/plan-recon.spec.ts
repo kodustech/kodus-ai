@@ -125,9 +125,9 @@ describe('reconOnBase', () => {
 
 describe('reconOnBase on an answer that selects nothing', () => {
     const json = { 'content-type': 'application/json' };
-    const recon = async (status: number, body: string) => {
+    const recon = async (status: number, body: string, over: Partial<PlannedProbe> = {}) => {
         const env = { probe: async (_c: string, _p: unknown, stepId: string) => ({ stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status, headers: json, body } }) };
-        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [planned('/orders')], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
+        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [{ ...planned('/orders'), ...over }], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
         return answers[0];
     };
 
@@ -137,6 +137,17 @@ describe('reconOnBase on an answer that selects nothing', () => {
             expect(a.doubts).toEqual([expect.stringContaining('empty result')]);
             expect(ReconAnswerSchema.safeParse(a).success).toBe(true);
         }
+    });
+
+    // Behavior (2026-12-28): a tool answered "video not found" in a 200 to three probes, and the plan was accepted as it was.
+    it('a refusal in the body of a 200 is a doubt, unless the probe names its text; the answer still fits the contract', async () => {
+        const body = '{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"rendered":"video not found","status":"failed"}}}';
+        const a = await recon(200, body);
+        expect(a.doubts).toEqual([
+            'base answered 200, but its body says the request was refused, so the changed code may not have run: read why and the code behind it, make what it asks for with given, or cannotProve; if the refusal is what you test, name its text in assertions.bodyIncludes',
+        ]);
+        expect(ReconAnswerSchema.safeParse(a).success).toBe(true);
+        expect((await recon(200, body, { assertions: { kind: 'http', status: 200, bodyIncludes: 'video not found' } })).doubts).toEqual([]);
     });
 
     it('an answer with an item, a 204 with no body, a count with a name, or an error is not an empty result', async () => {
@@ -191,6 +202,15 @@ describe('reconOnBase with given requests', () => {
         expect(answer).toMatchObject({ status: 200 });
     });
 
+    it.each([400, 409, 422, 500])('says base is not reset when a given request was refused as a record already there may be (%s)', async (status) => {
+        expect((await recon([{ status, body: '' }, { status, body: '' }, { status, body: '' }])).answer.doubts[0]).toContain('base is not reset');
+    });
+    it.each([[401, ''], [403, ''], [404, ''], [405, ''], [201, '{"uuid":1}']])('does not blame the values for another failure (%s)', async (status, body) => {
+        const [doubt] = (await recon([{ status, body }])).answer.doubts;
+        expect(doubt).toContain('given request 1');
+        expect(doubt).not.toContain('values of its own');
+    });
+
     it('reports failed given requests as the probe\'s doubt and does not send the probe', async () => {
         const { sent, answer } = await recon([{ status: 422, body: '{}' }]);
         expect(sent).toEqual(['POST /api/products']);
@@ -217,5 +237,16 @@ describe('withoutHtmlAnsweredApiProbes', () => {
         expect(withoutHtmlAnsweredApiProbes([http('POST', '/api/v1/order', { body: '{}' })], [html('POST /v1/order')]).probes).toHaveLength(1);
         expect(withoutHtmlAnsweredApiProbes([http('GET', '/orders')], [html('GET /orders')]).probes).toHaveLength(1);
         expect(withoutHtmlAnsweredApiProbes([http('POST', '/v1/order', { body: '{}' })], [{ ...html('POST /v1/order'), contentType: 'application/json' }]).probes).toHaveLength(1);
+    });
+});
+
+describe('a masked value the machine did not keep', () => {
+    it('is told as it is: other values in the requests would change nothing', async () => {
+        const probe = planned('/orders');
+        const item = { ...probe, given: [{ method: 'POST', path: '/login', capture: { token: '$.token' } }], probe: { ...probe.probe, spec: { ...probe.probe.spec, headers: { Authorization: 'Bearer {{token}}' } } } };
+        const env = { probe: async (_c: string, _p: unknown, stepId: string) => ({ stepId, executor: 'observer' as const, imageId: 'img', transport: 'ok' as const, http: { status: 200, body: JSON.stringify({ token: '[redacted:jwt]' }) } }) };
+        const { answers } = await reconOnBase({ env: env as never, baseClaimId: 'c', probes: [item as never], entryPoints: [], stepIdOf: (i, n) => `s-${i}-${n}`, canaries: [] });
+        expect(answers[0].doubts[0]).toContain('a limit of the machine');
+        expect(answers[0].doubts[0]).not.toContain('base is not reset');
     });
 });

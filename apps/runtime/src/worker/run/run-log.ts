@@ -1,3 +1,4 @@
+import { CANNOT_PROVE_CAUSES } from '@libs/runtime/contracts/run-plan';
 import type { RunBuildSteps, RuntimeRunRequested } from '@libs/runtime/run';
 
 import { slowestForLog } from './build-steps';
@@ -36,6 +37,8 @@ export interface RunTally {
     keptChecksPlanned?: number;
     keptChecksDecided?: number;
     findings?: number;
+    /** How many entry points the planner declined, per closed cause (`declinedCountsOf`); absent when none was declined with one. */
+    declined?: Record<string, number>;
     explored?: number;
     exploreFailed?: number;
     inputTokens: number;
@@ -75,6 +78,15 @@ export function tallyProbeCounts(
     t.keptChecksDecided = decided('kept_check');
     t.probesPlanned = planned.planner + planned.intent + planned.kept;
     t.probesDecided = verdicts.filter((v) => v.verdict !== 'inconclusive').length;
+}
+
+const DECLINED_CAUSES: ReadonlySet<string> = new Set(CANNOT_PROVE_CAUSES);
+
+/** The planner's declined entry points of a Run's report, counted per closed cause: numbers and fixed words only (a cause outside the closed list is not counted, so no free text reaches the log). */
+export function declinedCountsOf(uncovered: ReadonlyArray<{ declinedCause?: string }>): Record<string, number> | undefined {
+    const counts: Record<string, number> = {};
+    for (const u of uncovered) if (u.declinedCause && DECLINED_CAUSES.has(u.declinedCause)) counts[u.declinedCause] = (counts[u.declinedCause] ?? 0) + 1;
+    return Object.keys(counts).length ? counts : undefined;
 }
 
 type RunIds = Pick<RuntimeRunRequested, 'runId' | 'attempt' | 'organizationId' | 'correlationId'>;
@@ -117,6 +129,7 @@ export function finishedLine(
             keptChecksPlanned: t.keptChecksPlanned,
             keptChecksDecided: t.keptChecksDecided,
             findings: t.findings,
+            declined: t.declined,
             explored: t.explored,
             exploreFailed: t.exploreFailed,
             tokenMeasurement: t.tokenMeasurement,

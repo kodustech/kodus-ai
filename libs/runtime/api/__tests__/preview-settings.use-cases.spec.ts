@@ -1,7 +1,7 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
-import { DEFAULT_PREVIEW_SETTINGS, type PreviewSettings, previewIdFor, previewSettingsOf } from '@libs/runtime/contracts/preview';
+import { DEFAULT_PREVIEW_SETTINGS, type PreviewSettings, type PreviewSettingsUpdate, previewIdFor, previewSettingsOf } from '@libs/runtime/contracts/preview';
 
 import { ListRuntimeAuditUseCase } from '../application/use-cases/env-audit.use-case';
 import { RuntimePreviewSettingsUseCase } from '../application/use-cases/preview-settings.use-cases';
@@ -16,11 +16,13 @@ const other = user(Role.OWNER, { org: OTHER_ORG, uuid: 'other-owner' });
 
 class Settings implements RuntimePreviewSettingsStore {
     readonly rows = new Map<string, PreviewSettings>();
+    readonly written: PreviewSettingsUpdate[] = [];
     async getPreviewSettings(org: string) {
         return previewSettingsOf(this.rows.get(org));
     }
-    async setPreviewSettings(org: string, s: PreviewSettings) {
-        this.rows.set(org, s);
+    async setPreviewSettings(org: string, s: PreviewSettingsUpdate) {
+        this.written.push(s);
+        this.rows.set(org, { ...previewSettingsOf(this.rows.get(org)), ...s });
     }
 }
 
@@ -80,13 +82,23 @@ describe('preview settings', () => {
 
     it('are written whole and within their bounds, for the caller org only', async () => {
         const { service, settings } = setup();
-        const next = { enabled: false, forks: 'members', idleMinutes: 30, ceilingMinutes: 60, monthlyMachineMinutes: 600 } as const;
+        const next = { enabled: false, forks: 'members', idleMinutes: 30, ceilingMinutes: 60, monthlyMachineMinutes: 600, whilePullRequestOpen: true } as const;
         await expect(service.update({ user: owner, body: next })).resolves.toMatchObject({ settings: next });
         for (const bad of [{ ...next, idleMinutes: 2 }, { ...next, ceilingMinutes: 240 }, { ...next, forks: 'anyone' }, { enabled: true }, { ...next, extra: 1 }]) {
             await expect(service.update({ user: owner, body: bad })).rejects.toBeInstanceOf(BadRequestException);
         }
         expect(settings.rows.get(OTHER_ORG)).toBeUndefined();
         expect((await service.get({ user: other })).settings).toEqual(DEFAULT_PREVIEW_SETTINGS);
+    });
+
+    it('a client from before whilePullRequestOpen still saves, and leaves it as the owner set it', async () => {
+        const { service, settings } = setup();
+        const before = { enabled: true, forks: 'off', idleMinutes: 20, ceilingMinutes: 60, monthlyMachineMinutes: null } as const;
+        expect((await service.update({ user: owner, body: before })).settings).toEqual({ ...before, whilePullRequestOpen: false });
+        await service.update({ user: owner, body: { ...before, whilePullRequestOpen: true } });
+        expect((await service.update({ user: owner, body: { ...before, enabled: false } })).settings).toEqual({ ...before, enabled: false, whilePullRequestOpen: true });
+        // Left out of the write, not read and written back: an owner's change in between stays.
+        expect(settings.written.at(-1)).not.toHaveProperty('whilePullRequestOpen');
     });
 
     it('a stored field that is no longer valid reads as its default, the others as stored', () => {

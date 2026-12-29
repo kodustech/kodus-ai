@@ -18,8 +18,10 @@ import {
     ISSOConfigService,
     SSO_CONFIG_SERVICE_TOKEN,
 } from '../domain/contracts/ssoConfig.service.contract';
+import { SamlAssertionLedgerService } from '../services/saml-assertion-ledger.service';
 import { SSOTestSessionService } from '../services/sso-test-session.service';
 import { buildApiUrl } from '../utils/api-url.util';
+import { samlAssertionUse } from '../utils/saml-assertion-use';
 
 @Injectable()
 export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
@@ -27,6 +29,7 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
         @Inject(SSO_CONFIG_SERVICE_TOKEN)
         private readonly ssoConfigService: ISSOConfigService,
         private readonly ssoTestSessionService: SSOTestSessionService,
+        private readonly assertionLedger: SamlAssertionLedgerService,
     ) {
         // Boot-time heads-up. The strategy is always instantiated
         // (the SSO module is unconditionally loaded), but API_URL is
@@ -150,6 +153,17 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
             !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).toLowerCase())
         ) {
             throw new UnauthorizedException('Invalid email in SAML assertion');
+        }
+
+        // An assertion signs in once: the same response posted again is refused.
+        const use = samlAssertionUse(profile);
+        if (!use) {
+            throw new UnauthorizedException('SAML assertion has no ID');
+        }
+        // getSamlOptions already refused an organization id that is not one UUID.
+        const organizationId = String(req.params.organizationId);
+        if (!(await this.assertionLedger.useOnce(organizationId, use))) {
+            throw new UnauthorizedException('SAML assertion was already used');
         }
 
         return {

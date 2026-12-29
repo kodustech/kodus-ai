@@ -20,7 +20,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import pLimit from 'p-limit';
 import { TestConfig, defaultConfig } from './config';
-import { KodusApiClient, GitHubApiClient, GitLabApiClient, Repository } from './api-client';
+import { KodusApiClient, GitHubApiClient, Repository } from './api-client';
 
 interface TestAccount {
     id: string;
@@ -188,7 +188,6 @@ class E2ETestRunner {
     private accounts: TestAccount[] = [];
     private prs: TestPR[] = [];
     private githubClient?: GitHubApiClient;
-    private gitlabClient?: GitLabApiClient;
     private limit: ReturnType<typeof pLimit>;
 
     constructor(config: TestConfig = defaultConfig) {
@@ -197,10 +196,6 @@ class E2ETestRunner {
 
         if (config.github.token) {
             this.githubClient = new GitHubApiClient(config.github.token);
-        }
-
-        if (config.gitlab?.token) {
-            this.gitlabClient = new GitLabApiClient(config.gitlab.token);
         }
     }
 

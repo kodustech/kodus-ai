@@ -1,9 +1,11 @@
 import { signalAccountRefusal } from './provider-account-signal';
+import { PREVIEW_CEILING_MINUTES } from '@libs/runtime/contracts/preview';
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
+import { isPreviewHostKey, isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import { settledCleanup } from '../shared/observability/degrade';
 import type { EgressHostsReader } from './egress-hosts';
@@ -69,6 +71,8 @@ export interface SetupHostAdoption {
     providerId: string;
     /** What the host was created from: the environment's ready template, or the pool's cell base. */
     source: 'template' | 'base';
+    /** The pool's cell base when the host was created: its disk holds that base's cell. */
+    cellBase: string;
 }
 
 /**
@@ -84,7 +88,7 @@ export interface SetupHostAdopter {
      * The setup's host is gone and no build adopted it (it ended for any reason: nothing adopted it, the offer timed out, it
      * expired or failed, the pool is not adoptable): the build starts the old way, for the admitted image pools. Never throws.
      */
-    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source'>): Promise<void>;
+    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source' | 'cellBase'>): Promise<void>;
 }
 
 /** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
@@ -318,13 +322,13 @@ const isSetupKey = (boundKey: string) => boundKey.startsWith('setup:');
 /** How long a setup host asks the template build to adopt it while the setup's record has not settled: its claim is released a moment before the record is saved. */
 export const ADOPT_WAIT_MS = 10 * 60_000;
 
-/** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
+/** A Run's bound key (`run:<org>/<run>`) or a preview's, which has its shape; a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
 
 /** A Run of the pool still asks for a machine: its demand has no host yet, or its host was asked for and has no machine (it waits for room or its template). */
 async function runWaitsForMachine(poolId: string, d: PerRunHostDeps): Promise<boolean> {
     for (const demand of await d.store.openDemand(poolId)) {
-        if (!demand.boundKey.startsWith(RUN_BOUND_PREFIX)) continue;
+        if (!isRunHostKey(demand.boundKey)) continue;
         if (!demand.hostId) return true;
         const host = await d.store.host(demand.hostId);
         if (host && host.state === 'requested' && !host.providerId) return true;
@@ -487,9 +491,9 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
     let madeAt = startedAt;
     let waitedForRoom = false;
     for (let attempt = 0; ; attempt++) {
-        const yields = waitedForRoom && !boundKey.startsWith(RUN_BOUND_PREFIX);
+        const yields = waitedForRoom && !isRunHostKey(boundKey);
         const r = await d.step(`create:${attempt}`, async () => {
-            // A suite shard's host that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
+            // A suite shard's host (or a preview's) that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
             // pass orders the same way): the room a host's end frees goes to the Run, and the shard asks again a wait later.
             if (yields && (await runWaitsForMachine(poolId, d))) {
                 d.log?.('fleet.host.yields_to_run', { hostId, poolId, attempt });
@@ -762,7 +766,10 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
  * and the teardown below ends it once the row ends, whatever the build's outcome.
  */
 async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base'; adopted: boolean }): Promise<PerRunOutcome> {
-    const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
+    // A preview has its own limit, whatever a Run's is here. It counts from the app being up, this one from the host's create: the boot between them is added.
+    const until = isPreviewHostKey(input.boundKey)
+        ? startedAt + Math.max(pool.perRun.maxRunMinutes, PREVIEW_CEILING_MINUTES) * 60_000 + (bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) * 1000
+        : startedAt + pool.perRun.maxRunMinutes * 60_000;
     const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
     let waitingSince: number | undefined;
@@ -802,7 +809,7 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
         if (adopt && !adopt.adopted && !s.asked && s.claims === 0 && s.pushes === 0) {
             waitingSince ??= s.now;
             if (s.now - waitingSince <= ADOPT_WAIT_MS) {
-                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source }), FLEET_STEP_RETRY);
+                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source, cellBase: cellBaseOf(pool.hostClass) ?? '' }), FLEET_STEP_RETRY);
                 if (answer === 'adopted' || answer === 'wait') {
                     adopt.adopted = answer === 'adopted';
                     await d.sleep(t.serveCheckMs);

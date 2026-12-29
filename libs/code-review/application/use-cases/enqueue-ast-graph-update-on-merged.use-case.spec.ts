@@ -32,7 +32,7 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
         const enqueue = jest.fn().mockResolvedValue('job-new');
         const findMany = jest.fn().mockResolvedValue({ data: pending });
         const subject = new EnqueueAstGraphUpdateOnMergedUseCase(
-            { findByExternalId: jest.fn().mockResolvedValue(repo) } as never,
+            { findForConnection: jest.fn().mockResolvedValue(repo) } as never,
             { enqueue } as never,
             {
                 getFilesByPullRequestId: jest

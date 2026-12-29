@@ -3,6 +3,7 @@ import * as path from 'path';
 import { promises as fs } from 'fs';
 
 import { PARTIAL_BODY_SUCCESS_REASON, STATUS_ONLY_SUCCESS_REASON } from '@libs/runtime/contracts/enums';
+import { CANNOT_PROVE_CAUSES } from '@libs/runtime/contracts/run-plan';
 import { assertTransition, canTransition, checkConclusionFor, isTerminal, onlyUnreachableLeft } from './run-state';
 import { decideProved } from './testing/proved-pair';
 import { InvalidStreamOffsetError } from './run-stream';
@@ -197,6 +198,11 @@ describe('decideRunVerdict and checkConclusionFor', () => {
             expect(checkConclusionFor('halted', v).conclusion).toBe('action_required');
         });
 
+        it('a denied host is shown with only the characters a host name can hold', () => {
+            const denied = decideProved({ entryPoints: ['GET /a'], probes: [], prEgressDenied: ['api.example.com', 'a b`<i>.test'] });
+            expect(denied.actionRequired).toEqual(["the PR's machine was denied api.example.com, a?b??i?.test"]);
+        });
+
         it("a partly tested Run that compared none of the PR's entry points is titled Nothing tested, as the lists and the Run page say; the conclusion does not move", () => {
             const inconclusive = decideProved({ entryPoints: ['GET /a'], probes: [{ probeId: 'i', entryPoint: 'GET /a', verdict: 'inconclusive', reason: 'r' }] });
             const denied = decideProved({ entryPoints: ['GET /a'], probes: [], prEgressDenied: ['api.example.com'] });
@@ -299,6 +305,16 @@ describe('a Run whose only untested changes no request reaches (owner decision o
             conclusion: 'neutral',
             title: 'No request reaches these changes · review them as code',
         });
+    });
+
+    it("the report's declinedCause never changes the outcome: only the plan's cause, read through the callback, decides", () => {
+        const v = decideProved({ entryPoints: files, probes: [] });
+        for (const declinedCause of CANNOT_PROVE_CAUSES) {
+            const worded = declined.map((u) => ({ ...u, declinedCause }));
+            expect(onlyUnreachableLeft(v, worded, reaches)).toBe(true);
+            expect(onlyUnreachableLeft(v, worded, () => false)).toBe(false);
+        }
+        expect(v.verdictState).toBe('partly_tested');
     });
 
     it('is not set when a dependency change (Dockerfile, lockfile, CI workflow, vendored code) rides along untested', () => {
@@ -550,6 +566,79 @@ describe('FileRunStreamStore offsets', () => {
         await s.append('org-1', 'run-1', { type: 'state', at: 't', data: { a: 2 } });
         const mid = Buffer.from('o5').toString('base64url');
         await expect(s.read('org-1', 'run-1', mid)).rejects.toBeInstanceOf(InvalidStreamOffsetError);
+    });
+});
+
+describe('FileRunStreamStore, an organization removed', () => {
+    const event = (i: number) => ({ type: 'phase' as const, at: `t${i}`, data: { i } });
+    const filesUnder = async (dir: string): Promise<string[]> => {
+        const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+        return entries.filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath, e.name))).sort();
+    };
+
+    it("removes every stream file of that organization from the directory, and none of an organization whose id only starts the same", async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-stream-'));
+        const s = new FileRunStreamStore(root);
+        await s.append('org-a', 'run-1', event(0));
+        await s.append('org-a', 'run-2', event(1));
+        await s.append('org-ab', 'run-1', event(2));
+        expect(await filesUnder(root)).toEqual(['org-a/streams/run-1.jsonl', 'org-a/streams/run-2.jsonl', 'org-ab/streams/run-1.jsonl']);
+
+        expect(await s.deleteOrganization('org-a')).toBe(2);
+
+        expect(await filesUnder(root)).toEqual(['org-ab/streams/run-1.jsonl']);
+        expect(await fs.readdir(root)).toEqual(['org-ab']);
+        expect(await s.read('org-a', 'run-1')).toBeNull();
+        expect((await s.read('org-ab', 'run-1'))!.events).toHaveLength(1);
+        // Asked again (a retried purge): nothing is left to remove.
+        expect(await s.deleteOrganization('org-a')).toBe(0);
+    });
+
+    it('waits for the appends already queued, so none writes its file after the removal', async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-stream-'));
+        const s = new FileRunStreamStore(root);
+        const queued = [0, 1, 2].map((i) => s.append('org-a', `run-${i}`, event(i)));
+        expect(await s.deleteOrganization('org-a')).toBe(3);
+        await Promise.all(queued);
+        expect(await filesUnder(root)).toEqual([]);
+    });
+
+    it('touches nothing for an id that cannot name a stream, and leaves what another writer put in the organization directory', async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-stream-'));
+        const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-outside-'));
+        await fs.writeFile(path.join(outside, 'keep'), 'x');
+        const s = new FileRunStreamStore(root);
+        await s.append('org-a', 'run-1', event(0));
+        await fs.writeFile(path.join(root, 'org-a', 'other'), 'x');
+        for (const id of ['..', `../${path.basename(outside)}`, '', 'org/a', '.']) expect(await s.deleteOrganization(id)).toBe(0);
+        expect(await filesUnder(outside)).toEqual(['keep']);
+        expect(await filesUnder(root)).toEqual(['org-a/other', 'org-a/streams/run-1.jsonl']);
+
+        expect(await s.deleteOrganization('org-a')).toBe(1);
+        expect(await filesUnder(root)).toEqual(['org-a/other']);
+    });
+
+    it('keeps an organization directory that is not empty or already gone, and raises any other error removing it', async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-stream-'));
+        const s = new FileRunStreamStore(root);
+        const failing = (code: string) => Object.assign(new Error(code), { code });
+        const rmdir = jest.spyOn(fs, 'rmdir');
+        try {
+            for (const code of ['ENOTEMPTY', 'EEXIST', 'ENOENT']) {
+                await s.append('org-a', 'run-1', event(0));
+                rmdir.mockRejectedValueOnce(failing(code));
+                expect(await s.deleteOrganization('org-a')).toBe(1);
+                expect(await filesUnder(root)).toEqual([]);
+            }
+            await s.append('org-a', 'run-1', event(0));
+            rmdir.mockRejectedValueOnce(failing('EACCES'));
+            await expect(s.deleteOrganization('org-a')).rejects.toMatchObject({ code: 'EACCES' });
+            // The streams went first; asked again (the retried purge), it ends.
+            expect(await filesUnder(root)).toEqual([]);
+            expect(await s.deleteOrganization('org-a')).toBe(0);
+        } finally {
+            rmdir.mockRestore();
+        }
     });
 });
 

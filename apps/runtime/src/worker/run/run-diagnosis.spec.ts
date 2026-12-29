@@ -1,6 +1,9 @@
 import { shopRunRequest } from '../../e2e/fixtures';
 import { LlmUnavailableError } from '../agent/llm-gateway';
 import { HmacCanaryVault } from '../canary/canary';
+import { deniedHostsBootFailureOf } from '@libs/runtime/run/boot-failure';
+
+import { uncoveredByBoot } from './report';
 import { diagnosisOf } from './run-diagnosis';
 import { runRuntimeRun } from './run-orchestrator';
 import { inMemoryRunDeps } from './testing';
@@ -27,6 +30,27 @@ describe('diagnosisOf', () => {
         // A finding compares its entry point too.
         const found = { findings: [{ probeId: 'p2', entryPoint: 'GET /b', verdict: 'finding', exercised: 'GET /b', reason: 'differs' }] };
         expect(diagnosisOf(found as never, 'partly_tested', 'partly_tested', ...at, undefined).verdict).toBe('Partly tested');
+    });
+
+    it('names the egress proxy on the projection prBootDenied writes, as the check does: approve the hosts', () => {
+        // What run-orchestrator.ts prBootDenied upserts: every behavior entry point uncovered by the boot blocker, and
+        // the "approve this host" boot failure with its deniedHosts.
+        const hosts = ['registry.npmjs.org', 'api.stripe.com'];
+        const bootFailure = deniedHostsBootFailureOf({
+            blocker: { kind: 'external_service', signature: 'external_service:egress', message: 'outbound request blocked' },
+            hosts,
+            at: '2026-01-01T00:05:00.000Z',
+            clean: (t) => t,
+        });
+        const ids = ['GET /orders', 'POST /orders'];
+        const projection = { uncoveredEntryPoints: ids, uncovered: uncoveredByBoot(ids, { kind: bootFailure.kind }), bootFailure, probes: [] };
+        const at = ['2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z'] as const;
+        const d = diagnosisOf(projection as never, 'partly_tested', 'partly_tested', ...at, undefined);
+        expect(d.cause).toBe('pr_egress_denied');
+        expect(d.causeText).toContain('registry.npmjs.org, api.stripe.com');
+        expect(d.fix).toContain('Approve those hosts');
+        // Never on a regression, as the report's prEgressDenied.
+        expect(diagnosisOf(projection as never, 'regression', 'regression', ...at, undefined).cause).not.toBe('pr_egress_denied');
     });
 
     it('reads a host failure from the projection boot failure', () => {

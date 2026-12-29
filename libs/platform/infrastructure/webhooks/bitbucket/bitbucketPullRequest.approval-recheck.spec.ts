@@ -92,6 +92,20 @@ describe('BitbucketPullRequestHandler approval re-check', () => {
         expect(enqueueCodeReview.execute).not.toHaveBeenCalled();
     });
 
+    it('hands the signature the delivery carried to the context lookup', async () => {
+        const signature = { kind: 'hmac', digest: 'ab', rawBody: 'e30=' };
+
+        await make().execute({ ...resolved(), signature } as any);
+
+        expect(webhookContextService.getContext.mock.calls).toEqual([
+            [
+                PlatformType.BITBUCKET,
+                'repo-uuid',
+                expect.objectContaining({ signature }),
+            ],
+        ]);
+    });
+
     it.each(['MERGED', 'DECLINED'])(
         'does not re-check a %s PR',
         async (state) => {

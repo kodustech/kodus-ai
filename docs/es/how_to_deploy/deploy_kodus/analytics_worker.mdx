@@ -19,7 +19,7 @@ Dos crons disparan desde este proceso y solo desde él:
   pull requests y sesiones de review desde Mongo + el Postgres OLTP, y los
   proyecta al schema `analytics`. También se ejecuta una vez cuando inicia el contenedor.
 - **Classifier** (`ANALYTICS_CLASSIFIER_CRON`, por defecto cada 30 minutos) — llama
-  a un LLM para etiquetar cada PR con un tipo (feature/bugfix/refactor/etc). Usa el modelo configurado mediante las variables de entorno (consulta [Configuración de proveedores de LLM](/es/how_to_deploy/deploy_kodus/generic_vm#configuración-de-proveedores-de-llm)), no un modelo conectado en la página **AI providers**.
+  a un LLM para etiquetar cada PR con un tipo (feature/bugfix/refactor/etc). Usa el modelo de code review definido en la página **AI providers**; si no hay uno, usa el modelo configurado mediante las variables de entorno (consulta [Configuración de proveedores de LLM](/es/how_to_deploy/deploy_kodus/generic_vm#configuración-de-proveedores-de-llm)).
 
 Aislarlo del `worker` principal mantiene el event loop de code review
 libre de queries de ingestión largas.

@@ -124,7 +124,7 @@ async function runThread(t, { index, kodus, id = `t${index}`, rules = [] }) {
         sandbox = openOnFirstUse(() => new LocalSandboxService(undefined).createSandboxWithRepo({ cloneUrl: pr.remote, branch: pr.head, baseBranch: pr.base, prNumber: pr.number, platform: PlatformType.GITHUB }));
         const agent = new ConversationAgentProvider(kodus.parametersService, kodus.permissionValidationService, kodus.mcpManagerService);
         const seen = [];
-        const reply = await runs.run(seen, () => agent.execute(t.reply, { organizationAndTeamData: org, prepareContext: threadContext(t, suggestionId), thread: { id: `eval-${id}` }, openSandbox: sandbox.open }));
+        const reply = await runs.run(seen, () => agent.execute(t.reply, { organizationAndTeamData: org, prepareContext: threadContext(t, suggestionId), thread: { id: `eval-${id}` }, openSandbox: sandbox.open, organizationAccess: {} }));
         // A checkout that failed to open is the eval's failure, not the agent's.
         await sandbox.settled();
         if (!String(reply || '').trim()) throw new Error('the agent returned no reply');

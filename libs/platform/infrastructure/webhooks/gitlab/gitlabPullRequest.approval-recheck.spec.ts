@@ -126,6 +126,21 @@ describe('GitLabMergeRequestHandler approval re-check', () => {
         payload,
     });
 
+    it('hands the token the delivery carried to the context lookup', async () => {
+        const { handler, getContext, approvalRecheck } = make();
+        const signature = { kind: 'token', token: 'secret' };
+
+        await handler.execute({
+            ...event(mergeRequestHook()),
+            signature,
+        } as any);
+
+        expect(getContext.mock.calls).toEqual([
+            [PlatformType.GITLAB, '77', expect.objectContaining({ signature })],
+        ]);
+        expect(approvalRecheck.recheck).toHaveBeenCalledTimes(1);
+    });
+
     it('re-checks the MR once its threads are all resolved, still saving it and starting no review', async () => {
         const { handler, save, enqueue, approvalRecheck } = make();
 

@@ -105,6 +105,20 @@ describe('browser probes: the closed outcomes (ADR-071)', () => {
         transport: 'ok',
     });
 
+    // Behavior (seen on a real single-page app): three checks played `/counter/menu` whole on both sides, and the PR said
+    // "Nothing tested", for the app opens that page from `/` without a request.
+    it('a page the browser stood on counts as reached, one a failed step was on does not', () => {
+        const result = browserResult();
+        result.browser!.steps = [
+            { index: 0, kind: 'goto', ok: true, startMs: 0, endMs: 10, page: '/' },
+            { index: 1, kind: 'click', ok: true, startMs: 10, endMs: 20, page: '/counter/menu' },
+            { index: 2, kind: 'click', ok: false, startMs: 20, endMs: 30, page: '/counter/cart', error: 'covered' },
+        ];
+        const pages = (r: ProbeResult) => toGateStep({ probe: browserProbe(['dom']), side: 'pr', round: 1, stepId: 'x', result: { ...r, vmHealth: 'ok' } }).requests;
+        expect(pages(result)).toEqual([{ method: 'GET', route: '/' }, { method: 'GET', route: '/counter/menu' }]);
+        expect(pages(browserResult())).toEqual([]);
+    });
+
     it('always compares the steps, what they read and the pixels, whatever compare says', () => {
         expect(effectiveCompare(browserProbe(['dom']))).toEqual(['pixels', 'dom']);
         expect(normalizeFields(browserProbe(['dom']), browserResult({ ratio: 0.0004 }))).toEqual({

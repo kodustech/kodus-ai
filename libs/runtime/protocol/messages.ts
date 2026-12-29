@@ -1,6 +1,7 @@
-import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
+import { ClaimBindingSchema, MAX_ENVIRONMENT_ACCOUNTS } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 import { BrowserExploreRequestSchema, BrowserExploreResultSchema } from '@libs/runtime/contracts/browser-exploration';
+import { SessionOpenRequestSchema, SessionOpenResultSchema } from '@libs/runtime/contracts/login-session';
 
 import {
     BLOCKER_KINDS,
@@ -569,6 +570,21 @@ export const CELL_FEATURES = [
     // repository. The hub sends the field only to a cell that names this and refuses the claim otherwise, so it never
     // boots with an empty submodule directory. At the end, like the features before it.
     'submodules',
+    // session.open and step.result session (docs/runtime/environment-login.md "Learned login"): the cell signs a runtime
+    // claim in as a test account's role with a learned script, swapping its placeholders inside the cell, and keeps the
+    // session for that role's probes and explorations. The hub sends the frame, a login binding, a browser probe's or an
+    // exploration's role, and a placeholder only to a cell that names it. At the end, like the features before it.
+    'loginSessions',
+    // probe.run hold and step.result held (contracts/probe-given.ts captures): a value a setup request answered that the
+    // redaction masks (a session token) is kept in the cell and written into the later probes there, so it never leaves
+    // the machine. The hub drops a capture for a cell that does not name it and refuses a fill. At the end, like the
+    // features before it.
+    'heldValues',
+    // step.result probe.browser.steps[].page (the route shape of the page a step left the browser on) and the step error
+    // `covered` (a click another element was over). Cell to hub, sent only to a hub whose hello ack accepts it: an older
+    // hub's strict decoder refuses both, so for it the page is dropped and `covered` is `not_found`, as before. At the end,
+    // like the features before it.
+    'browserStepPage',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -648,7 +664,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail', 'loginSessions', 'heldValues', 'browserStepPage'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -948,6 +964,29 @@ export const ExitedServiceSchema = z.strictObject({
     logTail: z.array(z.string().max(LOG_LINE_MAX)).max(100),
 });
 export type ExitedService = z.infer<typeof ExitedServiceSchema>;
+
+/** probe.run hold (feature heldValues): the bounds of what one probe captures or is filled with. */
+export const PROBE_HOLD_LIMITS = { values: 6, pathSegments: 32, keyChars: 200, valueBytes: 4_096 } as const;
+const heldName = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/);
+/**
+ * What the cell keeps of this probe's answer and what it writes into the request. `capture`: a value of the JSON body, by
+ * its path; the cell keeps it only when the redaction would mask it, and names it in the result's `held`. `fill`: a
+ * {{name}} of the request, with the value the step `from` held on this claim. Neither ever carries a value.
+ */
+export const ProbeHoldSchema = z.strictObject({
+    capture: z
+        .array(
+            z.strictObject({
+                name: heldName,
+                /** The parsed path, one segment each: a key of an object or an index of an array, never both. */
+                path: z.array(z.strictObject({ key: z.string().min(1).max(PROBE_HOLD_LIMITS.keyChars).optional(), index: z.number().int().min(0).max(999_999).optional() })).max(PROBE_HOLD_LIMITS.pathSegments),
+            }),
+        )
+        .max(PROBE_HOLD_LIMITS.values)
+        .optional(),
+    fill: z.array(z.strictObject({ name: heldName, from: z.uuid() })).max(PROBE_HOLD_LIMITS.values).optional(),
+});
+export type ProbeHold = z.infer<typeof ProbeHoldSchema>;
 
 export const BrowserRefusalSchema = z.enum(BROWSER_REFUSALS);
 export type { BrowserRefusal };
@@ -1254,6 +1293,9 @@ export const MessageBodySchemas = {
     }).refine((b) => !!b.bindingToken === !!b.environmentBindings?.length && (!b.environmentBindings || b.consumer !== 'setup'), {
         message: 'environment bindings require claim authority on an execution claim',
         path: ['environmentBindings'],
+    }).refine((b) => (b.environmentBindings ?? []).filter((e) => e.consumer === 'login').length <= MAX_ENVIRONMENT_ACCOUNTS, {
+        message: `a claim carries at most ${MAX_ENVIRONMENT_ACCOUNTS} login bindings`,
+        path: ['environmentBindings'],
     }).refine((b) => b.secretsToken === undefined || (b.secrets?.length ?? 0) > 0, {
         message: 'a secrets token goes with secrets',
         path: ['secretsToken'],
@@ -1388,7 +1430,9 @@ export const MessageBodySchemas = {
     'claim.release': z.strictObject({}),
     // evidence: only to a cell whose hello names the feature of each capture (evidenceRequestFor).
     'browser.explore': z.strictObject({ stepId: z.uuid(), request: BrowserExploreRequestSchema }),
-    'probe.run': z.strictObject({ stepId: z.uuid(), probe: ProbeSchema, evidence: EvidenceRequestSchema.optional() }),
+    // feature loginSessions: sign the runtime claim in as a role; answered by step.result session (never the session).
+    'session.open': z.strictObject({ stepId: z.uuid(), request: SessionOpenRequestSchema }),
+    'probe.run': z.strictObject({ stepId: z.uuid(), probe: ProbeSchema, evidence: EvidenceRequestSchema.optional(), hold: ProbeHoldSchema.optional() }),
     'exec': z.strictObject({
         suiteBindings: z.literal(true).optional(),
         stepId: z.uuid(),
@@ -1471,6 +1515,10 @@ export const MessageBodySchemas = {
         // feature serviceStates: the services that exited, on a probe that got no HTTP answer.
         services: z.array(ExitedServiceSchema).max(32).optional(),
         browserExploration: BrowserExploreResultSchema.optional(),
+        // feature loginSessions: session.open's outcome (observer, nothing else).
+        session: SessionOpenResultSchema.optional(),
+        // feature heldValues: the names of hold.capture whose value the cell kept, because the redaction masks it. Never a value.
+        held: z.array(heldName).max(PROBE_HOLD_LIMITS.values).optional(),
         // feature browserRefusal: why a browser probe round could not play, on a result with no probe (observer, nothing else).
         browserRefusal: BrowserRefusalSchema.optional(),
         // A sandbox.op's result, as the guest agent gave it (executor vm, nothing else).
@@ -1490,9 +1538,11 @@ export const MessageBodySchemas = {
         if (b.snapshot && (b.exec || b.probe || b.browserExploration || b.sandbox || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a snapshot result is an exclusive vm result', path: ['snapshot'] });
         if (b.exercised && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'an exercised result is an exclusive vm result', path: ['exercised'] });
         if (b.browserExploration && (b.exec || b.probe || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'browser exploration is an exclusive observer result', path: ['browserExploration'] });
+        if (b.session && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a session result is an exclusive observer result', path: ['session'] });
         if (b.browserRefusal && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a browser refusal is an exclusive observer result', path: ['browserRefusal'] });
         // A probe result comes from the observer, an exec result from the VM,
         // never both: a result that says otherwise is refused, not guessed.
+        if (b.held && !b.probe) ctx.addIssue({ code: 'custom', message: 'held values come with a probe result', path: ['held'] });
         if (b.probe && b.exec) ctx.addIssue({ code: 'custom', message: 'a step result carries a probe or an exec result, not both', path: ['exec'] });
         if (b.probe && b.executor !== 'observer') ctx.addIssue({ code: 'custom', message: 'a probe result comes from the observer', path: ['executor'] });
         if (b.exec && b.executor !== 'vm') ctx.addIssue({ code: 'custom', message: 'an exec result comes from the VM', path: ['executor'] });

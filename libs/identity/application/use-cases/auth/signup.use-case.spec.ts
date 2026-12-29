@@ -308,6 +308,40 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
 
     // Cloud signup refuses disposable email domains, in the API itself so
     // every client gets the same rule.
+    describe('address shape', () => {
+        // The form, an OAuth provider and the organization's IdP all create
+        // the account here.
+        it.each([
+            [false, undefined],
+            [true, undefined],
+            [true, { preVerified: true, organizationId: 'org-1' }],
+            [true, { emailProven: true }],
+        ])(
+            'refuses an address with more than one @ (cloud=%s, options=%j)',
+            async (cloudMode, options) => {
+                environment.API_CLOUD_MODE = cloudMode;
+                const deps = buildDeps();
+
+                const err = await buildUseCase(deps)
+                    .execute(
+                        {
+                            email: '"dev@acme.dev@"@other.example',
+                            name: 'Someone',
+                            password: 'Str0ngP@ss!',
+                        } as any,
+                        options as any,
+                    )
+                    .catch((e) => e);
+
+                expect(err.getStatus()).toBe(400);
+                expect(
+                    deps.usersService.existsByEmailIgnoringCase,
+                ).not.toHaveBeenCalled();
+                expect(deps.usersService.register).not.toHaveBeenCalled();
+            },
+        );
+    });
+
     describe('disposable email domains', () => {
         const signUp = async (
             cloudMode: boolean,

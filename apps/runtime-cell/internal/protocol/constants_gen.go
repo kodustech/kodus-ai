@@ -63,6 +63,9 @@ const (
 	FeatureLinkSource            = "linkSource"
 	FeatureBakeFailureDetail     = "bakeFailureDetail"
 	FeatureSubmodules            = "submodules"
+	FeatureLoginSessions         = "loginSessions"
+	FeatureHeldValues            = "heldValues"
+	FeatureBrowserStepPage       = "browserStepPage"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -125,6 +128,9 @@ var CellFeatures = []string{
 	FeatureLinkSource,
 	FeatureBakeFailureDetail,
 	FeatureSubmodules,
+	FeatureLoginSessions,
+	FeatureHeldValues,
+	FeatureBrowserStepPage,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -156,6 +162,9 @@ var HubAcceptedFeatures = []string{
 	FeatureBrowserRefusal,
 	FeatureClaimMemoryPeak,
 	FeatureBakeFailureDetail,
+	FeatureLoginSessions,
+	FeatureHeldValues,
+	FeatureBrowserStepPage,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).
@@ -180,6 +189,7 @@ var ClaimScopedTypeNames = []string{
 	"probe.run",
 	"sandbox.acquire",
 	"sandbox.op",
+	"session.open",
 	"step.result",
 	"step.stream",
 	"toollayer.built",
@@ -273,6 +283,9 @@ const MaxExercisedLinesPerFile = 2000
 
 // MaxClaimSecrets is MAX_CLAIM_SECRETS (libs/runtime/protocol/messages.ts): the most org secrets one claim carries.
 const MaxClaimSecrets = 100
+
+// MaxHeldValueBytes is PROBE_HOLD_LIMITS.valueBytes (libs/runtime/protocol/messages.ts): the longest value a probe answers that the cell keeps for the later ones (probe.run hold).
+const MaxHeldValueBytes = 4096
 
 // MaxBakeFailureDetail is MAX_BAKE_FAILURE_DETAIL (libs/runtime/protocol/messages.ts): the most characters of a failed bake's error text (image.bake_failed detail, the cell.seal nack message).
 const MaxBakeFailureDetail = 512

@@ -2,6 +2,7 @@ import {
     type BrowserIntent,
     type BrowserIntentAssertion,
     browserIntentAssertionText,
+    clipped,
     evaluateBrowserIntentAssertion,
 } from '@libs/runtime/contracts/browser-intent';
 import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
@@ -110,14 +111,118 @@ function coversEveryDifference(differing: string[], spec: BrowserSpec, selectors
     });
 }
 
-function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[]): StatedIntentResult {
+/** A quoted value right after `name=`, as markup writes an attribute (`label="…"`, `title={'…'}`); an assignment has spaces around its `=`. */
+const ATTRIBUTE_BEFORE = /(?:^|\s)[\w:@.-]+=\{?["'`]$/;
+/** A diff row that is only a comment: it shows nothing, and declares no attribute. */
+const COMMENT_LINE = /^[+-]\s*(?:\/\/|\/\*|\*|<!--|\{\/\*|#\s)/;
+const MAX_ROW_CHARS = 2_000;
+
+/**
+ * Whether the diff adds this text only as whole values of markup attributes. An attribute may be read aloud
+ * (`aria-label`, a component's `label`) and never painted, so a page that does not show it is not a page that lacks it.
+ */
+export function addedOnlyInAttributes(text: string, files: readonly { patch?: string }[]): boolean {
+    let found = false;
+    for (const row of files.flatMap((f) => (f.patch ?? '').split('\n'))) {
+        if (!/^[+-]/.test(row) || COMMENT_LINE.test(row) || !row.includes(text)) continue;
+        // Generated or minified code is not read: the failure stands.
+        if (row.length > MAX_ROW_CHARS) return false;
+        for (let i = row.indexOf(text); i >= 0; i = row.indexOf(text, i + text.length)) {
+            const attribute = ATTRIBUTE_BEFORE.test(row.slice(1, i)) && /["'`]/.test(row.charAt(i + text.length));
+            // Shown as text on the PR, or on main until this PR: a page without it lacks it.
+            if (!attribute) return false;
+            found ||= row.startsWith('+');
+        }
+    }
+    return found;
+}
+
+const QUOTED = /`([^`]+)`|"([^"]+)"|“([^”]+)”|«([^»]+)»|\*\*([^*]+)\*\*|(?<!\w)'([^']+)'(?!\w)/g;
+
+const quotedIn = (sentence: string, text: string): boolean =>
+    [...sentence.matchAll(QUOTED)].some((m) => m.slice(1).some((q) => q?.toLowerCase().includes(text.toLowerCase())));
+
+const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+/** A line that is only an amount, a time or a code (`R$ 7,70`, `12:30`, `BA001`): a part of a row, never a row. */
+const onlyAFigure = (line: string) => /\d/.test(line) && !/\p{Ll}/u.test(line) && (line.match(/\p{L}/gu)?.length ?? 0) <= 4;
+
+/**
+ * Whether the list draws each row on several lines (a heading, a name, a price): most lines hold none of the words, one of
+ * those is only a figure, each is on main word for word, and some line does hold a word. "Every line" then asks it of
+ * lines that are no row. A list of plain names has no such line, and a name without the words still fails.
+ */
+function rowsTakeSeveralLines(words: readonly string[], pr: string, base: readonly string[]): boolean {
+    if (!base.length || base.some(clipped)) return false;
+    const onMain = new Set(base.flatMap(linesOf));
+    const has = (l: string) => words.some((w) => l.toLowerCase().includes(w.toLowerCase()));
+    const lines = linesOf(pr);
+    const holding = lines.filter(has);
+    const others = lines.filter((l) => !has(l));
+    return holding.length > 0 && holding.length < others.length && others.some(onlyAFigure) && others.every((l) => onMain.has(l));
+}
+
+/**
+ * Whether the text is the author's own words and not what the page writes: the sentence does not quote it, and no line of
+ * the diff has it ("Show remaining actions" for a page that writes "105 actions left") or one writes it in other letters
+ * ("the stores left out" for a new section titled "Left out: ..."). A part of the page without it lacks nothing. Where
+ * main wrote those very words and the PR takes them away, or in a line too long to read, the page does lack them.
+ */
+export function onlyDescribed(text: string, sentence: string, files: readonly { patch?: string }[]): boolean {
+    if (quotedIn(sentence, text)) return false;
+    const lower = text.toLowerCase();
+    const rows = files.flatMap((f) => (f.patch ?? '').split('\n')).filter((row) => row && !COMMENT_LINE.test(row));
+    const having = rows.filter((row) => row.toLowerCase().includes(lower));
+    if (having.some((row) => row.length > MAX_ROW_CHARS || (row.startsWith('-') && row.includes(text)))) return false;
+    return rows.length > 0 && (!having.length || having.some((row) => row.startsWith('+') && !row.includes(text)));
+}
+
+/** What one text step read on each side. */
+export interface PageRead {
+    base: string[];
+    pr: string[];
+}
+
+/** Everything the planned browser probes that open this probe's page read on it, on both sides. */
+export function readsOfPage(probe: Probe, planned: readonly Probe[], steps: readonly GateStep[], pinnedImageId: string): PageRead[] {
+    const page = firstPage(probe);
+    if (page === undefined) return [];
+    const stepsOf = Map.groupBy(steps, (s) => s.probeId);
+    return planned.flatMap((p) => {
+        if (p.spec.kind !== 'browser' || firstPage(p) !== page) return [];
+        const own = stepsOf.get(p.id) ?? [];
+        const base = healthyBase(own);
+        const pr = prRounds(own, pinnedImageId);
+        // What it reads after it opens another page is not of this one.
+        const left = p.spec.steps.findIndex((s, i) => i > 0 && 'goto' in s && pagePath(s.goto) !== page);
+        return p.spec.steps.slice(0, left < 0 ? undefined : left).flatMap((s, i) => {
+            if (!('expectText' in s)) return [];
+            const texts = (rounds: GateStep[]) => rounds.flatMap((r) => r.fields[`step.${i}.value`] ?? []);
+            return [{ base: texts(base), pr: texts(pr) }];
+        });
+    });
+}
+
+/**
+ * Whether the PR shows this text in some part of the page where main did not. The author picks the part a sentence is about
+ * from selectors alone, so a text it looks for in one part and the PR added to another is not a text the page lacks.
+ */
+const newOnPage = (text: string, reads: readonly PageRead[]) =>
+    reads.some((r) => r.base.length > 0 && r.pr.length > 0 && r.pr.every((t) => t.includes(text)) && !r.base.some((t) => t.includes(text) || clipped(t)));
+
+function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[], reads: readonly PageRead[], base: GateStep[]): StatedIntentResult {
     const failures: StatedIntentResult['failures'] = [];
     let held = 0;
     let inconclusive = 0;
     for (const a of check.assertions) {
         const outcomes = rounds.map((r) => evaluateBrowserIntentAssertion(a, textOf(a, spec, r)));
         const failed = outcomes.find((o) => o.outcome === 'failed');
-        if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
+        const saysNothing =
+            a.kind === 'textIncludes'
+                ? () => addedOnlyInAttributes(a.value, files) || onlyDescribed(a.value, check.intent.quote, files) || newOnPage(a.value, reads)
+                : () => rounds.every((r) => rowsTakeSeveralLines(a.anyOf, textOf(a, spec, r) ?? '', base.flatMap((b) => textOf(a, spec, b) ?? [])));
+        if (failed && saysNothing()) inconclusive++;
+        else if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
         else if (!outcomes.length || outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
         else held++;
     }
@@ -139,25 +244,27 @@ function textOf(a: BrowserIntentAssertion, spec: BrowserSpec, round: GateStep): 
  * PR does not do what it says, and the difference stays a finding). A
  * `behavior_change` becomes a `described_change` only when every assertion of
  * every check held on every PR round, no check is from Kody's summary, and
- * the checks cover every differing field.
+ * the checks cover every differing field. `files` is the PR's diff without its
+ * tests: a label it adds only as an attribute, or words only the PR's text has, are not what the page fails to show.
+ * `reads` is what every planned probe of the page read (`readsOfPage`).
  */
 export function decideBrowserIntent<D extends VerdictLike>(
     decision: D,
     steps: GateStep[],
     probe: Probe,
     checks: readonly BrowserIntent[],
-    opts: { pinnedImageId: string },
+    opts: { pinnedImageId: string; files?: readonly { patch?: string }[]; reads?: readonly PageRead[] },
 ): { decision: D; statedIntents: StatedIntentResult[] } {
     if (probe.spec.kind !== 'browser' || !checks.length) return { decision, statedIntents: [] };
     const spec = probe.spec;
     const rounds = prRounds(steps, opts.pinnedImageId);
     if (!rounds.length) return { decision, statedIntents: [] };
-    const statedIntents = checks.map((c) => evaluate(c, spec, rounds));
+    const base = healthyBase(steps);
+    const statedIntents = checks.map((c) => evaluate(c, spec, rounds, opts.files ?? [], opts.reads ?? [], base));
     if (statedIntents.some((r) => r.failures.length || r.inconclusive)) return { decision, statedIntents };
     if (checks.some((c) => c.intent.source === KODY_SUMMARY_SOURCE)) return { decision, statedIntents };
     if (decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return { decision, statedIntents };
     const selectors = checks.flatMap((c) => c.assertions.map((a) => a.selector));
-    const base = healthyBase(steps);
     if (!base.length || !coversEveryDifference(decision.differingFields ?? [], spec, selectors, base, rounds)) return { decision, statedIntents };
     const { findingKind: _kind, intendedChange: _intended, ...rest } = decision;
     return {

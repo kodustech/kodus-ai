@@ -30,12 +30,15 @@ const request = (over: Partial<RuntimeSuiteRequested> = {}): RuntimeSuiteRequest
 });
 const oks = Object.fromEntries(['o1', 'o2', 'o3', 'o4', 'o5'].map((n) => [`${n}.cy.ts`, {}]));
 
-function run(scenario: FakeSuiteWorld, store: InMemorySuiteMainResults, over: Partial<RuntimeSuiteRequested> = {}, extraSpecs: string[] = []) {
+async function run(scenario: FakeSuiteWorld, store: InMemorySuiteMainResults, over: Partial<RuntimeSuiteRequested> = {}, extraSpecs: string[] = [], cfg: SuiteConfig = config) {
     const clock = new SuiteClock();
     const cell = new FakeSuiteCell(clock, scenario);
-    const engine = new SuiteEngine({ env: cell, runs: new InMemorySuiteRuns(clock), stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, mainResults: store });
+    const runs = new InMemorySuiteRuns(clock);
+    const engine = new SuiteEngine({ env: cell, runs, stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, mainResults: store });
     const paths = [...Object.keys(scenario.specs), ...extraSpecs];
-    return engine.run(request(over), { config, specs: paths.map((path) => ({ path, sizeBytes: 100 })) }).then((out) => ({ out, cell }));
+    const out = await engine.run(request(over), { config: cfg, specs: paths.map((path) => ({ path, sizeBytes: 100 })) });
+    const reruns = (await runs.results(ORG, request(over).suiteRunId)).filter((r) => r.phase !== 'shard').map((r) => `${r.phase}:${r.spec}`).sort();
+    return { out, cell, reruns };
 }
 const classOf = (o: { classification?: { tests: Array<{ spec: string; class: string }> } }) => Object.fromEntries((o.classification?.tests ?? []).map((t) => [t.spec, t.class]));
 const usedMainHost = (cell: FakeSuiteCell) => cell.acquires.some((a) => a.shard === MAIN_HOST_SHARD);
@@ -112,6 +115,45 @@ describe('main results kept per spec', () => {
         const second = await run(scenario, store, { suiteRunId: 'sr-2', key: 'sr-2' });
         expect(usedMainHost(second.cell)).toBe(false);
         expect(classOf(second.out)).toEqual({ 'old.cy.ts': 'pre_existing' });
+    });
+
+    // prod 2026-12-21: one spec red on main held every result of the day about 5 min, on both sides, PR after PR.
+    it('a PR failing the test main fails, with its error, runs it again on neither side', async () => {
+        const store = new InMemorySuiteMainResults();
+        const scenario = { specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: ERR }] } } };
+        const first = await run(scenario, store);
+        expect(first.reruns).toEqual(['rerun_main:old.cy.ts', 'rerun_pr:old.cy.ts']);
+        const second = await run(scenario, store, { suiteRunId: 'sr-2', key: 'sr-2', mergeBase: 'c'.repeat(40), mainBehind: 5 });
+        expect(classOf(second.out)).toEqual({ 'old.cy.ts': 'pre_existing' });
+        expect(second.out.state).toBe('passed');
+        expect(second.reruns).toEqual([]);
+    });
+
+    it('a PR failing that spec with another error is still run again on the PR', async () => {
+        const store = new InMemorySuiteMainResults();
+        await run({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: ERR }] } } }, store);
+        const second = await run({ specs: { ...oks, 'old.cy.ts': { pr: [{ fail: 'the page is blank' }], main: [{ fail: ERR }] } } }, store, { suiteRunId: 'sr-2', key: 'sr-2' });
+        expect(classOf(second.out)).toEqual({ 'old.cy.ts': 'pre_existing_changed' });
+        expect(second.reruns).toEqual(['rerun_pr:old.cy.ts']);
+    });
+
+    it('a check that is the raw result of the tests still confirms the red on the PR', async () => {
+        const store = new InMemorySuiteMainResults();
+        const scenario = { specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: ERR }] } } };
+        await run(scenario, store);
+        const second = await run(scenario, store, { suiteRunId: 'sr-2', key: 'sr-2' }, [], { ...config, ciTests: true });
+        expect(second.reruns).toContain('rerun_pr:old.cy.ts');
+    });
+
+    // A silent benchmark of a day's PRs paid main's re-run on every one of them, which the same PRs in CI pay once per main commit.
+    it('a benchmark keeps what main said, for the next PR to reuse', async () => {
+        const store = new InMemorySuiteMainResults();
+        const scenario = { specs: { ...oks, 'old.cy.ts': { pr: [{ fail: ERR }], main: [{ fail: ERR }] } } };
+        const benchmark = { maxShards: 4, reuseRunner: false };
+        await run(scenario, store, { manualCi: true, benchmark });
+        expect(store.records).toHaveLength(1);
+        const second = await run(scenario, store, { suiteRunId: 'sr-2', key: 'sr-2', manualCi: true, benchmark });
+        expect(second.reruns).toEqual([]);
     });
 
     // A changed suite (a spec added) has another digest: the old main result is not reused and main runs the spec again.
@@ -245,10 +287,15 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
         'signature',
         'error',
         'flaky',
-        'classified',
         'ambiguous',
         'runtime-error',
     ])('keeps the PR retry for %s', async (change) => {
         expect((await scenario(change)).starts).toHaveLength(2);
+    });
+    // Outside the raw-result mode a red main already shows needs no quarantine to skip its retry.
+    it('runs no PR retry when the suite is classified', async () => {
+        const { out, starts } = await scenario('classified');
+        expect(starts).toHaveLength(1);
+        expect(out.classification?.tests[0]).toMatchObject({ class: 'pre_existing', title });
     });
 });

@@ -36,7 +36,7 @@ func (p *preparation) fetchSubmodules(workDir string) error {
 		if err := os.RemoveAll(tmp); err != nil {
 			return blockerErr(protocol.BlockerKindPlatform, "workdir", err)
 		}
-		st, err := p.fetchRepo(url, s.RepoToken, nil, tmp, workDir)
+		st, err := p.fetchRepo(repoAt{s.Repo, s.Sha}, url, s.RepoToken, nil, tmp, workDir)
 		if err != nil {
 			if refusedArchive(err) {
 				return blockerErr(protocol.BlockerKindToolchain, "repo_refused", fmt.Errorf("submodule %s (%s): %w", s.Path, s.Repo.FullName, err))

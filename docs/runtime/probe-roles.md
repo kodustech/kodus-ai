@@ -98,3 +98,7 @@ The planner of such a Run also runs nothing on the base machine, which holds the
 it is offered no `exec_on_base` and no browser exploration (`execLeft` 0), and the worker refuses a command or a
 browser request it asks for anyway (`AgentInput.unreviewed`, `runtime-agent.ts`). Nothing it writes to the report
 (its intent, probe ids, claims) can carry what a command on base read.
+
+## Login roles (learned login)
+
+An Email & Password test account of the environment is also a probe role, of kind `session`: the planner is told only its name (no header, no variable) and sets `role` on an http probe. The worker holds no value: the cell signs in with a learned script and applies the session (`Cookie`, `Authorization`) to that role's requests. A role whose sign-in fails on either side is withheld on both and its routes are `inconclusive` (`probe_not_sent`, with the closed failure code). Recipe `login:` and YAML `roles:` are unchanged. See `environment-login.md`.

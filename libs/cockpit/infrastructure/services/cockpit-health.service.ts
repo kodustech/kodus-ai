@@ -44,6 +44,31 @@ export interface IngestionRunsHealth {
 }
 
 /**
+ * What the health routes answer without a session: whether the warehouse
+ * answers, never the schema name or the text of an error.
+ */
+export function publicHealth(health: CockpitHealth) {
+    return {
+        status: health.status,
+        analyticsPostgres: { reachable: health.analyticsPostgres.reachable },
+    };
+}
+
+/** The ingestion counters without a session: a run says that it failed, not why. */
+export function publicRunsHealth(runs: IngestionRunsHealth) {
+    const withoutErrorText = (run: IngestionRunSummary | null) => {
+        if (!run) return null;
+        const { error, ...rest } = run;
+        return { ...rest, failed: error !== null && error !== undefined };
+    };
+    return {
+        ...runs,
+        last: withoutErrorText(runs.last),
+        lastOk: withoutErrorText(runs.lastOk),
+    };
+}
+
+/**
  * Smoke-check for the analytics warehouse connection. Used by the
  * `/cockpit/health` endpoint so we can tell at a glance — from either
  * cloud or self-hosted — whether the warehouse is wired correctly.

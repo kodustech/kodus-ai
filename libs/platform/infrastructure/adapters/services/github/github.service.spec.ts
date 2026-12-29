@@ -14,10 +14,11 @@ describe('GithubService', () => {
     it('verifies the approval, repository, PR and current head with GitHub', async () => {
         const headSha = 'a'.repeat(40);
         const input = { organizationAndTeamData, repository: { id: '1', name: 'repo' }, prNumber: 7, reviewNodeId: 'id', headSha };
-        const pr = { number: 7, headRefOid: headSha, repository: { databaseId: 1 } };
-        const node = { author: { __typename: 'User' }, authorAssociation: 'MEMBER', state: 'APPROVED', commit: { oid: headSha }, pullRequest: pr };
+        const pr = { number: 7, headRefOid: headSha, repository: { databaseId: 1, name: 'repo', owner: { login: 'acme' } } };
+        const node = { author: { __typename: 'User', login: 'alice' }, authorAssociation: 'MEMBER', state: 'APPROVED', commit: { oid: headSha }, pullRequest: pr };
         const graphql = jest.fn().mockResolvedValue({ node });
         jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(graphql);
+        const userCanWrite = jest.spyOn(service, 'userCanWrite').mockResolvedValue(true);
         expect(await service.hasCurrentApproval(input)).toBe(true);
         for (const patch of [
             { author: { __typename: 'Bot' } }, { author: null }, { authorAssociation: 'CONTRIBUTOR' },
@@ -28,11 +29,65 @@ describe('GithubService', () => {
             graphql.mockResolvedValueOnce({ node: { ...node, ...patch } });
             expect(await service.hasCurrentApproval(input)).toBe(false);
         }
+        expect(userCanWrite).toHaveBeenCalledTimes(1);
         graphql.mockRejectedValueOnce(new Error('unavailable'));
         expect(await service.hasCurrentApproval(input)).toBeNull();
         const throttled = Object.assign(new Error('rate limited'), { status: 429 });
         graphql.mockRejectedValueOnce(throttled);
         await expect(service.hasCurrentApproval(input)).rejects.toBe(throttled);
+    });
+
+    describe('an approval by someone GitHub calls a member or collaborator', () => {
+        const headSha = 'b'.repeat(40);
+        const input = {
+            organizationAndTeamData,
+            repository: { id: '1', name: 'named-by-the-delivery', fullName: 'someone/named-by-the-delivery' },
+            prNumber: 7,
+            reviewNodeId: 'id',
+            headSha,
+        };
+        const node = {
+            author: { __typename: 'User', login: 'alice' },
+            authorAssociation: 'MEMBER',
+            state: 'APPROVED',
+            commit: { oid: headSha },
+            pullRequest: {
+                number: 7,
+                headRefOid: headSha,
+                repository: { databaseId: 1, name: 'repo', owner: { login: 'acme' } },
+            },
+        };
+        let userCanWrite: jest.SpyInstance;
+
+        beforeEach(() => {
+            jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(
+                jest.fn().mockResolvedValue({ node }),
+            );
+            userCanWrite = jest.spyOn(service, 'userCanWrite');
+        });
+
+        it('counts when the approver can write to the repository GitHub names for the review', async () => {
+            userCanWrite.mockResolvedValue(true);
+
+            expect(await service.hasCurrentApproval(input)).toBe(true);
+            expect(userCanWrite).toHaveBeenCalledWith({
+                organizationAndTeamData,
+                repository: { id: '1', name: 'repo', owner: 'acme' },
+                login: 'alice',
+            });
+        });
+
+        it('does not count when the approver can only read it', async () => {
+            userCanWrite.mockResolvedValue(false);
+
+            expect(await service.hasCurrentApproval(input)).toBe(false);
+        });
+
+        it('is unknown when the permission could not be read', async () => {
+            userCanWrite.mockResolvedValue(undefined);
+
+            expect(await service.hasCurrentApproval(input)).toBeNull();
+        });
     });
 
     const previousRepositories = [

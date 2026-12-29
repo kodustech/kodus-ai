@@ -1663,6 +1663,21 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
             ADD COLUMN IF NOT EXISTS pending_shas text[] NOT NULL DEFAULT '{}';`,
     },
     {
+        version: 85,
+        name: 'the saved snapshots a purged organization leaves to runtime-fleet',
+        // The organization purge deletes runtime_env_templates, the only rows that name a provider's saved snapshot, and the
+        // provider cannot list them by organization. Each name the purge still found at the provider goes here first (no
+        // organization column: the name holds hashes only); runtime-fleet's rebuild pass removes it at the provider and then
+        // the row (TemplateStore.strandedSnapshots, markSnapshotGone). again_at: a build of that template was in flight, so
+        // the name is removed once more after the longest a build lives.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_snapshot_removals (
+            snapshot_name text PRIMARY KEY CHECK (snapshot_name ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+            requested_at timestamptz NOT NULL DEFAULT now(),
+            remove_after timestamptz NOT NULL DEFAULT now(),
+            again_at timestamptz
+        );`,
+    },
+    {
         version: 86,
         name: 'executor liveness (worker drain and orphan sweep)',
         // One row per DBOS executor id (executor-registry.ts). A task writes it at boot and its heartbeat every 15 s; the
@@ -1692,6 +1707,42 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         // apply between a Run's two hosts can put them on different bases). The worker reads it to never compare two sides
         // whose cells differ. NULL: a host made before this column, or a provider with no cell base.
         sql: `ALTER TABLE runtime.runtime_hosts ADD COLUMN IF NOT EXISTS cell_base text;`,
+    },
+    {
+        version: 88,
+        name: 'learned login scripts',
+        // Steps with placeholders only, never a value (docs/runtime/environment-login.md "Learned login"). Written by the worker.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_login_scripts (
+            organization_id text NOT NULL,
+            environment_id text NOT NULL,
+            role text NOT NULL,
+            recipe_digest text NOT NULL,
+            script jsonb,
+            state text NOT NULL CHECK (state IN ('learned', 'failed')),
+            failure_code text,
+            failure_step integer,
+            verified_at timestamptz,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id, environment_id, role));`,
+    },
+    {
+        version: 89,
+        name: 'the machine size a claim is billed at',
+        // The preset the environment chose (contracts/machine-size.ts). workload_memory_mb is what the host granted, which is
+        // never a preset's nominal memory on a host of the claim's own, and is a larger host's when the chosen shape has no
+        // pool. NULL: a claim recorded before this column, or one that asked no size (a sandbox).
+        sql: `ALTER TABLE runtime.runtime_claims ADD COLUMN IF NOT EXISTS machine_size text;`,
+    },
+    {
+        version: 90,
+        name: 'how a Run signed in to the application',
+        // Requests with {{name}} in place of every captured value, never the value (libs/runtime/planner/known-access.ts).
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_known_access (
+            organization_id text NOT NULL,
+            environment_id text NOT NULL,
+            access jsonb NOT NULL,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id, environment_id));`,
     },
 ];
 
@@ -1836,6 +1887,9 @@ export async function applyRetention(pool: Pick<Pool, 'query'>, days = 30, batch
         ['runtime_stability', older('recorded_at'), STABILITY_RETENTION_DAYS],
         // Kept-check outcomes feed the metric (docs/runtime/kept-checks.md §10): their own 180 days.
         ['runtime_kept_check_results', older('recorded_at'), KEPT_CHECK_RESULTS_RETENTION_DAYS],
+        // A script nobody replayed or relearned for a year belongs to an environment that is gone or no longer logs in.
+        ['runtime_login_scripts', older('updated_at'), 365],
+        ['runtime_known_access', older('updated_at'), 365],
         // A claim that ended (released or terminated; an open one never has released_at), past the report's year.
         // created_at bounds it on runtime_claims_created_brin: a claim never ends before it is made.
         ['runtime_claims', `released_at IS NOT NULL AND ${older('released_at')} AND ${older('created_at')}`, CLAIM_RETENTION_DAYS],

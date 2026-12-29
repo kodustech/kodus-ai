@@ -39,6 +39,7 @@ export class VersionCheckService implements IVersionCheckService {
     private static readonly TAG_RE = /^selfhosted-(\d+)\.(\d+)\.(\d+)$/;
     // Accepts "0.12.3", "v0.12.3", "selfhosted-0.12.3" — trims any of those
     // to a [maj, min, patch] tuple.
+    // oxlint-disable-next-line no-unused-private-class-members -- read by parseSemver through VersionCheckService['CURRENT_RE']
     private static readonly CURRENT_RE =
         /^(?:selfhosted-|v)?(\d+)\.(\d+)\.(\d+)$/;
 

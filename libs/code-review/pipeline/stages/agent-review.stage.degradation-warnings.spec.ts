@@ -46,7 +46,7 @@ const makeStage = (graph: { generateContextLegacy?: jest.Mock } = {}) => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),

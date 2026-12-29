@@ -139,7 +139,8 @@ the SHA asserted by a webhook, or a repository copy of the managed files. The ef
 `origin: submitted` so that the same validation, shard ceiling and resource limits apply.
 
 A default branch push goes through the existing setup trigger, its release gate, coalescing and
-`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`. Setting that limit to zero disables push setups. Saving the flag does
+`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`, spread over the day (one push setup per 24 h / limit after the latest setup; a
+recipe change is not held). Setting that limit to zero disables push setups. Saving the flag does
 not itself enable PR suites. A missing, unreadable or invalid YAML blocks setup before download token issuance.
 The product does not silently substitute the old YAML. The editor displays the last setup read-only. To change
 the auxiliary files, send the whole file set and reaffirm the flag. To stop tracking, PUT the intended YAML with
@@ -263,7 +264,7 @@ product with the org's BYOK key, which never reaches the worker.
   waits 11 minutes, on a dispatcher whose headers timeout matches (`http-recipe-author.ts:15-16`, `:75-83`).
 - **Budget:** the run's tokens are reserved before it starts, under the setup's scope (`recipe-author.use-case.ts:264-272`);
   with less than 20k left it does not start (`:63`). The per-setup LLM budget is 1.6M tokens, four runs of 400k:
-  the first recipe and the three repairs at the 400k cap (`libs/runtime/api/infrastructure/runtime-api.config.ts:83`).
+  the first recipe and the three repairs at the 400k cap (`libs/runtime/api/infrastructure/runtime-api.config.ts:84`).
 
 ## 4. The boot on the cell
 
@@ -351,8 +352,8 @@ product with the org's BYOK key, which never reaches the worker.
 - **Data-only reset:** `data.reset: data-only` (optional `data.services: [db, cache]`) keeps the app running between
   rounds: after the first migrated and seeded boot the cell copies the data services' volumes, and each reset stops
   only those, restores the copy, starts them and checks the app, restarting it only when it lost them. Any failure
-  falls back to restarting the app, then to `recreate`. It suits an app whose round state lives only in its
-  database; see [persistent-state.md](persistent-state.md) section 11.
+  falls back to restarting the app, then to `recreate`. Its named volumes are baked, as `snapshot`'s are, unless it has a `data.seed`. It suits an
+  app whose round state lives only in its database; see [persistent-state.md](persistent-state.md) section 11.
 
 ## 5. The ready check
 

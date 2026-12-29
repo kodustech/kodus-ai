@@ -966,6 +966,65 @@ describe('UpdateCommentsAndGenerateSummaryStage - frozen-context error recording
             );
         });
 
+        describe('failed Heavy lenses (#2364)', () => {
+            const warning = (modelName: string, failed: string[]) =>
+                ({
+                    kind: 'HEAVY_LENSES_FAILED',
+                    reason: 'lens_failed',
+                    contextWindowTokens: 0,
+                    modelName,
+                    lensesFailed: failed,
+                    lensesRan: ['x', 'y', 'z', 'w', 'v', 'u', 't', 's', 'r']
+                        .slice(0, 9 - failed.length)
+                        .concat([]),
+                }) as any;
+
+            it('puts a Heavy line in the final comment', async () => {
+                const { stage, commentManagerService } = makeStage();
+                commentManagerService.generateSummaryPR.mockResolvedValue(
+                    'summary',
+                );
+
+                await (stage as any).executeStage(
+                    frozenContext({
+                        ...summaryFailContext(),
+                        reviewWarnings: [warning('m1', ['a', 'b', 'c'])],
+                    } as any),
+                );
+
+                expect(
+                    extraLineOf(
+                        commentManagerService.updateOverallComment.mock.calls,
+                    ),
+                ).toBe(
+                    '> Heavy review: 3 of 9 specialist lenses failed, so their findings are missing.',
+                );
+            });
+
+            it('puts one Ultra line per model with a failed lens', async () => {
+                const { stage, commentManagerService } = makeStage();
+                commentManagerService.generateSummaryPR.mockResolvedValue(
+                    'summary',
+                );
+
+                await (stage as any).executeStage(
+                    frozenContext({
+                        ...summaryFailContext(),
+                        ultra: { outcome: 'success', runs: [] },
+                        reviewWarnings: [warning('m1', ['a'])],
+                    } as any),
+                );
+
+                expect(
+                    extraLineOf(
+                        commentManagerService.updateOverallComment.mock.calls,
+                    ),
+                ).toBe(
+                    '> Ultra review: on m1, 1 of 9 specialist lenses failed, so their findings are missing.',
+                );
+            });
+        });
+
         it('adds nothing when the summary was written', async () => {
             const { stage, commentManagerService } = makeStage();
             commentManagerService.generateSummaryPR.mockResolvedValue(

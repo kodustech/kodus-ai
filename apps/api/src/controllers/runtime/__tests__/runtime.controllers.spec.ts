@@ -460,7 +460,7 @@ describe('Runtime controllers over HTTP', () => {
                     // One finished Run of this month in the caller's org; nothing in any other org.
                     provide: RUNTIME_USAGE_REPORT_READER,
                     useValue: {
-                        billingMachineTime: async (org: string) => org === ORG ? [{ memoryMb: 16384, minutes: 5 }] : [],
+                        billingMachineTime: async (org: string) => org === ORG ? [{ size: 'medium', memoryMb: 13803, minutes: 5 }] : [],
                         runsOfMonth: async (org: string) =>
                             org === ORG
                                 ? {
@@ -582,7 +582,7 @@ describe('Runtime controllers over HTTP', () => {
 
     it('billing uses the settings read policy and only counts the caller’s organization', async () => {
         const path = '/runtime/settings/billing';
-        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 10, remainingIncludedMinutes: 490 });
+        expect((await as('contributor').get(path).expect(200)).body).toMatchObject({ usedStandardMinutes: 7.5, remainingIncludedMinutes: 492.5 });
         expect((await as('outsider').get(path).expect(200)).body.usedStandardMinutes).toBe(0);
     });
 
@@ -590,6 +590,7 @@ describe('Runtime controllers over HTTP', () => {
         const res = await as('contributor').get('/runtime/settings').expect(200);
         expect(res.body).toEqual({
             tokenBudgetPerDay: null,
+            tokenBudgetPerDayDefault: 10_000,
             exercisedLinesThresholdPercent: null,
             exercisedLinesThresholdDefaultPercent: 50,
             machineUsdPerHostHour: null,
@@ -610,6 +611,8 @@ describe('Runtime controllers over HTTP', () => {
         await as('repo_admin').patch('/runtime/settings').send({ tokenBudgetPerDay: 10 }).expect(403);
         await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: 10 }).expect(200);
         await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: -1 }).expect(400);
+        // Above the deployment's default: accepted, no maximum.
+        await as('owner').patch('/runtime/settings').send({ tokenBudgetPerDay: 25_000_000 }).expect(200);
         // The exercised-lines threshold is the org admin's too, alone or with the budget.
         await as('repo_admin').patch('/runtime/settings').send({ exercisedLinesThresholdPercent: 30 }).expect(403);
         await as('owner').patch('/runtime/settings').send({ exercisedLinesThresholdPercent: 30 }).expect(200);

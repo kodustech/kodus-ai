@@ -162,7 +162,8 @@ describe('the entry finder across the rounds of a plan and the Runs of an organi
         const r2 = await plan({ round: 0, ...run2, baseSha, memo: new RunFileTexts(), runId: RUN_B, req: farRequest(0, RUN_B) });
         expect(r2.finder.filesWithRoutes).toBe(1);
         expect(r2.finder.graph!.reads).toBeLessThanOrEqual(4);
-        expect(run2.base.lists).toBe(0);
+        // The graph lists nothing again: these are the change brief's (the root and the changed file's directories).
+        expect(run2.base.lists).toBe(3);
 
         // Another org, same repository name and base: nothing of org-a's graph, its own tree and its own 4 reads.
         const orgB = { base: readerOf(FAR), head: readerOf(FAR) };

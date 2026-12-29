@@ -98,6 +98,11 @@ export interface BaselineDueInput {
     keepsMap: boolean;
     /** The newest complete coverage map of the environment. */
     map?: { suiteDigest: string; finishedAt: number };
+    /**
+     * The newest complete baseline of this digest already tried to record a map and it came out incomplete: a suite that
+     * cannot produce one (no dumps) would otherwise make every new template run the whole suite again. The cadence retries.
+     */
+    mapUnavailable?: boolean;
 }
 
 /**
@@ -108,7 +113,7 @@ export interface BaselineDueInput {
 export function baselineDue(i: BaselineDueInput): { due: true; reason: BaselineDueReason } | { due: false; reason: 'lazy' } {
     if (!i.baseline) return { due: true, reason: 'first' };
     if (i.baseline.suiteDigest !== i.suiteDigest) return { due: true, reason: 'digest_changed' };
-    if (i.keepsMap) {
+    if (i.keepsMap && !i.mapUnavailable) {
         if (!i.map) return { due: true, reason: 'map_missing' };
         if (i.map.suiteDigest !== i.suiteDigest) return { due: true, reason: 'map_digest' };
         if (i.now - i.map.finishedAt > MAP_MAX_AGE_MS) return { due: true, reason: 'map_stale' };

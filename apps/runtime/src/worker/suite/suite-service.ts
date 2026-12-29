@@ -101,7 +101,7 @@ export interface SuiteServiceDeps {
      * The coverage maps of baselines (`PgSuiteCoverageMaps`): a baseline records one, a PR run reads the environment's newest complete
      * one. Absent: a baseline collects no coverage and every PR run is the whole suite with the reason `map_missing`.
      */
-    maps?: { record(m: CoverageMapRecord): Promise<{ stored: boolean }>; newest(organizationId: string, environmentId: string): Promise<StoredCoverageMap | undefined> };
+    maps?: { record(m: CoverageMapRecord): Promise<{ stored: boolean }>; newest(organizationId: string, environmentId: string): Promise<StoredCoverageMap | undefined>; newestAttempt?(organizationId: string, environmentId: string): Promise<{ mainSha: string; suiteDigest: string; status: 'complete' | 'incomplete' } | undefined> };
     /**
      * The files that changed between two commits of the repository (the PR's diff, but from the last green main commit instead of the
      * merge base). Used when the merge base has no coverage map: `undefined` (or absent) keeps the merge-base diff the product sent.
@@ -342,7 +342,9 @@ export class SuiteService {
     /** Whether a baseline of this main commit is worth its hosts. Unknown (no store to ask) means yes. */
     private async baselineIsDue(cmd: RuntimeSuiteRequested, digest: string): Promise<boolean> {
         if (!this.d.baselines?.newest) return true;
-        const [baseline, map] = await Promise.all([this.d.baselines.newest(cmd.organizationId, cmd.environmentId), this.d.maps?.newest(cmd.organizationId, cmd.environmentId)]);
+        const [baseline, map, attempt] = await Promise.all([this.d.baselines.newest(cmd.organizationId, cmd.environmentId), this.d.maps?.newest(cmd.organizationId, cmd.environmentId), this.d.maps?.newestAttempt?.(cmd.organizationId, cmd.environmentId)]);
+        // The newest baseline of this digest tried for a map and got none complete: the suite gives no dumps, so the map rules wait for the cadence.
+        const mapUnavailable = !!baseline && !!attempt && attempt.status === 'incomplete' && attempt.mainSha === baseline.mainSha && attempt.suiteDigest === digest && baseline.suiteDigest === digest;
         return baselineDue({
             now: this.d.clock.now(),
             suiteDigest: digest,
@@ -350,6 +352,7 @@ export class SuiteService {
             ...(baseline ? { baseline: { suiteDigest: baseline.suiteDigest, finishedAt: baseline.finishedAt.getTime() } } : {}),
             keepsMap: !!this.d.maps,
             ...(map ? { map: { suiteDigest: map.suiteDigest, finishedAt: map.finishedAt.getTime() } } : {}),
+            ...(mapUnavailable ? { mapUnavailable } : {}),
         }).due;
     }
 

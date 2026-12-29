@@ -17,14 +17,14 @@ import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZES, type MachineSize } from '@l
 import type { TimeoutCause } from '@libs/runtime/contracts/enums';
 import { awaitForkApproval, finalizeStoppedRun, QUEUE_TIMEOUT_MS, RUN_TIMEOUT_MS, RunOptions, runRuntimeRun } from '../run/run-orchestrator';
 import type { ForkApprovalMessage, RunDeps } from '../run/ports';
-import { ENVIRONMENT_SETUP_SERVICE, EnvironmentSetupService } from '../setup/environment-setup.service';
+import { ENVIRONMENT_SETUP_SERVICE, EnvironmentSetupService, strandedSetupBlockerOf, type StrandedSetupCause } from '../setup/environment-setup.service';
 import { SUITE_SERVICE, type SuiteService } from '../suite/suite-service';
 import { RUN_DEPS_FACTORY, RunDepsFactory } from './run-deps.factory';
 import { ADMISSION_COORDINATOR, AdmissionCoordinator, admissionRefOf } from './admission-coordinator';
 import type { StuckDetector } from '../maintenance/stuck-detector';
 import { queueRegistrations } from './queue-limits';
 import { queueWaits, releasableRuns } from './queue-line';
-import { setupTurn, type SetupTurn } from './setup-turn';
+import { earlierRunningSetups, SETUP_TURN_MAX_WAIT_MS, setupTurn, type SetupTurn } from './setup-turn';
 import { dbosWorkflowHistory, pruneWorkflowHistory, type WorkflowHistory, type WorkflowRetentionOptions } from '../../shared/persistence/workflow-retention';
 import { ExecutorLiveness } from '../../shared/persistence/executor-registry';
 import { RUN_ENGINE_EXECUTORS, type DrainTarget, type ExecutorLifecycle } from '../drain/executor-lifecycle';
@@ -68,6 +68,13 @@ export const setupWorkflowId = (key: string) => `setup:${key}`;
 const environmentSetupPrefix = (environmentId: string) => `setup:${environmentId}:`;
 /** How often a setup that waits for an earlier setup of its environment looks again. */
 export const SETUP_TURN_POLL_MS = 2_000;
+/** Setup records whose workflow the sweep reads per tick (the oldest updates first). */
+export const SETUP_SWEEP_BATCH = 50;
+/**
+ * How long a setup's record has gone unwritten before the sweep ends it for a workflow that was cancelled or errored:
+ * a step that was running when it was cancelled reads the signal and stops first, so it never writes after the end.
+ */
+export const SETUP_STRANDED_GRACE_MS = 2 * 60_000;
 /** The queued Run a fork's gate starts once approved. */
 export const approvedRunWorkflowId = (runId: string) => `${runId}:run`;
 const runIdOfWorkflow = (workflowId: string) => workflowId.replace(/:run$/, '');
@@ -212,7 +219,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
         @Inject(RuntimeMetrics) private readonly metrics: RuntimeMetrics,
         @Inject(COMMAND_STORE) private readonly commands: CommandStore,
         @Inject(RUN_ENGINE_LOCKS) private readonly locks: DistributedLocks,
-        @Optional() @Inject(ENVIRONMENT_SETUP_SERVICE) private readonly setup?: Pick<EnvironmentSetupService, 'run'>,
+        @Optional() @Inject(ENVIRONMENT_SETUP_SERVICE) private readonly setup?: Pick<EnvironmentSetupService, 'run'> & Partial<Pick<EnvironmentSetupService, 'runningSetups' | 'endStranded'>>,
         @Optional() @Inject(RUN_ENGINE_RETENTION) private readonly retention?: () => Promise<number>,
         @Optional() @Inject(ADMISSION_COORDINATOR) private readonly admission?: AdmissionCoordinator,
         @Optional() @Inject(RUN_ENGINE_STUCK) private readonly stuck?: Pick<StuckDetector, 'pass'>,
@@ -659,38 +666,48 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
      * waits for it to end, so the two never build at once (the later one builds on the first's cache) and the older
      * record never lands last. Only a running earlier setup holds it back: one still queued does not, or it could
      * hold the queue slot the running one needs. Setups with another kind of key (a template build) are not the
-     * environment's own.
+     * environment's own. It waits SETUP_TURN_MAX_WAIT_MS at most from its own creation (`expired`): then it ends
+     * blocked on `setup:turn_timeout` (its workflow result) without replacing the record of the earlier setups it
+     * waited for (`waitedFor`, their keys), whatever its state, so what they still save lands; that record keeps this request's time (`yieldedRequestedAt`). The earlier setup is not ended here: the sweep ends it only once
+     * its workflow is cancelled, errored, gone or of a release no live worker runs (sweepSetups); one PENDING on a live
+     * worker is bounded by its own limits only.
      */
-    private async waitForEarlierSetups(cmd: RuntimeEnvironmentSetupRequested): Promise<SetupTurn> {
+    private async waitForEarlierSetups(cmd: RuntimeEnvironmentSetupRequested): Promise<{ turn: SetupTurn; waitedFor?: string[] }> {
         const me = setupWorkflowId(cmd.key);
         const prefix = environmentSetupPrefix(cmd.environmentId);
-        if (!me.startsWith(prefix)) return 'go';
+        if (!me.startsWith(prefix)) return { turn: 'go' };
         // A step that answered nothing before (undefined) reads as `go`: a workflow that began before this existed resumes as it did.
-        return (
-            (await dbosStep('setup:turn', async (): Promise<SetupTurn> => {
+        const answer =
+            (await dbosStep('setup:turn', async (): Promise<SetupTurn | { waitedFor: string[] }> => {
                 for (;;) {
                     const mine = await DBOS.getWorkflowStatus(me);
                     const startTime = mine ? new Date(mine.createdAt).toISOString() : undefined;
                     const peers = await DBOS.listWorkflows({ workflow_id_prefix: prefix, status: ['PENDING', 'SUCCESS'], ...(startTime ? { startTime } : {}), loadInput: false, loadOutput: false });
                     const earlierRunning = await DBOS.listWorkflows({ workflow_id_prefix: prefix, status: ['PENDING'], loadInput: false, loadOutput: false });
                     const all = new Map([...earlierRunning, ...peers].map((w) => [w.workflowID, { workflowID: w.workflowID, createdAt: w.createdAt, status: String(w.status) }]));
-                    const turn = setupTurn({ workflowID: me, createdAt: mine?.createdAt ?? Infinity, status: 'PENDING' }, [...all.values()]);
+                    const self = { workflowID: me, createdAt: mine?.createdAt ?? Infinity, status: 'PENDING' };
+                    const turn = setupTurn(self, [...all.values()], Date.now(), this.config.setupTurnMaxWaitMs ?? SETUP_TURN_MAX_WAIT_MS);
+                    if (turn === 'expired') return { waitedFor: earlierRunningSetups(self, [...all.values()]).map((w) => w.workflowID.slice(setupWorkflowId('').length)) };
                     if (turn !== 'wait') return turn;
                     const signal = DBOS.stepStatus?.cancelSignal;
                     if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('workflow cancelled'), { name: 'DBOSWorkflowCancelledError' });
                     await new Promise((r) => setTimeout(r, SETUP_TURN_POLL_MS));
                 }
-            })) ?? 'go'
-        );
+            })) ?? 'go';
+        return typeof answer === 'string' ? { turn: answer } : { turn: 'expired', waitedFor: answer.waitedFor };
     }
 
     private async executeSetupWorkflow(cmd: RuntimeEnvironmentSetupRequested, opts: SetupWorkflowOptions): Promise<unknown> {
         if (!this.setup) throw new Error('setup service unavailable');
-        const turn = await this.waitForEarlierSetups(cmd);
+        const { turn, waitedFor } = await this.waitForEarlierSetups(cmd);
         if (turn === 'superseded') this.logger.warn({ msg: 'setup.superseded', environmentId: cmd.environmentId, key: cmd.key });
+        // Waited past its limit for an earlier setup: it ends blocked and boots nothing. Its saves yield to that setup's
+        // record (yieldTo), so its own end, an active one included, and what it learns after it still land.
+        const turnBlocker = turn === 'expired' ? strandedSetupBlockerOf('turn_timeout') : undefined;
+        if (turnBlocker) this.logger.warn({ msg: 'setup.turn_expired', environmentId: cmd.environmentId, key: cmd.key });
         if (!opts.admissionRef) {
             if (turn === 'superseded') return { superseded: true };
-            return this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, { admissionBlocker: opts.admissionBlocker });
+            return this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, turnBlocker ? { admissionBlocker: turnBlocker, yieldTo: waitedFor } : { admissionBlocker: opts.admissionBlocker });
         }
         if (!this.admission) throw new Error('admission coordinator unavailable');
         const ref = opts.admissionRef;
@@ -703,7 +720,9 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
                 completed = true;
                 return { superseded: true };
             }
-            const options = decision.status === 'ready'
+            const options = turnBlocker
+                ? { admissionBlocker: turnBlocker, yieldTo: waitedFor }
+                : decision.status === 'ready'
                 ? { admissionTicket: decision.ticket, noCapacityWait: true }
                 : { admissionBlocker: hostFailedBlocker(decision.reason) ?? sizeUnservedBlocker(decision.reason, cmd.machineSize) ?? { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };
             const result = await this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, options);
@@ -890,6 +909,8 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
         // With RUNTIME_EXECUTOR_ID=@auto, every PENDING workflow, whatever it is (a setup, a suite or an admission attempt
         // holds its queue's concurrency while PENDING, whoever runs it): a dead executor's are recovered below.
         const pending = auto ? await DBOS.listWorkflows({ status: 'PENDING', loadInput: false, loadOutput: false }) : [];
+        // The setups whose record still says setting_up, and their workflows: read before the live rows, as the Runs'.
+        const setups = await this.runningSetupWorkflows();
         // Who runs what: with auto, the live executors' rows, read once per pass and only now, after the listings. A task
         // writes its row before DBOS launches, so the executor of any workflow listed above already had a live row when
         // it claimed it: read before the listing, a task that registered and claimed in between would read as dead, and
@@ -900,6 +921,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
             : ExecutorLiveness.releaseOnly(this.config.releaseVersion);
         const stuck = listed.filter((wf) => ownSwept.has(wf.status) || orphanOf(wf, liveness) !== undefined);
         const recovered = auto ? await this.recoverDeadExecutors(pending, liveness) : new Set<string>();
+        await this.sweepSetups(setups, liveness, now, auto);
         // The Run's own workflow before its fork gate, as when they were listed by name.
         stuck.sort((a, b) => Number(b.workflowName === RUN_WORKFLOW) - Number(a.workflowName === RUN_WORKFLOW));
         const seen = new Set<string>();
@@ -1005,6 +1027,53 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
         return recovered;
     }
 
+    /**
+     * The environments' setups still `setting_up` (SETUP_SWEEP_BATCH, oldest update first) and the workflow of each,
+     * read one at a time. A record whose workflow could not be read is left for the next sweep, never read as gone.
+     */
+    private async runningSetupWorkflows(): Promise<RunningSetup[]> {
+        if (!this.setup?.runningSetups || !this.setup.endStranded) return [];
+        let records: RunningSetup['record'][];
+        try {
+            records = await this.setup.runningSetups(SETUP_SWEEP_BATCH);
+        } catch (e) {
+            this.logger.warn({ msg: 'sweep.setups_read_failed', error: (e as Error)?.message });
+            return [];
+        }
+        const setups: RunningSetup[] = [];
+        for (const record of records) {
+            try {
+                setups.push({ record, workflow: await DBOS.getWorkflowStatus(setupWorkflowId(record.key)) });
+            } catch (e) {
+                this.logger.warn({ msg: 'sweep.setup_status_read_failed', environmentId: record.environmentId, key: record.key, error: (e as Error)?.message });
+            }
+        }
+        return setups;
+    }
+
+    /**
+     * Ends the setups no workflow will end (strandedSetupCause): cancelled, errored, gone, or of a release no live worker
+     * runs (a deploy replaced the worker mid-setup). An orphan is cancelled first, so it never resumes, and so a newer
+     * setup of its environment stops waiting for it. The record is written only while it still says that setup runs.
+     */
+    private async sweepSetups(setups: readonly RunningSetup[], liveness: ExecutorLiveness, now: Date, auto: boolean): Promise<void> {
+        for (const { record, workflow } of setups) {
+            try {
+                const cause = strandedSetupCause(workflow, record, liveness, now);
+                if (!cause) continue;
+                if (cause === 'orphaned' && workflow) {
+                    // Listed queued, then its release read unserved: a task of that release may have dequeued it in between.
+                    if (auto && isQueuedStatus(workflow.status) && !(await this.stillQueued(workflow))) continue;
+                    await DBOS.cancelWorkflow(workflow.workflowID);
+                }
+                const ended = await this.setup!.endStranded!(record, cause, now);
+                this.logger.warn({ msg: 'sweep.setup_ended', environmentId: record.environmentId, key: record.key, cause, status: workflow?.status ?? 'none', release: workflow?.applicationVersion, written: ended });
+            } catch (e) {
+                this.logger.warn({ msg: 'sweep.setup_end_failed', environmentId: record.environmentId, key: record.key, error: (e as Error)?.message });
+            }
+        }
+    }
+
     /** The workflow is still queued under the release it was listed with (DBOS read now, after the live rows). */
     private async stillQueued(wf: { workflowID: string; applicationVersion?: string }): Promise<boolean> {
         const now = await DBOS.getWorkflowStatus(wf.workflowID);
@@ -1053,7 +1122,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
 export const OTHER_RELEASE_REASON = 'Kodus was updated while this Run was in flight; run it again';
 
 /**
- * Whether a Run or fork-gate workflow the sweep listed is an orphan, and of which kind:
+ * Whether a Run, fork-gate or setup workflow the sweep listed is an orphan, and of which kind:
  * - a PENDING one is run by its executor while a live row has its executor id and its release; once that executor is
  *   gone (heartbeat past the TTL, drained, or no row: a release before the table), it is an orphan;
  * - a queued one (ENQUEUED, DELAYED) is dequeued by any executor of its release: it is an orphan only when none is live.
@@ -1069,12 +1138,34 @@ export function orphanOf(
     const release = wf.applicationVersion;
     if (!release) return undefined;
     const gate = wf.workflowName === FORK_GATE_WORKFLOW && wf.status === 'PENDING';
-    const run = wf.workflowName === RUN_WORKFLOW && (wf.status === 'PENDING' || isQueuedStatus(wf.status));
+    const run = (wf.workflowName === RUN_WORKFLOW || wf.workflowName === SETUP_WORKFLOW) && (wf.status === 'PENDING' || isQueuedStatus(wf.status));
     if (!gate && !run) return undefined;
     // Queued, or (never from DBOS) no executor named: judged by its release alone.
     if (isQueuedStatus(wf.status) || !wf.executorId) return liveness.serves(release) ? undefined : 'unserved';
     if (liveness.runs(wf.executorId, release)) return undefined;
     return liveness.serves(release) ? 'recoverable' : 'unserved';
+}
+
+type RunningSetup = { record: Awaited<ReturnType<EnvironmentSetupService['runningSetups']>>[number]; workflow: Awaited<ReturnType<typeof DBOS.getWorkflowStatus>> };
+
+/**
+ * Why a setup whose record says `setting_up` will never be ended by its workflow, or undefined while one may still
+ * end it: `cancelled` (a cancelled workflow runs no step), `failed` (it errored, or returned, with the record still
+ * open), `lost` (DBOS no longer knows it), each once the record went SETUP_STRANDED_GRACE_MS unwritten; `orphaned`
+ * at once when it is PENDING or queued under a release no live worker runs (orphanOf `unserved`). A PENDING one whose
+ * executor died but whose release is served is recovered by recoverDeadExecutors, not ended.
+ */
+export function strandedSetupCause(
+    wf: { workflowName: string; status: string; applicationVersion?: string; executorId?: string } | null,
+    record: { updatedAt: string },
+    liveness: Pick<ExecutorLiveness, 'runs' | 'serves'>,
+    now: Date,
+): StrandedSetupCause | undefined {
+    const quiet = now.getTime() - Date.parse(record.updatedAt) > SETUP_STRANDED_GRACE_MS;
+    if (!wf) return quiet ? 'lost' : undefined;
+    if (wf.status === 'CANCELLED') return quiet ? 'cancelled' : undefined;
+    if (wf.status === 'ERROR' || wf.status === 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' || wf.status === 'SUCCESS') return quiet ? 'failed' : undefined;
+    return orphanOf({ ...wf, workflowName: SETUP_WORKFLOW }, liveness) === 'unserved' ? 'orphaned' : undefined;
 }
 
 /** A workflow still waiting in the Runs queue: enqueued, or held in its line (DELAYED). */

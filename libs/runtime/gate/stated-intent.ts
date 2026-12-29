@@ -8,13 +8,18 @@ import {
     intentAssertionText,
     isRouteInvariant,
     KODY_SUMMARY_SOURCE,
+    orderable,
+    parseEveryPath,
     type StatedIntent,
 } from '@libs/runtime/contracts/probe-assertions';
 import { requestMatchesEntryPoint, routeShapeOf } from '@libs/runtime/entry-points/coverage';
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import type { FindingKind, GateStep, Verdict } from './gate';
-import { LATEST_IMAGE } from './gate';
+import { HTML_MARKUP_FIELD } from './html-fields';
+import { clearsServerError, LATEST_IMAGE } from './gate';
+import { isReworded, type Rewording, rewordingsOf } from './reworded-message';
+import { withoutPlaces } from './varying-leaves';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
 // The intent oracle's verdict (docs/runtime/intent-oracle.md §7, §8): what the
@@ -34,6 +39,8 @@ export interface StatedIntentCheck {
     lent?: boolean;
     /** From a rule-only intent (never played, its request needs data made first): always lent, never counted as played. */
     ruleOnly?: true;
+    /** The messages its sentence says the PR rewords (reworded-message.ts): they only ever explain. */
+    rewordings?: Rewording[];
 }
 
 /** What one intent probe's assertions did on the PR side's rounds. */
@@ -137,6 +144,13 @@ type AuthContext = {
     mainReached: boolean;
     /** The probe carried a declared role or credential: a 401/403 is the app refusing it, never a missing credential. */
     credentialed: boolean;
+    /**
+     * The PR answered an HTML page on every round to a request no entry point of the diff backs: the app's page server
+     * answered (a single-page app serves its index for any path), not the route the text names. Nothing is decided.
+     * So is the same 404/405 on every round of both sides of such a request, and a page on every round of both sides
+     * where the text reads a field of the route's JSON answer.
+     */
+    pageServed?: boolean;
 };
 const SERVED: AuthContext = { mainReached: true, credentialed: false };
 
@@ -152,6 +166,7 @@ type Outcome = { outcome: 'held' | 'failed' | 'inconclusive'; expected: string; 
  */
 function outcomeOf(check: StatedIntentCheck, a: IntentAssertion, answer: IntentAnswer, auth: AuthContext = SERVED): Outcome {
     const r = evaluateIntentAssertion(a, answer);
+    if (auth.pageServed) return { outcome: 'inconclusive', expected: r.expected, received: r.received };
     // A 401/403 to a check that states nothing about authentication is the app's guard answering before the
     // behavior the text describes: the request tested nothing (never a mismatch). A claim of its own 401/403 is
     // decided by it. A claim that the request succeeds (2xx) is decided by it where main reached the handler,
@@ -168,10 +183,10 @@ function outcomeOf(check: StatedIntentCheck, a: IntentAssertion, answer: IntentA
 
 const healthy = (s: GateStep) => s.transport === 'ok' && s.vmHealth === 'ok' && !s.timedOut;
 
-/** The PR rounds the assertions are checked on: every observer round of the PR, healthy and on one pinned image; else none. */
+/** The PR rounds the assertions are checked on: every observer round of the PR, healthy, with its request sent (no given request failed before it) and on one pinned image; else none. */
 export function prRounds(steps: GateStep[], pinnedImageId: string): GateStep[] {
     const pr = steps.filter((s) => s.executor === 'observer' && s.side === 'pr').sort((a, b) => a.round - b.round);
-    if (!pr.length || !pr.every(healthy)) return [];
+    if (!pr.length || !pr.every((s) => healthy(s) && s.given === undefined)) return [];
     const images = new Set(pr.map((s) => s.imageId));
     const pinned = pinnedImageId === LATEST_IMAGE ? images.size === 1 : images.size === 1 && images.has(pinnedImageId);
     return pinned ? pr : [];
@@ -315,10 +330,12 @@ function leafSetOf(
     if (!unread.some((f) => isContainer(bases[0].fields[f]) || isContainer(pr.fields[f]))) return undefined;
     const leaves: LeafChange[] = [];
     let truncated = false;
+    // A time or an id main's list varies on (varying-leaves.ts) is no change in any of its entries.
+    const [firstBase, firstPr] = [bases[0], pr].map((s) => withoutPlaces(s.fields, masked));
     for (const f of unread) {
         const prefix = f === 'json' ? '' : f.slice('json.'.length);
         const exclude = bases.slice(1).flatMap((b) => leafChanges(bases[0].fields[f], b.fields[f], { prefix }).leaves.map((l) => l.path));
-        const out = leafChanges(bases[0].fields[f], pr.fields[f], { prefix, exclude, ...(clean ? { clean } : {}) });
+        const out = leafChanges(firstBase[f], firstPr[f], { prefix, exclude, ...(clean ? { clean } : {}) });
         leaves.push(...out.leaves);
         truncated ||= out.truncated;
     }
@@ -389,7 +406,8 @@ function arrayOn(field: string, steps: readonly GateStep[]): string[] | undefine
 /**
  * The differing arrays the PR only reorders as its text states (kr-shop #40,
  * "returns order 2 first, then order 1"): on every round the PR answers main's
- * very elements in another order, and a passed assertion reads every position.
+ * very elements in another order, and a passed assertion reads every position,
+ * or states the order by a field no two elements share ("cheapest first").
  * A changed element, a missing one or a position the text leaves open is not
  * explained.
  */
@@ -397,6 +415,7 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
     const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
     if (!base.length) return [];
     const reads = checks.flatMap((c) => c.assertions.flatMap((a) => intentAssertionReads(a).paths));
+    const orders = checks.flatMap((c) => c.assertions.flatMap((a) => (a.kind === 'sorted' ? [parseEveryPath(a.path)!] : [])));
     return differing.filter((f) => {
         if (f !== 'json' && !f.startsWith('json.')) return false;
         const at = f === 'json' ? [] : f.slice('json.'.length).split('.');
@@ -405,7 +424,15 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
         if (!pr || !main || pr.length < 2 || pr.length !== main.length) return false;
         if (JSON.stringify([...pr].sort()) !== JSON.stringify([...main].sort())) return false;
         const positionRead = (i: number) => reads.some((p) => p.length > at.length && at.every((seg, k) => p[k] === seg) && p[at.length] === i);
-        return pr.every((_, i) => positionRead(i));
+        // A held `sorted` leaves no position open only when its field tells every element apart: with a tie, the text does not say which comes first.
+        const orderStated = orders.some((o) => {
+            if (JSON.stringify(o.array) !== JSON.stringify(at)) return false;
+            const values = pr.map((e) => o.element.reduce<any>((v, seg) => v?.[seg], JSON.parse(e)));
+            // Read as `sorted` reads them: two spellings of one instant are a tie.
+            const keys: Array<number | string | undefined> = orderable(values) ?? values.map((v) => JSON.stringify(v));
+            return keys.every((k) => k !== undefined) && new Set(keys).size === keys.length;
+        });
+        return orderStated || pr.every((_, i) => positionRead(i));
     });
 }
 
@@ -413,8 +440,27 @@ function reorderedAsStated(differing: string[], steps: readonly GateStep[], prRo
 const mainReachedHandler = (status: string | undefined, addedByDiff: boolean) =>
     /^\d{3}$/.test(status ?? '') && !['401', '403'].includes(status!) && !(addedByDiff && ['404', '405'].includes(status!));
 
+/** The reason of a check whose route is not served here: the app's pages answered both sides. */
+const INTENT_PAGE_SERVED = "the app's page server answered both sides with a page: the route the pull request's text names is not served in this environment";
 /** The reason of an intent probe the app's authentication refused (report.ts reads it as not authenticated). */
 export const INTENT_AUTH_REFUSED = "the app refused this PR's request with 401/403 before what the pull request's text describes";
+
+/**
+ * Why an intent probe that failed its stated refusal proves nothing, or undefined when it does. The author writes the
+ * request from the text alone: one with a field too many or too few is refused for that, alike on both sides, before
+ * what the text is about. Only when the PR did answer the stated status to a planned request of the same route
+ * (`onRoute`, main answering another): with no such answer, the refusal may be all the PR does, and stays a mismatch.
+ */
+export function refusedForAnotherReason(assertions: readonly IntentAssertion[], steps: readonly GateStep[], onRoute: ReadonlyArray<{ base: number; pr: number }>): string | undefined {
+    const refusal = (status: number) => status >= 400 && status < 500;
+    const [stated, ...others] = new Set(assertions.map((a) => (a.kind === 'status' && !a.anyOfClass ? a.status : 0)));
+    if (others.length || !refusal(stated) || !onRoute.some((c) => c.pr === stated && c.base !== stated)) return undefined;
+    const answered = steps.filter((s) => s.executor === 'observer' && healthy(s));
+    if (!(['base', 'pr'] as const).every((side) => answered.some((s) => s.side === side))) return undefined;
+    const [got, ...more] = new Set(answered.map((s) => Number(s.fields.status)));
+    if (more.length || !refusal(got) || got === stated) return undefined;
+    return `both sides refused this request with ${got}, for something else in it; another request to this route got the ${stated} the text describes`;
+}
 
 /** Verdicts an intent mismatch may stand in for: a comparison that found no failure of its own. */
 const MISMATCH_OVER: ReadonlySet<Verdict> = new Set<Verdict>(['not_reproduced', 'pre_existing', 'new_endpoint', 'inconclusive']);
@@ -443,7 +489,7 @@ export function decideStatedIntent<D extends VerdictLike>(
         requestBody?: string;
         clean?: (text: string) => string;
         spelled?: (leaf: LeafChange) => boolean;
-        /** The entry point the probe's requests covered (`coveredEntryPoint`): `unmapped` is no change of this diff, so nothing there is a described change. */
+        /** The entry point the probe's requests covered (`coverageOf`): `unmapped` is no change of this diff, so nothing there is a described change. */
         entryPoint: string;
         /** That entry point is a route the diff adds: main's 404/405 there never reached a handler. Absent: read from a `new_endpoint` decision. */
         addedByDiff?: boolean;
@@ -458,15 +504,41 @@ export function decideStatedIntent<D extends VerdictLike>(
     // handler's own only on a route main has (one the diff adds has none). A PR 401/403 is then an auth change, never "not tested".
     const added = opts.addedByDiff ?? decision.verdict === 'new_endpoint';
     const mainReached = steps.some((s) => s.executor === 'observer' && s.side === 'base' && mainReachedHandler(s.fields.status, added));
-    const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true };
+    // An HTML page on every round of both sides to a request no entry point of the diff backs is the page server's
+    // answer (the index a single-page app serves for any path, main's the same page but for its bundle's hash): the
+    // request never reached the route the text names, so its status and body decide no assertion. Main must have
+    // answered the page too: an HTML answer the PR alone gives (an error page where main answered JSON) still decides.
+    const base = steps.filter((s) => s.executor === 'observer' && s.side === 'base');
+    const html = (s: GateStep) => HTML_MARKUP_FIELD in s.fields;
+    // Nor did one that every round of both sides refused with the very same 404/405: nothing this diff is known to
+    // change answers there (a stand-in that does not serve the route, a path the text spells without its prefix).
+    // Main's unhealthy rounds answered nothing; at least one healthy round must have refused it.
+    const refusedAlike = () => {
+        const all = [...rounds, ...base.filter(healthy)];
+        if (all.length === rounds.length || !all.every((s) => ['404', '405'].includes(s.fields.status!))) return false;
+        return new Set(all.map((s) => JSON.stringify(Object.entries(s.fields).sort(([a], [b]) => (a < b ? -1 : 1))))).size === 1;
+    };
+    const allHtml = base.length > 0 && rounds.every(html) && base.every(html);
+    // A route the diff changes may answer a page itself. Not where the text reads a field of its JSON answer: a page on
+    // every round of both sides is then the page server's (an environment that serves the app without its API).
+    const readsJsonField = checks.some((c) => c.assertions.some((a) => 'path' in a && a.path !== '$'));
+    const apiNotServed = allHtml && opts.entryPoint !== 'unmapped' && readsJsonField;
+    const pageServed = apiNotServed || (opts.entryPoint === 'unmapped' && base.length > 0 && (allHtml || refusedAlike()));
+    const auth: AuthContext = { mainReached, credentialed: opts.credentialed === true, ...(pageServed ? { pageServed } : {}) };
     // A lent rule that does not hold here is about its own example's value ("9 keyboards: total = subtotal",
     // kr-shop #16): it says nothing of this request, so it neither flags nor explains.
-    const evaluated = checks.map((c) => ({ c, r: evaluate(c, answers, auth) })).filter(({ c, r }) => !c.lent || (r.failures.length === 0 && r.inconclusive === 0));
+    const differing = decision.differingFields ?? [];
+    const reworded = (f: string, cs: readonly StatedIntentCheck[]) => isReworded(f, cs.flatMap((c) => c.rewordings ?? []), base, rounds);
+    // A lent sentence with nothing but a rewording counts only where it explains a field.
+    const says = (c: StatedIntentCheck) => c.assertions.length > 0 || differing.some((f) => reworded(f, [c]));
+    const evaluated = checks.map((c) => ({ c, r: evaluate(c, answers, auth) })).filter(({ c, r }) => !c.lent || (r.failures.length === 0 && r.inconclusive === 0 && says(c)));
     if (!evaluated.length) return { decision, statedIntents: [] };
     const kept = evaluated.map(({ c }) => c);
     const statedIntents = evaluated.map(({ r }) => r);
     const pr5xx = rounds.some((s) => Number(s.fields.status) >= 500);
     const { findingKind: _kind, intendedChange: _intended, ...rest } = decision;
+    // Nor does the same page twice say the route answers as before.
+    if (apiNotServed && MISMATCH_OVER.has(decision.verdict)) return { decision: { ...rest, verdict: 'inconclusive', reason: INTENT_PAGE_SERVED } as D, statedIntents };
     if (statedIntents.some((r) => r.failures.length)) {
         const overridable = MISMATCH_OVER.has(decision.verdict) || (decision.verdict === 'finding' && decision.findingKind === 'behavior_change' && !pr5xx);
         if (!opts.mismatch || !overridable) return { decision, statedIntents };
@@ -485,12 +557,12 @@ export function decideStatedIntent<D extends VerdictLike>(
     // its assertions may flag a mismatch (above) and nothing more.
     const explaining = kept.filter((c) => c.intent.source !== KODY_SUMMARY_SOURCE);
     if (!explaining.length) return { decision, statedIntents };
-    const differing = decision.differingFields ?? [];
     // An assertion no round could evaluate explains nothing.
     const allHeld = statedIntents.every((r) => r.inconclusive === 0);
     const reordered = reorderedAsStated(differing, steps, rounds, explaining);
     const notReordered = differing.filter((f) => !reordered.includes(f));
-    const fieldRead = fieldReader(notReordered, explaining);
+    const assertionReads = fieldReader(notReordered, explaining);
+    const fieldRead = (f: string) => assertionReads(f) || reworded(f, explaining);
     const explains = differing.length > 0 && (notReordered.length === 0 || notReordered.every(fieldRead));
     const isFinding = decision.verdict === 'finding' && decision.findingKind === 'behavior_change' && !pr5xx && allHeld;
     if (isFinding && explains) {
@@ -502,8 +574,9 @@ export function decideStatedIntent<D extends VerdictLike>(
     if (leaves && !leaves.undescribed.length && !leaves.truncated) {
         return { decision: { ...rest, verdict: 'described_change', reason: "every difference from main is what the pull request's own text says, and it held on every PR round" } as D, statedIntents };
     }
-    // A success whose body the text does not prove: not proven either way (never over a change the diff already marks intended).
-    const unproven = decision.intendedChange ? undefined : unprovenSuccess(differing, fieldRead, explaining, steps, rounds);
+    // A success whose body the text does not prove: not proven either way. Never over a change the diff already marks intended, nor
+    // where main answered 5xx on every round: nothing that worked broke, and the text naming the new status takes nothing from that.
+    const unproven = decision.intendedChange || clearsServerError(steps) ? undefined : unprovenSuccess(differing, fieldRead, explaining, steps, rounds);
     if (unproven) return { decision: { ...rest, verdict: 'inconclusive', reason: unproven } as D, statedIntents };
     return leaves ? { decision, statedIntents, leaves } : { decision, statedIntents };
 }
@@ -532,7 +605,20 @@ export function sameHttpRequest(a: Probe, b: Probe): boolean {
 /** An intent probe as the checks read it (contracts/run-plan.ts IntentProbe). */
 type IntentProbeLike = { probe: Probe; intent: StatedIntent; intentAssertions: IntentAssertion[] };
 
-const checkOf = (p: IntentProbeLike, assertions = p.intentAssertions): StatedIntentCheck => ({ probeId: p.probe.id, intent: p.intent, assertions });
+/** The checks of one intent probe for a planned request, with the messages its sentence says the PR rewords there. */
+const checkOf = (p: IntentProbeLike, planned: Probe, assertions = p.intentAssertions): StatedIntentCheck => {
+    const rewordings = rewordingsOf(p.intent, p.intentAssertions, p.probe, planned);
+    return { probeId: p.probe.id, intent: p.intent, assertions, ...(rewordings.length ? { rewordings } : {}) };
+};
+
+/** The check of an intent probe played on its own request; its rewordings count only when no sentence of the route failed (`routeFailedFor`). */
+export const ownIntentCheckFor = (p: IntentProbeLike): StatedIntentCheck => checkOf(p, p.probe);
+
+const withoutRewordings = (check: StatedIntentCheck, drop: boolean): StatedIntentCheck => {
+    if (!drop) return check;
+    const { rewordings: _, ...rest } = check;
+    return rest;
+};
 
 /** A whole `{{name}}` segment: a value the request needs made first (a cart's id), written by the intent author. */
 const PLACEHOLDER = /^\{\{[^/{}]+\}\}$/;
@@ -591,8 +677,23 @@ export function statedIntentChecksFor(
     // A rule-only intent is never a twin, even of the very request it names: it was never played, so it only explains.
     const twins = intents.filter((ip) => sameHttpRequest(planned.probe, ip.probe));
     const routeRules = routeRulesFor(planned, [...intents, ...rules], twins, failed, new Set(rules));
-    if (twins.length) return { checks: [...twins.map((ip) => checkOf(ip)), ...routeRules], explainOnly: false };
+    const routeFailed = routeFailedFor(planned, intents, failed);
+    if (twins.length) return { checks: [...twins.map((ip) => withoutRewordings(checkOf(ip, planned.probe), routeFailed)), ...routeRules], explainOnly: false };
     return { checks: routeRules, explainOnly: true };
+}
+
+/** The intent probes of a request's method and route. */
+function intentsOnRoute(of: { probe: Probe; entryPoint: string }, intents: readonly IntentProbeLike[]): IntentProbeLike[] {
+    if (of.probe.spec.kind !== 'http' || of.entryPoint === 'unmapped') return [];
+    const { method } = of.probe.spec;
+    return intents
+        .filter((ip) => ip.probe.spec.kind === 'http' && ip.probe.spec.method === method)
+        .filter((ip) => requestMatchesEntryPoint(of.entryPoint, { method, route: intentRouteOf((ip.probe.spec as { path: string }).path) }));
+}
+
+/** Whether a sentence of the route failed on its own request: the message of another one then explains nothing there. */
+export function routeFailedFor(of: { probe: Probe; entryPoint: string }, intents: readonly IntentProbeLike[], failed: ReadonlySet<string>): boolean {
+    return intentsOnRoute(of, intents).some((ip) => failed.has(ip.probe.id));
 }
 
 /**
@@ -604,6 +705,8 @@ export function statedIntentChecksFor(
  * only with the message it quotes, so `laptop` refused with `unknown item` is
  * that refusal (kr-shop #44, release v1l), and a bare status lends nothing.
  * Lent checks that do not hold on the planned answer are dropped there.
+ * A status the text states only in words ("is refused", `anyOfClass`) is
+ * never lent: it does not say which values it is about.
  * Never when a sentence of the route failed on its own request: a PR that
  * refuses `keyboard` would answer the refusal's message too.
  */
@@ -614,22 +717,21 @@ function routeRulesFor(
     failed: ReadonlySet<string>,
     ruleOnly: ReadonlySet<IntentProbeLike>,
 ): StatedIntentCheck[] {
-    if (planned.probe.spec.kind !== 'http' || planned.entryPoint === 'unmapped') return [];
-    const route = planned.entryPoint;
-    const method = planned.probe.spec.method;
-    const onRoute = intents
-        .filter((ip) => ip.probe.spec.kind === 'http' && ip.probe.spec.method === method)
-        .filter((ip) => requestMatchesEntryPoint(route, { method, route: intentRouteOf((ip.probe.spec as { path: string }).path) }));
-    const sameShape = onRoute.filter((ip) => sameRequestShape(planned.probe, ip.probe));
-    const statuses = new Set(sameShape.flatMap((ip) => ip.intentAssertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []))));
+    const onRoute = intentsOnRoute(planned, intents);
+    const sameShape = new Set(onRoute.filter((ip) => sameRequestShape(planned.probe, ip.probe)));
+    const statuses = new Set([...sameShape].flatMap((ip) => ip.intentAssertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []))));
     const lendStatus = statuses.size === 1;
-    const lendRefusal = statuses.size > 1 && !twins.length && !onRoute.some((ip) => failed.has(ip.probe.id));
+    const routeFailed = onRoute.some((ip) => failed.has(ip.probe.id));
+    const lendRefusal = statuses.size > 1 && !twins.length && !routeFailed;
     const refusal = (ip: IntentProbeLike) =>
-        lendRefusal && sameShape.includes(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
+        lendRefusal && sameShape.has(ip) && ip.intentAssertions.some((a) => a.kind === 'status') && ip.intentAssertions.some((a) => a.kind === 'includes');
     const lent = (ip: IntentProbeLike, a: IntentAssertion) =>
-        isRouteInvariant(a) || (a.kind === 'status' && sameShape.includes(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
+        isRouteInvariant(a) || (a.kind === 'status' && !a.anyOfClass && sameShape.has(ip) && (lendStatus || refusal(ip))) || (a.kind === 'includes' && refusal(ip));
     return onRoute
         .filter((ip) => !twins.includes(ip))
-        .map((ip) => ({ ...checkOf(ip, ip.intentAssertions.filter((a) => lent(ip, a))), lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) }))
-        .filter((c) => c.assertions.length > 0);
+        .map((ip) => {
+            const check = withoutRewordings(checkOf(ip, planned.probe, ip.intentAssertions.filter((a) => lent(ip, a))), routeFailed);
+            return { ...check, lent: true, ...(ruleOnly.has(ip) ? { ruleOnly: true as const } : {}) };
+        })
+        .filter((c) => c.assertions.length > 0 || c.rewordings);
 }

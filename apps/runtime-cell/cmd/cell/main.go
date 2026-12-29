@@ -167,14 +167,14 @@ func run(log *slog.Logger, args []string) error {
 	}
 
 	git := gitsource.GitHub{APIBase: st.GitAPI, KeepPersonalTokens: st.Dev}
-	bindingReader, err := environmentBindingReader(st.Cert, st.Key, st.CA)
+	bindingReader, vaultViaHub, err := environmentBindingReader(st.Cert, st.Key, st.CA, st.HubURL)
 	// Unconfigured leaves bindingReader nil: the cell reads no bindings.
 	if err != nil && !errors.Is(err, errBindingsUnconfigured) {
 		return err
 	}
 	cfg := agent.Config{
 		BindingReader:        bindingReader,
-		VaultRelay:           os.Getenv("RUNTIME_OPENBAO_VIA_HUB") != "",
+		VaultRelay:           bindingReader != nil && vaultViaHub,
 		SealWithoutEnforcers: st.Dev && st.Driver == "fake",
 		MaxClaimSteps:        st.MaxClaimSteps,
 		Dev:                  st.Dev,
@@ -183,6 +183,8 @@ func run(log *slog.Logger, args []string) error {
 		WorkDir:              st.WorkDir,
 		Extractor:            tarball.NetNSExtractor{Command: []string{exe, "extract"}, AllowWithoutNetNS: st.Dev},
 		Revoker:              git,
+		RepoCache:            &tarball.RepoCache{Dir: filepath.Join(st.WorkDir, repoCacheDir)},
+		Delta:                git.DeltaFor,
 		// claim.acquire names the repo; the cell builds the URL from
 		// validated parts, on the Git API it was configured with.
 		Repo:    func(acq protocol.ClaimAcquireBody) (string, error) { return git.TarballURL(acq.Repo, acq.Sha) },

@@ -18,13 +18,13 @@ export class ReceiveWebhookUseCase implements IUseCase {
 
     constructor(
         @Inject('GITHUB_WEBHOOK_HANDLER')
-        private readonly githubPullRequestHandler: IWebhookEventHandler,
+        githubPullRequestHandler: IWebhookEventHandler,
         @Inject('GITLAB_WEBHOOK_HANDLER')
-        private readonly gitlabMergeRequestHandler: IWebhookEventHandler,
+        gitlabMergeRequestHandler: IWebhookEventHandler,
         @Inject('BITBUCKET_WEBHOOK_HANDLER')
-        private readonly bitbucketPullRequestHandler: IWebhookEventHandler,
+        bitbucketPullRequestHandler: IWebhookEventHandler,
         @Inject('AZURE_REPOS_WEBHOOK_HANDLER')
-        private readonly azureReposPullRequestHandler: IWebhookEventHandler,
+        azureReposPullRequestHandler: IWebhookEventHandler,
     ) {
         // Initialize handler map by platform type
         this.webhookHandlersMap = new Map<PlatformType, IWebhookEventHandler>([

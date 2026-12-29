@@ -192,6 +192,25 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             ...over,
         });
 
+    // What the decide stage stores on every decision: the commits it read.
+    const noMatch = (head = 'head') => ({
+        kind: 'out-of-scope',
+        reason: 'No approval policy matched.',
+        reviewedHeadSha: head,
+        reviewedBaseSha: 'base',
+    });
+    const approvedRun = (head = 'head') => ({
+        status: 'success',
+        dataExecution: {
+            approvalDecision: {
+                kind: 'approve',
+                reason: 'Approved by policy “All clean PRs”.',
+                reviewedHeadSha: head,
+                reviewedBaseSha: 'base',
+            },
+        },
+    });
+
     describe('findings from earlier reviews of the PR', () => {
         const UNRESOLVED = 'Review findings remain unresolved.';
         const UNVERIFIED = 'Review findings could not be verified.';
@@ -542,13 +561,9 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
     });
 
     it('always explains a named policy no-match without withdrawing a prior approval for a policy edit', async () => {
+        runs = [approvedRun()];
         await (stage as any).executeStage(
-            namedContext({
-                approvalDecision: {
-                    kind: 'out-of-scope',
-                    reason: 'No approval policy matched.',
-                },
-            }),
+            namedContext({ approvalDecision: noMatch() }),
         );
         expect(
             codeManagement.dismissOwnPullRequestApprovals,
@@ -562,6 +577,107 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             { onlyIfPresent: false },
         );
         expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    describe('a named policy no-match after the PR changed', () => {
+        const run = () =>
+            (stage as any).executeStage(
+                namedContext({ approvalDecision: noMatch('head-2') }),
+            );
+        const withdrawn = () =>
+            expect(
+                codeManagement.dismissOwnPullRequestApprovals,
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prNumber: 42,
+                    reason: 'No approval policy matched.',
+                }),
+            );
+
+        it('withdraws an approval Kody gave on earlier commits', async () => {
+            runs = [approvedRun('head')];
+
+            const result = await run();
+
+            withdrawn();
+            expect(result.approvalDecision.approvalStands).toBeUndefined();
+            expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
+                expect.anything(),
+                42,
+                expect.anything(),
+                'No approval policy matched.',
+                'hold',
+                { onlyIfPresent: false },
+            );
+        });
+
+        it('withdraws it when a no-match run in between had left it standing', async () => {
+            runs = [
+                {
+                    status: 'success',
+                    dataExecution: {
+                        approvalDecision: {
+                            ...noMatch('head'),
+                            approvalStands: true,
+                        },
+                    },
+                },
+                approvedRun('head'),
+            ];
+
+            await run();
+
+            withdrawn();
+        });
+
+        it('withdraws it when the base the approval read is not the one reviewed now', async () => {
+            runs = [approvedRun('head-2')];
+            runs[0].dataExecution.approvalDecision.reviewedBaseSha =
+                'older-base';
+
+            await run();
+
+            withdrawn();
+        });
+
+        it('withdraws when no approving run is on record', async () => {
+            runs = [];
+
+            await run();
+
+            withdrawn();
+        });
+
+        it('withdraws when the runs cannot be read', async () => {
+            executions.findPullRequestExecutionsByOrganizationAndTeam.mockRejectedValueOnce(
+                new Error('db down'),
+            );
+
+            await run();
+
+            withdrawn();
+        });
+
+        it('keeps an approval of the same commits through a no-match run that left it standing', async () => {
+            runs = [
+                {
+                    status: 'success',
+                    dataExecution: {
+                        approvalDecision: {
+                            ...noMatch('head-2'),
+                            approvalStands: true,
+                        },
+                    },
+                },
+                approvedRun('head-2'),
+            ];
+
+            await run();
+
+            expect(
+                codeManagement.dismissOwnPullRequestApprovals,
+            ).not.toHaveBeenCalled();
+        });
     });
 
     it('cannot approve PR-level findings through an unrestricted named policy', async () => {
@@ -1531,11 +1647,10 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             const result = await (stage as any).executeStage(
                 namedContext({
                     pipelineMetadata: { lastExecution },
+                    // Same commits as the approval: the policy changed, the
+                    // PR did not.
                     ...(step.review === 'no-match' && {
-                        approvalDecision: {
-                            kind: 'out-of-scope',
-                            reason: 'No approval policy matched.',
-                        },
+                        approvalDecision: noMatch(),
                     }),
                 }),
             );
@@ -1573,14 +1688,14 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             await apply({ review: 'approve' });
             await apply({ review: 'no-match' });
             expect(surfaces().comment).toBe('held');
-            // The push is undone and the note cannot be rewritten.
+            // The policy matches again and the note cannot be rewritten.
             commentManager.postApprovalReason.mockRejectedValueOnce(
                 new Error('secondary rate limit'),
             );
             await apply({ review: 'approve' });
             comment = 'held';
             expect(surfaces()).toMatchObject({ card: 'approved' });
-            // Another in-scope push: the note is tried again.
+            // Another in-scope run: the note is tried again.
             await apply({ review: 'approve' });
             expect(commentManager.postApprovalReason).toHaveBeenCalledWith(
                 expect.anything(),
@@ -1647,7 +1762,7 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
                 'approved',
             ],
             [
-                'R1 approves, two out-of-scope pushes, then one that matches',
+                'R1 approves, two runs that match no policy on the same commits, then one that matches',
                 [
                     { review: 'approve' },
                     { review: 'no-match' },

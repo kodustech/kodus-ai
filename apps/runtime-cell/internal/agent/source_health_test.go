@@ -115,6 +115,19 @@ func TestAlertSourceLossRacesAcquireWithoutLeavingNewWork(t *testing.T) {
 		c.Alerts = sourceFunc(func(context.Context, int64) ([]Alert, error) { return nil, nil })
 	})
 	h.a.alertSourceReady()
+	// Sixteen racing claims can fill the fake hub's sent channel. This test
+	// checks cleanup, so consume progress frames while Wait joins the senders.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-h.conn.sent:
+			case <-done:
+				return
+			}
+		}
+	}()
 	start := make(chan struct{})
 	var callers sync.WaitGroup
 	for i := range 16 {

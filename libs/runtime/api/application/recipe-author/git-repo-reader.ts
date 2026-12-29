@@ -1,5 +1,6 @@
+import { isFileTooLarge } from '../../domain/file-too-large';
 import type { OrgTeam, RuntimeGitPort } from '../../domain/ports';
-import { READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
+import { type FileCommit, READ_MANY_MAX, type RepoReader, RepoPathError, repoPath } from './repo-reader';
 
 type Target = OrgTeam & { repositoryId: string; repositoryName: string; sha: string };
 
@@ -53,9 +54,11 @@ function cut(text: string, maxBytes: number): string {
  */
 export class GitRepoReader implements RepoReader {
     private tree?: Promise<string[]>;
+    /** Files a readMany read one Git API call each (the platform had no batch read for them). */
+    private readonly single = { count: 0 };
 
     constructor(
-        private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> & Partial<Pick<RuntimeGitPort, 'readFilesAtCommit'>>,
+        private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> & Partial<Pick<RuntimeGitPort, 'readFilesAtCommit' | 'listFileCommits'>>,
         private readonly target: Target,
     ) {}
 
@@ -117,7 +120,8 @@ export class GitRepoReader implements RepoReader {
      * has readFilesAtCommit the whole batch is one batched Git API read (GitHub:
      * one GraphQL query per 50 files, and a per-commit cache of what was read);
      * else each file goes through readFileAtCommit, GIT_READ_MANY_PARALLEL at a
-     * time. A path the reader refuses is none; any other failure throws.
+     * time. A path the reader refuses is none, and so is a file too large to
+     * read: one generated file must not lose the batch. Any other failure throws.
      */
     async readMany(paths: string[], maxBytes: number): Promise<Map<string, string | null>> {
         if (paths.length > READ_MANY_MAX) throw new RangeError(`readMany takes at most ${READ_MANY_MAX} paths`);
@@ -138,7 +142,7 @@ export class GitRepoReader implements RepoReader {
                 else out.set(path, null);
             }
             if (readable.size > 0) {
-                const got = await this.git.readFilesAtCommit({ ...this.target, paths: [...new Set(readable.values())], maxBytes: GIT_READ_MAX_BYTES });
+                const got = await this.git.readFilesAtCommit({ ...this.target, paths: [...new Set(readable.values())], maxBytes: GIT_READ_MAX_BYTES, singleReads: this.single });
                 if (got === 'unsupported_platform') throw new RepoPathError('this Git platform cannot read a file at a commit');
                 for (const [path, p] of readable) {
                     const text = got.get(p);
@@ -147,6 +151,7 @@ export class GitRepoReader implements RepoReader {
             }
             return out;
         }
+        this.single.count += paths.length;
         let next = 0;
         const worker = async () => {
             while (next < paths.length) {
@@ -154,13 +159,25 @@ export class GitRepoReader implements RepoReader {
                 try {
                     out.set(path, await this.read(path, maxBytes));
                 } catch (e) {
-                    if (!(e instanceof RepoPathError) || /cannot read a file at a commit/.test(e.message)) throw e;
+                    if (!isFileTooLarge(e) && (!(e instanceof RepoPathError) || /cannot read a file at a commit/.test(e.message))) throw e;
                     out.set(path, null);
                 }
             }
         };
         await Promise.all(Array.from({ length: Math.min(GIT_READ_MANY_PARALLEL, paths.length) }, worker));
         return out;
+    }
+
+    async history(path: string, limit: number): Promise<FileCommit[] | null> {
+        const p = repoPath(path);
+        if (!p || !this.git.listFileCommits) return null;
+        const commits = await this.git.listFileCommits({ ...this.target, path: p, limit });
+        if (!commits || commits === 'unsupported_platform') return null;
+        return commits.slice(0, limit).map((c) => ({ sha: c.sha, ...(c.date ? { date: c.date } : {}), subject: c.message.split('\n', 1)[0].slice(0, 300) }));
+    }
+
+    singleReads(): number {
+        return this.single.count;
     }
 
     async read(path: string, maxBytes: number): Promise<string | null> {

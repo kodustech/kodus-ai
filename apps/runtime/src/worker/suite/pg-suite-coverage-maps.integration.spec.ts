@@ -63,6 +63,15 @@ const map = (n: number, over: Partial<CoverageMapRecord> = {}): CoverageMapRecor
         expect((await store.newest('org-a', 'env-1'))?.mainSha).toBe(sha(1));
     });
 
+    it('newestAttempt answers the newest map whatever its status: whether the last baseline managed to record one', async () => {
+        expect(await store.newestAttempt('org-a', 'env-1')).toBeUndefined();
+        await store.record(map(1));
+        await store.record(map(2, { status: 'incomplete' }));
+        expect(await store.newestAttempt('org-a', 'env-1')).toEqual({ mainSha: sha(2), suiteDigest: 'sha256:d1', status: 'incomplete' });
+        expect((await store.newest('org-a', 'env-1'))?.mainSha).toBe(sha(1));
+        expect(await store.newestAttempt('org-b', 'env-1')).toBeUndefined();
+    });
+
     it(`keeps the newest complete map and the one before (${MAP_KEEP_COMPLETE}) and removes the older ones`, async () => {
         for (const n of [1, 2, 3, 4]) await store.record(map(n));
         expect((await rows()).map((r) => r.main_sha)).toEqual([sha(3), sha(4)]);

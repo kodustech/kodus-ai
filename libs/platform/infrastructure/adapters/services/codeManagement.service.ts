@@ -33,6 +33,10 @@ import {
     ICodeManagementService,
     PullRequestFileChange,
 } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import {
     CheckEvidence,
     CheckEvidenceSupport,
@@ -1070,6 +1074,8 @@ export class CodeManagementService implements ICodeManagementService {
             prNumber: number;
             body: string;
             suggestion?: ISuggestionByPR;
+            /** Azure Repos opens the thread closed; others ignore it. */
+            resolved?: boolean;
             /** 'throw': a refused permission (GitHub) throws CommentPermissionRefusedError instead of answering null. */
             refusal?: 'throw';
         },
@@ -1765,6 +1771,19 @@ export class CodeManagementService implements ICodeManagementService {
             .userCanWrite?.(params);
     }
 
+    async readComment(
+        params: ReadCommentParams,
+        type?: PlatformType,
+    ): Promise<StoredComment | null | undefined> {
+        ({ type, params } = await this.route(params, type));
+        if (!type) {
+            return undefined;
+        }
+        return this.platformIntegrationFactory
+            .getCodeManagementService(type)
+            .readComment?.(params);
+    }
+
     /**
      * The default branch head, or `undefined` when the platform has no way to
      * read it here (the caller reports that as unsupported, not as missing).
@@ -1809,10 +1828,41 @@ export class CodeManagementService implements ICodeManagementService {
         return service.compareCommits(params);
     }
 
+    /** The last commits that changed a path, up to a commit; `undefined` when the platform cannot say. */
+    async listFileCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<
+        | Array<{ sha: string; date?: string; message: string }>
+        | null
+        | undefined
+    > {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.listFileCommits) {
+            return undefined;
+        }
+        return service.listFileCommits(params);
+    }
+
     /** The commit a submodule's gitlink pins at an exact commit; `undefined` when the platform cannot read it here. */
     async getSubmoduleAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; owner?: string; fullName?: string };
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
         path: string;
         ref: string;
     }): Promise<{ sha: string } | null | undefined> {

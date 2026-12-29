@@ -15,10 +15,13 @@ export interface IRepositoryRepository {
         defaultBranch?: string;
     }): Promise<RepositoryModel>;
 
-    findByExternalId(
-        platform: string,
-        externalId: string,
-    ): Promise<RepositoryModel | null>;
+    /** The record of a repository as one team's connection lists it. */
+    findForConnection(params: {
+        platform: string;
+        externalId: string;
+        teamId: string;
+        integrationId?: string;
+    }): Promise<RepositoryModel | null>;
 
     findById(uuid: string): Promise<RepositoryModel | null>;
 

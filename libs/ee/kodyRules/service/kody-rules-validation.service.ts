@@ -6,7 +6,6 @@
 import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 import { splitRulePathGlobs } from '@libs/common/utils/kody-rules/file-patterns';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
-import { environment } from '@libs/ee/configs/environment';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import {
     IKodyRule,
@@ -23,13 +22,10 @@ import { Injectable } from '@nestjs/common';
 @Injectable()
 export class KodyRulesValidationService {
     public readonly MAX_KODY_RULES = 10;
-    private readonly isCloud: boolean;
 
     constructor(
         private readonly permissionValidationService: PermissionValidationService,
-    ) {
-        this.isCloud = environment.API_CLOUD_MODE;
-    }
+    ) {}
 
     /**
      * Validates if the total number of rules is within the allowed limit.
@@ -557,6 +553,7 @@ export class KodyRulesValidationService {
         return 'global';
     }
 
+    // oxlint-disable-next-line no-unused-private-class-members -- covered by its spec
     private resolveRuleLevel(
         rule: Partial<IKodyRule>,
     ): 'global' | 'repository' | 'directory' {

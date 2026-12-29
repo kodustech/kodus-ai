@@ -44,4 +44,33 @@ describe('WorkflowQueueController', () => {
             message: 'Job not found',
         });
     });
+
+    it("counts the queue of the caller's organization only", async () => {
+        const jobStatusService = {
+            getMetrics: jest.fn().mockResolvedValue({ queueSize: 1 }),
+        };
+        const controller = new WorkflowQueueController(
+            jobStatusService as any,
+            { user: { organization: { uuid: 'org-1' } } } as any,
+        );
+
+        await expect(controller.getMetrics()).resolves.toEqual({
+            status: 200,
+            data: { queueSize: 1 },
+        });
+        expect(jobStatusService.getMetrics).toHaveBeenCalledWith('org-1');
+    });
+
+    it('answers no counts without an organization', async () => {
+        const jobStatusService = { getMetrics: jest.fn() };
+        const controller = new WorkflowQueueController(
+            jobStatusService as any,
+            { user: {} } as any,
+        );
+
+        await expect(controller.getMetrics()).resolves.toMatchObject({
+            status: 404,
+        });
+        expect(jobStatusService.getMetrics).not.toHaveBeenCalled();
+    });
 });

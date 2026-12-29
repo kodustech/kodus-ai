@@ -617,7 +617,7 @@ describe('Machine size', () => {
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
         expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({ machineSize: 'large' });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
-        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 8 } });
         // The size alone sends no pool request.
         expect(s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.pool_requested')).toHaveLength(0);
 
@@ -677,7 +677,7 @@ describe('Machine size', () => {
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
         const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
-        expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 8 } });
         // M has no pool of its own: it runs on L (placement's upsize), so it is offered and the view says where it runs.
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
         expect((await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer).toMatchObject({ runsOn: { medium: 'large' } });
@@ -722,7 +722,7 @@ describe('Machine size', () => {
         s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large', machineSizeSetup: 'started', state: 'setup_requested' });
         expect(setups()).toHaveLength(2);
-        expect(setups().at(-1)!.payload.payload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        expect(setups().at(-1)!.payload.payload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 8 } });
         // The same size again, or another setting, starts nothing.
         s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).not.toHaveProperty('machineSizeSetup');
@@ -1060,6 +1060,7 @@ describe('Runtime settings', () => {
         const s = await setup();
         expect(await s.readSettings.execute({ user: contributor })).toEqual({
             tokenBudgetPerDay: null,
+            tokenBudgetPerDayDefault: 10_000,
             exercisedLinesThresholdPercent: null,
             exercisedLinesThresholdDefaultPercent: 50,
             machineUsdPerHostHour: null,
@@ -1073,13 +1074,26 @@ describe('Runtime settings', () => {
 
     it('PATCH takes a positive integer or null', async () => {
         const s = await setup();
-        expect((await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 50_000 } })).tokenBudgetPerDay).toBe(50_000);
+        expect((await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 5_000 } })).tokenBudgetPerDay).toBe(5_000);
         expect((await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: null } })).tokenBudgetPerDay).toBeNull();
         for (const bad of [0, -1, 1.5, '100', undefined]) {
             await expect(s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: bad } })).rejects.toBeInstanceOf(BadRequestException);
         }
         await expect(s.updateOrg.execute({ user: owner, body: {} })).rejects.toBeInstanceOf(BadRequestException);
         expect(s.settings.budgets.get(OTHER_ORG)).toBeUndefined();
+    });
+
+    it('PATCH takes any positive budget, above or below the default, with no maximum but the safe bound', async () => {
+        const s = await setup();
+        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 25_000_000 } })).toMatchObject({ tokenBudgetPerDay: 25_000_000, tokenBudgetPerDayDefault: 10_000 });
+        expect((await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 1_000_000_000_000 } })).tokenBudgetPerDay).toBe(1_000_000_000_000);
+        await expect(s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 1_000_000_000_001 } })).rejects.toThrow('tokenBudgetPerDay must be a positive integer or null');
+    });
+
+    it('shows no default when the deployment sets none: an empty budget is no limit', async () => {
+        const { perOrgPerDay: _none, ...open } = config().llmBudget;
+        const s = await setup(config({ llmBudget: open }));
+        expect(await s.readSettings.execute({ user: contributor })).toMatchObject({ tokenBudgetPerDay: null, tokenBudgetPerDayDefault: null });
     });
 
     it("shows the deployment's exercised-lines threshold as the default when the org set none", async () => {
@@ -1089,13 +1103,13 @@ describe('Runtime settings', () => {
 
     it("PATCH sets the org's exercised-lines threshold to a whole percent from 0 to 100, or null for the default, and keeps the token budget", async () => {
         const s = await setup();
-        await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 50_000 } });
+        await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 5_000 } });
         const set = await s.updateOrg.execute({ user: owner, body: { exercisedLinesThresholdPercent: 30 } });
-        expect(set).toMatchObject({ tokenBudgetPerDay: 50_000, exercisedLinesThresholdPercent: 30 });
+        expect(set).toMatchObject({ tokenBudgetPerDay: 5_000, exercisedLinesThresholdPercent: 30 });
         expect((await s.updateOrg.execute({ user: owner, body: { exercisedLinesThresholdPercent: 0 } })).exercisedLinesThresholdPercent).toBe(0);
         expect((await s.updateOrg.execute({ user: owner, body: { exercisedLinesThresholdPercent: 100 } })).exercisedLinesThresholdPercent).toBe(100);
         // A token budget change keeps the threshold.
-        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 60_000 } })).toMatchObject({ tokenBudgetPerDay: 60_000, exercisedLinesThresholdPercent: 100 });
+        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 6_000 } })).toMatchObject({ tokenBudgetPerDay: 6_000, exercisedLinesThresholdPercent: 100 });
         expect((await s.updateOrg.execute({ user: owner, body: { exercisedLinesThresholdPercent: null } })).exercisedLinesThresholdPercent).toBeNull();
         for (const bad of [-1, 101, 12.5, '50', undefined]) {
             await expect(s.updateOrg.execute({ user: owner, body: { exercisedLinesThresholdPercent: bad } })).rejects.toBeInstanceOf(BadRequestException);
@@ -1105,12 +1119,12 @@ describe('Runtime settings', () => {
 
     it("PATCH sets the org's price per host-hour to a positive US$ up to 1,000, or null for none, and keeps the other settings", async () => {
         const s = await setup();
-        await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 50_000, exercisedLinesThresholdPercent: 30 } });
+        await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 5_000, exercisedLinesThresholdPercent: 30 } });
         const set = await s.updateOrg.execute({ user: owner, body: { machineUsdPerHostHour: 0.1344 } });
-        expect(set).toMatchObject({ tokenBudgetPerDay: 50_000, exercisedLinesThresholdPercent: 30, machineUsdPerHostHour: 0.1344 });
+        expect(set).toMatchObject({ tokenBudgetPerDay: 5_000, exercisedLinesThresholdPercent: 30, machineUsdPerHostHour: 0.1344 });
         expect((await s.updateOrg.execute({ user: owner, body: { machineUsdPerHostHour: 1_000 } })).machineUsdPerHostHour).toBe(1_000);
         // Another setting's change keeps the price.
-        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 60_000 } })).toMatchObject({ machineUsdPerHostHour: 1_000 });
+        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 6_000 } })).toMatchObject({ machineUsdPerHostHour: 1_000 });
         expect((await s.updateOrg.execute({ user: owner, body: { machineUsdPerHostHour: null } })).machineUsdPerHostHour).toBeNull();
         for (const bad of [0, -0.5, 1_000.01, Number.NaN, Number.POSITIVE_INFINITY, '0.2', undefined]) {
             await expect(s.updateOrg.execute({ user: owner, body: { machineUsdPerHostHour: bad } })).rejects.toBeInstanceOf(BadRequestException);
@@ -1120,9 +1134,9 @@ describe('Runtime settings', () => {
 
     it("PATCH sets what a partly tested check concludes, neutral or action_required, or null for the default, and keeps the other settings", async () => {
         const s = await setup();
-        await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 50_000 } });
-        expect(await s.updateOrg.execute({ user: owner, body: { partlyTestedCheck: 'neutral' } })).toMatchObject({ tokenBudgetPerDay: 50_000, partlyTestedCheck: 'neutral' });
-        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 60_000 } })).toMatchObject({ partlyTestedCheck: 'neutral' });
+        await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 5_000 } });
+        expect(await s.updateOrg.execute({ user: owner, body: { partlyTestedCheck: 'neutral' } })).toMatchObject({ tokenBudgetPerDay: 5_000, partlyTestedCheck: 'neutral' });
+        expect(await s.updateOrg.execute({ user: owner, body: { tokenBudgetPerDay: 6_000 } })).toMatchObject({ partlyTestedCheck: 'neutral' });
         expect((await s.updateOrg.execute({ user: owner, body: { partlyTestedCheck: 'action_required' } })).partlyTestedCheck).toBe('action_required');
         expect((await s.updateOrg.execute({ user: owner, body: { partlyTestedCheck: null } })).partlyTestedCheck).toBeNull();
         for (const bad of ['success', 'failure', '', 1, undefined]) {

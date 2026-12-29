@@ -9,6 +9,8 @@ export interface ICliAuthSession {
     deviceCode?: string | null;
     userCode?: string | null;
     redirectUri?: string | null;
+    codeChallenge?: string | null;
+    authCodeHash?: string | null;
     mode: CliAuthSessionMode;
     status: CliAuthSessionStatus;
     accessToken?: string | null;
@@ -32,11 +34,12 @@ export type CreateCliAuthSession = Pick<
     | 'deviceCode'
     | 'userCode'
     | 'userAgent'
+    | 'codeChallenge'
 >;
 
 export type CompleteCliAuthSession = Pick<
     ICliAuthSession,
-    'accessToken' | 'refreshToken' | 'userId' | 'userEmail'
+    'accessToken' | 'refreshToken' | 'userId' | 'userEmail' | 'authCodeHash'
 >;
 
 export { CliAuthSessionMode, CliAuthSessionStatus };

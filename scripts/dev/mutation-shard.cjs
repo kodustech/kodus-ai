@@ -3,9 +3,10 @@
 // mutant twice. Changed-line counts approximate the amount of work per file.
 const fs = require('node:fs');
 
-const index = Number(process.argv[2]);
+const plan = process.argv[2] === '--plan';
+const index = plan ? 0 : Number(process.argv[2]);
 const count = Number(process.argv[3]);
-const selectors = process.argv.slice(4);
+const selectors = process.argv.slice(4).filter(Boolean);
 if (
     !Number.isInteger(index) ||
     !Number.isInteger(count) ||
@@ -32,6 +33,15 @@ for (const selector of selectors) {
     group.selectors.push(selector);
     group.weight += weight;
     groups.set(file, group);
+}
+
+if (plan) {
+    const size = Math.min(count, groups.size);
+    console.log(`count=${size}`);
+    console.log(
+        `shards=${JSON.stringify(Array.from({ length: size }, (_, i) => i))}`,
+    );
+    process.exit(0);
 }
 
 const shards = Array.from({ length: count }, () => ({

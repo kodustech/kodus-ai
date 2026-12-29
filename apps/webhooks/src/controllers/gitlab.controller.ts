@@ -9,6 +9,7 @@ import pLimit from 'p-limit';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { EnqueueWebhookUseCase } from '@libs/platform/application/use-cases/webhook/enqueue-webhook.use-case';
+import { readWebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 
 @Public()
 @Controller('gitlab')
@@ -104,11 +105,19 @@ export class GitlabController {
             }
         }
         res.status(HttpStatus.OK).send('Webhook received');
+
+        const signature = readWebhookSignature(
+            PlatformType.GITLAB,
+            req.headers,
+            (req as Request & { rawBody?: Buffer }).rawBody,
+        );
+
         setImmediate(() => {
             void this.enqueueWebhookUseCase
                 .execute({
                     platformType: PlatformType.GITLAB,
                     event,
+                    signature,
                     payload,
                 })
                 .catch((error) => {

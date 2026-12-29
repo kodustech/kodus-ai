@@ -129,9 +129,11 @@ export class FakeEnvironmentRuntime implements EnvironmentRuntime {
     }
 
     /** Captures nothing: a cell without the evidence features, so every block reads "not captured". */
-    async probe(claimId: string, probe: Probe, stepId: string, _evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError> {
+    async probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError> {
         const c = this.live(claimId);
         if (!c) return { code: 'lease_expired' };
+        // As a cell does: no page opens for a step that does not ask for the browser capture.
+        if (probe.spec.kind === 'browser' && !evidence?.capture.includes('browser')) return { code: 'transport_lost', stepId, browserRefusal: 'runner_unavailable' };
         if (probe.spec.kind === 'shell') {
             throw new Error('shell probes run inside the VM through exec, never on the observer');
         }

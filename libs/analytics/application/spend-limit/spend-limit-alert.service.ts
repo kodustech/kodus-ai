@@ -1,4 +1,3 @@
-import { createLogger } from '@libs/core/log/logger';
 import { Injectable } from '@nestjs/common';
 
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -19,8 +18,6 @@ import { SpendLimitConfigService } from './spend-limit-config.service';
  */
 @Injectable()
 export class SpendLimitAlertService {
-    private readonly logger = createLogger(SpendLimitAlertService.name);
-
     constructor(
         private readonly configService: SpendLimitConfigService,
         private readonly notifications: NotificationService,

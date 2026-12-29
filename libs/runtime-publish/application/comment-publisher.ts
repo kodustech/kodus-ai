@@ -58,7 +58,7 @@ export class CommentPublisher {
         const { scope, organizationAndTeamData, repository, platformType } =
             target;
         // One comment per environment the PR runs in: a later Run of another environment never overwrites this one.
-        const environment = publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace });
+        const environment = publishEnvironmentOf({ repositoryId: scope.repositoryId, workspace: target.workspace, publishEnvironment: target.publishEnvironment });
         const marker = commentMarkerOf(environment);
         const pr: PullRequestRef = {
             organizationId: scope.organizationId,

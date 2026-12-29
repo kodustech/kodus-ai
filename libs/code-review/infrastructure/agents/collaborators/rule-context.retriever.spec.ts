@@ -49,6 +49,16 @@ function file(overrides: Partial<FileChange> = {}): FileChange {
     } as FileChange;
 }
 
+function testFileSlice(filename: string) {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${filename}`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+        fact: true,
+    };
+}
+
 function lookup(overrides: Partial<RepoLookup> = {}): RepoLookup {
     return {
         available: true,
@@ -368,6 +378,54 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         });
     });
 
+    it('searches a re-signed method before the unchanged properties above it', async () => {
+        const grep = jest.fn(async (_pattern: string) => '');
+
+        const result = await retrieveForShard({
+            file: file({
+                filename: 'Billing/Subscription.cs',
+                patch: [
+                    '@@ -7,8 +7,9 @@ public class Subscription',
+                    '     public string OwnerName { get; set; } = "";',
+                    '     public DateOnly RenewsOn { get; set; }',
+                    ' ',
+                    '-    public void Renew(int months)',
+                    '+    public void Renew(int months, decimal fee)',
+                    '     {',
+                    '+        if (fee < 0) throw new ArgumentOutOfRangeException(nameof(fee));',
+                    '         RenewsOn = RenewsOn.AddMonths(months);',
+                    '     }',
+                    ' }',
+                ].join('\n'),
+            }),
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep.mock.calls.map(([pattern]) => pattern)).toEqual([
+            'Renew',
+            'Subscription',
+            'OwnerName',
+        ]);
+        expect(result.symbolsSearched).toEqual([
+            'Renew',
+            'Subscription',
+            'OwnerName',
+        ]);
+        expect(result.symbolsNamed).toBe(4);
+    });
+
+    it('reports the names it searched', async () => {
+        const result = await retrieveForShard({
+            file: symbolFile,
+            rules: [rule('symbol-references')],
+            lookup: lookup(),
+        });
+
+        expect(result.symbolsSearched).toEqual(['renderInvoice']);
+        expect(result.symbolsNamed).toBe(1);
+    });
+
     it('reports a search that answered with an error as a failed lookup, not as occurrences', async () => {
         const rules = [rule('symbol-references')];
 
@@ -416,7 +474,7 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
         ]);
     });
 
-    it('retrieves nothing for a file that is itself a test', async () => {
+    it('names a file that is itself a test, with no lookup', async () => {
         const repo = lookup();
 
         const result = await retrieveForShard({
@@ -425,7 +483,10 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
             lookup: repo,
         });
 
-        expect(result).toEqual({ slices: [], unmet: [] });
+        expect(result).toEqual({
+            slices: [testFileSlice('src/invoice.spec.ts')],
+            unmet: [],
+        });
         expect(repo.exists).not.toHaveBeenCalled();
     });
 
@@ -521,21 +582,41 @@ describe('retrieveForShard - sibling-file, pytest layouts', () => {
         );
     });
 
-    it.each(['tests/test_main.py', 'app/test_main.py', 'conftest.py'])(
-        'does not ask a pytest test file for its own companion: %s',
-        async (filename) => {
+    it.each([
+        ['modified', 'tests/test_main.py'],
+        ['modified', 'app/test_main.py'],
+        ['modified', 'conftest.py'],
+        ['modified', 'app/conftest.py'],
+        ['added', 'conftest.py'],
+        ['added', 'app/conftest.py'],
+    ])(
+        'tells the judge a %s pytest test file needs no companion: %s',
+        async (status, filename) => {
             const repo = lookup();
 
             const result = await retrieveForShard({
-                file: file({ filename }),
+                file: file({ filename, status }),
                 rules: [rule('sibling-file')],
                 lookup: repo,
             });
 
-            expect(result).toEqual({ slices: [], unmet: [] });
+            expect(result).toEqual({
+                slices: [testFileSlice(filename)],
+                unmet: [],
+            });
             expect(repo.exists).not.toHaveBeenCalled();
         },
     );
+
+    it('adds no test-file slice to an added module', async () => {
+        const result = await retrieveForShard({
+            file: file({ filename: 'app/main.py', status: 'added' }),
+            rules: [rule('sibling-file')],
+            lookup: lookup(),
+        });
+
+        expect(result).toEqual({ slices: [], unmet: [] });
+    });
 });
 
 describe('retrieveForShard — mixed needs in one shard', () => {
@@ -648,6 +729,23 @@ describe('retrieveForShard — budget (KRC-28, KRC-29)', () => {
         expect(result.slices[1].content).toHaveLength(10);
         expect(result.slices[1].truncated).toBe(true);
         expect(result.unmet).toEqual([]);
+    });
+
+    it('keeps the test-file fact whole after the slices before it spent the budget', async () => {
+        const result = await retrieveForShard({
+            file: file({
+                filename: 'src/invoice.spec.ts',
+                patch: [
+                    '@@ -1,1 +1,2 @@',
+                    '+export function renderInvoice(order) {}',
+                ].join('\n'),
+            }),
+            rules: [rule('symbol-references'), rule('sibling-file')],
+            lookup: lookup({ grep: jest.fn(async () => 'y'.repeat(80)) }),
+            budgetChars: 50,
+        });
+
+        expect(result.slices[1]).toEqual(testFileSlice('src/invoice.spec.ts'));
     });
 });
 

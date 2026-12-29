@@ -722,7 +722,7 @@ const CASES = [
         slot: {
             provider: 'amazon_bedrock',
             awsRegion: 'us-east-1',
-            model: 'anthropic.claude-opus-4-8',
+            model: 'anthropic.claude-sonnet-4-5-20250929-v1:0',
             reasoningConfigOverride: JSON.stringify({
                 reasoningConfig: { type: 'enabled', budgetTokens: 2048 },
             }),
@@ -800,7 +800,7 @@ const CASES = [
         slot: {
             provider: 'amazon_bedrock',
             awsRegion: 'us-east-1',
-            model: 'anthropic.claude-opus-4-8',
+            model: 'anthropic.claude-sonnet-4-5-20250929-v1:0',
             reasoningConfigOverride: JSON.stringify({
                 bedrock: { reasoningConfig: { type: 'enabled', budgetTokens: 2048 } },
             }),

@@ -24,7 +24,7 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import expressRateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import * as volleyball from 'volleyball';
+import { requestLogger } from '@libs/core/infrastructure/http/request-log';
 
 import { HttpServerConfiguration } from '@libs/core/infrastructure/config/types';
 import { LoggerWrapperService } from '@libs/core/log/loggerWrapper.service';
@@ -88,7 +88,7 @@ async function bootstrap() {
 
         app.enableVersioning();
 
-        app.use(volleyball);
+        app.use(requestLogger());
         app.use(helmet());
 
         app.use(

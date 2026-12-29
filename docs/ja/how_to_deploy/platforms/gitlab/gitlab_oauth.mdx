@@ -71,6 +71,8 @@ API_GITLAB_TOKEN_URL="https://gitlab.com/oauth/token"
 
 セルフマネージドのGitLabの場合は、`WEB_GITLAB_OAUTH_URL`と`API_GITLAB_TOKEN_URL`のホストを、インスタンスのドメインに置き換えてください（例：`https://gitlab.yourdomain.com/oauth/authorize`と`https://gitlab.yourdomain.com/oauth/token`）。
 
+サインインでは、APIも`WEB_OAUTH_GITLAB_CLIENT_ID`と`WEB_GITLAB_OAUTH_URL`を読み取ります。WebアプリとAPIの環境が分かれている場合（例：Helmチャートのサービスごとの`extraEnv`）は、両方に設定してください。
+
 どちらか一方のみを使用する場合は、その変数だけを設定してください。
 
 変更を適用するために、WebアプリケーションとAPIを再起動してください。

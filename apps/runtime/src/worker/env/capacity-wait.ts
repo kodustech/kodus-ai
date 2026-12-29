@@ -64,7 +64,7 @@ export interface CapacityWaitOptions {
     cellLostWaitMs?: number;
     /** The most the wait lasts while the last refusal is awaitingTemplate (default TEMPLATE_WAIT_MAX_MS), counted from the first round. */
     templateWaitMaxMs?: number;
-    /** The most the wait lasts past `until` while the last refusal is hostProvisioning (default HOST_BOOT_WAIT_MAX_MS), counted from the first such round. */
+    /** The most the wait lasts past `until` while the last refusal is hostProvisioning (default HOST_BOOT_WAIT_MAX_MS), counted from the first such round; and, for a host not made yet, from the last round that waited for the template. */
     hostBootWaitMaxMs?: number;
     /** 0.8 to 1.2 of each pause, so claims refused together do not all ask again in the same instant. */
     jitter?: () => number;
@@ -117,9 +117,13 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
     // While the claim's own host is being made (the account had room, the provider is booting it), the deadline is held
     // open too: a boot the provider takes long over (agent37: ~10% take 7-11 min) is not a claim with no room.
     let bootingSince: number | undefined;
+    // When the template was last seen building. The host is only asked for once the build ends, so the time spent on the
+    // build is no time spent waiting for room: the claim gets the host's window from there, not what is left of `until`.
+    let templateSeenAt: number | undefined;
     const deadline = () => {
         if (last?.capacity?.awaitingTemplate) return Math.max(opts.until, start + (opts.templateWaitMaxMs ?? TEMPLATE_WAIT_MAX_MS));
         if (last?.capacity?.hostProvisioning && bootingSince !== undefined) return Math.max(opts.until, bootingSince + (opts.hostBootWaitMaxMs ?? HOST_BOOT_WAIT_MAX_MS));
+        if (templateSeenAt !== undefined) return Math.max(opts.until, templateSeenAt + (opts.hostBootWaitMaxMs ?? HOST_BOOT_WAIT_MAX_MS));
         return opts.until;
     };
     const ended = (claim: Blocked, waitedMs: number, rounds: number): CapacityWaitResult => {
@@ -157,6 +161,7 @@ export async function acquireWaitingForRoom(env: Pick<EnvironmentRuntime, 'acqui
         else if (isCapacityWait(claim)) lostUntil = undefined;
         else return { claim, waitedMs, rounds: round };
         last = claim;
+        if (claim.capacity?.awaitingTemplate) templateSeenAt = askedAt;
         if (claim.capacity?.hostProvisioning) bootingSince ??= askedAt;
         else bootingSince = undefined;
         const pause = Math.round(backoff[Math.min(round - 1, backoff.length - 1)] * jitter());

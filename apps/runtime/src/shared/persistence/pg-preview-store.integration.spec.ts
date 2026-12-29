@@ -80,7 +80,47 @@ const row = (org = 'org-a', run = 'run-1', host = `p-${'a'.repeat(26)}-pr.previe
         const slept = (await s.getPreview('org-a', id))!;
         expect(slept.claimId).toBeUndefined();
         expect(slept.target).toBeUndefined();
-        expect((await s.listOpenPreviews(10)).map((p) => p.previewId)).toEqual([id]);
+    });
+
+    it.each(both())('%s: a tick reads only the previews with something to do, never the ones only asleep', async (_n, make) => {
+        const s = await make();
+        const at = { now: '2026-11-12T13:00:00.000Z', tokenSealedBefore: '2026-11-12T12:10:00.000Z' };
+        const id = row().previewId;
+        const due = async (patch: Parameters<PreviewStore['updatePreview']>[2]) => {
+            await s.updatePreview('org-a', id, patch);
+            return (await s.listDuePreviews(10, at)).map((p) => p.previewId);
+        };
+        await s.insertPreview(row());
+        const quiet = { state: 'sleeping', wakeRequestedAt: undefined, sealedRepoToken: undefined, appBindings: undefined, tokenSealedAt: T, expiresAt: '2026-12-12T12:00:00.000Z' } as const;
+        expect(await due({ ...quiet, state: 'starting' })).toEqual([id]);
+        expect(await due({ ...quiet, state: 'ready' })).toEqual([id]);
+        expect(await due(quiet)).toEqual([]);
+        expect(await due({ ...quiet, state: 'blocked' })).toEqual([]);
+        expect(await due({ ...quiet, wakeRequestedAt: T })).toEqual([id]);
+        expect(await due({ ...quiet, expiresAt: at.now })).toEqual([id]);
+        expect(await due({ ...quiet, sealedRepoToken: 'sealed:v1:x' })).toEqual([id]);
+        expect(await due({ ...quiet, sealedRepoToken: 'sealed:v1:x', tokenSealedAt: '2026-11-12T12:30:00.000Z' })).toEqual([]);
+        expect(await due({ ...quiet, state: 'stopped', wakeRequestedAt: T })).toEqual([]);
+    });
+
+    it.each(both())('%s: a change decided on an older read is refused once the record or its token was renewed', async (_n, make) => {
+        const s = await make();
+        const id = row().previewId;
+        await s.insertPreview(row());
+        const theirs = row('org-b', 'run-1', `p-${'b'.repeat(26)}-pr.preview.example`);
+        await s.insertPreview(theirs);
+        const before = await s.getPreview('org-b', theirs.previewId);
+        await s.updatePreview('org-a', id, { state: 'sleeping', expiresAt: '2026-11-13T12:00:00.000Z', tokenSealedAt: T });
+        const from = ['sleeping'] as const;
+        expect(await s.updatePreview('org-a', id, { state: 'expired' }, from, { expiresBy: '2026-11-13T11:59:59.000Z' })).toBe(false);
+        expect(await s.updatePreview('org-a', id, { sealedRepoToken: undefined }, from, { tokenSealedBefore: T })).toBe(false);
+        expect(await s.getPreview('org-a', id)).toMatchObject({ state: 'sleeping', sealedRepoToken: row().sealedRepoToken });
+        expect(await s.updatePreview('org-a', id, { sealedRepoToken: undefined }, from, { tokenSealedBefore: '2026-11-13T11:00:00.000Z' })).toBe(true);
+        expect(await s.updatePreview('org-a', id, { state: 'expired' }, from, { expiresBy: '2026-11-13T12:00:00.000Z' })).toBe(true);
+        const after = (await s.getPreview('org-a', id))!;
+        expect(after.state).toBe('expired');
+        expect(after.sealedRepoToken).toBeUndefined();
+        expect(await s.getPreview('org-b', theirs.previewId)).toEqual(before);
     });
 
     it.each(both())('%s: a wake is recorded only on a sleeping or blocked preview; activity only moves forward', async (_n, make) => {
@@ -132,6 +172,8 @@ const row = (org = 'org-a', run = 'run-1', host = `p-${'a'.repeat(26)}-pr.previe
         await s.insertPreview(env);
         expect((await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7)).map((p) => p.organizationId)).toEqual(['org-a']);
         expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 8)).toEqual([]);
+        expect((await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-1')).map((p) => [p.organizationId, p.runId])).toEqual([['org-a', 'run-1']]);
+        expect(await s.openPreviewsOfPullRequest('org-a', 'repo-1', 7, 'env-2')).toEqual([]);
         const envs = await s.openEnvironmentPreviews('org-a', 'env-1');
         expect(envs.map((p) => p.previewId)).toEqual([env.previewId]);
         expect(envs[0].runId).toBeUndefined();

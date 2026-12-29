@@ -4,8 +4,13 @@
 
 import type { BrowserRefusal, FindingKind as SharedFindingKind, ProbeSide, Verdict as SharedVerdict } from '@libs/runtime/contracts/enums';
 import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
+import { parsedJson } from '@libs/runtime/contracts/json-text';
+import { redactPatterns } from '@libs/runtime/redaction/redaction';
 
 import type { IntendedChange } from './intended-change';
+import { linesDiffer } from './screen-lines';
+import { movedWithTheBoot, type ReadyTimes, textMovedWithTheBoot } from './seeded-clock';
+import { setAsideVaryingLeaves } from './varying-leaves';
 
 export type { ProbeSide };
 /** @deprecated use ProbeSide (the environment's Side also has 'setup'). */
@@ -27,6 +32,8 @@ export interface GateStep {
     expectedHolds?: boolean;
     /** The observer's request log of this step (S-32): entry-point coverage comes from it. */
     requests?: Array<{ method: string; route: string }>;
+    /** The writes among the probe's given requests, as the observer logged them: the route a probe that reads an effect tests (coverageOf). */
+    givenWrites?: Array<{ method: string; route: string }>;
     /**
      * The HTTP status the ready check's last try answered right before this
      * round's probe. Absent without a ready check or when it got no answer.
@@ -45,6 +52,11 @@ export interface GateStep {
      * fields hold only `given`; main failing them leaves nothing to compare.
      */
     given?: string;
+    /**
+     * The round's `given` is the sign-in of the probe's role (a login session the Run withholds on both sides once it fails
+     * on either): the probe was not sent for a reason outside the PR's change, so no side's answer is compared.
+     */
+    signInWithheld?: boolean;
     /** A service the cell found exited when this round got no answer (name, exit code, end of its already redacted log). */
     exited?: { name: string; exitCode: number; logTail: string[]; /** It is the service the probe calls (the ready check's), not a sidecar. */ public?: boolean };
     /** A browser round the cell could not play, and why (a closed category the cell named, never the page's URL). Shown only: no verdict reads it. */
@@ -114,6 +126,13 @@ export interface GateOptions {
      * ceiling; a PR that differs only on one of them is never decided on it.
      */
     knownUnstableFields?: string[];
+    /**
+     * Who said what the answer's body holds: the planner (a text in it) or the pull request's own words (more than a status).
+     * A refusal such an expectation holds on is what the probe tests; one the planner's does not hold on is its broken request.
+     */
+    namesAnswer?: 'planner' | 'author';
+    /** When each machine's app was ready: what tells a time its data was seeded with from one the PR changed (seeded-clock.ts). */
+    readyAt?: ReadyTimes;
 }
 
 /**
@@ -123,6 +142,17 @@ export interface GateOptions {
  */
 export const isBuildIdentityField = (field: string) =>
     /(^|\.)(sha|commit|commit_?sha|git_?sha|build_?id|etag|asset_?hash)$/i.test(field);
+
+/**
+ * A JSON leaf that times the answer itself (`responseTime`, `latencyMs`, `uptime`): a clock reading, which two rounds can
+ * repeat by chance and another machine changes. Deliberately narrow, like {@link isBuildIdentityField}: `duration`, `time`
+ * or `timeout` can be data of the app (a booking, a setting) and stay compared. An array is one field (probe-fields.ts
+ * flatten), so a reading inside one is compared too.
+ */
+export const isTimingField = (field: string) =>
+    /^json(?:\..*)?\.(response_?time|latency|elapsed(_?time)?|uptime)(_?(ms|millis|milliseconds|s|secs?|seconds))?$/i.test(field);
+/** No sign: a clock never reads below zero, so a `-1` is the app saying it could not measure, and stays compared. */
+const NUMBER = /^\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Top-level kinds (status, exit, db_count, lines, dom, network, console, json): no dot, no sub-path. */
 export const isDecisiveField = (field: string) => !field.includes('.');
@@ -137,6 +167,8 @@ export const isDecisiveField = (field: string) => !field.includes('.');
  */
 /** The start of the reason of a probe whose given requests failed on main (report.ts reads it for the uncovered reason). */
 export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the probe was never sent there';
+/** The start of the reason of a probe whose role could not sign in on a side: the role is withheld, the probe not compared. */
+export const SIGN_IN_WITHHELD = 'the sign-in of the probe\'s role failed, so the role is withheld on both sides and the probe was not compared';
 
 /** The start of the reason of a probe refused before its handler on both sides: the same refusal on both, or a route this PR adds that refuses every round with 401/403 while main, ready, has no such route (decideNewEndpoint; report.ts reads it for the uncovered reason). */
 export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
@@ -144,8 +176,20 @@ const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
 /** The status of a reason that starts with {@link HANDLER_NOT_REACHED} (`401`, `403`, `404` or `405`), else undefined. */
 export const handlerNotReachedStatus = (reason: string): string | undefined =>
     reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
+/** Reason of a screen whose text is equal and whose pictures were never compared: what the picture alone shows may have changed. */
+export const SCREENSHOT_NOT_COMPARED = 'the text and steps are the same, but the screenshots of the two sides could not be compared, so a change only the picture shows would be missed';
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
+/** The start of the reason of a browser probe every round stopped at the same step for an element that never came. */
+export const BROWSER_STOPPED_ON_THE_WAY = 'the browser could not go on, on either side: what a step needs was not on the page, or something was over it';
+const browserStoppedReason = (step: number) => `${BROWSER_STOPPED_ON_THE_WAY} (step ${step})`;
+/** The step (1-based) both sides stopped at on every round, when that is what the probe was left undecided for. */
+export function stoppedOnTheWayAt(d: GateDecision, steps: readonly GateStep[]): number | undefined {
+    const at = stoppedAtStep(steps[0]?.fields.steps);
+    return at !== undefined && d.kind === 'verdict' && d.reason === browserStoppedReason(at) ? at : undefined;
+}
+/** Reason of a list that is the same but for a time or an id main repeats in one entry and varies in another: the PR may have changed that one. */
+export const LIST_ENTRY_MOVED = 'the answers are the same but for a time or an id that main repeats in one entry of a list and varies in another, so whether the PR changed it is not known';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
 /**
  * The start of the reason of a probe both sides answered with an empty JSON result on every round (report.ts can read it
@@ -165,6 +209,33 @@ export function emptyJsonAnswer(fields: Record<string, string>): boolean {
     if (!leaves.length) return false;
     return leaves.every(([, v]) => EMPTY_JSON_LEAVES.has(v)) && leaves.some(([, v]) => v === '[]' || v === '{}');
 }
+/** The reason of a probe both sides refused inside a 2xx answer: the refusal came before what the probe meant to run. */
+export const REFUSED_ON_BOTH_SIDES = 'both sides refused the request in the body of a successful answer: send a request the app accepts, or name the refusal it tests in bodyIncludes';
+/** Where an answer says how the request went: its root, a JSON-RPC result, and an MCP tool's own result inside it. */
+const REFUSED_FLAG = /^json(\.result(\.structuredContent)?)?\.(isError|success|ok|error|errors)(\.[^.]+)?$/;
+/** What a JSend envelope holds beside its status; a record has fields of its own. */
+const JSEND_FIELD = /^json\.(status|message|code|data)([.[]|$)/;
+const REFUSED_WORD: ReadonlyArray<[field: string, words: RegExp]> = [
+    // A JSend envelope only: at the root of a record, `status` is its data (a job that failed).
+    ['json.status', /^"(error|fail)"$/i],
+    ['json.result.structuredContent.status', /^"(error|fail|failed|failure|refused|rejected|denied)"$/i],
+];
+
+/**
+ * A 2xx answer that says the request was refused: `isError: true`, `success: false`, an `error` with something in it. An
+ * MCP server and many APIs answer that way, and it reads as an answer of the changed code when none of it ran. The
+ * reconnaissance asks the planner for a request that goes through on the same rule (plan-recon.ts).
+ */
+export function refusedJsonAnswer(fields: Record<string, string>): boolean {
+    if (!/^2\d\d$/.test(fields.status ?? '')) return false;
+    if (REFUSED_WORD.some(([field, words]) => words.test(fields[field] ?? '') && (field !== 'json.status' || Object.keys(fields).every((f) => !f.startsWith('json.') || JSEND_FIELD.test(f))))) return true;
+    return Object.entries(fields).some(([field, value]) => {
+        const [, , , flag, inside] = REFUSED_FLAG.exec(field) ?? [];
+        if (flag === 'isError') return !inside && value === 'true';
+        if (flag === 'success' || flag === 'ok') return !inside && value === 'false';
+        return !!flag && value !== 'false' && !EMPTY_JSON_LEAVES.has(value);
+    });
+}
 /**
  * The start of the reason of a probe whose request errored the same way on both sides against its own expectation (a 5xx,
  * or the input refused with 400/422): the request itself is what broke, so nothing of the change was compared. It is the
@@ -175,7 +246,94 @@ const requestFailedStatus = (status: string | undefined) => status !== undefined
 /** A browser round's `steps` field (`ok` or `fail:<why>` per step, probe-fields.ts) whose first step failed. */
 const firstBrowserStepFailed = (steps: string | undefined) => typeof steps === 'string' && steps.startsWith('fail:');
 
+/** The step a round stopped at without reading a text (1-based): its element never came. A text read and not the expected one (`mismatch`) is an answer. */
+function stoppedAtStep(steps: string | undefined): number | undefined {
+    const outcomes = (steps ?? '').split(',');
+    const at = outcomes.findIndex((o) => o.startsWith('fail:'));
+    return at < 0 || outcomes[at] === 'fail:mismatch' ? undefined : at + 1;
+}
+
+/** What kind of value a JSON field holds, whatever its values: `[{"id":"a1"}]` and `[{"id":"b2"},{"id":"c3"}]` are one shape, `[null]` is another. Undefined for text that is no JSON. */
+function shapeOf(field: string | undefined): string | undefined {
+    const parsed = parsedJson(field);
+    const of = (v: unknown): unknown => {
+        if (Array.isArray(v)) return [...new Set(v.map((x) => JSON.stringify(of(x))))].sort();
+        if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, of(x)]));
+        return v === null ? 'null' : typeof v;
+    };
+    return parsed.ok ? JSON.stringify(of(parsed.value)) : undefined;
+}
+
+/**
+ * A name an API gives a key (`address_line_1`, `oauth2Token`), never an id or a date used as one: a map keyed by those differs
+ * between two machines and changes nothing.
+ */
+const isKeyName = (key: string) => /^[A-Za-z_$][\w$-]{0,63}$/.test(key) && (key.match(/\d+/g) ?? []).length < 3;
+
+/** The keys each object of a JSON text carries, by the object's place in it (`[]` for any item of a list); undefined for text that is no JSON. */
+function keysByPlace(field: string | undefined): Map<string, Set<string>> | undefined {
+    const parsed = parsedJson(field);
+    if (!parsed.ok) return undefined;
+    const places = new Map<string, Set<string>>();
+    const walk = (v: unknown, place: string): void => {
+        if (Array.isArray(v)) return v.forEach((x) => walk(x, `${place}[]`));
+        if (v === null || typeof v !== 'object') return;
+        const keys = places.get(place) ?? new Set<string>();
+        places.set(place, keys);
+        for (const [k, x] of Object.entries(v)) {
+            keys.add(k);
+            walk(x, place ? `${place}.${k}` : k);
+        }
+    };
+    walk(parsed.value, '');
+    return places;
+}
+
+/**
+ * The keys only one side's answers carry in a field whose values vary: an id or a date in a list masks the whole list, and the
+ * key a PR adds to each item (or drops) went unseen with it. A key counts when every round of one side has it in an object
+ * that every round of the other has without it: an empty list, a null in place of the object or a key that comes and goes
+ * says nothing.
+ */
+function keysOfOneSide(field: string, base: readonly GateStep[], pr: readonly GateStep[]): string[] {
+    const read = (side: readonly GateStep[]) => side.map((s) => keysByPlace(s.fields[field]));
+    const [onMain, onPr] = [read(base), read(pr)];
+    if ([...onMain, ...onPr].some((r) => r === undefined)) return [];
+    const own = (has: typeof onMain, lacks: typeof onMain, place: string) =>
+        [...(has[0]!.get(place) ?? [])].filter((k) => has.every((r) => r!.get(place)?.has(k)) && lacks.every((r) => r!.has(place) && !r!.get(place)!.has(k)));
+    const only = (has: typeof onMain, lacks: typeof onMain) =>
+        [...has[0]!.keys()].flatMap((place) => {
+            // Each side with keys of its own that carry digits: a map each machine keyed by its own ids.
+            const numbered = [own(has, lacks, place), own(lacks, has, place)].every((keys) => keys.some((k) => /\d/.test(k)));
+            return own(has, lacks, place).filter((k) => isKeyName(k) && !numbered).map((k) => (place ? `${place}.${k}` : k));
+        });
+    return [...new Set([...only(onPr, onMain), ...only(onMain, onPr)])];
+}
+
+/** A key's path as a reason may print it: a segment that is no name (the app's own data used as a key), or that reads as a credential, is `*`, never its text. */
+const printablePath = (path: string) =>
+    path
+        .split('.')
+        .map((s) => ((isKeyName(s.replace(/(\[\])+$/, '')) && redactPatterns(s).text === s) || /^(\[\])+$/.test(s) ? s : '*'))
+        .join('.');
+
+/** Whether main failed this request with a 5xx on every round and the PR never did: main was already broken here, so the PR regressed nothing. */
+export function clearsServerError(steps: readonly GateStep[]): boolean {
+    const statuses = (side: ProbeSide) => steps.filter((s) => s.executor === 'observer' && s.side === side).map((s) => Number(s.fields.status));
+    const [base, pr] = [statuses('base'), statuses('pr')];
+    return base.length > 0 && pr.length > 0 && base.every((s) => s >= 500) && pr.every((s) => s >= 100 && s < 500);
+}
+
 export const isMeasureField = (field: string) => field.startsWith('pixels.');
+
+/** The digest of the whole body the cell cut. It says that the answers differ past the cut, never what differs. */
+export const CUT_BODY_FIELD = 'body.cut.sha256';
+/** Reason of a probe whose kept answers are equal and whose whole answers are not: never "same result", and no one can say what changed. */
+export const ANSWER_DIFFERS_PAST_THE_CUT = 'the answer is larger than what Kody keeps to compare, and it differs after that point; ask for a smaller part of it';
+
+const isCutBody = (field: string) => field === CUT_BODY_FIELD;
+/** The differing fields that show a change: the digest of a cut body only counts when nothing else differs. */
+const shown = (fields: string[]) => (fields.every(isCutBody) ? fields : fields.filter((f) => !isCutBody(f)));
 
 const verdict = (
     v: Verdict,
@@ -213,28 +371,110 @@ function invalidInput(steps: GateStep[], opts: GateOptions, maxRounds: number, m
     return null;
 }
 
-/** What a round answered, as the gate compares it: its health, its fields and whether the expectation held. */
-const signatureOf = (s: GateStep) => JSON.stringify([healthy(s), s.fields, s.expectedHolds]);
+/**
+ * What a round answered, as the gate compares it: its health, its fields (`without` left out) and whether the expectation held.
+ */
+const signatureOf = (s: GateStep, without: ReadonlySet<string> = new Set()) =>
+    JSON.stringify([healthy(s), Object.fromEntries(Object.entries(s.fields).filter(([f]) => !without.has(f))), s.expectedHolds]);
+
+/** The round gave no answer and its machine is fine: the link to the observer, or a browser round the cell could not measure. */
+const linkLost = (s: GateStep) => s.transport === 'lost' && s.vmHealth === 'ok' && !s.timedOut;
+
+/**
+ * Sets aside a side's one round lost on the link, when it has others and all of them answered: it says nothing of the app,
+ * and it alone made a probe inconclusive. A second one is no accident, and is kept.
+ */
+function setAsideLostRound(side: GateStep[]): GateStep[] {
+    const rest = side.filter((s) => !linkLost(s));
+    return rest.length === side.length - 1 && rest.length > 0 && rest.every(healthy) ? rest : side;
+}
 
 /**
  * Sets aside a side's cold first round (GateStep.warmup) when the side's other rounds
  * agree with each other and it alone differs. With one other round the side cannot yet
  * tell a stable app from a lucky answer: one more round is asked, within the cap.
  * Warm rounds that disagree are kept as they are: that is variance, not a cold start.
+ * A screenshot measure a warm round has none of tells nothing about the cold one: main's first round is the baseline and is
+ * always `same`, and rule 1 leaves out a measure any round lacks. Read as a difference, it cost each browser probe a round.
  */
 function setAsideColdRound(side: GateStep[], maxRounds: number): { steps: GateStep[]; set?: GateStep; more?: boolean } {
     const cold = side.find((s) => s.warmup === true && s.round === 1);
     const warm = side.filter((s) => s !== cold);
     if (!cold || warm.length === 0) return { steps: side };
-    if (new Set(warm.map(signatureOf)).size > 1 || signatureOf(cold) === signatureOf(warm[0])) return { steps: side };
+    const unmeasured = new Set(Object.keys(cold.fields).filter((f) => isMeasureField(f) && warm.some((s) => !Object.hasOwn(s.fields, f))));
+    if (new Set(warm.map((s) => signatureOf(s))).size > 1 || signatureOf(cold, unmeasured) === signatureOf(warm[0], unmeasured)) return { steps: side };
     if (warm.length === 1) return side.length < maxRounds ? { steps: side, more: true } : { steps: side };
     return { steps: warm, set: cold };
 }
 
+/**
+ * What a browser round records beside its steps: the console's error count and the requests the page made. A real page
+ * polls, retries and races its own calls, so both vary between two rounds of the same code. The probe's verdict rests
+ * on its steps (what the page showed); these two are compared only while main repeats them, and set aside otherwise.
+ */
+const BACKGROUND_FIELDS: ReadonlySet<string> = new Set(['console', 'network']);
+const isBackgroundOf = (rounds: readonly GateStep[]) => {
+    const browser = rounds.some((s) => Object.hasOwn(s.fields, 'steps'));
+    return (field: string) => browser && BACKGROUND_FIELDS.has(field);
+};
+
+/** Error counts this close, of the larger one, are one page logging a little more or less each time. */
+const CONSOLE_NOISE_SHARE = 0.1;
+
+/**
+ * Whether two different console counts say nothing: the page logs errors on every round of both sides, and the counts of one
+ * side reach the other's, or almost (95, then 94; 95 twice, then 70 and 120). A clean console that gains an error, or 1 error
+ * that became 40 or 41, is compared.
+ */
+function isConsoleNoise(base: readonly GateStep[], pr: readonly GateStep[]): boolean {
+    const [onBase, onPr] = [base, pr].map((side) => side.map((s) => Number(s.fields.console)));
+    const all = [...onBase, ...onPr];
+    if (!all.every((n) => n > 0) || new Set(all).size === 1) return false;
+    // How far the nearest counts of the two sides are: 0 or less when their ranges meet.
+    const gap = Math.max(Math.min(...onPr) - Math.max(...onBase), Math.min(...onBase) - Math.max(...onPr));
+    return gap <= Math.max(...all) * CONSOLE_NOISE_SHARE;
+}
+
+/** One request of a round's list, as `probe-fields.ts` writes `network` (a JSON array of these): `GET /a 200`. */
+const REQUEST_LINE = /^(.*) (\S+)$/s;
+
+/** A round's requests, each with whether the server failed it. A list that does not read as one names no request: nothing is steady then. */
+function requestsOf(s: GateStep): Map<string, boolean> {
+    const out = new Map<string, boolean>();
+    const list = parsedJson(s.fields.network);
+    const lines = list.ok && Array.isArray(list.value) ? list.value.map((line) => (typeof line === 'string' ? REQUEST_LINE.exec(line) : null)) : [];
+    if (!lines.every((line) => line !== null)) return out;
+    for (const [, request, status] of lines) {
+        const failed = Number(status) >= 500;
+        // The same request answered both ways in one round is not steady: it says nothing.
+        out.set(request, out.has(request) && out.get(request) !== failed ? false : failed);
+    }
+    return out;
+}
+
+/**
+ * Main's requests vary, between two rounds or in earlier Runs (`knownUnstable`), so `network` as a whole is set aside. One
+ * request that main answers on every round and the PR fails with a 5xx on every round is no noise: the field then holds
+ * that request alone, on both sides, and `steady` says that the history does not mask it.
+ */
+function withSteadyFailures(base: GateStep[], pr: GateStep[], knownUnstable: boolean): { base: GateStep[]; pr: GateStep[]; steady: boolean } {
+    const varies = knownUnstable || new Set(base.map((s) => s.fields.network)).size > 1;
+    if (base.length < 2 || pr.length === 0 || !varies) return { base, pr, steady: false };
+    const onBase = base.map(requestsOf);
+    const onPr = pr.map(requestsOf);
+    const broken = [...onPr[0].keys()].filter((request) => onPr.every((r) => r.get(request) === true) && onBase.every((r) => r.get(request) === false)).sort();
+    if (broken.length === 0) return { base, pr, steady: false };
+    const only = (steps: GateStep[], end: string) => steps.map((s) => ({ ...s, fields: { ...s.fields, network: JSON.stringify(broken.map((request) => `${request} ${end}`)) } }));
+    return { base: only(base, 'answered'), pr: only(pr, '5xx'), steady: true };
+}
+
 export function decideProbe(steps: GateStep[], opts: GateOptions): GateDecision {
     const note: { coldStart: Array<{ side: ProbeSide; round: number }> } = { coldStart: [] };
-    const d = decideRounds(steps, opts, note);
-    return d.kind === 'verdict' && note.coldStart.length > 0 ? { ...d, coldStart: note.coldStart } : d;
+    const { steps: compared, places, moved } = setAsideVaryingLeaves(steps, opts.maxMaskedFields ?? 5);
+    const decided = decideRounds(compared, opts, note);
+    if (decided.kind !== 'verdict') return decided;
+    const d = moved && decided.verdict === 'not_reproduced' ? { ...decided, verdict: 'inconclusive' as const, reason: LIST_ENTRY_MOVED } : decided;
+    return { ...d, ...(places.length > 0 ? { maskedFields: [...d.maskedFields, ...places] } : {}), ...(note.coldStart.length > 0 ? { coldStart: note.coldStart } : {}) };
 }
 
 function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: Array<{ side: ProbeSide; round: number }> }): GateDecision {
@@ -254,13 +494,12 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     }
 
     const bySide = (side: ProbeSide) => observer.filter((s) => s.side === side).sort((a, b) => a.round - b.round);
-    const coldBase = setAsideColdRound(bySide('base'), maxRounds);
-    const coldPr = setAsideColdRound(bySide('pr'), maxRounds);
+    const coldBase = setAsideColdRound(setAsideLostRound(bySide('base')), maxRounds);
+    const coldPr = setAsideColdRound(setAsideLostRound(bySide('pr')), maxRounds);
     if (coldBase.more || coldPr.more) {
         return { kind: 'more_rounds', base: coldBase.more ? 1 : 0, pr: coldPr.more ? 1 : 0, reason: 'the first round after the reset differs from the only warm round; repeat before deciding' };
     }
-    const base = coldBase.steps;
-    const pr = coldPr.steps;
+    const { base, pr, steady } = withSteadyFailures(coldBase.steps, coldPr.steps, opts.knownUnstableFields?.includes('network') === true);
     note.coldStart = [coldBase.set, coldPr.set].filter((s): s is GateStep => !!s).map((s) => ({ side: s.side, round: s.round }));
     if (base.length === 0 || pr.length === 0) {
         return verdict('inconclusive', 'no observer step on one side; internal evidence never decides');
@@ -269,8 +508,13 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // The given requests failed on main: the probe never ran there, so nothing on the PR can be compared with it.
     const baseGiven = base.find((s) => s.given !== undefined);
     if (baseGiven) return verdict('inconclusive', `${GIVEN_FAILED_ON_MAIN}: ${baseGiven.given}`);
+    // The sign-in of the probe's role failed on a side (most often the PR's, after main's rounds already ran signed in): the
+    // Run withholds the role, so the probe was not sent there. That is no change the PR made to the probe's data: it is never
+    // read as the given requests failing on the PR.
+    const withheld = [...base, ...pr].find((s) => s.signInWithheld);
+    if (withheld) return verdict('inconclusive', `${SIGN_IN_WITHHELD}: ${withheld.given ?? 'the sign-in did not open'}`);
 
-    // Rule 5: lost transport, timeout, OOM or crash.
+    // Rule 5: lost transport, timeout, OOM or crash. One round of a side lost on the link was set aside above, or is repeated.
     const baseHealthy = base.every(healthy);
     const prUnhealthy = pr.filter((s) => !healthy(s));
     if (prUnhealthy.length > 0 || !baseHealthy) {
@@ -284,6 +528,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         }
         if (baseHealthy && prUnhealthy.length === pr.length && pr.length < maxRounds) {
             return { kind: 'more_rounds', base: 0, pr: 1, reason: 'PR side unhealthy; repeat before deciding' };
+        }
+        if (base.length === 1 && linkLost(base[0]) && prUnhealthy.length === 0) {
+            return { kind: 'more_rounds', base: 1, pr: 0, reason: 'the only round of the base was lost; repeat before deciding' };
         }
         return verdict('inconclusive', 'transport, timeout or machine health failed on both sides, in some rounds only, or only on the link to the observer');
     }
@@ -308,16 +555,36 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     for (const s of [...base, ...pr]) Object.keys(s.fields).forEach((f) => fields.add(f));
     const rounds = [...base, ...pr];
     const stepsAgree = rounds.every((s) => s.fields.steps === base[0].fields.steps);
+    const notCompared = [...fields].some((f) => isMeasureField(f) && rounds.some((s) => !(f in s.fields)));
     for (const f of [...fields]) if (isMeasureField(f) && (!stepsAgree || rounds.some((s) => !(f in s.fields)))) fields.delete(f);
+    const isBackground = isBackgroundOf(rounds);
     const masked = [...fields].filter((f) => new Set(base.map((s) => s.fields[f])).size > 1);
+    const noisyConsole = isBackground('console') && fields.has('console') && isConsoleNoise(base, pr);
+    if (noisyConsole && !masked.includes('console')) masked.push('console');
     // Fields the history names that this Run's base happened to agree on are masked too (ADR-050 history).
-    const fromHistory = (opts.knownUnstableFields ?? []).filter((f) => fields.has(f) && !masked.includes(f));
+    // A clock reading every round answered as a number is masked even when the base's rounds repeat it: 2 ms twice on one machine
+    // and 5 ms twice on the other is the machine, not the PR. One that is missing or stops being a number stays compared.
+    const timing = [...fields].filter((f) => isTimingField(f) && rounds.every((s) => NUMBER.test(s.fields[f] ?? '')));
+    masked.push(...timing.filter((f) => !masked.includes(f)));
+    const fromHistory = (opts.knownUnstableFields ?? []).filter((f) => fields.has(f) && !masked.includes(f) && !(steady && f === 'network'));
     masked.push(...fromHistory);
-    const maskedDecisive = masked.filter(isDecisive);
+    const maskedDecisive = masked.filter((f) => isDecisive(f) && !isBackground(f));
     if (maskedDecisive.length > 0) {
         return verdict('inconclusive', `the base itself varies on ${maskedDecisive.join(', ')}, which the verdict rests on`, { maskedFields: masked });
     }
-    if (masked.length > maxMasked) {
+    // Times the environment seeded at boot, restored on every reset: each side repeats its own, the two never match.
+    // A field the history names is read too: what the base was seen to vary on is often this very time.
+    const steadyOn = (side: GateStep[], f: string) => side.every((s) => s.fields[f] === side[0].fields[f]);
+    const repeated = [...fields].filter((f) => (!masked.includes(f) || fromHistory.includes(f)) && steadyOn(base, f) && steadyOn(pr, f) && pr[0].fields[f] !== base[0].fields[f]);
+    const inText = opts.readyAt ? textMovedWithTheBoot(repeated, base[0].fields, pr[0].fields, opts.readyAt) : [];
+    const inData = opts.readyAt ? movedWithTheBoot(repeated.filter((f) => !inText.includes(f)), base[0].fields, pr[0].fields, opts.readyAt) : [];
+    const seeded = new Set([...inText, ...inData]);
+    masked.push(...[...seeded].filter((f) => !masked.includes(f)));
+    const setAside = new Set([...timing, ...seeded, ...(noisyConsole ? ['console'] : [])]);
+    const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
+    // The ceiling guards a verdict read off a body that is mostly noise. A status main repeats and the PR changes on every round
+    // is read off no body: a create route answers new ids, dates and tokens each time, and its 201 turned 400 is still a change.
+    if (masked.filter((f) => !setAside.has(f)).length > maxMasked && !stablyDiffers('status')) {
         return verdict('inconclusive', `more than ${maxMasked} fields vary between base rounds`, { maskedFields: masked });
     }
     // Fields only the PR's answers carry and that vary between its rounds (a
@@ -327,7 +594,6 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // that field, never on the masked ones. With an equal status nothing is
     // masked, so a PR-only value that changes per round still reads as
     // disagreement (demo-kodus-ai#1).
-    const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
     const decisiveChange = [...fields].some((f) => isDecisive(f) && !isVersion(f) && stablyDiffers(f));
     const prOnlyVarying = decisiveChange
         ? [...fields].filter((f) => !isDecisive(f) && !masked.includes(f) && base.every((s) => !(f in s.fields)) && new Set(pr.map((s) => s.fields[f])).size > 1)
@@ -340,8 +606,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
 
     // A field only the history masks that differs on the PR: the base may vary on it again, or the PR changed it.
     // Neither is told apart by masking it away, so the base plays again and, at the ceiling, the probe stays inconclusive.
-    const historyDiffers = fromHistory.filter((f) => !isVersion(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
-    if (historyDiffers.length > 0) {
+    // A status that stably differs is told apart without them: the refusal that replaced main's answer simply lacks those fields.
+    const historyDiffers = fromHistory.filter((f) => !seeded.has(f) && !isVersion(f) && !isBackground(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
+    if (historyDiffers.length > 0 && !stablyDiffers('status')) {
         if (base.length < maxRounds) return { kind: 'more_rounds', base: 1, pr: 0, reason: `the PR differs on ${historyDiffers.join(', ')}, which earlier Runs saw vary on the base` };
         return verdict('inconclusive', `the PR differs only where earlier Runs saw the base vary (${historyDiffers.join(', ')})`, { maskedFields: masked });
     }
@@ -365,7 +632,8 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
             const noise = compared.filter((f) => !broken.includes(f) && varies(f));
             const maskedFields = [...masked, ...noise];
             if (broken.every(isMeasureField)) return verdict('inconclusive', VISUAL_CHANGE_ONLY_REASON, { differingFields: broken, maskedFields });
-            return verdict('finding', 'stable base, and the PR differs from it on every round', { findingKind: 'behavior_change', differingFields: broken, maskedFields });
+            if (broken.every(isCutBody)) return verdict('inconclusive', ANSWER_DIFFERS_PAST_THE_CUT, { differingFields: broken, maskedFields });
+            return verdict('finding', 'stable base, and the PR differs from it on every round', { findingKind: 'behavior_change', differingFields: shown(broken), maskedFields });
         }
         if (pr.length < maxRounds && base.length < maxRounds) {
             return { kind: 'more_rounds', base: 1, pr: 1, reason: 'PR rounds disagree with each other' };
@@ -389,6 +657,11 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (rounds.every((s) => firstBrowserStepFailed(s.fields.steps))) {
             return verdict('inconclusive', BROWSER_NOT_REACHED, { maskedFields: masked });
         }
+        // An element absent on both sides is a wrong selector, a slow screen or data the page lacks: never that main already fails.
+        const stopped = stoppedAtStep(base[0].fields.steps);
+        if (stopped !== undefined && rounds.every((s) => stoppedAtStep(s.fields.steps) === stopped)) {
+            return verdict('inconclusive', browserStoppedReason(stopped), { maskedFields: masked });
+        }
         if (rounds.some((s) => typeof s.expectedHolds !== 'boolean')) {
             return verdict('inconclusive', 'the expected behavior could not be evaluated on every round', { maskedFields: masked });
         }
@@ -399,11 +672,51 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (onBase === 'varies' || onPr === 'varies') {
             return verdict('inconclusive', 'the expected behavior holds in some rounds and not in others', { maskedFields: masked });
         }
+        const keyed = masked.map((f) => ({ field: f, keys: keysOfOneSide(f, base, pr) })).filter((k) => k.keys.length > 0);
+        if (keyed.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers with other keys than the base; repeat it before deciding' };
+        if (keyed.length) {
+            const named = keyed.flatMap(({ field, keys }) => keys.map((k) => printablePath(`${field.replace(/^json\./, '')}${k.startsWith('[') ? '' : '.'}${k}`)));
+            return verdict('finding', `only one side answers with ${named.slice(0, 5).join(', ')}, on every round`, {
+                findingKind: 'behavior_change',
+                differingFields: keyed.map((k) => k.field),
+                maskedFields: masked.filter((f) => !keyed.some((k) => k.field === f)),
+            });
+        }
+        const rewritten = masked.filter((f) => linesDiffer(f, base, pr));
+        if (rewritten.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR shows other lines than the base; repeat it before deciding' };
+        if (rewritten.length) {
+            return verdict('finding', 'the page shows other lines on the PR, on every round, beside what varies', {
+                findingKind: 'behavior_change',
+                differingFields: rewritten,
+                maskedFields: masked.filter((f) => !rewritten.includes(f)),
+            });
+        }
         if (onBase !== onPr) {
+            // The values of a field main varies (an id, a date) are masked, its shape is not: main lists a record on every round
+            // where the PR answers `[null]`. Read only here, where the probe's own expectation already holds on main alone.
+            if (onBase === 'holds') {
+                const shapes = (side: GateStep[], f: string) => new Set(side.map((s) => shapeOf(s.fields[f])));
+                const reshaped = masked.filter((f) => {
+                    const [onMain, onIt] = [shapes(base, f), shapes(pr, f)];
+                    return onMain.size === 1 && onIt.size === 1 && !onMain.has(undefined) && !onIt.has(undefined) && [...onMain][0] !== [...onIt][0];
+                });
+                if (reshaped.length && pr.length < 2) return { kind: 'more_rounds', base: 0, pr: 1, reason: 'the PR answers another shape than the base; repeat it before deciding' };
+                if (reshaped.length) {
+                    return verdict('finding', 'main answers the same shape on every round, and the PR another one', {
+                        findingKind: 'behavior_change',
+                        differingFields: reshaped,
+                        maskedFields: masked.filter((f) => !reshaped.includes(f)),
+                    });
+                }
+            }
             return verdict('inconclusive', 'the expected behavior differs between base and PR, but no compared field shows it', { maskedFields: masked });
         }
         if (onBase === 'fails' && rounds.every((s) => requestFailedStatus(s.fields.status) && s.fields.status === refused)) {
             return verdict('inconclusive', `${REQUEST_FAILED_BOTH_SIDES} (status ${refused}): the probe's request is broken; fix its payload from the error it answered`, { maskedFields: masked });
+        }
+        const refusedInBody = rounds.every((s) => refusedJsonAnswer(s.fields));
+        if (refusedInBody && (!opts.namesAnswer || (opts.namesAnswer === 'planner' && onBase === 'fails'))) {
+            return verdict('inconclusive', REFUSED_ON_BOTH_SIDES, { maskedFields: masked });
         }
         if (onBase === 'fails') {
             return verdict('pre_existing', 'the expected behavior fails the same way on base and PR', { maskedFields: masked });
@@ -411,6 +724,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (rounds.every((s) => emptyJsonAnswer(s.fields))) {
             return verdict('inconclusive', `${EMPTY_ON_BOTH_SIDES}: give it data its request selects (given requests that create the items)`, { maskedFields: masked });
         }
+        if (notCompared) return verdict('inconclusive', SCREENSHOT_NOT_COMPARED, { maskedFields: masked });
         return verdict('not_reproduced', 'same result on base and PR', { maskedFields: masked });
     }
 
@@ -426,9 +740,12 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
             maskedFields: masked,
         });
     }
+    if (diff.every(isCutBody)) {
+        return verdict('inconclusive', ANSWER_DIFFERS_PAST_THE_CUT, { differingFields: diff, maskedFields: masked });
+    }
     return verdict('finding', 'stable base, stable PR, and they differ', {
         findingKind: 'behavior_change',
-        differingFields: diff,
+        differingFields: shown(diff),
         maskedFields: masked,
     });
 }
@@ -470,6 +787,29 @@ const statusOf = (s: GateStep) => (s.fields.status !== undefined && /^\d{3}$/.te
 /** The base app was up and routing in this round: its health path answered 2xx or 3xx just before the probe. */
 const baseAnsweredReady = (s: GateStep) => s.readyStatus !== undefined && s.readyStatus >= 200 && s.readyStatus < 400;
 
+const GATEWAY_FAILURE = new Set(['502', '503', '504']);
+
+/**
+ * Main refused the request on every round (a 4xx of its own, never 401/403) and the PR lets it through and answers 502,
+ * 503 or 504: what it calls next did not answer. Nothing that worked broke, and an environment without that service
+ * answers the same whatever the PR's code does, so it is neither a regression nor a pass. A PR 500 stays a finding.
+ */
+function decideUpstreamUnanswered<D extends GateDecision>(decision: D, steps: GateStep[]): D {
+    if (decision.kind !== 'verdict') return decision;
+    const statuses = (side: ProbeSide) => steps.filter((s) => s.executor === 'observer' && s.side === side).map((s) => s.fields.status ?? '');
+    const [base, pr] = [statuses('base'), statuses('pr')];
+    const refused = (s: string) => /^4\d\d$/.test(s) && s !== '401' && s !== '403';
+    if (!base.length || !pr.length || !base.every(refused) || !pr.every((s) => GATEWAY_FAILURE.has(s))) return decision;
+    const { findingKind: _kind, ...rest } = decision;
+    const says = (all: string[]) => [...new Set(all)].join('/');
+    return {
+        ...rest,
+        verdict: 'inconclusive',
+        differingFields: [],
+        reason: `main refuses this request (${says(base)}); the PR accepts it and answers ${says(pr)}: a service it calls next did not answer, which this environment may not have`,
+    } as D;
+}
+
 /**
  * A route the PR adds is new behavior, not a regression (ADR-038 verdicts,
  * decision of 2026-11-12). It turns a `behavior_change` finding
@@ -498,7 +838,7 @@ const baseAnsweredReady = (s: GateStep) => s.readyStatus !== undefined && s.read
  */
 export function decideNewEndpoint<D extends GateDecision>(decision: D, steps: GateStep[], opts: { addedByDiff: boolean }): D {
     if (decision.kind !== 'verdict' || decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return decision;
-    if (!opts.addedByDiff) return decision;
+    if (!opts.addedByDiff) return decideUpstreamUnanswered(decision, steps);
     const observer = steps.filter((s) => s.executor === 'observer');
     const base = observer.filter((s) => s.side === 'base');
     const pr = observer.filter((s) => s.side === 'pr');

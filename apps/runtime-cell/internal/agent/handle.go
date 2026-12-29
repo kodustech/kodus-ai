@@ -47,8 +47,13 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		return a.renew(claimID, b)
 	case *protocol.ClaimReleaseBody:
 		return a.releaseFrame(claimID)
+	case *protocol.SessionOpenBody:
+		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
+			return err
+		}
+		return a.sessionOpenFrame(tctx, claimID, b)
 	case *protocol.BrowserExploreBody:
-		if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
+		if c, ok := a.claims.Get(claimID); ok && !onlyLoginBindings(c) {
 			return nack("credential_scope", "browser exploration cannot isolate credential-bearing evidence")
 		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
@@ -57,15 +62,28 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		return a.browserExploreFrame(tctx, claimID, b)
 	case *protocol.ProbeRunBody:
 		if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
-			if b.Probe.Spec.Browser != nil || (c.HasAppBindings() && b.Probe.Spec.Shell != nil) {
+			// A browser probe plays from a role's login session: the runner gets the session and the privacy mask, never a
+			// binding, so only a claim whose app holds a credential (an `app` binding) cannot isolate it from the page.
+			if c.HasAppBindings() && (b.Probe.Spec.Browser != nil || b.Probe.Spec.Shell != nil) {
 				return nack("credential_scope", "this probe cannot isolate application credentials")
 			}
-			b.Evidence = nil
+			// Uploaded evidence is dropped for a claim whose bindings could show in it, except a browser probe's: its runner
+			// holds no binding, and the redactor holds every binding value. (A claim with an `app` binding refused above.)
+			if !onlyLoginBindings(c) && b.Probe.Spec.Browser == nil {
+				b.Evidence = nil
+			}
 		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
 			return err
 		}
+		if err := heldAllowed(b); err != nil {
+			return err
+		}
 		canon, _ := json.Marshal(b.Probe)
+		if b.Hold != nil { // names and step ids only, never a value
+			hold, _ := json.Marshal(b.Hold)
+			canon = append(append(canon, 0), hold...)
+		}
 		return a.admitStep(stepAdmission{trace: tctx, kind: m.Envelope.Type, claimID: claimID, stepID: b.StepID, canon: append([]byte("probe.run\x00"), canon...)},
 			func(ctx context.Context, c *claims.Claim) { a.runProbe(ctx, m.Envelope.ID, c, b) })
 	case *protocol.ExecBody:

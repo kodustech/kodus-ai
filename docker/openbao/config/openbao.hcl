@@ -36,10 +36,16 @@ storage "postgresql" {
 
 # The listeners are in docker/openbao/listener (tls.hcl or mtls.hcl).
 
-# Every request and response, values HMAC'd, to the container's stdout.
-audit "file" "to-stdout" {
+# Every request and response, values HMAC'd, to the container's stdout. Token accessors are written as they are: an
+# accessor authenticates nothing, and it is what the operator ends a session with (scripts/runtime/openbao-revoke.sh,
+# revoke by accessor), so the log has to name it. Tokens and secret values stay HMAC'd.
+# OpenBao refuses to change an audit device in place: a store that already has one by this name, with other options,
+# stays sealed at its next start. Change an option, or the description, only together with the name; the start then
+# adds the new device and drops the old one (TestOpenBaoConfigOpensAStoreOfAnEarlierRelease).
+audit "file" "stdout-accessors" {
   description = "OpenBao audit log"
   options = {
-    file_path = "stdout"
+    file_path     = "stdout"
+    hmac_accessor = "false"
   }
 }

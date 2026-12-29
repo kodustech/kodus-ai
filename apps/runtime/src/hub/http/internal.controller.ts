@@ -1,3 +1,4 @@
+import { SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
 import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { BrowserExploreRequestSchema } from '@libs/runtime/contracts/browser-exploration';
 import { MemberCleanupPendingError } from '../../shared/errors';
@@ -5,7 +6,7 @@ import { Body, Controller, Get, HttpCode, HttpException, Inject, NotFoundExcepti
 import { z } from 'zod';
 
 import { ProbeSchema } from '@libs/runtime/probe';
-import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
+import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, ProbeHoldSchema, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
 import { CLAIM_CONSUMERS } from '@libs/runtime/contracts/enums';
 import { IsolationMinimumSchema } from '@libs/runtime/contracts/isolation';
 import { ClaimSubmoduleSchema, EXEC_SERVICE_PATTERN, MAX_CLAIM_SUBMODULES } from '@libs/runtime/protocol/messages';
@@ -81,6 +82,8 @@ const AcquireBody = z.strictObject({
     setupBootMs: z.number().int().positive().max(86_400_000).optional(),
     recipe: ClaimRecipeSchema.optional(),
     size: MachineSizeSchema.optional(),
+    // The size the environment chose, before a host of its own turned `size` into its grant: recorded for billing only.
+    contractedSize: MachineSizeSchema.optional(),
     // The least isolation the claim runs under (isolation-architecture.md C1): a cell that does not satisfy it blocks the claim.
     isolation: IsolationMinimumSchema.optional(),
     canaries: z.array(ClaimCanarySchema).max(CANARY_SLOTS.length).optional(),
@@ -228,6 +231,16 @@ export class InternalController {
         return this.hub.purgeOrganizationData(parseBody(Id, organizationId));
     }
 
+    /**
+     * The org purge's stream leg: the Run streams this hub keeps as files (RUNTIME_STREAM_DIR) for the organization are
+     * removed, and the answer says how many. With the streams in Postgres and no file left, there is nothing to remove.
+     */
+    @Post('organizations/:organizationId/run-streams-purge')
+    @HttpCode(200)
+    async purgeRunStreams(@Param('organizationId') organizationId: string) {
+        return { deleted: await this.hub.purgeRunStreams(parseBody(Id, organizationId)) };
+    }
+
     @Post('cells/:cellId/acquire')
     @HttpCode(200)
     async acquire(@Param('cellId') cellId: string, @Body() body: unknown) {
@@ -270,8 +283,8 @@ export class InternalController {
     @Post('claims/:claimId/probe')
     @HttpCode(200)
     async probe(@Param('claimId') claimId: string, @Body() body: unknown) {
-        const b = parseBody(z.strictObject({ ...Tenant, probe: ProbeSchema, stepId: z.uuid(), evidence: EvidenceRequestSchema.optional() }), body);
-        return this.hub.probe(ref(claimId, b), b.probe, b.stepId, b.evidence).catch(mapped);
+        const b = parseBody(z.strictObject({ ...Tenant, probe: ProbeSchema, stepId: z.uuid(), evidence: EvidenceRequestSchema.optional(), hold: ProbeHoldSchema.optional() }), body);
+        return this.hub.probe(ref(claimId, b), b.probe, b.stepId, b.evidence, b.hold).catch(mapped);
     }
 
     @Post('claims/:claimId/browser-explore')
@@ -279,6 +292,13 @@ export class InternalController {
     async exploreBrowser(@Param('claimId') claimId: string, @Body() body: unknown) {
         const b = parseBody(z.strictObject({ ...Tenant, request: BrowserExploreRequestSchema, stepId: z.uuid() }), body);
         return this.hub.exploreBrowser(ref(claimId, b), b.request, b.stepId).catch(mapped);
+    }
+
+    @Post('claims/:claimId/session-open')
+    @HttpCode(200)
+    async openSession(@Param('claimId') claimId: string, @Body() body: unknown) {
+        const b = parseBody(z.strictObject({ ...Tenant, request: SessionOpenRequestSchema, stepId: z.uuid() }), body);
+        return this.hub.openSession(ref(claimId, b), b.request, b.stepId).catch(mapped);
     }
 
     @Post('claims/:claimId/exec')

@@ -73,7 +73,10 @@
         "hubSource",
         "linkSource",
         "bakeFailureDetail",
-        "submodules"
+        "submodules",
+        "loginSessions",
+        "heldValues",
+        "browserStepPage"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

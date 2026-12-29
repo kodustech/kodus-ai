@@ -1,0 +1,26 @@
+---
+title: "Release 2.2.17"
+date: "2026-12-26"
+release: "selfhosted-2.2.17"
+version: "2.2.17"
+---
+
+## Release 2.2.17
+
+### Improvements
+
+- **runtime**: Check a stated order and never send a placeholder as a value (#3215)
+
+### Bug fixes
+
+- **runtime**: Keep session values in the cell and deliver secrets through the hub (#3220)
+- **runtime**: Decide a Proof on a status that stably changed (#3219)
+- **worker**: Stop creating a GC profiler every minute in the memory sampler (#3217)
+- **code-review**: Parse clone addresses without regular expressions for trailing slashes and ssh remotes (#3213)
+- Read stored pull requests with missing lists and save generated rules under their team (#3212)
+- **review**: Warn when heavy specialist lenses fail (#3211)
+- **pull-requests**: Store file patches at creation so the next event rewrites no file (#3210)
+- **ci**: Read the Node version from the kodus-ai checkout in env-sync-release (#3209)
+- **review**: Deliver GitLab findings on removed lines as MR comments (#3203)
+- **review**: Keep trailing deletion-only hunks in the numbered diff (#3201)
+- **runtime**: E2e suites no longer wait on one slow host, a finished build's cleanup, a whole-repository download or disk flushes (#3198)

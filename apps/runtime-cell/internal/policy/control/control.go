@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -267,7 +268,7 @@ func (c Pusher) Push(ctx context.Context, p policy.ClaimPolicy) error {
 		}
 	}
 	reported := map[string]string{}
-	err := c.each(func(ep Endpoint) (*http.Request, error) {
+	err := c.each(func(ep Endpoint) (*http.Request, error) { //nolint:contextcheck // every request carries ctx
 		body := bodyFor[ep.Name == EndpointInjector]
 		if body == nil {
 			body = bodyFor[false]
@@ -300,7 +301,7 @@ func denyListsAgree(reported map[string]string) error {
 
 func (c Pusher) Remove(ctx context.Context, claimID string) error {
 	sig, at := SignRemoval(c.Key, claimID, c.now())
-	return c.each(func(ep Endpoint) (*http.Request, error) {
+	return c.each(func(ep Endpoint) (*http.Request, error) { //nolint:contextcheck // every request carries ctx
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, ep.URL+"/v1/policy/"+url.PathEscape(claimID), nil)
 		if err == nil {
 			req.Header.Set(SignatureHeader, sig)
@@ -308,6 +309,18 @@ func (c Pusher) Remove(ctx context.Context, claimID string) error {
 		}
 		return req, err
 	}, nil)
+}
+
+// endpointTries is how often each sends an endpoint the same request while it
+// does not answer in time. The component is on this host: one that is late
+// waits for a disk that stalled, and the claim it would cost has booted its
+// app already. A policy pushed twice is the same policy, a removal too.
+const endpointTries = 4
+
+// timedOut: err is the client's own wait running out, not the caller's.
+func timedOut(ctx context.Context, err error) bool {
+	var ne net.Error
+	return ctx.Err() == nil && errors.As(err, &ne) && ne.Timeout()
 }
 
 // each sends one request per endpoint; every endpoint that did not answer
@@ -328,6 +341,11 @@ func (c Pusher) each(build func(ep Endpoint) (*http.Request, error), answered fu
 			continue
 		}
 		resp, err := hc.Do(req)
+		for again := 1; again < endpointTries && timedOut(req.Context(), err); again++ {
+			if req, err = build(ep); err == nil {
+				resp, err = hc.Do(req) //nolint:bodyclose // closed below, whichever try answered
+			}
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", ep.Name, err))
 			continue

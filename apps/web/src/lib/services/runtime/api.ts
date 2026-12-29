@@ -695,6 +695,8 @@ export const updateEnvironmentSettings = ({
     suiteCiEvents?: import("@libs/runtime/contracts/suite-ci-events").SuiteCiEvent[] | null;
     /** Run only the specs the change reaches (false: the whole suite on every pull request). */
     suiteSelection?: boolean;
+    /** Which pull requests of the repository need this environment; null: every pull request. */
+    scope?: { paths: string[]; ignore?: string[]; diffMentions?: string[] } | null;
 }) =>
     runtimeFetch<{
         /** What a new machine size did about the setup: started on it, one already running, the first setup takes it, or it did not start. */

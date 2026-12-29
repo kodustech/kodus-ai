@@ -154,3 +154,22 @@ export function failWebhookSetupForAll<T extends RepositoryRef>(
             : {}),
     };
 }
+
+/**
+ * Whether a run set up the hook of every repository it was given, so each of
+ * them now carries the webhook secret. Only then may the integration require
+ * signed deliveries: one hook left without the secret would be refused.
+ */
+export function webhookSetupReachedEveryRepository(
+    result: WebhookSetupResult,
+): boolean {
+    return (
+        !result.managedByApp &&
+        !result.deferred &&
+        !result.rateLimited &&
+        !result.unsigned &&
+        result.configured.length > 0 &&
+        Object.keys(result.failed).length === 0 &&
+        result.notAttempted.length === 0
+    );
+}

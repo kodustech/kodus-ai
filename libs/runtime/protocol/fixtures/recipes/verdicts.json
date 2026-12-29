@@ -72,7 +72,7 @@
                 "limits.instance"
             ],
             "size": {
-                "cpus": 4,
+                "cpus": 8,
                 "memoryMb": 32768
             },
             "egressAllow": [

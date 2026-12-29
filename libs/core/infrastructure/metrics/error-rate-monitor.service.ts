@@ -19,6 +19,7 @@ export class ErrorRateMonitorService {
     private readonly logger = createLogger(ErrorRateMonitorService.name);
 
     private readonly thresholdPercent: number;
+    // oxlint-disable-next-line no-unused-private-class-members -- configured but not applied yet
     private readonly criticalPercent: number;
     private readonly windowMinutes: number;
 

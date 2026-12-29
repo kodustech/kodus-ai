@@ -1,4 +1,9 @@
+import { environment } from '@libs/ee/configs/environment';
 import { createLogger } from '@libs/core/log/logger';
+import {
+    EMAIL_PROOF,
+    hasEmailProof,
+} from '@libs/identity/domain/user/email-proof';
 import {
     BadRequestException,
     HttpException,
@@ -76,7 +81,14 @@ export class ConfirmEmailUseCase implements IUseCase {
 
             // A link used again never changes the password: that is what
             // forgot-password is for.
-            if (user.status === STATUS.ACTIVE && user.emailVerifiedAt) {
+            // A record that does not say how the address was proven takes
+            // this link as its proof (a domain decision asked for it).
+            if (
+                user.status === STATUS.ACTIVE &&
+                hasEmailProof(user, true, {
+                    ssoDomainsProven: environment.API_CLOUD_MODE,
+                })
+            ) {
                 return {
                     message: 'Email already confirmed',
                     email: user.email,
@@ -97,6 +109,7 @@ export class ConfirmEmailUseCase implements IUseCase {
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: new Date(),
+                    emailVerifiedBy: EMAIL_PROOF.EMAIL,
                     password: await this.authService.hashPassword(password, 10),
                 },
             );

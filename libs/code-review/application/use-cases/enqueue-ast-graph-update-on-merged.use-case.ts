@@ -96,10 +96,12 @@ export class EnqueueAstGraphUpdateOnMergedUseCase implements IUseCase {
 
         let repo;
         try {
-            repo = await this.repositoryService.findByExternalId(
+            repo = await this.repositoryService.findForConnection({
                 platform,
-                repoExternalId,
-            );
+                externalId: repoExternalId,
+                teamId: organizationAndTeamData?.teamId,
+                integrationId: organizationAndTeamData?.integrationId,
+            });
         } catch (error) {
             this.logger.warn({
                 message: `[AST-GRAPH] Failed to lookup repository for merged PR#${prNumber}`,

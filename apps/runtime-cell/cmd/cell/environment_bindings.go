@@ -24,18 +24,40 @@ var errBindingsUnconfigured = errors.New("environment bindings: RUNTIME_OPENBAO_
 // keyFile: -cert and -key, re-read after each renewal), or
 // RUNTIME_OPENBAO_CLIENT_CERT_FILE and RUNTIME_OPENBAO_CLIENT_KEY_FILE when
 // both are set. With RUNTIME_OPENBAO_VIA_HUB (wss://hub) it reaches OpenBao
-// through the hub's vault relay, the hub verified against hubCA (-ca).
-func environmentBindingReader(certFile, keyFile, hubCA string) (agent.BindingReader, error) {
-	address := os.Getenv("RUNTIME_OPENBAO_ADDR")
+// through the hub's vault relay, the hub verified against hubCA (-ca). A fleet
+// host has none of them set: the vault its bootstrap named (vault_file.go) is
+// read, always through the hub it registered with (hubURL). viaHub says which.
+func environmentBindingReader(certFile, keyFile, hubCA, hubURL string) (reader agent.BindingReader, viaHub bool, err error) {
+	address, relay := os.Getenv("RUNTIME_OPENBAO_ADDR"), os.Getenv("RUNTIME_OPENBAO_VIA_HUB")
+	var recorded *vaultFile
 	if address == "" {
-		return nil, errBindingsUnconfigured
+		if recorded, err = readVaultFile(certFile); err != nil {
+			return nil, false, err
+		}
+		if recorded == nil {
+			return nil, false, errBindingsUnconfigured
+		}
+		address = recorded.Address
+		if relay, err = relayOrigin(hubURL); err != nil {
+			return nil, false, err
+		}
 	}
+	reader, err = bindingReaderAt(address, relay, recorded, certFile, keyFile, hubCA)
+	return reader, relay != "", err
+}
+
+func bindingReaderAt(address, relay string, recorded *vaultFile, certFile, keyFile, hubCA string) (agent.BindingReader, error) {
 	mount := os.Getenv("RUNTIME_OPENBAO_MOUNT")
 	if mount == "" {
 		mount = "runtime-kv"
 	}
 	var roots *x509.CertPool
-	if file := os.Getenv("RUNTIME_OPENBAO_CA_FILE"); file != "" {
+	if recorded != nil {
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM([]byte(recorded.CA)) {
+			return nil, errors.New("invalid OpenBao CA")
+		}
+	} else if file := os.Getenv("RUNTIME_OPENBAO_CA_FILE"); file != "" {
 		ca, err := os.ReadFile(file) //nolint:gosec // G304: file is the operator's RUNTIME_OPENBAO_CA_FILE
 		if err != nil {
 			return nil, err
@@ -57,12 +79,12 @@ func environmentBindingReader(certFile, keyFile, hubCA string) (agent.BindingRea
 		return nil, errors.New("the OpenBao client certificate does not load")
 	}
 	var dial func(context.Context, string, string) (net.Conn, error)
-	if hub := os.Getenv("RUNTIME_OPENBAO_VIA_HUB"); hub != "" {
+	if relay != "" {
 		hubRoots, err := tlsutil.Pool(hubCA)
 		if err != nil {
 			return nil, errors.New("the hub CA does not load")
 		}
-		if dial, err = injector.HubRelayDialer(hub, &tls.Config{RootCAs: hubRoots, GetClientCertificate: clientCert, MinVersion: tls.VersionTLS13}); err != nil {
+		if dial, err = injector.HubRelayDialer(relay, &tls.Config{RootCAs: hubRoots, GetClientCertificate: clientCert, MinVersion: tls.VersionTLS13}); err != nil {
 			return nil, errors.New("RUNTIME_OPENBAO_VIA_HUB must be wss://host[:port]")
 		}
 	}

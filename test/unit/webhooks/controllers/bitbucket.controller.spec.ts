@@ -41,6 +41,7 @@ describe('BitbucketController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'BITBUCKET',
+                signature: null,
                 event: 'pullrequest:created',
                 payload: { pullrequest: { id: 1 }, isDataCenterEvent: false },
             });
@@ -61,6 +62,7 @@ describe('BitbucketController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'BITBUCKET',
+                signature: null,
                 event: 'pullrequest:updated',
                 payload: { pullrequest: { id: 1 }, isDataCenterEvent: false },
             });
@@ -116,6 +118,7 @@ describe('BitbucketController', () => {
 
             expect(enqueueWebhookUseCase.execute).toHaveBeenCalledWith({
                 platformType: 'BITBUCKET',
+                signature: null,
                 event: 'pullrequest:comment_created',
                 payload: {
                     pullrequest: { id: 1 },

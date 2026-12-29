@@ -128,6 +128,22 @@ describe('ForgejoPullRequestHandler approval re-check', () => {
         },
     );
 
+    it('hands the signature the delivery carried to the context lookup', async () => {
+        const signature = { kind: 'hmac', digest: 'ab', rawBody: 'e30=' };
+
+        await (
+            await make()
+        ).execute({ ...labelEvent('label_updated'), signature } as any);
+
+        expect(webhookContextService.getContext.mock.calls).toEqual([
+            [
+                PlatformType.FORGEJO,
+                '12345',
+                expect.objectContaining({ signature }),
+            ],
+        ]);
+    });
+
     it('does not re-check a closed PR', async () => {
         const handler = await make();
 

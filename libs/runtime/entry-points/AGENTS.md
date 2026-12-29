@@ -5,7 +5,7 @@ What a diff can change at runtime and what a probe actually reached, decided by 
 ## Owns
 - The entry points of a diff: `extract.ts` `extractEntryPoints` (`http_route`, `job`, `cli`, `dependency_surface`, `unmapped`), `routesServedBy`, `changedLines`, the truncation marker `DIFF_TRUNCATED_MARKER_PATH`.
 - Which handlers a changed line outside every handler reaches: `helper-reach.ts` `helperReach`. Route tables of Remix and React Router: `route-table.ts` `routeTableRoutes`.
-- Coverage from the observer's request log: `coverage.ts` `routeShapeOf`, `requestMatchesEntryPoint`, `coveredEntryPoint`.
+- Coverage from the observer's request log: `coverage.ts` `routeShapeOf`, `requestMatchesEntryPoint`, `coveredEntryPoint`; `coverageOf` also counts the route a probe was planned for when it writes to it in its given requests and reads the effect elsewhere (an equal answer settles nothing), never a route it only passed through (a sign-in).
 - A diff with nothing to test: `no-effect.ts` `noRuntimeEffectOf`, `noEffectReason`, `codeChangedLines` (comments and layout only, documentation; JS/TS through the TypeScript parser, small lexers for Go and Python).
 - The link from a finding to the code: `diff-ref.ts` `diffRefOf`, `firstAddedLine`.
 - The changed lines the cell measures: `executable-lines.ts` `executableChangedLines` (added code rows of JS/TS files, new-side numbers; no comments, blank lines, tests or documentation; at most `MAX_EXERCISED_FILES` files and `MAX_EXERCISED_LINES_PER_FILE` lines each).

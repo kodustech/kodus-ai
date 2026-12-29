@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { EMAIL_PROOF } from '@libs/identity/domain/user/email-proof';
 
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 
@@ -17,7 +18,9 @@ import {
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { environment } from '@libs/ee/configs/environment';
 import { SSOProtocol } from '@libs/ee/sso/domain/interfaces/ssoConfig.interface';
+import { isPublicEmailDomain } from '@libs/ee/sso/utils/sso-domain-rules.util';
 import {
     ISSOConfigService,
     SSO_CONFIG_SERVICE_TOKEN,
@@ -51,6 +54,22 @@ export class SSOLoginUseCase implements IUseCase {
         private readonly ssoConfigService: ISSOConfigService,
     ) {}
 
+    private async domainHeldElsewhere(
+        domain: string,
+        organizationId: string,
+    ): Promise<boolean> {
+        const activeConfigs =
+            (await this.ssoConfigService.find({
+                protocol: SSOProtocol.SAML,
+                domains: [domain],
+                active: true,
+            })) || [];
+        return activeConfigs.some(
+            (config) =>
+                config.active && config.organization?.uuid !== organizationId,
+        );
+    }
+
     async execute(profile: any, organizationId: string) {
         try {
             const { email, firstName, lastName } = profile;
@@ -78,6 +97,24 @@ export class SSOLoginUseCase implements IUseCase {
                 throw new SSOLoginRejectedError(
                     SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
                     'SSO email domain is not configured for this organization',
+                );
+            }
+
+            // Cloud: the domain rules a configuration is saved under hold at
+            // sign-in too, so one saved before them signs in nobody on a
+            // public mailbox domain or on a domain another organization's
+            // active SSO also holds.
+            if (
+                environment.API_CLOUD_MODE &&
+                ((await this.domainHeldElsewhere(
+                    emailDomain,
+                    organizationId,
+                )) ||
+                    isPublicEmailDomain(emailDomain))
+            ) {
+                throw new SSOLoginRejectedError(
+                    SSOLoginRejection.EMAIL_DOMAIN_NOT_ALLOWED,
+                    'SSO email domain is not allowed for this organization',
                 );
             }
 
@@ -134,6 +171,8 @@ export class SSOLoginUseCase implements IUseCase {
                             ? STATUS.ACTIVE
                             : user.status,
                         emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+                        emailVerifiedBy:
+                            user.emailVerifiedBy ?? EMAIL_PROOF.SSO,
                         ...(firstProof && {
                             password: await this.authService.hashPassword(
                                 randomBytes(32).toString('base64'),

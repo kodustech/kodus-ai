@@ -23,6 +23,8 @@ type Git = Pick<RuntimeGitPort, 'readFileAtCommit' | 'readSubmoduleAtCommit'>;
 
 const SHA = /^[0-9a-f]{40}$/;
 const GITMODULES_MAX_BYTES = 64 * 1024;
+/** How many claims' tokens are asked for at once: each is a token per repository, and GitHub limits concurrent requests. */
+const TOKENS_AT_ONCE = 5;
 
 /** A setup or Run cannot get a submodule it needs: the message says which and why; no retry changes it. */
 export class SubmoduleUnavailableError extends ServiceUnavailableException {
@@ -176,9 +178,12 @@ export async function resolveSubmodules(git: Git, repo: Repo, checkout: RepoChec
         return { path, fullName, pins: {} as Record<string, string> };
     });
     for (const commit of commits) {
-        const urls = commit === setupSha ? setupUrls : await urlsAt(commit);
-        for (const t of targets) {
-            const pin = await git.readSubmoduleAtCommit({ ...repo, path: t.path, sha: commit });
+        const [urls, pins] = await Promise.all([
+            commit === setupSha ? setupUrls : urlsAt(commit),
+            Promise.all(targets.map((t) => git.readSubmoduleAtCommit!({ ...repo, path: t.path, sha: commit }))),
+        ]);
+        for (const [i, t] of targets.entries()) {
+            const pin = pins[i];
             if (pin === 'unsupported_platform') throw new SubmoduleUnavailableError(UNSUPPORTED);
             if (!pin) {
                 if (commit === setupSha) throw new SubmoduleUnavailableError(`The recipe lists the submodule ${t.path}, which is not a submodule at ${commit.slice(0, 12)}`);
@@ -228,15 +233,36 @@ export class SubmoduleAwareRepoTokenIssuer implements RuntimeRepoTokenIssuer {
     async issue(input: Repo & { checkout?: RepoCheckout }): Promise<string> {
         const { checkout, ...repo } = input;
         const token = await this.base.issue(repo);
-        if (!checkout) return token;
+        return this.bundle(repo, token, await this.submodulesOf(repo, checkout));
+    }
+
+    /**
+     * The tokens of a suite's claims. The commits are the same for all of them, so their submodules are resolved once; each claim
+     * still gets tokens of its own (the cell revokes them after its download). One after the other, resolving again each time, 13
+     * tokens of a repository with three submodules held every suite request about 45 s (prod 2026-12-22).
+     */
+    async issueMany(input: Repo & { checkout?: RepoCheckout }, count: number): Promise<string[]> {
+        const { checkout, ...repo } = input;
+        const subs = await this.submodulesOf(repo, checkout);
+        const out: string[] = [];
+        for (let at = 0; at < count; at += TOKENS_AT_ONCE) {
+            out.push(...(await Promise.all(Array.from({ length: Math.min(TOKENS_AT_ONCE, count - at) }, async () => this.bundle(repo, await this.base.issue(repo), subs)))));
+        }
+        return out;
+    }
+
+    private async submodulesOf(repo: Repo, checkout: RepoCheckout | undefined): ReturnType<typeof resolveSubmodules> {
+        if (!checkout) return [];
         // A setup record a caller passes (a suite's serving setup) counts only once active, as the one read for `environmentId`.
         const setup = checkout.setup !== undefined || !checkout.environmentId || !this.setups ? activeSetupOf(checkout.setup) : await this.servingOf(repo.organizationId, checkout.environmentId);
-        const subs = await resolveSubmodules(this.git, repo, { ...checkout, setup });
+        return resolveSubmodules(this.git, repo, { ...checkout, setup });
+    }
+
+    private async bundle(repo: Repo, token: string, subs: Awaited<ReturnType<typeof resolveSubmodules>>): Promise<string> {
         if (!subs.length) return token;
-        const bundled: BundledSubmodule[] = [];
         const issueFor = this.base.issueForSubmodule?.bind(this.base);
         if (!issueFor) throw new SubmoduleUnavailableError('The recipe lists submodules, and this deployment cannot issue their download tokens');
-        for (const s of subs) bundled.push({ ...s, token: await issueFor({ ...repo, fullName: s.fullName, path: s.path }) });
+        const bundled: BundledSubmodule[] = await Promise.all(subs.map(async (s) => ({ ...s, token: await issueFor({ ...repo, fullName: s.fullName, path: s.path }) })));
         return bundleRepoToken(token, bundled);
     }
 }

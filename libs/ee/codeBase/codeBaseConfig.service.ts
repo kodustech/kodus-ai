@@ -101,7 +101,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         // Unused since fine-tuning left; kept so the evals that build this
         // service by position keep the same arguments on both sides.
         @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
-        private readonly organizationParametersService: IOrganizationParametersService,
+        organizationParametersService: IOrganizationParametersService,
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService: IParametersService,
         @Inject(forwardRef(() => KODY_RULES_SERVICE_TOKEN))

@@ -19,7 +19,7 @@ import {
     type RuntimeGitPort,
     type RuntimeReleaseGate,
 } from '../domain/ports';
-import { isSetupInFlight, RUNTIME_PUSH_SETUP_CONFIG, RUNTIME_PUSH_SETUP_LEDGER, setupShaOf, type PushSetupConfig, type PushSetupLedger } from '../domain/push-setup';
+import { isSetupInFlight, latestSetupAskedAt, pushSetupSpacingMs, RUNTIME_PUSH_SETUP_CONFIG, RUNTIME_PUSH_SETUP_LEDGER, setupShaOf, type PushSetupConfig, type PushSetupLedger } from '../domain/push-setup';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { RuntimeSetupRequester } from './runtime-setup-requester.service';
 
@@ -56,7 +56,12 @@ export type PushSetupSkip =
     /** The environment's setup already is at the commit. */
     | 'already_at_sha'
     /** The environment's setups for today are spent: the commit is dropped; "Set up again" still works. */
-    | 'budget_spent';
+    | 'budget_spent'
+    /** The latest setup was asked for less than pushSetupSpacingMs ago: the newest commit waits as pending for the drain. */
+    | 'spaced';
+
+/** Skips that leave the commit pending: the drain asks for it later. */
+const WAITS: ReadonlySet<PushSetupSkip> = new Set(['coalesced', 'spaced']);
 
 export type PushSetupOutcome = { action: 'requested'; environmentId: string; sha: string } | { action: 'skipped'; reason: PushSetupSkip; environmentId?: string };
 
@@ -69,8 +74,9 @@ export type PushSetupOutcome = { action: 'requested'; environmentId: string; sha
  * read from the Git API (ADR-057). A PR, a fork, a tag or another branch never gets here (a fork is another
  * repository, which is in no environment). Pushes are coalesced per environment through the ledger: the newest commit
  * is kept as pending, and one setup is asked for it when none is queued or running; the cron drains what a running
- * setup held back. Setups started this way are counted per environment per UTC day (API_RUNTIME_PUSH_SETUP_DAILY_LIMIT);
- * a manual "Set up again" is never counted. The setup itself is the one the screen asks for (RuntimeSetupRequester),
+ * setup held back. Setups started this way are counted per environment per UTC day (API_RUNTIME_PUSH_SETUP_DAILY_LIMIT)
+ * and spread over it (pushSetupSpacingMs after the latest setup asked for, whoever asked); a manual "Set up again" is
+ * never counted nor held. The setup itself is the one the screen asks for (RuntimeSetupRequester),
  * so it is budgeted and blocked like any other.
  */
 @Injectable()
@@ -209,7 +215,7 @@ export class RuntimeDefaultBranchPushSetup {
                 }
                 const outcome = await this.settle(env, p.sha, { repositoryId, isPrimary: repositoryId === env.repositoryId }, 'drain');
                 if (outcome.action === 'requested') requested++;
-                else if (outcome.reason !== 'coalesced') skipped++;
+                else if (!WAITS.has(outcome.reason)) skipped++;
             } catch (error) {
                 this.logger.error({
                     message: 'Runtime push setup: draining an environment failed',
@@ -248,6 +254,20 @@ export class RuntimeDefaultBranchPushSetup {
         if (event === 'push') await this.ledger.markPending(key, pending, at);
         // Queued or running at another commit: the newest commit waits as pending and runs once after it.
         if (inFlight) return skip('coalesced');
+        // The day's setups are spread over the day, so a repository that pushes all day does not spend them by mid-morning
+        // (or on setups that fail in seconds) and leave its template behind main until the next UTC day. A recipe change
+        // is not held: the environment is wrong until it is set up again.
+        const spacing = pushSetupSpacingMs(this.config.dailyLimit);
+        const lastAsked = latestSetupAskedAt(env.setupRequestedAt, record);
+        if (!configurationOnly && configurationMatches && spacing !== null && lastAsked !== undefined && at.getTime() - lastAsked < spacing) {
+            if (event === 'drain') return skip('spaced');
+            this.logger.log({
+                message: 'Runtime push setup: spaced, the commit waits for the drain',
+                context: RuntimeDefaultBranchPushSetup.name,
+                metadata: { ...key, sha, lastAskedAt: new Date(lastAsked).toISOString(), spacingMs: spacing },
+            });
+            return skip('spaced');
+        }
 
         const claim = await this.ledger.claim(key, at, this.config.dailyLimit);
         if (claim.status === 'none') return skip('coalesced');

@@ -5,7 +5,7 @@ import { runtimePushOutboxMessage, type RuntimeDefaultBranchPushObserved } from 
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
 import { RuntimeDefaultBranchPushSetup } from '../application/default-branch-push-setup.service';
 import { RuntimeEnvironmentMembers, primaryOf } from '../application/environment-members.service';
-import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, PUSH_SETUP_STALE_MS } from '../domain/push-setup';
+import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, PUSH_SETUP_STALE_MS, pushSetupSpacingMs } from '../domain/push-setup';
 import type { DefaultBranchHead, ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { InMemoryPushSetupLedger } from '../testing';
 import { FakeOutbox, clock, config, NOW, ORG, REPO, runtimeReleaseGate, SHA, TEAM } from './fixtures';
@@ -105,7 +105,7 @@ describe('a push to an environment default branch sets it up again', () => {
         const requester = new RuntimeSetupRequester(store as any, git as unknown as RuntimeGitPort, { issue: async () => 'fixture' }, outbox as any, clock, config());
         const service = new RuntimeDefaultBranchPushSetup(
             new InMemoryPushSetupLedger(), store, RuntimeEnvironmentMembers.primaryOnly(store), git,
-            { get: async () => record() }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, catalog,
+            { get: async () => record({ requestedAt: iso(NOW.getTime() - 86_400_000) }) }, requester, runtimeReleaseGate(true), { dailyLimit: 2 }, clock, catalog,
         );
         expect(await outcomes(service, push({ branch: 'feature' }))).toEqual(['not_default_branch']);
         expect(git.readFileAtCommit).not.toHaveBeenCalled();
@@ -188,7 +188,8 @@ describe('a push to an environment default branch sets it up again', () => {
     });
 
     it('the newest commit runs once after the running setup finishes, however many pushes came meanwhile', async () => {
-        const t = setup();
+        let now = NOW;
+        const t = setup({ now: () => now });
         await t.svc.onPush(push());
         // Two more pushes while the first setup runs.
         t.setRecord(record({ state: 'setting_up', sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }));
@@ -198,9 +199,11 @@ describe('a push to an environment default branch sets it up again', () => {
         await t.svc.onPush(push({ headSha: THIRD_SHA }));
         expect(await t.ledger.listPending(10)).toEqual([{ ...KEY, sha: THIRD_SHA }]);
         expect(t.requested).toHaveLength(1);
-        // The first setup is done; the drain asks once for what is pending.
+        // The first setup is done; the drain asks once for what is pending, once the day's spacing has passed.
         t.setRecord(record({ state: 'active', sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }));
         t.finishSetup();
+        expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 0, skipped: 0 });
+        now = new Date(NOW.getTime() + pushSetupSpacingMs(DEFAULT_PUSH_SETUP_DAILY_LIMIT)!);
         expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 1, skipped: 0 });
         expect(t.requested).toHaveLength(2);
         expect(await t.svc.drain(10)).toEqual({ pending: 0, requested: 0, skipped: 0 });
@@ -208,11 +211,15 @@ describe('a push to an environment default branch sets it up again', () => {
 
     it('a setup that ends blocked or failed still gets its follow-up for the newest commit', async () => {
         for (const state of ['blocked', 'failed'] as const) {
-            const t = setup({ record: record({ state: 'setting_up', sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }), env: env({ state: 'setup_requested', setupRequestedAt: NOW.toISOString() }) });
+            let now = NOW;
+            const t = setup({ now: () => now, record: record({ state: 'setting_up', sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }), env: env({ state: 'setup_requested', setupRequestedAt: NOW.toISOString() }) });
             t.setHead(NEW_SHA);
             expect(await outcomes(t.svc, push({ headSha: NEW_SHA }))).toEqual(['coalesced']);
             t.setRecord(record({ state: state as never, sha: SHA, requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString() }));
             t.finishSetup();
+            // A setup that failed in seconds is not followed at once: the next waits out the spacing.
+            expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 0, skipped: 0 });
+            now = new Date(NOW.getTime() + pushSetupSpacingMs(DEFAULT_PUSH_SETUP_DAILY_LIMIT)!);
             expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 1, skipped: 0 });
             expect(t.requested).toHaveLength(1);
         }
@@ -233,18 +240,40 @@ describe('a push to an environment default branch sets it up again', () => {
 
     it('a setup nobody has touched for hours does not hold the push back', async () => {
         const stale = iso(NOW.getTime() - PUSH_SETUP_STALE_MS - 60_000);
-        const t = setup({ record: record({ state: 'setting_up', sha: 'e'.repeat(40), updatedAt: stale }), env: env({ state: 'setup_requested', setupRequestedAt: stale }) });
+        const t = setup({ record: record({ state: 'setting_up', sha: 'e'.repeat(40), requestedAt: stale, updatedAt: stale }), env: env({ state: 'setup_requested', setupRequestedAt: stale }) });
         expect(await outcomes(t.svc)).toEqual(['requested']);
     });
 
-    it('the daily budget stops the push after the limit, and a new UTC day starts it again', async () => {
+    it('pushes all day start one setup per 24h / limit at most, and the newest commit waits for the drain', async () => {
+        let now = NOW;
+        const t = setup({ dailyLimit: 3, now: () => now });
+        const at = (h: number) => (now = new Date(NOW.getTime() + h * 3_600_000));
+        expect(await outcomes(t.svc, push({ headSha: '0'.repeat(40) }))).toEqual(['requested']);
+        t.finishSetup();
+        // A setup that failed in seconds, or one that took minutes: either way the next push waits out 8 hours.
+        at(1);
+        t.setHead('1'.repeat(40));
+        expect(await outcomes(t.svc, push({ headSha: '1'.repeat(40) }))).toEqual(['spaced']);
+        expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 0, skipped: 0 });
+        at(2);
+        t.setHead('2'.repeat(40));
+        expect(await outcomes(t.svc, push({ headSha: '2'.repeat(40) }))).toEqual(['spaced']);
+        expect(await t.ledger.listPending(10)).toEqual([{ ...KEY, sha: '2'.repeat(40) }]);
+        at(8);
+        expect(await t.svc.drain(10)).toEqual({ pending: 1, requested: 1, skipped: 0 });
+        expect(t.requested).toHaveLength(2);
+        expect(await t.ledger.listPending(10)).toEqual([]);
+    });
+
+    it('the daily count still bounds the day, and a new UTC day starts it again', async () => {
         let now = NOW;
         const t = setup({ dailyLimit: 2, now: () => now });
-        for (let i = 0; i < 3; i++) {
-            expect(await outcomes(t.svc, push({ headSha: String(i).repeat(40) }))).toEqual([i < 2 ? 'requested' : 'budget_spent']);
-            t.finishSetup();
+        const key = { organizationId: ORG, environmentId: 'env-1' };
+        for (const sha of ['8', '9']) {
+            await t.ledger.markPending(key, sha.repeat(40), now);
+            await t.ledger.claim(key, now, 2);
         }
-        expect(t.requested).toHaveLength(2);
+        expect(await outcomes(t.svc)).toEqual(['budget_spent']);
         // The skipped commit is dropped, not retried by the drain.
         expect(await t.svc.drain(10)).toMatchObject({ pending: 0 });
         now = new Date(NOW.getTime() + 24 * 3_600_000);

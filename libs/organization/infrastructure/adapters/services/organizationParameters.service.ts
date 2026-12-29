@@ -1,8 +1,6 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 
-import { createLogger } from '@libs/core/log/logger';
-
 import {
     ConfigValueMerge,
     IOrganizationParametersRepository,
@@ -17,8 +15,6 @@ import { BYOKConfig, isByokConfig } from '@libs/llm/byok-config';
 
 @Injectable()
 export class OrganizationParametersService implements IOrganizationParametersService {
-    private readonly logger = createLogger(OrganizationParametersService.name);
-
     constructor(
         @Inject(ORGANIZATION_PARAMETERS_REPOSITORY_TOKEN)
         private readonly organizationParametersRepository: IOrganizationParametersRepository,

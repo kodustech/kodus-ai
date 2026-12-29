@@ -367,6 +367,21 @@ describe('recent reviews (#2066)', () => {
             expect(line(results, 'reviews.full')).toBeUndefined();
         });
 
+        it('failed Heavy lenses get their own line, not other_losses (#2364)', async () => {
+            const lensesFailed = (): ReviewRun => ({
+                ...full(),
+                warningKinds: ['HEAVY_LENSES_FAILED'],
+            });
+            const results = await recentReviewsCheck(
+                deps({ list: [...runs(7), ...runs(3, lensesFailed)] }),
+            ).run(ctx());
+
+            expect(line(results, 'reviews.heavy_lenses')).toMatchObject({
+                title: '3 of 10 reviews ran Heavy mode with some specialist lenses failing.',
+            });
+            expect(line(results, 'reviews.other_losses')).toBeUndefined();
+        });
+
         it('a kind no line explains is still a loss, never "ran in full"', async () => {
             const lost = (): ReviewRun => ({
                 ...full(),

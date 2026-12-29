@@ -32,7 +32,36 @@ export const isConnectionScopedReadPolicy = (handler: unknown): boolean =>
     (handler as Record<symbol, unknown>)[CONNECTION_SCOPED_READ] === true;
 
 const getNestedValue = (obj: any, path: string): any => {
+    if (!path) return undefined;
     return path.split('.').reduce((acc, key) => acc?.[key], obj);
+};
+
+/**
+ * The repository id a policy checks, read only from the request sources the
+ * policy names. A source without a key is never read, so a value sent where
+ * the handler does not look cannot satisfy the check; and only a single
+ * string or number counts, so a list cannot match one allowed id while the
+ * handler acts on another.
+ */
+const readRepoId = (
+    request: any,
+    key: { params?: string; query?: string; body?: string } | undefined,
+): string | number | undefined => {
+    const sources: Array<[unknown, string | undefined]> = [
+        [request?.params, key?.params],
+        [request?.query, key?.query],
+        [request?.body, key?.body],
+    ];
+    for (const [source, path] of sources) {
+        if (!path) continue;
+        const value = getNestedValue(source, path);
+        if (value === undefined || value === null || value === '') continue;
+        if (typeof value === 'string' || typeof value === 'number') {
+            return value;
+        }
+        return undefined;
+    }
+    return undefined;
 };
 
 export const extractReposFromAbility = (
@@ -172,9 +201,7 @@ export const checkRepoPermissions = (params: {
         }
 
         const repoId =
-            getNestedValue(request?.params, repo.key?.params || '') ||
-            getNestedValue(request?.query, repo.key?.query || '') ||
-            getNestedValue(request?.body, repo.key?.body || '') ||
+            readRepoId(request, repo.key) ||
             (typeof repo.custom === 'function' ? repo.custom() : repo.custom) ||
             null;
 
@@ -190,6 +217,22 @@ export const checkRepoPermissions = (params: {
         return ability.can(action, subject as any);
     };
 };
+
+/** The record of a setting that belongs to the workspace, not to one repository. */
+export const WORKSPACE_SETTINGS = 'global';
+
+/**
+ * Like checkRepoPermissions, for a setting that belongs to the workspace: the
+ * grant asked is the one on the workspace's own record, whatever repository
+ * the request names. A grant limited to assigned repositories does not hold
+ * it, unless the role's policy marks it `global`.
+ */
+export const checkWorkspacePermissions = (params: {
+    action: Action;
+    resource: ResourceType;
+    status?: STATUS[];
+}): PolicyHandlerCallback =>
+    checkRepoPermissions({ ...params, repo: { custom: WORKSPACE_SETTINGS } });
 
 export const checkRole = (params: {
     role: Role;

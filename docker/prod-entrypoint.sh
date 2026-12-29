@@ -55,7 +55,7 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
   echo "▶ Running OLTP migrations (PROD)..."
   # Use node with compiled migrations in prod
   if [ -f "dist/libs/core/infrastructure/database/typeorm/ormconfig.js" ]; then
-      npm run migration:run:prod
+      node -r ./tsconfig-paths-bootstrap.js ./node_modules/typeorm/cli.js migration:run -d dist/libs/core/infrastructure/database/typeorm/ormconfig.js
   else
       echo "⚠️ Migration config not found at dist/libs/core/infrastructure/database/typeorm/ormconfig.js. Skipping."
   fi
@@ -63,14 +63,14 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
   echo "▶ Ensuring analytics schema exists (PROD)..."
   # See dev-entrypoint.sh for rationale. Idempotent.
   if [ -f "dist/scripts/analytics/ensure-schema.cli.js" ]; then
-      npm run analytics:ensure-schema:prod
+      node -r ./tsconfig-paths-bootstrap.js dist/scripts/analytics/ensure-schema.cli.js
   else
       echo "⚠️ ensure-schema CLI not found in dist/. Skipping (migration may fail on first boot)."
   fi
 
   echo "▶ Running analytics warehouse migrations (PROD)..."
   if [ -f "dist/libs/ee/analytics-warehouse/infrastructure/ormconfig.js" ]; then
-      npm run analytics:migration:run:prod
+      node -r ./tsconfig-paths-bootstrap.js ./node_modules/typeorm/cli.js migration:run -d dist/libs/ee/analytics-warehouse/infrastructure/ormconfig.js
   else
       echo "⚠️ Analytics ormconfig not found at dist/libs/ee/analytics-warehouse/infrastructure/ormconfig.js. Skipping."
   fi
@@ -84,7 +84,7 @@ fi
 if [ "$RUN_SEEDS" = "true" ]; then
   echo "▶ Running Seeds (PROD)..."
   # Seeds might also need a prod version if they rely on TS
-  npm run seed:prod
+  node -r ./tsconfig-paths-bootstrap.js dist/libs/core/infrastructure/database/typeorm/seed/seed.js
 else
   echo "▶ Skipping seeds (RUN_SEEDS=$RUN_SEEDS)"
 fi

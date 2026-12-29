@@ -48,8 +48,10 @@ import {
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import {
     currentApprovalDecision,
+    isDecidedRun,
     newestDecidedRun,
 } from '@libs/code-review/domain/approval/pr-decision-view';
+import { reviewedHeadSha } from '../services/kody-rules-reuse.service';
 import { Inject } from '@nestjs/common';
 
 type ApprovalAttempt = {
@@ -82,6 +84,27 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         super();
     }
 
+    /** The PR's ten newest code review runs, newest first. */
+    private async recentRuns(context: CodeReviewPipelineContext) {
+        const { data } =
+            await this.executions!.findPullRequestExecutionsByOrganizationAndTeam(
+                {
+                    organizationAndTeamData: {
+                        organizationId:
+                            context.organizationAndTeamData.organizationId,
+                        teamId: context.organizationAndTeamData.teamId,
+                    },
+                    repositoryIds: [context.repository.id],
+                    automationType: AutomationType.AUTOMATION_CODE_REVIEW,
+                    pullRequestNumber: context.pullRequest.number,
+                    order: 'DESC',
+                    skip: 0,
+                    take: 10,
+                },
+            );
+        return data;
+    }
+
     /**
      * Kody's own earlier decision on this PR was an approval, so its comment
      * says approved and the approval on the PR is the one it made. An approval
@@ -111,22 +134,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             kindOf(context.pipelineMetadata?.lastExecution);
         if (!this.executions) return fromLastExecution();
         try {
-            const { data } =
-                await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
-                    {
-                        organizationAndTeamData: {
-                            organizationId:
-                                context.organizationAndTeamData.organizationId,
-                            teamId: context.organizationAndTeamData.teamId,
-                        },
-                        repositoryIds: [context.repository.id],
-                        automationType: AutomationType.AUTOMATION_CODE_REVIEW,
-                        pullRequestNumber: context.pullRequest.number,
-                        order: 'DESC',
-                        skip: 0,
-                        take: 10,
-                    },
-                );
+            const data = await this.recentRuns(context);
             const previous = newestDecidedRun(data);
             return previous
                 ? kindOf(previous.dataExecution)
@@ -143,8 +151,63 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
     }
 
     /**
-     * An out-of-scope run under named policies does not dismiss the approval
-     * on the PR. When that approval is Kody's (the run before approved or kept
+     * Whether Kody's approval on the PR was given on the commits this run
+     * reviewed. The approving run is the newest one that decided, passing
+     * over the out-of-scope runs that left its approval in place.
+     *
+     * Only a known approval of the same head and base counts: with no
+     * approving run on record, or when the runs cannot be read, the answer is
+     * no, and the caller withdraws whatever approval of Kody's is there.
+     */
+    private async approvalIsOfReviewedCommits(
+        context: CodeReviewPipelineContext,
+    ): Promise<boolean> {
+        const head =
+            context.approvalDecision?.reviewedHeadSha ??
+            reviewedHeadSha(context);
+        const base =
+            context.approvalDecision?.reviewedBaseSha ??
+            context.pullRequest?.base?.sha;
+        if (!head) return false;
+
+        let decided: Array<Record<string, any> | null | undefined>;
+        if (!this.executions) {
+            decided = [context.pipelineMetadata?.lastExecution];
+        } else {
+            try {
+                const data = await this.recentRuns(context);
+                decided = data
+                    .filter(isDecidedRun)
+                    .map((run) => run.dataExecution);
+            } catch (error) {
+                this.logger.warn({
+                    message:
+                        'Could not read which commits Kody approved; treating its approval as given on other commits',
+                    context: this.stageName,
+                    error,
+                });
+                return false;
+            }
+        }
+
+        for (const data of decided) {
+            const decision = currentApprovalDecision(data);
+            if (decision?.approvalStands === true) continue;
+            return (
+                decision?.kind === 'approve' &&
+                decision.reviewedHeadSha === head &&
+                (!base ||
+                    !decision.reviewedBaseSha ||
+                    decision.reviewedBaseSha === base)
+            );
+        }
+        return false;
+    }
+
+    /**
+     * An out-of-scope run under named policies does not dismiss an approval
+     * of the commits it reviewed (a policy was edited, the PR is the same).
+     * When that approval is Kody's (the run before approved or kept
      * it), the decision says so, so a later review that finds the approval
      * still there knows it is Kody's and not a person's.
      */
@@ -218,9 +281,13 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 context.approvalDecision?.kind === 'out-of-scope')
         ) {
             try {
+                // Under named policies a PR that matches none keeps Kody's
+                // approval only while it is the PR that was approved: a
+                // policy edit does not withdraw it, commits pushed since do.
                 const policyNoMatch =
                     usesNamedApprovalPolicies(codeReviewConfig) &&
-                    context.approvalDecision.kind === 'out-of-scope';
+                    context.approvalDecision.kind === 'out-of-scope' &&
+                    (await this.approvalIsOfReviewedCommits(context));
                 const dismissed = policyNoMatch
                     ? 0
                     : await this.codeManagementService.dismissOwnPullRequestApprovals(

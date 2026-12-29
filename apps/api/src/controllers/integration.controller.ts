@@ -49,10 +49,13 @@ import {
 } from '../dtos/api-response.dto';
 import { IntegrationCloneResponseDto } from '../dtos/integration-response.dto';
 import { SetConnectionAccessDto } from '../dtos/connection-access.dto';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('Integration')
 @ApiBearerAuth('jwt')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('integration')
 export class IntegrationController {
     constructor(

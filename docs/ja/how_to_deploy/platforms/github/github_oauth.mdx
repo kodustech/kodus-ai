@@ -42,4 +42,6 @@ WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
 WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
 ```
 
-変更を適用するためにWebアプリケーションを再起動してください。
+これらの変数はWebアプリケーションとAPIの両方が読み取ります。それぞれに個別の環境がある場合（例：Helmチャートのサービスごとの`extraEnv`）は、両方に設定してください。
+
+変更を適用するためにWebアプリケーションとAPIを再起動してください。

@@ -17,6 +17,7 @@ import {
     MCP_MANAGER_TOKEN_ISSUER,
 } from '@libs/mcp-server/utils/mcp-auth.constants';
 
+import { withoutHeaderValues } from '../../modules/integrations/header-values';
 import { SessionUserReader } from '../auth/session-user.reader';
 
 /**
@@ -154,10 +155,5 @@ export function withCredentialsFor<T>(
     if (!headers || typeof headers !== 'object') {
         return integration;
     }
-    return {
-        ...integration,
-        headers: Object.fromEntries(
-            Object.keys(headers).map((key) => [key, '']),
-        ),
-    };
+    return { ...integration, headers: withoutHeaderValues(headers) };
 }

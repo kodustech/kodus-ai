@@ -38,6 +38,13 @@ async function setup() {
             truncated: false,
         })),
         listFilesAtCommit: jest.fn(async () => ['changed.ts', 'base-only.ts']),
+        listFileCommits: jest.fn(async () => [
+            {
+                sha: 'e'.repeat(40),
+                date: '2026-01-02T00:00:00Z',
+                message: 'fix: one\n\nbody',
+            },
+        ]),
         readFileAtCommit: jest.fn(async (i: any) =>
             i.path === '.env'
                 ? 'TOKEN=supersecret\nPORT=3000'
@@ -51,6 +58,104 @@ async function setup() {
     return { uc, git, r, auth, call, scope };
 }
 describe('product-scoped planner source', () => {
+    it('reads the history of a changed file at the base commit, and of no other file', async () => {
+        const h = await setup();
+        expect(
+            await h.call({ op: 'history', path: 'changed.ts', limit: 5 }),
+        ).toEqual({
+            commits: [
+                {
+                    sha: 'e'.repeat(40),
+                    date: '2026-01-02T00:00:00Z',
+                    subject: 'fix: one',
+                },
+            ],
+        });
+        expect(h.git.listFileCommits).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sha: BASE_SHA,
+                repositoryId: h.r.repositoryId,
+                path: 'changed.ts',
+                limit: 5,
+            }),
+        );
+        await expect(
+            h.call({ op: 'history', path: 'base-only.ts', limit: 5 }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('pages the base tree and reads many base files as single reads show them, never a path outside the repository', async () => {
+        const h = await setup();
+        const many = Array.from({ length: 5_001 }, (_, i) => `src/f${i}.ts`);
+        h.git.listFilesAtCommit.mockResolvedValue(many);
+        const first: any = await h.call({ op: 'tree', offset: 0 });
+        expect(first).toMatchObject({ next: 5_000 });
+        const second: any = await h.call({ op: 'tree', offset: first.next });
+        expect([...first.paths, ...second.paths]).toEqual(many);
+        expect(second.next).toBeUndefined();
+        const got: any = await h.call({
+            op: 'files',
+            paths: ['.env', 'a.ts', '../out.ts'],
+            maxBytes: 1000,
+        });
+        expect(JSON.stringify(got)).not.toContain('supersecret');
+        expect(got.files.map((f: any) => [f.path, f.text === null])).toEqual(
+            expect.arrayContaining([
+                ['.env', false],
+                ['a.ts', false],
+                ['../out.ts', true],
+            ]),
+        );
+        expect(h.git.readFileAtCommit).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sha: BASE_SHA,
+                repositoryId: h.r.repositoryId,
+            }),
+        );
+        expect(h.git.readFileAtCommit).not.toHaveBeenCalledWith(
+            expect.objectContaining({ path: '../out.ts' }),
+        );
+        await expect(
+            h.call({
+                op: 'files',
+                side: 'head',
+                paths: ['a.ts'],
+                maxBytes: 10,
+            }),
+        ).rejects.toThrow('Invalid planner source request');
+        await expect(
+            h.call(
+                { op: 'files', paths: ['a.ts'], maxBytes: 10 },
+                h.auth({ organizationId: OTHER_ORG }),
+            ),
+        ).rejects.toThrow();
+        await expect(
+            h.call(
+                { op: 'tree', offset: 0 },
+                h.auth({ organizationId: OTHER_ORG }),
+            ),
+        ).rejects.toThrow();
+    });
+
+    it('answers what fits of a batch, always at least one file', async () => {
+        const h = await setup();
+        h.git.readFileAtCommit.mockResolvedValue('x'.repeat(150_000));
+        const got: any = await h.call({
+            op: 'files',
+            paths: ['a.ts', 'b.ts', 'c.ts'],
+            maxBytes: 200_000,
+        });
+        expect(got.files).toHaveLength(1);
+        // Alone past the answer's bound once escaped: cut, not refused.
+        h.git.readFileAtCommit.mockResolvedValue('"\n'.repeat(120_000));
+        const big: any = await h.call({
+            op: 'files',
+            paths: ['d.ts'],
+            maxBytes: 256 * 1024,
+        });
+        expect(big.files[0].text).toContain('[cut]');
+    });
+
     it('reads exact base/head commits without allowing caller-selected repositories or SHAs', async () => {
         const h = await setup();
         expect(await h.call({ op: 'context' })).toMatchObject({
@@ -162,5 +267,24 @@ describe('product-scoped planner source', () => {
         expect(JSON.stringify(error.getResponse())).not.toContain(
             'PRIVATE_GIT_DIAGNOSTIC',
         );
+    });
+});
+
+describe('a batch of base files', () => {
+    const files = ['a.ts', 'gen/big.ts', 'b.ts'];
+    it.each([(p: string) => `${p} is 2000000 bytes, more than 1048576`, (p: string) => `${p} is larger than 1048576 bytes`, (p: string) => `File ${p} is larger than 1048576 bytes`])('keeps the readable ones when one is too large, and says how many calls it took', async (words) => {
+        const h = await setup();
+        h.git.readFileAtCommit.mockImplementation(async (i: any) => {
+            if (i.path === 'gen/big.ts') throw new Error(words(i.path));
+            return 'text';
+        });
+        const out = (await h.call({ op: 'files', paths: files, maxBytes: 1000 })) as any;
+        expect(Object.fromEntries(out.files.map((f: any) => [f.path, f.text]))).toEqual({ 'a.ts': 'text', 'gen/big.ts': null, 'b.ts': 'text' });
+        expect(out.singleReads).toBe(3);
+    });
+    it('still fails when the platform does', async () => {
+        const h = await setup();
+        h.git.readFileAtCommit.mockRejectedValue(new Error('502 from the platform'));
+        await expect(h.call({ op: 'files', paths: files, maxBytes: 1000 })).rejects.toThrow('Repository source unavailable');
     });
 });

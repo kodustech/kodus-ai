@@ -42,4 +42,6 @@ WEB_OAUTH_GITHUB_CLIENT_ID="your_client_id_here"
 WEB_OAUTH_GITHUB_CLIENT_SECRET="your_client_secret_here"
 ```
 
-重启 Web 应用以生效。
+Web 应用和 API 都会读取这些变量。如果两者使用各自的环境（例如 Helm chart 中按服务设置的 `extraEnv`），请在两者上都进行设置。
+
+重启 Web 应用和 API 以生效。

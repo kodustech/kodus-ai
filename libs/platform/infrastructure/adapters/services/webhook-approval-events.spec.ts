@@ -12,6 +12,8 @@ jest.mock('@llamaduck/forgejo-ts', () => ({
     repoCreateHook: (...args: unknown[]) => forgejoCreateHook(...args),
 }));
 
+import { deriveWebhookSecret } from '@libs/common/utils/webhooks/webhookSignature';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
 import { BitbucketCloudService } from './bitbucket/bitbucket-cloud.service';
@@ -21,7 +23,8 @@ import { GithubService } from './github/github.service';
 /**
  * The approval re-check starts from events Kodus's repository hook must be
  * subscribed to: a new hook gets them, and an existing one is updated to them
- * the next time the hook is ensured.
+ * the next time the hook is ensured, whether or not that also puts the
+ * repository's secret on it (webhook-secret-install.spec.ts).
  */
 
 const URL_ = 'https://kodus.example/webhook';
@@ -66,6 +69,30 @@ const quiet = (service: any) =>
         value: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
     });
 
+const secretOf = (platformType: PlatformType, repositoryId: string) =>
+    deriveWebhookSecret({ platformType, repositoryId });
+const signing = (on: boolean) => {
+    process.env.CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE = String(on);
+};
+
+const ENV = [
+    'CODE_MANAGEMENT_WEBHOOK_TOKEN',
+    'CODE_MANAGEMENT_WEBHOOK_SECRET_UPGRADE',
+    'GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK',
+] as const;
+const previousEnv = ENV.map((name) => [name, process.env[name]] as const);
+
+beforeEach(() => {
+    process.env.CODE_MANAGEMENT_WEBHOOK_TOKEN = 'root-webhook-token';
+    signing(false);
+});
+afterAll(() => {
+    for (const [name, value] of previousEnv) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+    }
+});
+
 describe('GitHub token hook', () => {
     const make = (existing?: { events: string[] }) => {
         const service = quiet(Object.create(GithubService.prototype));
@@ -105,10 +132,43 @@ describe('GitHub token hook', () => {
         expect(repos.createWebhook).toHaveBeenCalledWith({
             owner: 'acme',
             repo: 'r1',
-            config: { url: URL_, content_type: 'json', insecure_ssl: '0' },
+            config: {
+                url: URL_,
+                content_type: 'json',
+                insecure_ssl: '0',
+                secret: secretOf(PlatformType.GITHUB, '1'),
+            },
             events: GITHUB_EVENTS,
             active: true,
         });
+    });
+
+    it('adds review threads along with the secret', async () => {
+        signing(true);
+        const { service, repos } = make({ events: ['push', 'pull_request'] });
+
+        await service.ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories,
+        });
+
+        expect(repos.updateWebhook.mock.calls).toEqual([
+            [
+                {
+                    owner: 'acme',
+                    repo: 'r1',
+                    hook_id: 9,
+                    config: {
+                        url: URL_,
+                        content_type: 'json',
+                        insecure_ssl: '0',
+                        secret: secretOf(PlatformType.GITHUB, '1'),
+                    },
+                    events: GITHUB_EVENTS,
+                    active: true,
+                },
+            ],
+        ]);
     });
 
     it('adds review threads to a hook created before them', async () => {
@@ -171,7 +231,11 @@ describe('Forgejo hook', () => {
             path: { owner: 'acme', repo: 'r1' },
             body: {
                 type: 'forgejo',
-                config: { url: URL_, content_type: 'json' },
+                config: {
+                    url: URL_,
+                    content_type: 'json',
+                    secret: secretOf(PlatformType.FORGEJO, '1'),
+                },
                 events: FORGEJO_EVENTS,
                 active: true,
             },
@@ -225,8 +289,43 @@ describe('Bitbucket Cloud hook', () => {
                 url: URL_,
                 active: true,
                 events: BITBUCKET_EVENTS,
+                secret: secretOf(PlatformType.BITBUCKET, 'r1'),
             },
         });
+    });
+
+    it('adds resolved comments along with the secret', async () => {
+        signing(true);
+        const { service, webhooks } = make({
+            uuid: '{hook-1}',
+            url: URL_,
+            active: false,
+            events: [...before, 'repo:fork'],
+        });
+
+        const result = await service.ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories: bitbucketRepositories,
+        });
+
+        expect(webhooks.update.mock.calls).toEqual([
+            [
+                {
+                    repo_slug: '{r1}',
+                    workspace: '{ws}',
+                    uid: '{hook-1}',
+                    _body: {
+                        description: 'Kodus Webhook',
+                        url: URL_,
+                        active: false,
+                        events: [...BITBUCKET_EVENTS, 'repo:fork'],
+                        secret: secretOf(PlatformType.BITBUCKET, 'r1'),
+                    },
+                },
+            ],
+        ]);
+        expect(result.configured).toEqual(['r1']);
+        expect(result.unsigned).toBeUndefined();
     });
 
     it('adds resolved comments to a hook created before them, keeping its other events', async () => {
@@ -235,6 +334,7 @@ describe('Bitbucket Cloud hook', () => {
             url: URL_,
             description: 'Kodus Webhook',
             active: true,
+            skip_cert_verification: true,
             events: [...before, 'repo:fork'],
         });
 
@@ -251,15 +351,14 @@ describe('Bitbucket Cloud hook', () => {
                 description: 'Kodus Webhook',
                 url: URL_,
                 active: true,
-                events: [
-                    ...before,
-                    'repo:fork',
-                    'pullrequest:comment_resolved',
-                ],
+                skip_cert_verification: true,
+                events: [...BITBUCKET_EVENTS, 'repo:fork'],
             },
         });
         expect(webhooks.create).not.toHaveBeenCalled();
         expect(result.configured).toEqual(['r1']);
+        // It still has no secret, so the integration must not read as signed.
+        expect(result.unsigned).toBe(1);
     });
 
     it('leaves a hook that already has every event alone', async () => {

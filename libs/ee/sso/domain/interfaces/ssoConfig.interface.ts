@@ -21,7 +21,10 @@ export interface SSOConfig<P extends SSOProtocol> {
 export interface SSODomainVerificationRecord {
     domain: string;
     verifiedAt: Date;
-    verifiedByEmail: string;
+    /** Who proved it: the mailbox the link went to, or the requester of a DNS check. */
+    verifiedByEmail?: string;
+    /** Absent on records written before DNS verification: an emailed link. */
+    method?: 'dns' | 'email';
 }
 
 export interface SSODomainVerificationMetadata {

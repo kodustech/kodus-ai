@@ -1,5 +1,6 @@
 import { FIRST_PASS_SUITE_KEY_PATTERN } from '@libs/runtime/fleet/warm-host';
 import type { HostPool } from '@libs/runtime/fleet/pool';
+import { isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
@@ -76,7 +77,7 @@ export class InMemoryFleetStore implements FleetStore {
     async recentEnvironments(poolId: string, withinMs: number) {
         const seen = new Map<string, { organizationId: string; environmentId: string }>();
         for (const d of this.demand.values()) {
-            if (d.poolId === poolId && d.environmentId && (d.boundKey.startsWith('run:') || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
+            if (d.poolId === poolId && d.environmentId && (isRunHostKey(d.boundKey) || new RegExp(FIRST_PASS_SUITE_KEY_PATTERN).test(d.boundKey)) && d.since > this.clock.now() - withinMs) seen.set(`${d.organizationId}/${d.environmentId}`, { organizationId: d.organizationId, environmentId: d.environmentId });
         }
         return [...seen.values()];
     }
@@ -153,7 +154,7 @@ export class InMemoryFleetStore implements FleetStore {
         return this.pushes.get(hostId) ?? 0;
     }
     async runWaitingForRoom(poolId: string) {
-        return [...this.demand.values()].some((d) => d.poolId === poolId && d.boundKey.startsWith('run:') && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
+        return [...this.demand.values()].some((d) => d.poolId === poolId && isRunHostKey(d.boundKey) && !d.hostId && !d.failure && d.expiresAt > this.clock.now());
     }
     async abandonPrPushesOnHost(hostId: string, reason: string) {
         const n = this.pushes.get(hostId) ?? 0;
@@ -414,19 +415,25 @@ export class InMemoryTemplateStore implements TemplateStore {
     private touched(r: { failedAt?: number; touchedAt?: number }) {
         return r.failedAt ?? r.touchedAt ?? 0;
     }
+    /** The names a purged organization left (`runtime_snapshot_removals`): due at `removeAfter`, once more at `againAt`. */
+    readonly removals = new Map<string, { removeAfter: number; againAt?: number }>();
     async strandedSnapshots(limit: number) {
         const live = new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building').map((r) => r.name));
+        const purged = [...this.removals].filter(([name, q]) => q.removeAfter <= Date.now() && !live.has(name)).map(([name]) => name);
         const names = this.rows.filter((r) => (r.state === 'replaced' || r.state === 'failed') && !r.gone && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.name)).map((r) => r.name);
-        return [...new Set(names)].slice(0, limit);
+        return [...new Set([...purged, ...names])].slice(0, limit);
     }
     async nameInUse(name: string) {
         return this.rows.some((r) => r.name === name && (r.state === 'ready' || r.state === 'building'));
     }
     async markSnapshotGone(name: string) {
         for (const r of this.rows) if (r.name === name && (r.state === 'replaced' || r.state === 'failed')) r.gone = true;
+        const q = this.removals.get(name);
+        if (q?.againAt !== undefined) this.removals.set(name, { removeAfter: q.againAt });
+        else this.removals.delete(name);
     }
     async savedSnapshots() {
-        return new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name)).size;
+        return new Set([...this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name), ...this.removals.keys()]).size;
     }
     /** A stopped setup refusal of the environment on any pool, newer than `setupAt` (PgTemplateStore's SETUP_REFUSED_HOLD). */
     private setupRefused(o: string, e: string, setupAt?: Date) {

@@ -141,6 +141,7 @@ describe("EnvironmentSetupCard, the step that runs now", () => {
             <EnvironmentSetupCard
                 env={env({
                     state: "setting_up",
+                    requestedAt: new Date().toISOString(),
                     finishedAt: undefined,
                     steps: [
                         { name: "recipe", state: "done", startedAt: at },

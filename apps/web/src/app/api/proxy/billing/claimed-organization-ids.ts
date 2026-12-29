@@ -81,3 +81,64 @@ function decodedPath(path: string): string | null {
     }
     return null;
 }
+
+const WRITES = new Set(["POST", "PUT", "PATCH"]);
+/** Keys a JSON body must not carry: a parser may fold them into the object. */
+const UNSAFE_BODY_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Whether a tenant request names the session's organization where billing
+ * reads it, and names it one way only: the JSON body of a write, the query
+ * (or the portal path) of anything else.
+ *
+ * "No other organization named" is not enough: a request that names none
+ * still carries a `teamId`, and billing answers for whichever tenant that
+ * is. So is a query key with brackets, which one parser reads as
+ * `organizationId` and another does not: it has no reading both sides share.
+ */
+export function namesTheOrganization(
+    request: {
+        method: string;
+        upstreamPath: string;
+        search: string;
+        rawBody: string;
+    },
+    organizationId: string,
+): boolean {
+    const query = new URLSearchParams(request.search.replace(/^\?/, ""));
+    const inQuery: string[] = [];
+    for (const [key, value] of query) {
+        if (/[[\]]/.test(key)) return false;
+        if (key === "organizationId") inQuery.push(value);
+    }
+    if (inQuery.some((id) => id !== organizationId)) return false;
+
+    const path = decodedPath(request.upstreamPath);
+    if (path === null) return false;
+    const portal = path.match(/^\/+portal\/+([^/]+)/i)?.[1];
+    if (portal !== undefined && portal !== organizationId) return false;
+
+    const body = request.rawBody.trim();
+    let inBody: unknown;
+    if (body) {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(body);
+        } catch {
+            return false;
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return false;
+        }
+        if (Object.keys(parsed).some((key) => UNSAFE_BODY_KEYS.has(key))) {
+            return false;
+        }
+        inBody = (parsed as Record<string, unknown>).organizationId;
+        if (inBody !== undefined && inBody !== organizationId) return false;
+    }
+
+    if (WRITES.has(request.method.toUpperCase()) && body) {
+        return inBody === organizationId;
+    }
+    return inQuery.length === 1 || portal === organizationId;
+}

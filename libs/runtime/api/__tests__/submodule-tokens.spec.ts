@@ -108,6 +108,43 @@ describe('SubmoduleAwareRepoTokenIssuer', () => {
     });
 });
 
+// prod 2026-12-22: a suite's 13 tokens were made one after the other, each reading the same submodules again: about 45 s before any host.
+describe('the tokens of a suite', () => {
+    const world = () => {
+        let n = 0;
+        let now = 0;
+        const seen = { most: 0 };
+        const slow = <T>(value: T) => new Promise<T>((done) => { seen.most = Math.max(seen.most, ++now); setTimeout(() => { now--; done(value); }, 2); });
+        const b = { issue: jest.fn(async () => slow(`ghs_${++n}`)), issueForSubmodule: jest.fn(async () => slow(`ghs_sub_${++n}`)) };
+        return { b, seen };
+    };
+    const checkout = { commits: [BASE, HEAD], setup: { sha: BASE } };
+
+    it('gives each claim tokens of its own and reads the submodules once', async () => {
+        const { b } = world();
+        const g = git();
+        const tokens = await new SubmoduleAwareRepoTokenIssuer(b, g).issueMany({ ...REPO, checkout }, 13);
+        const opened = tokens.map((t) => openRepoToken(t));
+        expect(new Set(opened.map((o) => o.token)).size).toBe(13);
+        expect(new Set(opened.flatMap((o) => o.submodules.map((s) => s.token))).size).toBe(13);
+        expect(opened.every((o) => o.submodules[0].pins[HEAD] === PIN && o.submodules[0].pins[BASE] === PIN)).toBe(true);
+        expect(g.readSubmoduleAtCommit).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks for several at once, never all of them', async () => {
+        const { b, seen } = world();
+        await new SubmoduleAwareRepoTokenIssuer(b, git()).issueMany({ ...REPO, checkout }, 13);
+        expect(seen.most).toBeGreaterThan(1);
+        expect(seen.most).toBeLessThanOrEqual(5);
+    });
+
+    it('fails as one token does when the App cannot reach a submodule', async () => {
+        const { b } = world();
+        b.issueForSubmodule.mockRejectedValue(new Error('no access'));
+        await expect(new SubmoduleAwareRepoTokenIssuer(b, git()).issueMany({ ...REPO, checkout }, 3)).rejects.toThrow('no access');
+    });
+});
+
 describe("a submodule's repository is read from the setup commit; a pull request changes only its pin", () => {
     const SETUP_SHA = 'c'.repeat(40);
     const PR_PIN = '7'.repeat(40);
