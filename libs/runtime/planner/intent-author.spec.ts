@@ -790,6 +790,7 @@ describe('where a probe goes, and the status it asserts', () => {
         const by = (...routes: string[]) => ask({ servedRoutes: servedRoutesOf(routes.map((r) => planned(r, `POST ${r}`)), []) }).probes.map((p) => (p.probe.spec as { path: string }).path);
         expect(by('/shop-dev/us-central1/checkout/v1/orders')).toEqual(['/shop-dev/us-central1/checkout/v1/orders']);
         expect(by('/checkout/v1/orders', '/checkout/v1/carts')).toEqual(['/checkout/v1/orders']);
+        expect(by('/v1/v1/orders')).toEqual(['/v1/v1/orders']);
         // Two mounts say nothing; a route that ends otherwise gives none.
         expect(by('/a/v1/orders', '/b/v1/orders')).toEqual([]);
         expect(by('/checkout/v2/orders')).toEqual(['/v1/orders']);

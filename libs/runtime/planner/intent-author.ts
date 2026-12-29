@@ -273,7 +273,8 @@ function addressed<R extends { method: string; path: string; headers?: Record<st
           });
     const at = oneAddress(own) ?? (own.length ? undefined : oneAddress(served));
     if (!at) return input.severalTargets || own.length ? undefined : { request, target: input.target };
-    const mounted = at.prefix === '' || path === at.prefix || path.startsWith(`${at.prefix}/`);
+    // A mount read off the end of the planned route is never in the path already, also when both begin alike (`/v1/v1/orders`).
+    const mounted = at.prefix === '' || (!(own.length && !named.length) && (path === at.prefix || path.startsWith(`${at.prefix}/`)));
     // Signed in only as a planned request to this very route was: another route's credential may be another user's.
     const signIn = own.find((r) => r.signIn)?.signIn;
     return {
