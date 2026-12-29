@@ -136,6 +136,19 @@ export function addedOnlyInAttributes(text: string, files: readonly { patch?: st
     return found;
 }
 
+const QUOTED = /`([^`]+)`|"([^"]+)"|“([^”]+)”|«([^»]+)»|\*\*([^*]+)\*\*|(?<!\w)'([^']+)'(?!\w)/g;
+
+/**
+ * Whether the text is the author's own words and not what the page writes: the sentence does not quote it and no line of
+ * the diff has it ("Show remaining actions" for a page that writes "105 actions left"). A page without it lacks nothing.
+ */
+export function onlyDescribed(text: string, sentence: string, files: readonly { patch?: string }[]): boolean {
+    const lower = text.toLowerCase();
+    if ([...sentence.matchAll(QUOTED)].some((m) => m.slice(1).some((q) => q?.toLowerCase().includes(lower)))) return false;
+    const rows = files.flatMap((f) => (f.patch ?? '').split('\n')).filter((row) => row && !COMMENT_LINE.test(row));
+    return rows.length > 0 && !rows.some((row) => row.toLowerCase().includes(lower));
+}
+
 function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[]): StatedIntentResult {
     const failures: StatedIntentResult['failures'] = [];
     let held = 0;
@@ -143,7 +156,7 @@ function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], f
     for (const a of check.assertions) {
         const outcomes = rounds.map((r) => evaluateBrowserIntentAssertion(a, textOf(a, spec, r)));
         const failed = outcomes.find((o) => o.outcome === 'failed');
-        if (failed && a.kind === 'textIncludes' && addedOnlyInAttributes(a.value, files)) inconclusive++;
+        if (failed && a.kind === 'textIncludes' && (addedOnlyInAttributes(a.value, files) || onlyDescribed(a.value, check.intent.quote, files))) inconclusive++;
         else if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
         else if (!outcomes.length || outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
         else held++;
@@ -167,7 +180,7 @@ function textOf(a: BrowserIntentAssertion, spec: BrowserSpec, round: GateStep): 
  * `behavior_change` becomes a `described_change` only when every assertion of
  * every check held on every PR round, no check is from Kody's summary, and
  * the checks cover every differing field. `files` is the PR's diff without its
- * tests: a label it adds only as an attribute is not one the page fails to show.
+ * tests: a label it adds only as an attribute, or words only the PR's text has, are not what the page fails to show.
  */
 export function decideBrowserIntent<D extends VerdictLike>(
     decision: D,

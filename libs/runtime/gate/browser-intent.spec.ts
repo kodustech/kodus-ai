@@ -159,6 +159,20 @@ describe('browser intent checks', () => {
             expect(read(PR_LIST, [{ patch }])).toEqual(expected);
         });
 
+        // Seen live: "Show remaining actions, renewal and charges together", and the page writes "105 actions left".
+        it.each([
+            ['Show orders by status and their totals together.', "+  title: 'Status'", { failures: 0, inconclusive: 1 }],
+            ['Show orders by status and their totals together.', "+  title: 'Orders By Status'", { failures: 1, inconclusive: 0 }],
+            ['Show orders by status and their totals together.', '+  // orders by status', { failures: 1, inconclusive: 0 }],
+            ['Rename the list to "Orders by status".', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],
+            ['The list is now **Orders by status**, sorted.', "+  title: 'Status'", { failures: 1, inconclusive: 0 }],
+        ])('the sentence %j over a diff with %j', (quote, patch, expected) => {
+            const steps = sides(page(PR_LIST));
+            const check: BrowserIntent = { ...label('orders by status'), intent: { quote, source: 'description' } };
+            const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, [check], { pinnedImageId: IMAGE, files: [{ patch }] }).statedIntents;
+            expect({ failures: r.failures.length, inconclusive: r.inconclusive }).toEqual(expected);
+        });
+
         it('may come after the point where the cell cut the text', () => {
             expect(read('ã'.repeat(256), [])).toEqual({ failures: 0, inconclusive: 1 });
             expect(read('ã'.repeat(200), [])).toEqual({ failures: 1, inconclusive: 0 });
