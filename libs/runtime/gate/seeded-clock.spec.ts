@@ -1,5 +1,5 @@
-import { decideProbe, type GateStep } from './gate';
-import { movedWithTheBoot } from './seeded-clock';
+import { decideProbe, type GateOptions, type GateStep } from './gate';
+import { movedWithTheBoot, textMovedWithTheBoot } from './seeded-clock';
 
 const F = 'json.data.items';
 const at = (ms: number) => new Date(Date.UTC(2026, 11, 28, 22, 44, 50, 768) + ms).toISOString();
@@ -40,6 +40,36 @@ describe('movedWithTheBoot', () => {
     });
 });
 
+/** Ready at 21:46:47 and 21:47:58 in the zone the texts are written in (UTC-3). */
+const READY = { base: Date.parse('2026-12-29T00:46:47Z'), pr: Date.parse('2026-12-29T00:47:58Z') };
+const week = (clock: string, more = '') => `week of 28/12, started seg 28/12 ${clock}; next post ter 29/12 ${clock}, store open 11:00-23:00${more}`;
+
+describe('textMovedWithTheBoot', () => {
+    const named = (base: string, pr: string, ready = READY) => textMovedWithTheBoot([F], { [F]: base }, { [F]: pr }, ready);
+
+    it('names a text whose clocks moved as the two boots are apart, in any order and across midnight', () => {
+        expect(named(week('21:46'), week('21:47'))).toEqual([F]);
+        expect(named(week('21:47'), week('21:46'), { base: READY.pr, pr: READY.base })).toEqual([F]);
+        expect(named('at 23:59', 'at 00:00', { base: Date.parse('2026-12-29T02:59:50Z'), pr: Date.parse('2026-12-29T03:00:40Z') })).toEqual([F]);
+        expect(named('due 2026-12-29T00:46:12Z, 21:46:12', 'due 2026-12-29T00:47:20Z, 21:47:20')).toEqual([F]);
+    });
+
+    it.each([
+        ['another word changed too', week('21:46'), week('21:47', ', closed')],
+        ['the clock is not the moment the machines were seeded', 'delivery at 19:10', 'delivery at 19:11'],
+        ['a clock moved farther than the boots are apart', week('21:46'), week('21:52')],
+        ['one clock moved and another moved by an hour', `${week('21:46')} until 21:46`, `${week('21:47')} until 22:46`],
+        ['a time was added', 'at 21:46', 'at 21:47 and 21:47'],
+        ['a time was written in another form', 'at 21:46', 'at 21:47:00'],
+    ])('names nothing when %s', (_when, base, pr) => {
+        expect(named(base, pr)).toEqual([]);
+    });
+
+    it('names nothing when the boots are farther apart than one Run starts them', () => {
+        expect(named(week('21:46'), week('22:46'), { base: READY.base, pr: READY.base + 3_600_000 })).toEqual([]);
+    });
+});
+
 describe('decideProbe on data seeded at boot', () => {
     const step = (side: 'base' | 'pr', round: number, fields: Record<string, string>): GateStep => ({
         stepId: `${side}-${round}`,
@@ -54,8 +84,19 @@ describe('decideProbe on data seeded at boot', () => {
         fields: { status: '200', ...fields },
         expectedHolds: true,
     });
-    const run = (base: Record<string, string>, pr: Record<string, string>) =>
-        decideProbe([step('base', 1, base), step('base', 2, base), step('pr', 1, pr), step('pr', 2, pr)], { pinnedImageId: 'img' });
+    const run = (base: Record<string, string>, pr: Record<string, string>, opts: Partial<GateOptions> = {}) =>
+        decideProbe([step('base', 1, base), step('base', 2, base), step('pr', 1, pr), step('pr', 2, pr)], { pinnedImageId: 'img', ...opts });
+
+    // Seen live (2026-12-29): a text of the answer wrote the seed's hour and minute. Known to the history, the probe ended with
+    // no conclusion; on an environment with no history yet it read as a regression.
+    it("a seeded time inside a text is no change, whether or not earlier Runs saw it vary", () => {
+        const [base, pr] = [{ [F]: week('21:46') }, { [F]: week('21:47') }];
+        expect(run(base, pr)).toMatchObject({ verdict: 'finding' });
+        expect(run(base, pr, { readyAt: READY })).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });
+        expect(run(base, pr, { readyAt: READY, knownUnstableFields: [F] })).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });
+        expect(run(base, { [F]: week('21:47', ', closed') }, { readyAt: READY })).toMatchObject({ verdict: 'finding' });
+        expect(run(base, { [F]: week('21:47', ', closed') }, { readyAt: READY, knownUnstableFields: [F] })).toMatchObject({ kind: 'more_rounds' });
+    });
 
     it('each side repeating its own times is no change, and the masked field is named', () => {
         expect(run({ [F]: items(0) }, { [F]: items(67_471) })).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });

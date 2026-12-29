@@ -948,6 +948,8 @@ export interface ReadySides {
     pinnedImageId: string;
     /** Each side's round snapshot (Booted.roundSnapshotId), which its resets name. */
     rounds: { base?: string; pr?: string };
+    /** When each side's app was ready, as its acquire's own step recorded it. */
+    readyAt: { base: number; pr: number };
     baseMs: number;
     applyMs: number;
     /**
@@ -1369,7 +1371,7 @@ async function settleBoot(run: RunScope, b: BootedSides): Promise<ReadySides | {
     // The probes are played with the base's identity on both sides (S-36): a PR cell that set none, or another, skews them.
     const identityMismatch = runIdentityMismatchOf(base, pr);
     if (identityMismatch) deps.log?.warn({ msg: 'run.identity_mismatch', runId: req.runId, mismatch: identityMismatch, baseCellId: base.cellId, prCellId: pr.cellId });
-    return { base, pr, pinnedImageId, rounds, baseMs: b.baseMs, applyMs: b.applyMs, ...(identityMismatch ? { identityMismatch } : {}) };
+    return { base, pr, pinnedImageId, rounds, readyAt: { base: Date.parse(booted.base.readyAt), pr: Date.parse(booted.pr.readyAt) }, baseMs: b.baseMs, applyMs: b.applyMs, ...(identityMismatch ? { identityMismatch } : {}) };
 }
 
 /**

@@ -7,7 +7,7 @@ import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { parsedJson } from '@libs/runtime/contracts/json-text';
 
 import type { IntendedChange } from './intended-change';
-import { movedWithTheBoot } from './seeded-clock';
+import { movedWithTheBoot, type ReadyTimes, textMovedWithTheBoot } from './seeded-clock';
 
 export type { ProbeSide };
 /** @deprecated use ProbeSide (the environment's Side also has 'setup'). */
@@ -128,6 +128,8 @@ export interface GateOptions {
      * A refusal such an expectation holds on is what the probe tests; one the planner's does not hold on is its broken request.
      */
     namesAnswer?: 'planner' | 'author';
+    /** When each machine's app was ready: what tells a time its data was seeded with from one the PR changed (seeded-clock.ts). */
+    readyAt?: ReadyTimes;
 }
 
 /**
@@ -470,13 +472,16 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         return verdict('inconclusive', `the base itself varies on ${maskedDecisive.join(', ')}, which the verdict rests on`, { maskedFields: masked });
     }
     // Times the environment seeded at boot, restored on every reset: each side repeats its own, the two never match.
-    const repeated = [...fields].filter((f) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f]);
-    const seeded = movedWithTheBoot(repeated, base[0].fields, pr[0].fields);
-    masked.push(...seeded);
+    // A field the history names is read too: what the base was seen to vary on is often this very time.
+    const steadyOn = (side: GateStep[], f: string) => side.every((s) => s.fields[f] === side[0].fields[f]);
+    const repeated = [...fields].filter((f) => (!masked.includes(f) || fromHistory.includes(f)) && steadyOn(base, f) && steadyOn(pr, f) && pr[0].fields[f] !== base[0].fields[f]);
+    const inText = opts.readyAt ? textMovedWithTheBoot(repeated, base[0].fields, pr[0].fields, opts.readyAt) : [];
+    const seeded = [...new Set([...movedWithTheBoot(repeated.filter((f) => !inText.includes(f)), base[0].fields, pr[0].fields), ...inText])];
+    masked.push(...seeded.filter((f) => !masked.includes(f)));
     const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
     // The ceiling guards a verdict read off a body that is mostly noise. A status main repeats and the PR changes on every round
     // is read off no body: a create route answers new ids, dates and tokens each time, and its 201 turned 400 is still a change.
-    if (masked.length - timing.length - seeded.length > maxMasked && !stablyDiffers('status')) {
+    if (masked.filter((f) => !timing.includes(f) && !seeded.includes(f)).length > maxMasked && !stablyDiffers('status')) {
         return verdict('inconclusive', `more than ${maxMasked} fields vary between base rounds`, { maskedFields: masked });
     }
     // Fields only the PR's answers carry and that vary between its rounds (a
@@ -499,7 +504,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     // A field only the history masks that differs on the PR: the base may vary on it again, or the PR changed it.
     // Neither is told apart by masking it away, so the base plays again and, at the ceiling, the probe stays inconclusive.
     // A status that stably differs is told apart without them: the refusal that replaced main's answer simply lacks those fields.
-    const historyDiffers = fromHistory.filter((f) => !isVersion(f) && !isBackground(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
+    const historyDiffers = fromHistory.filter((f) => !seeded.includes(f) && !isVersion(f) && !isBackground(f) && pr.some((s) => s.fields[f] !== base[0].fields[f]));
     if (historyDiffers.length > 0 && !stablyDiffers('status')) {
         if (base.length < maxRounds) return { kind: 'more_rounds', base: 1, pr: 0, reason: `the PR differs on ${historyDiffers.join(', ')}, which earlier Runs saw vary on the base` };
         return verdict('inconclusive', `the PR differs only where earlier Runs saw the base vary (${historyDiffers.join(', ')})`, { maskedFields: masked });

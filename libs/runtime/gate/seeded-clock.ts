@@ -51,3 +51,45 @@ export function movedWithTheBoot(fields: readonly string[], base: Record<string,
     const oneBoot = most - least <= SEED_JITTER_MS && Math.max(Math.abs(least), Math.abs(most)) <= BOOTS_APART_MAX_MS;
     return oneBoot && all.some((ms) => ms % 1_000 !== 0) ? moved.map((m) => m.field) : [];
 }
+
+/** When each machine's app was ready (epoch ms): its data was seeded a little before. */
+export interface ReadyTimes {
+    base: number;
+    pr: number;
+}
+
+/** Two boots end their seeds this much closer or farther than their apps were ready. */
+const READY_JITTER_MS = 90_000;
+/** A seed ends at most this long before its app is ready. */
+const SEEDED_BEFORE_READY_MIN = 15;
+/** An instant or a clock ("21:46", "21:46:05") inside a text, as a page or an assistant's answer writes the time. */
+const TIME_IN_TEXT = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})|(?<![\d:.])(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\d:])/g;
+const DAY_MS = 86_400_000;
+
+const clockMs = (clock: string) => clock.split(':').reduce((ms, n, i) => ms + Number(n) * [3_600_000, 60_000, 1_000][i], 0);
+
+/** Whether this time of the base's answer became that one of the PR's by the distance between the two boots. */
+function movedByReady(base: string, pr: string, ready: ReadyTimes): boolean {
+    const [instant, other] = [instantOf(base), instantOf(pr)];
+    if (instant !== undefined || other !== undefined) return instant !== undefined && other !== undefined && Math.abs(other - instant - (ready.pr - ready.base)) <= READY_JITTER_MS;
+    if (base.length !== pr.length) return false;
+    // The zone it is written in is not known: only its minutes tell that it is the moment of the seed, on both machines.
+    const seededAt = (clock: string, at: number) => (Math.floor(at / 60_000) - Math.floor(clockMs(clock) / 60_000) + 60 * 24 * 60) % 60 <= SEEDED_BEFORE_READY_MIN;
+    const day = (((clockMs(pr) - clockMs(base)) % DAY_MS) + DAY_MS) % DAY_MS;
+    const moved = day > DAY_MS / 2 ? day - DAY_MS : day;
+    return Math.abs(moved - (ready.pr - ready.base)) <= READY_JITTER_MS && seededAt(base, ready.base) && seededAt(pr, ready.pr);
+}
+
+/**
+ * The fields whose texts are the same but for times written inside them, each moved as the two boots are apart: a text
+ * formatted for a person ("seg 28/12 21:46") has no milliseconds to tell a seed by, so when each machine was ready does.
+ */
+export function textMovedWithTheBoot(fields: readonly string[], base: Record<string, string>, pr: Record<string, string>, ready: ReadyTimes): string[] {
+    if (Math.abs(ready.pr - ready.base) > BOOTS_APART_MAX_MS) return [];
+    const said = (text: string) => text.replace(TIME_IN_TEXT, '\0');
+    return fields.filter((field) => {
+        if (!Object.hasOwn(base, field) || !Object.hasOwn(pr, field) || base[field] === pr[field] || said(base[field]) !== said(pr[field])) return false;
+        const [a, b] = [base[field].match(TIME_IN_TEXT) ?? [], pr[field].match(TIME_IN_TEXT) ?? []];
+        return a.every((time, i) => time === b[i] || movedByReady(time, b[i], ready));
+    });
+}

@@ -1,4 +1,4 @@
-import { decideProbe, GateDecision, GateStep, StabilityPolicy, type StatedIntentCheck } from '@libs/runtime/gate';
+import { decideProbe, GateDecision, type GateOptions, GateStep, StabilityPolicy, type StatedIntentCheck } from '@libs/runtime/gate';
 import { EnvironmentRuntime, isEnvError } from '@libs/runtime/environment';
 import type { ProbeOutcome } from '@libs/runtime/environment';
 import { type Probe, WARMUP_PROBE_SUFFIX } from '@libs/runtime/probe';
@@ -133,6 +133,8 @@ export interface ReplayArgs {
     securityOf?: (claimId: string) => Promise<string | undefined>;
     claims: { base: string; pr: string };
     pinnedImageId: string;
+    /** When each side's app was ready (GateOptions.readyAt). */
+    readyAt?: GateOptions['readyAt'];
     /** Each side's round snapshot: its resets restore it instead of the compose volumes. */
     rounds?: { base?: string; pr?: string };
     env: EnvironmentRuntime;
@@ -538,7 +540,7 @@ class ProbeReplay {
                 unreachable,
             };
         }
-        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}), ...this.namesAnswer() });
+        const d = decideProbe(steps, { pinnedImageId: this.args.pinnedImageId, maxRoundsPerSide: this.maxRounds, ...(this.args.readyAt ? { readyAt: this.args.readyAt } : {}), ...(this.knownUnstableFields.length ? { knownUnstableFields: this.knownUnstableFields } : {}), ...this.namesAnswer() });
         if (d.kind === 'verdict') return { decision: d, steps, ...this.lanesOf(d.differingFields), ...this.diffOf(d.differingFields, d.maskedFields, d.coldStart) };
         this.decisions++;
         if (this.decisions < this.maxRounds * 2 + 2 && this.rounds.base + d.base <= this.maxRounds && this.rounds.pr + d.pr <= this.maxRounds) {
