@@ -31,13 +31,15 @@ export async function onLoginWall(page){
     try{if(LOGIN_PATH.test(new URL(page.url()).pathname))return true;}catch{/* no readable URL: the password input decides */}
     try{return await page.locator('input[type=password]').first().isVisible();}catch{return false;}
 }
+/** The page's own machine. 0.0.0.0 is where a server listens, and a page built from that same setting calls it (a firebase.json's emulator host): the browser goes to its own machine. */
+const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]','0.0.0.0']);
 /** Why a request that is not the app's service was denied. Reads the URL's parts, keeps none. */
 function denialOfRequest(url,app,network,{fenced,denied,owned,ownPage}){
     if(fenced||denied)return 'late_request';
     if(!owned||!ownPage)return 'foreign_page';
     if(url.username||url.password)return 'credentialed_url';
     const host=url.hostname.toLowerCase();
-    return url.protocol==='https:'&&(host===app.hostname.toLowerCase()||['127.0.0.1','localhost','[::1]'].includes(host)||routedService(network,host)!==undefined)?'service_https':'foreign_host';
+    return url.protocol==='https:'&&(host===app.hostname.toLowerCase()||LOOPBACK.has(host)||routedService(network,host)!==undefined)?'service_https':'foreign_host';
 }
 /**
  * How long one request of the page may take upstream. Past it the top-level document denies the round; a subresource is
@@ -100,10 +102,9 @@ export function publicThirdParty(url,app){
     const tld=host.slice(host.lastIndexOf('.')+1);
     return /^[a-z]{2,63}$/.test(tld)&&!PRIVATE_SUFFIX.has(tld);
 }
-const LOOPBACK=new Set(['127.0.0.1','localhost','[::1]']);
 /**
  * Where a request to the app's own service is fetched, or null for any other. In the claim each service is its own
- * host, so a page calling its own machine (127.0.0.1, localhost: the Firebase emulators, a dev API) or the app's host
+ * host, so a page calling its own machine (127.0.0.1, localhost, 0.0.0.0: the Firebase emulators, a dev API) or the app's host
  * on another port means the app's service at that port: fetched from it, answered inside the claim.
  */
 export function serviceURL(url,app,network={services:{},loopback:{}}){

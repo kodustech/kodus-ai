@@ -66,6 +66,7 @@ for(const url of['https://unpkg.com/leaflet@1.9.4/dist/leaflet.js','https://www.
 // The Firebase emulators, a dev API on another port: the page calls its own machine by loopback, or the app's host on
 // another port. Each is the app's own service at that port, so it is fetched there and answered inside the claim.
 for(const [url,target]of[
+ ['http://0.0.0.0:9099/emulator/config','http://app.localhost:9099/emulator/config'],
  ['http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake','http://app.localhost:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake'],
  ['http://localhost:5001/proj/us-central1/api','http://app.localhost:5001/proj/us-central1/api'],
  ['http://[::1]:9093/google.firestore.v1.Firestore/Listen/channel','http://app.localhost:9093/google.firestore.v1.Firestore/Listen/channel'],
@@ -79,7 +80,7 @@ test('a loopback request from another page, or past the fence, is still terminal
  const f=await fixture();await f.handle({url:'http://127.0.0.1:9099/',owner:{}});assert.throws(()=>f.guard.check());assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
 });
 // What could be another service's backend stays terminal: an aborted call to it would make both sides look alike.
-for(const url of['http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://svc.local/','https://127.0.0.1:9099/','https://app.localhost:3000/','http://user:pw@127.0.0.1:9099/','http://user:pw@app.localhost:3000/','http://foo.localhost:3000/'])test(`a request to ${url} is still terminal`,async()=>{
+for(const url of['http://10.0.0.7/','http://cypress:8080/','http://api.kody.internal/','http://other.kody.internal:3000/','http://svc.local/','https://127.0.0.1:9099/','https://0.0.0.0:9099/','https://app.localhost:3000/','http://user:pw@127.0.0.1:9099/','http://user:pw@app.localhost:3000/','http://foo.localhost:3000/'])test(`a request to ${url} is still terminal`,async()=>{
  const f=await fixture();await f.handle({url});assert.throws(()=>f.guard.check(),/browser network policy refused/);assert.equal(f.denials(),1);assert.ok(!f.calls.some(c=>Array.isArray(c)&&c[0]==='fetch'));
 });
 
