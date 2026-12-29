@@ -61,7 +61,13 @@ export class HttpLlmGateway implements LlmGateway {
                     messages: req.messages,
                     ...((req.maxOutputTokens ?? this.opts.maxOutputTokens) ? { maxOutputTokens: req.maxOutputTokens ?? this.opts.maxOutputTokens } : {}),
                 },
-                { timeoutMs: this.opts.timeoutMs ?? 300_000, connectRetryDelaysMs: this.opts.connectRetryDelaysMs, sleep: this.opts.sleep },
+                {
+                    timeoutMs: this.opts.timeoutMs ?? 300_000,
+                    connectRetryDelaysMs: this.opts.connectRetryDelaysMs,
+                    sleep: this.opts.sleep,
+                    ...(req.deadline !== undefined ? { deadline: req.deadline } : {}),
+                    ...(req.signal ? { signal: req.signal } : {}),
+                },
             );
         } catch (e) {
             throw new LlmUnavailableError(`LLM gateway unreachable (${failureName(e)})`);

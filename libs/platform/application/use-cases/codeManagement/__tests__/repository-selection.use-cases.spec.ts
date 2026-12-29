@@ -176,9 +176,7 @@ describe('GetRepositorySelectionUseCase', () => {
 });
 
 describe('PreviewAllRepositoriesUseCase', () => {
-    const build = (
-        connections: Array<{ uuid: string; platform?: string }>,
-    ) => {
+    const build = (connections: Array<{ uuid: string; platform?: string }>) => {
         const integrationService = {
             find: jest.fn().mockResolvedValue(connections),
         };

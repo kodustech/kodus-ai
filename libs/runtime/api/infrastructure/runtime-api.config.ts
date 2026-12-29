@@ -1,7 +1,7 @@
 import { PreviewDomainSchema } from '@libs/runtime/contracts/preview';
 import { loadS3EvidenceConfig } from '@libs/runtime/contracts/evidence-s3';
 import { envIntOr } from '@libs/runtime/contracts/env-int';
-import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
+import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contracts/limits';
 import { isMachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import { assertProductionSecret } from '@libs/runtime/contracts/production-secrets';
 import { DEFAULT_MACHINE_MINUTES_PER_ORG_DAY } from '@libs/runtime/environment/machine-minutes';
@@ -11,7 +11,9 @@ import { askedRunsPerDayOf } from '../domain/trigger-rules';
 import { CELL_HOST_LIST_PRICES, type CellHostPrice } from '../domain/run-cost';
 import type { RuntimeApiConfig } from '../domain/ports';
 import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, type PushSetupConfig } from '../domain/push-setup';
+import { DEFAULT_E2E_REPAIRS_PER_DAY, type E2eRepairConfig, MAX_E2E_REPAIRS_PER_DAY } from '../domain/e2e-repair';
 import { type WebhookReconcilerConfig } from '../domain/webhook-reconciler';
+import { logMalformedLimitOnce, orgDayDefaultOf, tokenLimitOf } from './org-day-default';
 
 const MINUTE = 60_000;
 
@@ -31,6 +33,26 @@ export function loadWebhookReconcilerConfig(env: NodeJS.ProcessEnv = process.env
 /** Setups a push to an environment's default branch may start per environment per UTC day (API_RUNTIME_PUSH_SETUP_DAILY_LIMIT); 0 turns the push trigger off. */
 export function loadPushSetupConfig(env: NodeJS.ProcessEnv = process.env): PushSetupConfig {
     return { dailyLimit: Math.min(envIntOr(env.API_RUNTIME_PUSH_SETUP_DAILY_LIMIT, DEFAULT_PUSH_SETUP_DAILY_LIMIT, 0), 1_000) };
+}
+
+/**
+ * Kody's repair of e2e tests that fail on main: API_RUNTIME_E2E_REPAIR_ENVIRONMENTS, `<organizationId>/<environmentId>` separated
+ * by commas. Unset, no environment is repaired. An entry that is not that pair is left out and told to `onBadEntry`, never thrown:
+ * the worker that loads this also runs the code reviews.
+ */
+export function loadE2eRepairConfig(onBadEntry: (problem: string) => void, env: NodeJS.ProcessEnv = process.env): E2eRepairConfig {
+    const environments = (env.API_RUNTIME_E2E_REPAIR_ENVIRONMENTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .flatMap((entry, i) => {
+            const [organizationId, environmentId, ...rest] = entry.split('/').map((s) => s.trim());
+            if (organizationId && environmentId && !rest.length) return [{ organizationId, environmentId }];
+            // Its place, never its text: a value pasted in the wrong variable would reach the log.
+            onBadEntry(`API_RUNTIME_E2E_REPAIR_ENVIRONMENTS: entry ${i + 1} is not <organizationId>/<environmentId>, so nothing is repaired for it`);
+            return [];
+        });
+    return { environments, perEnvironmentPerDay: Math.min(envIntOr(env.API_RUNTIME_E2E_REPAIRS_PER_DAY, DEFAULT_E2E_REPAIRS_PER_DAY, 1), MAX_E2E_REPAIRS_PER_DAY) };
 }
 
 /** Kodus's own address (API_FRONTEND_URL), for links in what the API posts on a PR; undefined when unset. */
@@ -59,12 +81,15 @@ const int = (value: string | undefined, fallback: number) => envIntOr(value, fal
  * says which service reads a variable); where apps/runtime reads the same setting it is RUNTIME_<same rest> there,
  * and both must hold the same value.
  */
-export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): RuntimeApiConfig {
+export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logError: (message: string) => void = logMalformedLimitOnce): RuntimeApiConfig {
     // The production image (NODE_ENV=production, as apps/runtime reads it) never signs with the dev composes' secrets.
     const production = env.NODE_ENV === 'production' || env.API_RUNTIME_PRODUCTION_IMAGE === '1';
     assertProductionSecret('API_RUNTIME_RUN_TOKEN_SECRET', env.API_RUNTIME_RUN_TOKEN_SECRET, production);
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
+    const orgDayDefault = orgDayDefaultOf(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, logError);
+    const perRun = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_RUN (or API_RUNTIME_MAX_TOKENS_PER_RUN)', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN?.trim() || env.API_RUNTIME_MAX_TOKENS_PER_RUN, 400_000, logError);
+    const perPullRequest = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_PR', env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 1_200_000, logError);
     return {
         a2aBaseUrl: env.API_RUNTIME_A2A_BASE_URL || undefined,
         runTokenSecret: env.API_RUNTIME_RUN_TOKEN_SECRET || undefined,
@@ -76,13 +101,16 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
         // Only GetObject is needed here (the API signs reads, never writes); a bad value stops the boot.
         ...(evidenceStore === 's3' ? { evidenceS3: loadS3EvidenceConfig(env, 'API_RUNTIME_') } : {}),
         llmBudget: {
-            perRun: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN ?? env.API_RUNTIME_MAX_TOKENS_PER_RUN, DEFAULT_MAX_TOKENS_PER_RUN),
-            perPullRequest: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 600_000),
-            perOrgPerDay: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, 5_000_000),
+            // None unless an operator sets one: a Run is bounded by its steps and its time (domain/budget.ts).
+            ...(perRun !== undefined ? { perRun } : {}),
+            ...(perPullRequest !== undefined ? { perPullRequest } : {}),
+            // The day of an org that set no budget of its own (Settings), only when an operator sets it;
+            // unset, blank or 0, none; malformed, 5,000,000 and one error (org-day-default.ts).
+            ...(orgDayDefault ? { perOrgPerDay: orgDayDefault } : {}),
             // The recipe author reads up to RECIPE_AUTHOR_LIMITS.maxTokens (400k) per run; a setup may run it
             // three times (the first recipe and RUNTIME_SETUP_AUTHOR_REPAIRS rewrites after a failed build).
             perSetup: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000),
-            // Every fork Run of an org together, per day; unset, a quarter of the org's day (fork-policy.ts forkDayLimit).
+            // Every fork Run of an org together, per day; unset, a quarter of the org's day, or no limit with none (fork-policy.ts forkDayLimit).
             ...(env.API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY ? { perForkPerDay: int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY, 1) } : {}),
         },
         // Off unless the deployment's plan sets a default; an admin may go up to the ceiling.

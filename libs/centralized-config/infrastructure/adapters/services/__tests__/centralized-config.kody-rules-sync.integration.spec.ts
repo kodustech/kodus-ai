@@ -21,7 +21,6 @@
  *
  * Runs in a throwaway database that is dropped afterwards.
  */
-import { BSON } from 'mongodb';
 import mongoose, { Connection, Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
@@ -133,7 +132,7 @@ let available = false;
             client.on('commandSucceeded', (event) => {
                 if (!kodyRulesCommands.has(event.requestId)) return;
                 kodyRulesCommands.delete(event.requestId);
-                counters.replyBytes += BSON.calculateObjectSize(
+                counters.replyBytes += mongoose.mongo.BSON.calculateObjectSize(
                     event.reply as any,
                 );
             });
@@ -289,7 +288,10 @@ let available = false;
                         ? counts[rule.status]
                         : 0) + 1;
             }
-            return { counts, bytes: BSON.calculateObjectSize(doc as any) };
+            return {
+                counts,
+                bytes: mongoose.mongo.BSON.calculateObjectSize(doc as any),
+            };
         };
 
         it('an unchanged repository costs the rules document no write', async () => {

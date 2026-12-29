@@ -5,7 +5,7 @@ import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application
 import {
     hasReviewMarker,
     isForceReviewCommand,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isKodyMentionNonReview,
     isReviewCommand,
@@ -201,7 +201,10 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.FORGEJO,
             String(payload?.repository?.id),
-            forgejoWebhookSource(payload),
+            {
+                ...forgejoWebhookSource(payload),
+                signature: params.signature,
+            },
         );
 
         // If no active automation found, complete the webhook processing immediately
@@ -477,7 +480,10 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.FORGEJO,
             repository.id,
-            forgejoWebhookSource(payload),
+            {
+                ...forgejoWebhookSource(payload),
+                signature: params.signature,
+            },
         );
         if (!context?.organizationAndTeamData) {
             return;
@@ -612,7 +618,10 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
             const runtimeCtx = isRuntimeCommand(comment.body)
                 ? await this.runtime.commandContext(
                       String(payload?.repository?.id ?? ''),
-                      forgejoWebhookSource(payload),
+                      {
+                          ...forgejoWebhookSource(payload),
+                          signature: params.signature,
+                      },
                   )
                 : undefined;
             if (runtimeCtx) {
@@ -640,9 +649,7 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                             login: payload?.sender?.login,
                         },
                         commentId: payload?.comment?.id,
-                        ...(isRuntimeAllCommand(comment.body)
-                            ? { flows: true as const }
-                            : {}),
+                        ...runtimeCommandOptions(comment.body),
                         correlationId: params.correlationId,
                     });
                 }
@@ -686,7 +693,10 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                     const context = await this.webhookContextService.getContext(
                         PlatformType.FORGEJO,
                         String(repository.id),
-                        forgejoWebhookSource(payload),
+                        {
+                            ...forgejoWebhookSource(payload),
+                            signature: params.signature,
+                        },
                     );
 
                     if (!context?.organizationAndTeamData) {
@@ -864,7 +874,7 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.FORGEJO,
             String(payload?.repository?.id),
-            forgejoWebhookSource(payload),
+            { ...forgejoWebhookSource(payload), signature: params.signature },
         );
         if (!context?.organizationAndTeamData) return;
         await this.recordPullRequestEventForRuntime({
@@ -901,7 +911,10 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
             branch: push.branch,
             headSha: push.after,
             correlationId: params.correlationId,
-            source: forgejoWebhookSource(params.payload),
+            source: {
+                ...forgejoWebhookSource(params.payload),
+                signature: params.signature,
+            },
         });
     }
 
@@ -913,6 +926,8 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         commenter?: { id?: string; login?: string };
         commentId?: unknown;
         flows?: true;
+        /** `@kody proof legacy`: the environments the comment names. */
+        environments?: string[];
         correlationId?: string;
     }): Promise<void> {
         if (!this.runtime.enabled) return;
@@ -945,6 +960,7 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
             commenter: input.commenter,
             commentId: input.commentId,
             flows: input.flows,
+            environments: input.environments,
             correlationId: input.correlationId,
         });
     }

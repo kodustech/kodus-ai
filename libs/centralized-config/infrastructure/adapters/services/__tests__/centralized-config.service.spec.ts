@@ -1835,6 +1835,7 @@ describe('CentralizedConfigService', () => {
                 'org-1',
                 expect.any(Object),
                 true,
+                'team-1',
             );
         });
 
@@ -1924,6 +1925,7 @@ describe('CentralizedConfigService', () => {
                 'org-1',
                 expect.any(Object),
                 true,
+                'team-1',
             );
         });
 
@@ -2002,6 +2004,7 @@ describe('CentralizedConfigService', () => {
                 'org-1',
                 expect.any(Object),
                 true,
+                'team-1',
             );
         });
 
@@ -2086,6 +2089,7 @@ describe('CentralizedConfigService', () => {
                 'org-1',
                 expect.any(Object),
                 true,
+                'team-1',
             );
         });
 
@@ -2175,6 +2179,7 @@ describe('CentralizedConfigService', () => {
                 'org-1',
                 expect.any(Object),
                 true,
+                'team-1',
             );
         });
 
@@ -2254,6 +2259,7 @@ describe('CentralizedConfigService', () => {
                 'org-1',
                 expect.any(Object),
                 true,
+                'team-1',
             );
         });
 

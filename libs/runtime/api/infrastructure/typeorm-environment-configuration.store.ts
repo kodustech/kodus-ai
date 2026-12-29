@@ -27,6 +27,7 @@ const fields = {
         'passwordEnv',
         'tokenEnv',
         'loginCommand',
+        'emailSecretRef',
     ],
 };
 const tables = { variables: 'runtime_environment_variables', accounts: 'runtime_environment_auth_accounts' };

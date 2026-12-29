@@ -28,7 +28,7 @@ export class SuiteRequestedHandler implements CommandHandler {
         // A CI suite for a new head supersedes the PR's suites for other heads. Only a Run's cancel stopped them before, so a PR with
         // no Proof Run kept its old suite holding the org's suite queue and its hosts (dev 2026-12-09). A failure here never blocks the start.
         const c = p.data;
-        if (this.cancel && c.mode === 'ci' && c.prNumber !== undefined && c.prSha) {
+        if (this.cancel && !c.benchmark && c.mode === 'ci' && c.prNumber !== undefined && c.prSha) {
             await this.cancel
                 .cancelPullRequest({ organizationId: c.organizationId, repositoryId: c.repositoryId, prNumber: c.prNumber, keepHead: c.prSha })
                 .catch((e: unknown) => this.logger.warn({ msg: 'suite.supersede_failed', suiteRunId: c.suiteRunId, error: (e as Error).message }));

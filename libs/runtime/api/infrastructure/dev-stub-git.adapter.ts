@@ -79,6 +79,13 @@ export class DevStubRuntimeGit implements RuntimeGitPort {
     isOrganizationMember(input: Parameters<RuntimeGitPort['isOrganizationMember']>[0]) {
         return this.real.isOrganizationMember(input);
     }
+    isCommandByIdentity(input: Parameters<RuntimeGitPort['isCommandByIdentity']>[0]) {
+        return this.real.isCommandByIdentity(input);
+    }
+    async readSubmoduleAtCommit(input: Parameters<NonNullable<RuntimeGitPort['readSubmoduleAtCommit']>>[0]) {
+        if (this.repo(input.repositoryId)) return null;
+        return this.real.readSubmoduleAtCommit ? this.real.readSubmoduleAtCommit(input) : 'unsupported_platform';
+    }
 }
 
 /** The stub tarball server accepts this token; a repo outside the stub file gets a real one. */
@@ -91,5 +98,10 @@ export class DevStubRepoTokenIssuer implements RuntimeRepoTokenIssuer {
     async issue(input: OrgTeam & { repositoryId: string; repositoryName: string }) {
         const doc = JSON.parse(readFileSync(this.file, 'utf8')) as { repos?: Record<string, unknown> };
         return doc.repos?.[input.repositoryId] ? DEV_STUB_DOWNLOAD_TOKEN : this.real.issue(input);
+    }
+
+    issueForSubmodule(input: Parameters<NonNullable<RuntimeRepoTokenIssuer['issueForSubmodule']>>[0]) {
+        if (!this.real.issueForSubmodule) throw new Error('The real issuer issues no submodule token');
+        return this.real.issueForSubmodule(input);
     }
 }

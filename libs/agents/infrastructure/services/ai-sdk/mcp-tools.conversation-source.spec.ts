@@ -61,9 +61,12 @@ describe('connectMcpTools: the conversation source of a write', () => {
             new CodeManagementTools(stub()),
             kodyRulesTools,
             new KodyIssuesTools(stub(), stub()),
-            new McpToolAuthorizer({
-                findOneOrganizationIdByTeamId: async () => 'org-1',
-            } as never),
+            new McpToolAuthorizer(
+                {
+                    findOneOrganizationIdByTeamId: async () => 'org-1',
+                } as never,
+                { findIntegrationConfigFormatted: async () => [] } as never,
+            ),
         );
 
         server = http.createServer((req, res) => {

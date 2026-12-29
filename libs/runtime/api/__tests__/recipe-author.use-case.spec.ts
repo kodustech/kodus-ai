@@ -914,6 +914,9 @@ class InMemoryReceipts implements RecipeAuthorReceipts {
         const doc = this.docs.get(key);
         if (doc?.owner === owner && !doc.outcome) doc.outcome = outcome;
     }
+    async answered(prefix: string) {
+        return [...this.docs].flatMap(([key, { outcome }]) => (key.startsWith(prefix) && outcome ? [{ key, outcome }] : []));
+    }
     async release(key: string, owner: string) {
         if (this.docs.get(key)?.owner === owner && !this.docs.get(key)?.outcome) this.docs.delete(key);
     }

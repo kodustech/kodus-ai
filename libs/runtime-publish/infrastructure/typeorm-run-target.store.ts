@@ -18,7 +18,7 @@ export class TypeOrmRunTargetStore implements RunTargetStore {
 
     async record(target: RunTarget): Promise<void> {
         try {
-            await this.repo.insert({ ...target, repositoryFullName: target.repositoryFullName ?? null, workspace: target.workspace?.length ? target.workspace : null, fork: target.fork ?? null });
+            await this.repo.insert({ ...target, repositoryFullName: target.repositoryFullName ?? null, workspace: target.workspace?.length ? target.workspace : null, fork: target.fork ?? null, publishEnvironment: target.publishEnvironment ?? null });
         } catch (error) {
             const code = (error as { code?: string; driverError?: { code?: string } })?.code ?? (error as any)?.driverError?.code;
             if (code !== UNIQUE_VIOLATION) throw error;
@@ -44,6 +44,7 @@ export class TypeOrmRunTargetStore implements RunTargetStore {
             headSha: row.headSha,
             ...(row.workspace?.length ? { workspace: row.workspace } : {}),
             ...(typeof row.fork === 'boolean' ? { fork: row.fork } : {}),
+            ...(row.publishEnvironment?.key && row.publishEnvironment.name ? { publishEnvironment: row.publishEnvironment } : {}),
         };
     }
 }

@@ -2,7 +2,7 @@
 import type { Lesson } from '@libs/runtime/blockers/lessons';
 import type { EnvironmentSetupProgress, EnvironmentSetupRecord } from '@libs/runtime/run';
 
-import type { EnvironmentSetupStore } from './environment-setup.store';
+import type { EnvironmentSetupStore, SetupSaveOptions } from './environment-setup.store';
 import type { LessonStore } from './lesson.store';
 
 export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
@@ -13,10 +13,37 @@ export class InMemoryEnvironmentSetupStore implements EnvironmentSetupStore {
         return this.byId.get(environmentId) ?? null;
     }
 
-    async save(record: EnvironmentSetupRecord) {
+    /** Every save asked is in `saved`; the row keeps Postgres's rules (pg-environment-setup.store.ts save). */
+    async save(record: EnvironmentSetupRecord, opts: SetupSaveOptions = {}) {
         const copy = JSON.parse(JSON.stringify(record)) as EnvironmentSetupRecord;
-        this.byId.set(record.environmentId, copy);
         this.saved.push(copy);
+        const row = this.byId.get(record.environmentId);
+        // A setup requested before the one the row holds is dropped, unless that one gave way to it.
+        const gaveWay = row?.yieldedTo?.includes(copy.key) ?? false;
+        if (!gaveWay && row?.requestedAt && copy.requestedAt && Date.parse(copy.requestedAt) < Date.parse(row.requestedAt)) return;
+        if (row && opts.yieldTo?.includes(row.key)) {
+            if (copy.state !== 'setting_up') row.yieldedRequestedAt = copy.requestedAt;
+            return;
+        }
+        if (opts.yieldTo?.length) copy.yieldedTo = [...opts.yieldTo];
+        if (row && gaveWay) copy.yieldedRequestedAt = row.yieldedRequestedAt ?? row.requestedAt;
+        if (row?.key === copy.key && row.yieldedRequestedAt) copy.yieldedRequestedAt = row.yieldedRequestedAt;
+        this.byId.set(record.environmentId, copy);
+    }
+
+    async running(limit: number) {
+        return [...this.byId.values()]
+            .filter((r) => r.state === 'setting_up')
+            .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+            .slice(0, limit)
+            .map((r) => JSON.parse(JSON.stringify(r)) as EnvironmentSetupRecord);
+    }
+
+    async endRunning(record: EnvironmentSetupRecord) {
+        const r = this.byId.get(record.environmentId);
+        if (!r || r.key !== record.key || r.state !== 'setting_up') return false;
+        await this.save(record);
+        return true;
     }
 
     async saveProgress(environmentId: string, key: string, progress: EnvironmentSetupProgress) {

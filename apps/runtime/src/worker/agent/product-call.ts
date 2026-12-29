@@ -88,6 +88,8 @@ export interface PostToProductOptions {
     /** No send, and no pause, past this time (epoch ms on `now`); each send's own timeout ends there too. */
     deadline?: number;
     now?: () => number;
+    /** Ends a send under way, and any send after it, when it aborts. */
+    signal?: AbortSignal;
 }
 
 /** One POST of JSON to the product, sent again only while it is safe to (see PostToProductOptions.resend); the answer's status and body. */
@@ -105,7 +107,7 @@ export async function postToProduct(doFetch: FetchLike, url: string, token: stri
                 method: 'POST',
                 headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify(body),
-                signal: AbortSignal.timeout(timeoutMs),
+                signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
             });
             let answer: unknown;
             try {

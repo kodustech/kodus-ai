@@ -104,6 +104,7 @@ func (a *Agent) admitStep(s stepAdmission, work func(context.Context, *claims.Cl
 		default:
 			return // failed or released: the claim already reported
 		}
+		a.registerLoginIdentities(ctx, c)
 		work(ctx, c)
 	})
 	return nil
@@ -191,6 +192,7 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	targets := observerTargets(c)
 	before, known := a.machineHealth(ctx, m.Workload)
 	evidenceDeadline := a.evidenceDeadline(b)
+	epoch := c.HeldEpoch()
 	t0 := a.clock.Now()
 	res, err := a.observe(ctx, frameID, c, b, targets)
 	t1 := a.clock.Now()
@@ -218,11 +220,20 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 		c.Log.Error("observer.violation", "step", b.StepID, "answered", res.StepID)
 	}
 	res.StepID, res.Executor = b.StepID, protocol.ExecutorObserver
+	if mayRotate(c, b) {
+		a.rememberRotated(c, res)
+		blankSetCookie(res)
+	}
+	// Before anything of the answer is read for the evidence or sent: what is kept is masked from here on.
+	a.holdCaptured(c, epoch, b, res)
 	res.ImageID = m.Workload.ImageID
 	if res.Probe != nil {
 		res.Probe.ImageID = m.Workload.ImageID
-		// What the app did in [t0, t1]; never anything the gate compares.
-		if len(c.Acquire.EnvironmentBindings) == 0 {
+		// What the app did in [t0, t1]; never anything the gate compares. A credential probe keeps none of it, whatever
+		// the observer answered: AttachProbe is what strips a DB sample, and it does not run for such a probe.
+		if probeCarriesCredential(c, b) {
+			res.Probe.Evidence = nil
+		} else {
 			ectx, cancel := context.WithDeadline(ctx, evidenceDeadline)
 			a.evidence.AttachProbe(ectx, evidenceOf(c), b, res.Probe, t0, t1)
 			cancel()
@@ -241,11 +252,17 @@ func (a *Agent) observe(ctx context.Context, frameID string, c *claims.Claim, b 
 	// uploads nothing), and nothing at all for a hub that does not take the
 	// effects back.
 	fwd := *b
+	if err := fillHeld(c, &fwd); err != nil {
+		return nil, err
+	}
+	fwd.Hold = nil // the observer neither captures nor fills
 	if err := a.bindProbe(ctx, c, &fwd); err != nil {
-		return nil, errBinding
+		return nil, err
 	}
 	fwd.Evidence = nil
-	if a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureDb, protocol.FeatureDBEffects) {
+	// A probe that carries a credential never asks for DB effects: its rows are the account's own (a password hash, a
+	// session secret), and the observer's sample would otherwise cross the frame to the hub with the result.
+	if !probeCarriesCredential(c, b) && a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureDb, protocol.FeatureDBEffects) {
 		fwd.Evidence = &protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureDb}}
 	}
 	frame, err := protocol.Encode(protocol.Header{ID: frameID, CellID: a.cfg.CellID, ClaimID: c.ID}, &fwd)
@@ -295,6 +312,8 @@ func (a *Agent) runExec(ctx context.Context, c *claims.Claim, b *protocol.ExecBo
 }
 
 func (a *Agent) runReset(ctx context.Context, c *claims.Claim, b *protocol.MachineResetBody) {
+	// The app's state is reset: a session opened on the old state would outlive its account's rows.
+	c.DropSessions()
 	defer c.BeginMaintenance()()
 	workload := c.Machines().Workload
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorVM, ImageID: workload.ImageID, VMHealth: protocol.VMHealthOk}

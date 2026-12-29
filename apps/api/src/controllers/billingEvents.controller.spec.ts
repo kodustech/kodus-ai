@@ -11,6 +11,9 @@ import { KODY_RULES_SERVICE_TOKEN } from '@libs/kodyRules/domain/contracts/kodyR
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { EmitBillingNotificationUseCase } from '@libs/notifications/application/use-cases/emit-billing-notification.use-case';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
+import { RegisterUserStatusLogUseCase } from '@libs/ee/codeReviewSettingsLog/application/use-cases/register-use-status-log.use-case';
+import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { BillingSignatureGuard } from '../guards/billing-signature.guard';
@@ -56,6 +59,7 @@ describe('BillingEventsController (HTTP)', () => {
     let notify: { emit: jest.Mock };
     let kodyRules: { syncRulesWithPlanLimit: jest.Mock };
     let telemetry: Record<string, jest.Mock>;
+    let events: { emit: jest.Mock };
 
     const post = (
         event: string,
@@ -84,6 +88,7 @@ describe('BillingEventsController (HTTP)', () => {
     beforeEach(async () => {
         secret = SECRET;
         notify = { emit: jest.fn().mockResolvedValue(undefined) };
+        events = { emit: jest.fn() };
         kodyRules = {
             syncRulesWithPlanLimit: jest.fn().mockResolvedValue(null),
         };
@@ -101,6 +106,8 @@ describe('BillingEventsController (HTTP)', () => {
                 BillingSignatureGuard,
                 EmitBillingNotificationUseCase,
                 SyncRulesOnPlanChangeUseCase,
+                RegisterUserStatusLogUseCase,
+                { provide: EventEmitter2, useValue: events },
                 { provide: NotificationService, useValue: notify },
                 { provide: KODY_RULES_SERVICE_TOKEN, useValue: kodyRules },
                 { provide: TelemetryService, useValue: telemetry },
@@ -270,6 +277,67 @@ describe('BillingEventsController (HTTP)', () => {
         it('400 without organizationId', async () => {
             await signedPost('plan-changed', { planType: 'free' }).expect(400);
             expect(kodyRules.syncRulesWithPlanLimit).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('user-status-changed', () => {
+        const seat = {
+            gitId: '42',
+            gitTool: 'github',
+            licenseStatus: 'inactive',
+            organizationId: 'org-1',
+            teamId: 'team-1',
+            editedBy: { userId: '', email: 'system@kodus.ai' },
+            userName: 'Stripe seat change',
+        };
+
+        it('writes the seat change to the activity log', async () => {
+            await signedPost('user-status-changed', seat).expect(200);
+
+            expect(events.emit).toHaveBeenCalledWith(
+                AuditLogEvents.USER_STATUS,
+                expect.objectContaining({
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    userStatusChanges: [
+                        {
+                            gitId: '42',
+                            gitTool: 'github',
+                            userName: 'Stripe seat change',
+                            licenseStatus: false,
+                        },
+                    ],
+                }),
+            );
+        });
+
+        it('accepts a seat without userName or with fields it does not know', async () => {
+            const { userName: _omit, ...rest } = seat;
+            await signedPost('user-status-changed', {
+                ...rest,
+                connectionId: 'conn-1',
+            }).expect(200);
+            expect(events.emit).toHaveBeenCalledTimes(1);
+        });
+
+        it('400 without organizationId or gitId, and logs nothing', async () => {
+            const { organizationId: _org, ...noOrg } = seat;
+            const { gitId: _git, ...noGit } = seat;
+            await signedPost('user-status-changed', noOrg).expect(400);
+            await signedPost('user-status-changed', noGit).expect(400);
+            expect(events.emit).not.toHaveBeenCalled();
+        });
+
+        it('401 without a signature', async () => {
+            await post(
+                'user-status-changed',
+                seat,
+                undefined,
+                String(Date.now()),
+            ).expect(401);
+            expect(events.emit).not.toHaveBeenCalled();
         });
     });
 

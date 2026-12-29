@@ -53,7 +53,7 @@ const DISPOSABLE_EMAIL_MESSAGE =
 const GetStarted = () => {
     const multiStep = useMultiStep();
     const form = useFormContext<z.infer<typeof formSchema>>();
-    // A GitHub/GitLab/Google sign-up refused for a disposable address comes
+    // A GitHub/GitLab sign-up refused for a disposable address comes
     // back here from the OAuth callback with the reason.
     const refusedReason = useSearchParams().get("reason");
     // Subscribe this component to the email field's state. The input is

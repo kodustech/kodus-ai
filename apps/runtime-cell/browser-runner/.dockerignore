@@ -7,11 +7,14 @@
 !steps.mjs
 !download-agent-browser.mjs
 !network-guard.mjs
+!app-host.mjs
 !agent-browser-client.mjs
 !explore-job.mjs
+!login-job.mjs
 !runner-job.mjs
 !service-routes.mjs
 !login.mjs
 !login-check.mjs
+!privacy-mask.mjs
 !job-error.mjs
 !agent-browser.json

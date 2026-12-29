@@ -61,6 +61,26 @@ func TestAGenerationGoesWithItsLastReader(t *testing.T) {
 	}
 }
 
+// A generation a promotion replaced leaves the disk without waiting for the
+// cell's sweep: it sat in the trash beside the new one, so a setup's end held
+// the environment's cache twice, at the disk's lowest point.
+func TestAReplacedGenerationLeavesTheDiskWithoutASweep(t *testing.T) {
+	c := New(t.TempDir(), filepath.Join(t.TempDir(), "trash"), nil)
+	dir := filepath.Join(c.root, "env", "api")
+	if err := c.Promote(cacheFrom(t, "gen1"), dir); err != nil {
+		t.Fatal(err)
+	}
+	_, release := c.Acquire(dir) // the setup reads gen1 while it exports gen2
+	if err := c.Promote(cacheFrom(t, "gen2"), dir); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	c.WaitRemovals()
+	if entries, _ := os.ReadDir(c.trash); len(entries) != 0 {
+		t.Fatalf("the replaced generation waits for a sweep: %v", entries)
+	}
+}
+
 // The sweep takes what no link names and no build holds: generations a
 // crash left, and the files of the layout before generations.
 func TestTheSweepRemovesLeftoverGenerations(t *testing.T) {
@@ -80,6 +100,7 @@ func TestTheSweepRemovesLeftoverGenerations(t *testing.T) {
 	if err := c.Sweep(); err != nil {
 		t.Fatal(err)
 	}
+	c.WaitRemovals()
 	entries, _ := os.ReadDir(dir)
 	var left []string
 	for _, e := range entries {

@@ -1,18 +1,22 @@
+import { notBootedServiceOf, type SetupService } from '@libs/runtime/run/service-attribution';
 import { classifyBlocker, type BlockerInput } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
-import { type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
+import { type CannotProveCause, lineCovers, type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
 import { handlerNotReachedStatus } from '@libs/runtime/gate/gate';
+import { claimsNoAuth, INTENT_AUTH_REFUSED } from '@libs/runtime/gate/stated-intent';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
+import { clipChars } from '@libs/runtime/redaction';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
 import type { Observed, ProbeVerdict, ReproducibleProbe, ReportBrowserStep, ReportPath, RunState, RuntimeRunReport, RuntimeRunRequested, Uncovered, VerdictState } from '@libs/runtime/run';
 import { validationOnly } from '@libs/runtime/run/run-state';
 import type { RunBootFailure } from '@libs/runtime/run/boot-failure';
+import { prEgressDeniedOf } from '@libs/runtime/run/run-diagnosis';
 import { isKeptCheckNotRun, KEPT_CHECK_SOURCE, type KeptCheckOutcome, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
-import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, type ReportIntent } from '@libs/runtime/run/run-report';
+import { BOOT_BLOCKER_CAUSES, type BootBlockerCause, INTENT_PROBE_SOURCE, type NoProbeCause, PROBE_NOT_SENT_MAX_CHARS, REPORT_ALSO_VIA_MAX, type ReportIntent } from '@libs/runtime/run/run-report';
 import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 
 // The structured result the product renders into the comment, the replies and
@@ -20,7 +24,12 @@ import type { RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 // entry points, probe ids, HTTP status or exit code per side. Never the body
 // of a response, the agent's prose or a test's output.
 
-const clip = (s: string, max: number) => (s.length > max ? s.slice(0, max) : s);
+/** What an intended change rests on: the diff's own lines, a sentence of the PR's text, a server error of main that is gone, else a test that existed on main. */
+const intendedByOf = (p: Pick<ProbeVerdict, 'intendedChange' | 'intendedQuote' | 'recovered'>) => {
+    if (p.intendedChange?.length) return 'diff' as const;
+    if (p.intendedQuote) return 'text' as const;
+    return p.recovered ? ('recovered' as const) : ('test' as const);
+};
 
 /** What one side answered on its first round: the normalized status, the exit code, or a browser probe's steps passed. */
 /** A finding's leaves as the report keeps them: at most 5 undescribed, the rest counted (ReportLeafChangesSchema). */
@@ -30,25 +39,25 @@ export function leafChangesReportOf(p: ProbeVerdict): { leafChanges?: NonNullabl
     return {
         leafChanges: {
             undescribed: set.undescribed.slice(0, 5).map((l) => ({
-                path: clip(l.path, 256),
+                path: clipChars(l.path, 256),
                 kind: l.kind,
-                ...(l.base !== undefined ? { base: clip(l.base, 200) } : {}),
-                ...(l.pr !== undefined ? { pr: clip(l.pr, 200) } : {}),
+                ...(l.base !== undefined ? { base: clipChars(l.base, 200) } : {}),
+                ...(l.pr !== undefined ? { pr: clipChars(l.pr, 200) } : {}),
             })),
             ...(set.described.length
                 ? {
                       described: set.described.slice(0, 5).map((l) => ({
-                          path: clip(l.path, 256),
+                          path: clipChars(l.path, 256),
                           kind: l.kind,
-                          ...(l.base !== undefined ? { base: clip(l.base, 200) } : {}),
-                          ...(l.pr !== undefined ? { pr: clip(l.pr, 200) } : {}),
+                          ...(l.base !== undefined ? { base: clipChars(l.base, 200) } : {}),
+                          ...(l.pr !== undefined ? { pr: clipChars(l.pr, 200) } : {}),
                           by: l.by ?? ('description' as const),
                       })),
                   }
                 : {}),
             undescribedCount: set.undescribed.length,
             describedCount: set.described.length,
-            mentions: set.mentions.slice(0, 5).map((m) => clip(m, 256)),
+            mentions: set.mentions.slice(0, 5).map((m) => clipChars(m, 256)),
         },
     };
 }
@@ -56,7 +65,7 @@ export function leafChangesReportOf(p: ProbeVerdict): { leafChanges?: NonNullabl
 /** A finding's scenario: the planner's purpose on one line, cut to the report's 160 characters; nothing when it has none. */
 export function scenarioOf(scenarios: ReadonlyMap<string, string> | undefined, probeId: string | undefined): { scenario?: string } {
     const text = probeId ? scenarios?.get(probeId)?.replace(/\s+/g, ' ').trim() : undefined;
-    return text ? { scenario: clip(text, 160) } : {};
+    return text ? { scenario: clipChars(text, 160) } : {};
 }
 
 const REPLAY_GIVEN_KEPT = 3;
@@ -70,8 +79,8 @@ export function replayOf(p: Pick<ReproducibleProbe, 'spec' | 'given'>): ReportPa
     if (p.spec.kind !== 'http') return undefined;
     const one = (r: { method: string; path: string; body?: string }) => ({
         method: r.method,
-        path: clip(r.path, 1_024),
-        ...(r.body ? { body: clip(r.body, REPLAY_BODY_CHARS) } : {}),
+        path: clipChars(r.path, 1_024),
+        ...(r.body ? { body: clipChars(r.body, REPLAY_BODY_CHARS) } : {}),
     });
     return { requests: [...(p.given ?? []).slice(-REPLAY_GIVEN_KEPT).map(one), one(p.spec)] };
 }
@@ -155,6 +164,8 @@ export function buildReport(args: {
     uncovered: string[];
     blockedOutbound?: Array<{ host: string; port?: number }>;
     dependencyChangeUntested?: boolean;
+    /** The gate found that only changes no request reaches are left untested (VerdictOutcome.unreachableOnly). */
+    unreachableOnly?: boolean;
     bootMs?: number;
     commands?: number;
     cellOwner?: 'kodus' | 'customer';
@@ -174,6 +185,8 @@ export function buildReport(args: {
     noRuntimeEffect?: { file: string }[];
     /** The projection's coldBuild: a side that built with no cache because the cell had evicted the environment's state. */
     coldBuild?: RuntimeRunReport['coldBuild'];
+    /** The projection's undeliveredAccounts. */
+    undeliveredAccounts?: string[];
     /** The projection's budgetCause: the LLM budget that stopped an errored Run. */
     budgetCause?: RuntimeRunReport['budgetCause'];
     /** The projection's providerQuota: the organization's model provider ran out of quota. */
@@ -201,19 +214,20 @@ export function buildReport(args: {
     // A stored report without `proof` on its paths is a legacy one and renders as stored (libs/runtime-publish).
     const sealedProbes = args.probes.map(sealProbe);
     const paths = sealedProbes.slice(0, 100).map((p) => ({
-        entryPoint: clip(p.entryPoint || 'unknown', 512),
-        probeId: clip(p.probeId || 'probe', 128),
-        ...(p.exercised ? { exercised: clip(p.exercised, 256) } : {}),
-        ...(p.via ? { via: clip(p.via, 512) } : {}),
+        entryPoint: clipChars(p.entryPoint || 'unknown', 512),
+        probeId: clipChars(p.probeId || 'probe', 128),
+        ...(p.exercised ? { exercised: clipChars(p.exercised, 256) } : {}),
+        ...(p.via ? { via: clipChars(p.via, 512) } : {}),
+        ...(p.alsoVia?.length ? { alsoVia: p.alsoVia.slice(0, REPORT_ALSO_VIA_MAX).map((f) => clipChars(f, 512)) } : {}),
         ...scenarioOf(args.scenarios, p.probeId),
         ...(p.probeId && args.replays?.get(p.probeId) ? { replay: args.replays.get(p.probeId) } : {}),
         verdict: p.verdict,
         ...(p.findingKind ? { findingKind: p.findingKind } : {}),
         ...(p.intent ? { intent: p.intent } : {}),
-        ...(p.verdict === 'finding' && p.intent === 'intended' ? { intendedBy: p.intendedChange?.length ? ('diff' as const) : ('test' as const) } : {}),
+        ...(p.verdict === 'finding' && p.intent === 'intended' ? { intendedBy: intendedByOf(p), ...(p.intendedQuote ? { intendedQuote: { source: clipChars(p.intendedQuote.source, 300), quote: clipChars(p.intendedQuote.quote, 500) } } : {}) } : {}),
         ...withSide('base', observedOf(args.steps, p.baseStepIds)),
         ...withSide('pr', observedOf(args.steps, p.prStepIds)),
-        ...(p.differingFields?.length ? { differingFields: p.differingFields.slice(0, 5).map((f) => clip(f, 128)) } : {}),
+        ...(p.differingFields?.length ? { differingFields: p.differingFields.slice(0, 5).map((f) => clipChars(f, 128)) } : {}),
         ...(p.coldStart?.length ? { coldStart: p.coldStart.slice(0, 2).map((c) => ({ side: c.side, round: c.round })) } : {}),
         ...leafChangesReportOf(p),
         ...browserFindingOf(p),
@@ -234,8 +248,9 @@ export function buildReport(args: {
         ...(args.bootMs !== undefined ? { bootMs: Math.max(0, Math.round(args.bootMs)) } : {}),
         paths,
         uncovered,
-        blockedOutbound: (args.blockedOutbound ?? []).slice(0, 20).map((h) => ({ host: clip(h.host, 253), ...(h.port ? { port: h.port } : {}) })),
+        blockedOutbound: (args.blockedOutbound ?? []).slice(0, 20).map((h) => ({ host: clipChars(h.host, 253), ...(h.port ? { port: h.port } : {}) })),
         ...(args.dependencyChangeUntested ? { dependencyChangeUntested: true } : {}),
+        ...(args.unreachableOnly && args.state === 'partly_tested' ? { unreachableOnly: true as const } : {}),
         ...(args.commands !== undefined ? { commands: args.commands } : {}),
         ...(args.cellOwner ? { cellOwner: args.cellOwner } : {}),
         ...(args.securityEvent ? { securityEvent: true } : {}),
@@ -252,17 +267,18 @@ export function buildReport(args: {
         ...(args.state === 'timed_out' && args.timeoutCause ? { timeoutCause: args.timeoutCause } : {}),
         ...(args.exercised ? { exercised: args.exercised } : {}),
         ...(args.keptChecks?.length ? { keptChecks: keptChecksOf(args.keptChecks) } : {}),
-        ...(args.state === 'nothing_to_test' && args.noRuntimeEffect?.length ? { noRuntimeEffect: args.noRuntimeEffect.slice(0, 20).map((f) => clip(f.file, 512)) } : {}),
+        ...(args.state === 'nothing_to_test' && args.noRuntimeEffect?.length ? { noRuntimeEffect: args.noRuntimeEffect.slice(0, 20).map((f) => clipChars(f.file, 512)) } : {}),
         ...(args.partlyTestedCheck ? { partlyTestedCheck: args.partlyTestedCheck } : {}),
-        ...prEgressDeniedOf(args.state, args.bootFailure),
+        ...reportPrEgressDeniedOf(args.state, args.bootFailure),
         ...(args.intentChecks ? { intent: intentOf(args.intentChecks.state, args.probes) } : {}),
+        ...undeliveredAccountsOf(args.undeliveredAccounts),
         ...(args.diagnosis ? { diagnosis: args.diagnosis } : {}),
-        ...(args.changeIntent ? { changeIntent: clip(args.changeIntent, CHANGE_INTENT_MAX) } : {}),
+        ...(args.changeIntent ? { changeIntent: clipChars(args.changeIntent, CHANGE_INTENT_MAX) } : {}),
     };
 }
 
 const INTENT_SOURCE = /^(description|kody-summary|task:\S{1,256})$/;
-const nonEmpty = (s: string | undefined, max: number, fallback: string) => clip(s?.trim() ? s : fallback, max);
+const nonEmpty = (s: string | undefined, max: number, fallback: string) => clipChars(s?.trim() ? s : fallback, max);
 
 /**
  * The intent oracle on the PR (docs/runtime/intent-oracle.md): each stated
@@ -271,20 +287,30 @@ const nonEmpty = (s: string | undefined, max: number, fallback: string) => clip(
  * intent's lent assertions were never played: its described change is listed,
  * its assertions are not counted.
  */
+/** The gate set the probe aside because the app answered 401/403: the intent oracle's own reason, or both sides refused it. */
+const refusedByAuth = (p: ProbeVerdict) => p.verdict === 'inconclusive' && (p.reason === INTENT_AUTH_REFUSED || ['401', '403'].includes(handlerNotReachedStatus(p.reason) ?? ''));
+
 function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportIntent {
     const mismatches: ReportIntent['mismatches'] = [];
     const described: ReportIntent['described'] = [];
     let assertions = 0;
     let held = 0;
+    let authBlocked = 0;
     for (const p of probes) {
         for (const s of p.statedIntents ?? []) {
             if (!INTENT_SOURCE.test(s.source)) continue;
             if (!s.ruleOnly) {
-                assertions += s.assertions;
+                // A claim the app refused with 401/403 was not checked where the probe itself was set aside for that
+                // refusal: it is counted apart, never as one that did not hold. Where the probe kept a verdict of its own
+                // (main served the request: the PR's 401/403 is a regression), it stays among the claims checked.
+                const blocked = s.authBlocked && refusedByAuth(p) ? s.authBlocked : 0;
+                assertions += s.assertions - blocked;
                 held += s.held;
+                // Counted on the intent probe's own run only: a planned twin reads the same claim again.
+                if (p.source === 'intent') authBlocked += blocked;
             }
             const failed = s.failures[0];
-            const base = { probeId: clip(p.probeId || 'probe', 128), quote: nonEmpty(s.quote, 500, 'quoted sentence'), source: s.source };
+            const base = { probeId: clipChars(p.probeId || 'probe', 128), quote: nonEmpty(s.quote, 500, 'quoted sentence'), source: s.source };
             if (failed) {
                 mismatches.push({
                     ...base,
@@ -294,17 +320,23 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
                     received: nonEmpty(failed.received, 200, 'received'),
                 });
             } else if (p.verdict === 'described_change') {
-                described.push({ ...base, entryPoint: clip(p.entryPoint || 'unknown', 512) });
+                described.push({ ...base, entryPoint: clipChars(p.entryPoint || 'unknown', 512) });
             }
         }
     }
-    return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
+    return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), ...(authBlocked ? { authBlocked: Math.min(authBlocked, 1_000) } : {}), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
+}
+
+/** The names the report's schema takes: one it refuses would lose the whole report. */
+function undeliveredAccountsOf(names: string[] | undefined): Pick<RuntimeRunReport, 'undeliveredAccounts'> {
+    const kept = (names ?? []).filter((n) => /^[a-z][a-z0-9_-]{0,31}$/.test(n)).slice(0, 64);
+    return kept.length ? { undeliveredAccounts: kept } : {};
 }
 
 /** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
-function prEgressDeniedOf(state: RunState, f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'prEgressDenied'> {
-    if (state === 'regression' || f?.side !== 'pr' || !f.deniedHosts?.length) return {};
-    return { prEgressDenied: { hosts: f.deniedHosts.slice(0, 5).map((h) => clip(h, 253)) } };
+function reportPrEgressDeniedOf(state: RunState, f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'prEgressDenied'> {
+    const denied = prEgressDeniedOf(state, f);
+    return denied ? { prEgressDenied: denied } : {};
 }
 
 /** The boot failure's error line as the report carries it: one line, at most 300 characters. */
@@ -319,13 +351,14 @@ function bootErrorOf(f: RunBootFailure | undefined): Pick<RuntimeRunReport, 'boo
  * is then covered, or not, by the observer's log like any other; a file
  * the agent found no route for stays unmapped and uncovered.
  */
-export function entryPointsWithRoutes(entryPoints: string[], planned: { entryPoint: string; via?: string }[]): string[] {
+export function entryPointsWithRoutes(entryPoints: string[], planned: { entryPoint: string; via?: string; alsoVia?: string[] }[]): string[] {
     const routesOf = new Map<string, string[]>();
     for (const p of planned) {
-        if (!p.via) continue;
-        const routes = routesOf.get(`unmapped:${p.via}`) ?? [];
-        if (!routes.includes(p.entryPoint)) routes.push(p.entryPoint);
-        routesOf.set(`unmapped:${p.via}`, routes);
+        for (const file of p.via ? [p.via, ...(p.alsoVia ?? [])] : []) {
+            const routes = routesOf.get(`unmapped:${file}`) ?? [];
+            if (!routes.includes(p.entryPoint)) routes.push(p.entryPoint);
+            routesOf.set(`unmapped:${file}`, routes);
+        }
     }
     const out: string[] = [];
     for (const e of entryPoints) for (const id of routesOf.get(e) ?? [e]) if (!out.includes(id)) out.push(id);
@@ -347,6 +380,10 @@ export function uncoveredOf(
     unreachableTarget?: (entryPoint: string) => { service: string; port: number } | undefined,
     /** What the worker could not prepare of the probe planned for this entry point, so it never sent it (probeNotSentOf). */
     probeNotSent?: (entryPoint: string) => string | undefined,
+    /** The probe role a planned probe carried (its spec's `role`), by probe id: the name only, never a value. */
+    roleOf?: (probeId: string) => string | undefined,
+    /** The planner's closed cause for declining this entry point (declinedCauseOf), carried only with planner_declined. */
+    declinedCause?: (entryPoint: string) => CannotProveCause | undefined,
 ): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => {
         const probe = probes.find((p) => p.entryPoint === entryPoint && UNCOVERED_FROM_VERDICT[p.verdict]);
@@ -359,15 +396,41 @@ export function uncoveredOf(
         const declined = refusedOnly ? undefined : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
         const unreachable = declined === 'planner_declined' ? unreachableTarget?.(entryPoint) : undefined;
         const cause = refusedOnly ? ('validation_only' as const) : unreachable ? ('target_not_exposed' as const) : declined;
+        // Only with planner_declined: any other cause has its own words, and the planner's cause says nothing about it.
+        const declinedWhy = cause === 'planner_declined' ? declinedCause?.(entryPoint) : undefined;
         // The gate's own refusal reason (a closed string it writes), never the planner's text: the status both sides refused with.
         const refused = reason === 'inconclusive' && probe ? handlerNotReachedStatus(probe.reason) : undefined;
         // 401 or 403 on every round of both sides.
-        const unauthenticated = refused === '401' || refused === '403';
+        // Or an intent probe the PR's authentication refused before what its text describes (stated-intent.ts).
+        // Never where the PR says the route needs no login and that claim failed: a role is not what is missing there.
+        const noAuthClaimFailed = probes.some((p) => p.entryPoint === entryPoint && (p.statedIntents ?? []).some((s) => s.failures.length > 0 && claimsNoAuth(s.quote)));
+        const unauthenticated = !noAuthClaimFailed && (refused === '401' || refused === '403' || (reason === 'inconclusive' && probe?.reason === INTENT_AUTH_REFUSED));
+        // It carried a role: the credential was sent and refused, so the account is what to check.
+        const refusedRole = unauthenticated && probe ? roleOf?.(probe.probeId) : undefined;
         // 404 or 405: the booted app does not serve a route the changed code declares.
         const notServed = refused === '404' || refused === '405';
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
         const notPlayed = reason === 'inconclusive' && !refused ? probe?.browserRefusal : undefined;
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+        return { entryPoint: clipChars(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(declinedWhy ? { declinedCause: declinedWhy } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+    });
+}
+
+/**
+ * The changed files no probe covers (`unmapped:<file>`, no_probe) that belong to a compose service this environment did not
+ * boot: the cause is the service, not the planner. Longest source root wins and a booted service sharing it means no claim
+ * (notBootedServiceOf). Applied after the verdict, so it never changes what the gate decided. Without the setup's services
+ * (an older record) nothing changes.
+ */
+export function attributeToNotBootedServices(uncovered: Uncovered[], services: readonly SetupService[] | undefined, booted: readonly string[]): Uncovered[] {
+    if (!services?.length) return uncovered;
+    return uncovered.map((u) => {
+        if (u.reason !== 'no_probe' || !u.entryPoint.startsWith('unmapped:')) return u;
+        if (u.noProbeCause === 'validation_only' || u.noProbeCause === 'target_not_exposed') return u;
+        const service = notBootedServiceOf(u.entryPoint.slice('unmapped:'.length), services, booted);
+        if (!service) return u;
+        // The service is the cause now: the planner's cause for declining it no longer applies.
+        const { declinedCause: _declined, ...rest } = u;
+        return { ...rest, noProbeCause: 'service_not_booted' as const, notBootedService: service };
     });
 }
 
@@ -382,7 +445,7 @@ export function probeNotSentOf(planned: readonly { entryPoint: string; probe: { 
     for (const p of planned) {
         if (p.entryPoint !== entryPoint) continue;
         const failed = steps.find((s) => s.probeId === p.probe.id && s.side === 'base' && s.given)?.given?.trim();
-        if (failed) return clip(failed, PROBE_NOT_SENT_MAX_CHARS);
+        if (failed) return clipChars(failed, PROBE_NOT_SENT_MAX_CHARS);
     }
     return undefined;
 }
@@ -394,8 +457,7 @@ export function probeNotSentOf(planned: readonly { entryPoint: string; probe: { 
  */
 export function noProbeCauseOf(plan: { probes: unknown[]; rejected: { reason: string }[]; cannotProve: string[]; explored: number }, entryPoint: string): NoProbeCause | undefined {
     if (plan.probes.length) return undefined;
-    const name = entryPoint.replace(/^unmapped:/, '');
-    if (plan.cannotProve.some((line) => line.startsWith(`${name}:`) || line.startsWith(`${entryPoint}:`))) return 'planner_declined';
+    if (plan.cannotProve.some((line) => lineCovers(line, entryPoint))) return 'planner_declined';
     if (plan.rejected.some((r) => r.reason.startsWith('plan: the agent submitted no valid plan'))) return 'plan_failed';
     return plan.explored > 0 ? 'explored_no_probe' : 'no_probe_submitted';
 }
@@ -462,6 +524,12 @@ const CELL_FAULT_SIGNATURES: ReadonlySet<string> = new Set([
     'repo_source',
     'repo_fetch',
     'repo_upload',
+    // A submodule the recipe lists: its download (an unreachable URL or a pin the forge does not serve says so in the
+    // message), the token the product could not mint for it, a cell too old to fetch it. Never a regression (dev 2026-12-17:
+    // a 404 on the PR's submodule was published as "1 regression").
+    'submodule_fetch',
+    'submodule_unavailable',
+    'submodules_unsupported',
     // The worker's staging of a repository the hub serves (an org's personal token stays in the product): its ticket expired, or the product, the forge or the store failed.
     'source_unavailable',
     'source_expired',
@@ -538,23 +606,35 @@ export function coldBuildTimeout(side: { blockers: BlockerInput[]; buildingAtTim
     );
 }
 
-/** could_not_boot is written only when the base's boot is blocked (run-orchestrator.ts): its cause is the uncovered paths' blocker. */
+/**
+ * could_not_boot is written only when the base's boot is blocked (run-orchestrator.ts): its cause is the uncovered paths'
+ * blocker, else the boot failure's own kind (a PR with no behavior entry point, such as a dependency-only change, has no
+ * uncovered path to carry it). The blocker's cause comes from the same source as its kind: a boot that outlived its wait
+ * is kind resources, and without its cause the comment said the machine ran out of resources (bootBlockerOf).
+ */
 function bootFailureOf(state: RunState, uncovered: Uncovered[], boot?: RunBootFailure): Pick<RuntimeRunReport, 'bootFailure'> {
-    const kind = uncovered.find((u) => u.reason === 'blocker' && u.blocker)?.blocker?.kind;
+    const blocker = uncovered.find((u) => u.reason === 'blocker' && u.blocker)?.blocker;
+    const kind = blocker?.kind ?? boot?.kind;
     if (state !== 'could_not_boot' || !kind) return {};
+    const cause: BootBlockerCause | undefined = blocker ? blocker.cause : boot?.signature === 'boot_timeout' ? 'boot_timeout' : undefined;
     // Both sides came up; the cell had no prepared image of the environment (run-orchestrator.ts).
     if (boot?.signature === 'environment_not_prepared') return { bootFailure: { failsOnBase: false, kind, needsSetup: true } };
-    return { bootFailure: { failsOnBase: true, kind, ...(boot?.alias ? { alias: boot.alias } : {}), ...(boot?.phases?.length ? { phases: boot.phases.slice(0, 8) } : {}) } };
+    return { bootFailure: { failsOnBase: true, kind, ...(cause ? { cause } : {}), ...(boot?.alias ? { alias: boot.alias } : {}), ...(boot?.phases?.length ? { phases: boot.phases.slice(0, 8) } : {}) } };
 }
 
 /** Every entry point of a member's PR the recipe does not boot: not tested, and never matched against another service. */
 export function uncoveredByMemberNotBooted(entryPoints: string[], alias: string): Uncovered[] {
-    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clip(entryPoint, 512), reason: 'blocker' as const, blocker: { kind: 'other_repo' as const, alias } }));
+    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clipChars(entryPoint, 512), reason: 'blocker' as const, blocker: { kind: 'other_repo' as const, alias } }));
 }
 
 /** Every entry point of a Run whose base could not boot: not tested, because of that blocker. */
 export function uncoveredByBoot(entryPoints: string[], blocker: { kind: BlockerKind; name?: string; cause?: BootBlockerCause } | undefined): Uncovered[] {
-    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clip(entryPoint, 512), reason: 'blocker' as const, ...(validBlocker(blocker) ? { blocker: validBlocker(blocker)! } : {}) }));
+    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clipChars(entryPoint, 512), reason: 'blocker' as const, ...(validBlocker(blocker) ? { blocker: validBlocker(blocker)! } : {}) }));
+}
+
+/** Every entry point inconclusive with no cause the developer can act on: nothing was compared (the sides ran on different cell bases). */
+export function uncoveredNotCompared(entryPoints: string[]): Uncovered[] {
+    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clipChars(entryPoint, 512), reason: 'inconclusive' as const }));
 }
 
 const withSide = (side: 'base' | 'pr', o: Observed | undefined) => (o ? { [side]: o } : {});

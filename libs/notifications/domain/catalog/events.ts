@@ -218,6 +218,12 @@ export interface NotificationPayloadMap {
         prUrl?: string;
         /** The connection the PR routed to, when the workspace has several. */
         integrationId?: string;
+        /**
+         * `token`: a credential of the customer's, updated in Settings → Git.
+         * `app`: a GitHub App installation or an OAuth grant, reconnected
+         * instead. Absent when the connection's record could not be read.
+         */
+        credentialKind?: 'token' | 'app';
     };
 
     // ── Billing ────────────────────────────────────────────────

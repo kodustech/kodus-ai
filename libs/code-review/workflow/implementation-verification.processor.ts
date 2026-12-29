@@ -234,6 +234,7 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                                 onDiffSource: (source) => (diffSource = source),
                                 onRemovedFiles: (filenames) =>
                                     (removedFiles = filenames),
+                                includeAllCompareHunks: true,
                             },
                         );
 

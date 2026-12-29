@@ -58,7 +58,7 @@ export function numericRepositoryId(value: unknown): number | null {
  */
 export function downloadTokenProblem(
     data: unknown,
-    repositoryId: number,
+    repositoryId: number | { fullName: string },
 ): string | null {
     if (!data || typeof data !== 'object') return 'empty response';
     const body = data as Record<string, unknown>;
@@ -81,7 +81,13 @@ export function downloadTokenProblem(
     if (!Array.isArray(repositories) || repositories.length !== 1) {
         return `the token covers ${Array.isArray(repositories) ? repositories.length : 'unknown'} repositories`;
     }
-    if (String((repositories[0] as { id?: unknown })?.id) !== String(repositoryId)) {
+    const covered = repositories[0] as { id?: unknown; full_name?: unknown };
+    if (
+        typeof repositoryId === 'number'
+            ? String(covered?.id) !== String(repositoryId)
+            : String(covered?.full_name ?? '').toLowerCase() !==
+              repositoryId.fullName.toLowerCase()
+    ) {
         return 'the token covers another repository';
     }
     const permissions = body.permissions;

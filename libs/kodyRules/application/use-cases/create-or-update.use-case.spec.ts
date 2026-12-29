@@ -383,3 +383,62 @@ describe('CreateOrUpdateKodyRulesUseCase — detector compile on save', () => {
         ]);
     });
 });
+
+describe('CreateOrUpdateKodyRulesUseCase — the repositories an update is authorized on', () => {
+    const scopeOf = (stored: any, incoming: any) => {
+        const useCase = new CreateOrUpdateKodyRulesUseCase(
+            { findById: jest.fn().mockResolvedValue(stored) } as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+            {} as any,
+        );
+        return (useCase as any).resolveAuthorizationRepoIds(
+            incoming,
+            'org-1',
+        ) as Promise<string[] | undefined>;
+    };
+    const inheritance = (exclude: string[]) => ({
+        inheritable: true,
+        exclude,
+        include: [],
+    });
+
+    it('asks only for the toggled repository when a global rule is switched off for it', async () => {
+        await expect(
+            scopeOf(
+                { repositoryId: 'global', inheritance: inheritance([]) },
+                { uuid: 'rule-1', inheritance: inheritance(['repo-a']) },
+            ),
+        ).resolves.toEqual(['repo-a']);
+    });
+
+    it("asks for the rule's own repository when a rule kept in a repository is toggled", async () => {
+        await expect(
+            scopeOf(
+                { repositoryId: 'repo-b', inheritance: inheritance([]) },
+                { uuid: 'rule-1', inheritance: inheritance(['repo-a']) },
+            ),
+        ).resolves.toEqual(['repo-b']);
+    });
+
+    it("asks for the rule's own repository when one of its directories is toggled", async () => {
+        await expect(
+            scopeOf(
+                { repositoryId: 'repo-b', inheritance: inheritance(['dir-1']) },
+                { uuid: 'rule-1', inheritance: inheritance([]) },
+            ),
+        ).resolves.toEqual(['repo-b']);
+    });
+
+    it('asks for the stored and the named repository when anything else changes', async () => {
+        const scope = await scopeOf(
+            { repositoryId: 'repo-b', title: 'old' },
+            { uuid: 'rule-1', title: 'new', repositoryId: 'repo-a' },
+        );
+        expect(scope?.sort()).toEqual(['repo-a', 'repo-b']);
+    });
+});

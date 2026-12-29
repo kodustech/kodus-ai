@@ -123,6 +123,8 @@ type Options struct {
 	// own calls (Call, Login, WriteSecret) present.
 	ClientCA   []byte
 	ClientCert tls.Certificate
+	// ConfigDir replaces the repository's docker/openbao/config, for a store of an earlier release.
+	ConfigDir string
 }
 
 // StartWithOptions is Start with Options.
@@ -130,6 +132,10 @@ func StartWithOptions(t testing.TB, o Options) *Bao {
 	t.Helper()
 	env := o.Env
 	listener := "/openbao/listener/tls.hcl"
+	config := o.ConfigDir
+	if config == "" {
+		config = filepath.Join(RepoRoot(), "docker", "openbao", "config")
+	}
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is required")
 	}
@@ -198,7 +204,7 @@ func StartWithOptions(t testing.TB, o Options) *Bao {
 			args = append(args, "-e", e)
 		}
 		args = append(args,
-			"-v", filepath.Join(root, "docker", "openbao", "config")+":/openbao/config:ro",
+			"-v", config+":/openbao/config:ro",
 			"-v", filepath.Join(root, "docker", "openbao", "listener")+":/openbao/listener:ro",
 			"-v", filepath.Join(root, "docker", "openbao", "seal")+":/openbao/seal:ro",
 			"-v", filepath.Join(root, "docker", "openbao", "policies")+":/openbao/policies:ro",

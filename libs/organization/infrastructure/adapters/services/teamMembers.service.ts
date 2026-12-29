@@ -28,6 +28,7 @@ import { createLogger } from '@libs/core/log/logger';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
+import { isSimpleEmailFormat } from '@libs/identity/domain/email-address';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
 /** Teams whose members an invitation reuses, whatever the user's status. */
@@ -245,14 +246,30 @@ export class TeamMemberService implements ITeamMemberService {
             );
             const usersToSendInvite = [];
 
+            // An invited account's address has one reading, as on sign-up:
+            // one `@`, no blanks. Anything else is refused before it becomes
+            // a user, and surrounding blanks never make a second account.
+            const malformed: IInviteResult[] = [];
+            members = members
+                .map((member) => ({ ...member, email: member.email.trim() }))
+                .filter((member) => {
+                    if (isSimpleEmailFormat(member.email)) return true;
+                    malformed.push({
+                        email: member.email,
+                        status: 'invalid_email',
+                        message: 'This is not a valid email address.',
+                    });
+                    return false;
+                });
+
             // One decision per address: this organization's own user, a
             // refusal, or a new user (see resolveAddresses).
             const { resolved, refused } = await this.resolveAddresses(
                 members,
                 organizationAndTeamData,
             );
-            const results: IInviteResult[] = [...refused];
-            if (resolved.length === 0 && refused.length > 0) {
+            const results: IInviteResult[] = [...malformed, ...refused];
+            if (resolved.length === 0 && results.length > 0) {
                 return { success: false, results };
             }
             members = resolved;
@@ -472,8 +489,8 @@ export class TeamMemberService implements ITeamMemberService {
                 if (other) {
                     refused.push({
                         email: member.email,
+                        // No id: it names an account of another organization.
                         status: 'user_already_registered_in_other_organization',
-                        uuid: other.uuid,
                         message:
                             'User already registered in another organization',
                     });
@@ -589,7 +606,7 @@ export class TeamMemberService implements ITeamMemberService {
 
             // The link carries a sealed invitation, never the user id alone
             // (see invitation-token).
-            const inviteLink = `${process.env.API_USER_INVITE_BASE_URL}/invite/${sealInvitation({ userId: user.uuid, email: user.email })}`;
+            const inviteLink = `${process.env.API_USER_INVITE_BASE_URL}/invite/${sealInvitation({ userId: user.uuid, email: user.email, mailed: true })}`;
 
             await this.notificationService.emit({
                 event: NotificationEvent.TEAM_MEMBER_INVITED,

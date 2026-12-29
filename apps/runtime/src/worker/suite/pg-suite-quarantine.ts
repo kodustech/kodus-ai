@@ -291,7 +291,7 @@ export class PgSuiteQuarantine {
                 if (fence.rows.length && fence.rows[0].head_sha !== o.sha) return;
                 const latest = await db.query(
                     `SELECT pr_sha FROM runtime.runtime_suite_runs WHERE ${scoped}
-                    AND repository_id=$3 AND pr_number=$4 ORDER BY requested_at DESC LIMIT 1`,
+                    AND repository_id=$3 AND pr_number=$4 AND selection->'benchmark' IS NULL ORDER BY requested_at DESC LIMIT 1`,
                     [...env(s), s.repositoryId, s.prNumber],
                 );
                 if (latest.rows.length && latest.rows[0].pr_sha !== o.sha)
@@ -577,7 +577,7 @@ export class PgSuiteQuarantine {
             }
             // CI-only suites have no Run admission fence. Order their observed PR heads by request time.
             if (o.kind === 'classification' && s.prNumber !== undefined) {
-                const latest = await db.query(`SELECT pr_sha FROM runtime.runtime_suite_runs WHERE ${scoped} AND repository_id=$3 AND pr_number=$4 ORDER BY requested_at DESC LIMIT 1`, [...env(s),s.repositoryId,s.prNumber]);
+                const latest = await db.query(`SELECT pr_sha FROM runtime.runtime_suite_runs WHERE ${scoped} AND repository_id=$3 AND pr_number=$4 AND selection->'benchmark' IS NULL ORDER BY requested_at DESC LIMIT 1`, [...env(s),s.repositoryId,s.prNumber]);
                 if (latest.rows.length && latest.rows[0].pr_sha !== o.sha) return;
                 if (!o.currentSha && latest.rows.length) o = {...o,currentSha:latest.rows[0].pr_sha};
             }

@@ -49,6 +49,7 @@ describe('ConfirmEmailUseCase', () => {
                 uuid: 'u-1',
                 status,
                 emailVerifiedAt: null,
+                emailVerifiedBy: 'email',
             });
 
             await expect(useCase.execute('token', PASSWORD)).resolves.toEqual({
@@ -61,6 +62,7 @@ describe('ConfirmEmailUseCase', () => {
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: expect.any(Date),
+                    emailVerifiedBy: 'email',
                     password: `hash(${PASSWORD})`,
                 },
             );
@@ -74,6 +76,7 @@ describe('ConfirmEmailUseCase', () => {
             uuid: 'u-1',
             status: STATUS.ACTIVE,
             emailVerifiedAt: new Date(),
+            emailVerifiedBy: 'email',
         });
 
         await expect(useCase.execute('token', PASSWORD)).resolves.toEqual({
@@ -84,11 +87,32 @@ describe('ConfirmEmailUseCase', () => {
         expect(authService.revokeSessions).not.toHaveBeenCalled();
     });
 
+    // Verified before the way was recorded: a domain decision asked it to
+    // prove the address, and this link is that proof.
+    it('records the proof on an account verified without saying how', async () => {
+        const { useCase, usersService } = build({
+            uuid: 'u-1',
+            status: STATUS.ACTIVE,
+            emailVerifiedAt: new Date(),
+            emailVerifiedBy: null,
+        });
+
+        await expect(useCase.execute('token', PASSWORD)).resolves.toEqual({
+            message: 'Email confirmed successfully',
+            email: 'dev@acme.dev',
+        });
+        expect(usersService.update).toHaveBeenCalledWith(
+            { email: 'dev@acme.dev', status: STATUS.ACTIVE },
+            expect.objectContaining({ emailVerifiedBy: 'email' }),
+        );
+    });
+
     it('refuses the link when the account changed under it, and ends no session', async () => {
         const { useCase, authService, usersService } = build({
             uuid: 'u-1',
             status: STATUS.PENDING_EMAIL,
             emailVerifiedAt: null,
+            emailVerifiedBy: 'email',
         });
         usersService.update.mockResolvedValue(undefined);
 
@@ -103,6 +127,7 @@ describe('ConfirmEmailUseCase', () => {
             uuid: 'u-1',
             status: STATUS.PENDING_EMAIL,
             emailVerifiedAt: null,
+            emailVerifiedBy: 'email',
         });
 
         await expect(useCase.execute('token', undefined)).rejects.toThrow(
@@ -116,6 +141,7 @@ describe('ConfirmEmailUseCase', () => {
             uuid: 'u-1',
             status: STATUS.INACTIVE,
             emailVerifiedAt: null,
+            emailVerifiedBy: 'email',
         });
 
         await expect(useCase.execute('token', PASSWORD)).rejects.toThrow(
@@ -129,6 +155,7 @@ describe('ConfirmEmailUseCase', () => {
             uuid: 'u-2',
             status: STATUS.PENDING_EMAIL,
             emailVerifiedAt: null,
+            emailVerifiedBy: 'email',
         });
 
         await expect(useCase.execute('token', PASSWORD)).rejects.toThrow(

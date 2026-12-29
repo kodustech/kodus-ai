@@ -78,7 +78,7 @@ const { diffForRun } = engine('libs/runtime/api/application/run-request-builder.
 const { InMemoryRunProjectionStore } = engine('libs/runtime/run/testing/in-memory-run-projection.store.ts');
 const { extractEntryPoints } = engine('libs/runtime/entry-points/extract.ts');
 const { checkPlanSubmission, planProblems, unmappedFilesOf } = engine('libs/runtime/contracts/run-plan.ts');
-const { SUBMIT_PLAN_TOOL } = engine('libs/runtime/api/application/test-planner/test-planner.agent.ts');
+const { SUBMIT_PLAN_TOOL } = engine('libs/runtime/planner/test-planner.agent.ts');
 const { RuntimeAgent } = engine('apps/runtime/src/worker/agent/runtime-agent.ts');
 
 // The Run token's secret for this process only; the budget is production's default (runtime-api.config.ts).
@@ -193,6 +193,8 @@ async function runSide(side, testCase, deps) {
     const trace = { side, rounds: 0, tools: [], commands: [], answers: [] };
     const machine = machineFor(testCase, source);
     const env = {
+        // The recorded machine answers shell commands and serves no app: the rehearsal is told so, as a cell that cannot play a probe says it.
+        probe: async (_claimId, _probe, stepId) => ({ code: 'workload_exec_unavailable', stepId }),
         exec: async (_claimId, r) => {
             const a = machine(r.command);
             trace.commands.push({ command: r.command.slice(0, 300), exitCode: a.exitCode, recorded: a.recorded });

@@ -74,7 +74,7 @@ To see where one Run stopped, on the dev stack VM: `ssh <vm> 'bash -s' -- <run-i
 | [cost-metering.md](cost-metering.md) | Exact cost ledger and price book | partial (only Phase 1) | touching cost numbers |
 | [dev-agent37.md](dev-agent37.md) | Dev stack on a VM with agent37 hosts | implemented | testing the Runtime on agent37 |
 | [licensing.md](licensing.md) | Who may use the Runtime: release AND license, EE pieces, outage rule | implemented | gating, granting or debugging access |
-| [pilot-runbook.md](pilot-runbook.md) | Enable an org, stop switches, limits, investigation, known limits | implemented | running a closed customer pilot |
+| [pilot-runbook.md](pilot-runbook.md) | Enable an org, stop switches, limits, investigation, known limits, the production release (section 11) | implemented | running a closed customer pilot; shipping a release to production |
 | [module-docs.md](module-docs.md) | The per-module `AGENTS.md` convention | implemented | adding a module |
 
 ### CI & e2e

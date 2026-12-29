@@ -702,8 +702,8 @@ export class RuntimeSandboxService implements ISandboxProvider {
         // Git's messages pinned to English so a refusal of the remote's object
         // format can be told apart (git-object-format.ts).
         const fetch = authHeader
-            ? `LC_ALL=C git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`
-            : `LC_ALL=C git fetch --depth=1 ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`;
+            ? `LC_ALL=C git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 -- ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`
+            : `LC_ALL=C git fetch --depth=1 -- ${url} ${shSingleQuote(refspec)}:${shSingleQuote(localRef)}`;
         const attempt = (format?: GitObjectFormat, startOver = false) =>
             sandbox.run(
                 [
@@ -791,8 +791,8 @@ export class RuntimeSandboxService implements ISandboxProvider {
         const b = shSingleQuote(base);
         const url = shSingleQuote(params.cloneUrl);
         const cmd = authHeader
-            ? `cd ${REPO} && git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 ${url} refs/heads/${b}:refs/remotes/origin/${b}`
-            : `cd ${REPO} && git fetch --depth=1 ${url} refs/heads/${b}:refs/remotes/origin/${b}`;
+            ? `cd ${REPO} && git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 -- ${url} refs/heads/${b}:refs/remotes/origin/${b}`
+            : `cd ${REPO} && git fetch --depth=1 -- ${url} refs/heads/${b}:refs/remotes/origin/${b}`;
         const r = await sandbox
             .run(cmd, {
                 timeoutMs: TIMEOUTS.CLONE_MS,

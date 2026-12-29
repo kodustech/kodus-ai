@@ -11,7 +11,7 @@ describe('RepositoryConnectionService', () => {
     let jobQueueService: { enqueue: jest.Mock; listJobs: jest.Mock };
     let repositoryService: {
         findOrCreate: jest.Mock;
-        findByExternalId: jest.Mock;
+        findForConnection: jest.Mock;
     };
     let integrationConfigService: { findOne: jest.Mock; find: jest.Mock };
     let backfill: { execute: jest.Mock };
@@ -33,7 +33,7 @@ describe('RepositoryConnectionService', () => {
                 defaultBranch: 'main',
                 astGraphStatus: AstGraphStatus.PENDING,
             })),
-            findByExternalId: jest.fn(),
+            findForConnection: jest.fn(),
         };
         integrationConfigService = {
             findOne: jest.fn().mockResolvedValue({ uuid: 'repos-config-1' }),

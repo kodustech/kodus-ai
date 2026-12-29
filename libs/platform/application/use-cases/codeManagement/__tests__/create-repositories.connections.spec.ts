@@ -71,6 +71,8 @@ const build = (connections: Connection[]) => {
     const codeManagementService = {
         createOrUpdateIntegrationConfig: jest.fn().mockResolvedValue(undefined),
         getTypeIntegration: jest.fn().mockResolvedValue(PlatformType.GITHUB),
+        // The connection lists the repository these tests add.
+        getRepositories: jest.fn().mockResolvedValue([{ id: '7' }]),
     };
 
     const useCase = new CreateRepositoriesUseCase(

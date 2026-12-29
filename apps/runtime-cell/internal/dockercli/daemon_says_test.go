@@ -128,3 +128,20 @@ func TestImagePresentTellsAMissingImageFromAFailedDaemon(t *testing.T) {
 		t.Fatal("an unreachable daemon was taken as a missing image")
 	}
 }
+
+func TestNameTakenIsAContainersOrANetworksName(t *testing.T) {
+	for line, want := range map[string]bool{
+		`Error response from daemon: Conflict. The container name "/kodus-claim-1-workload" is already in use by container "133e9c01". You have to remove (or rename) that container to be able to reuse that name.`: true,
+		"Error response from daemon: network with name kodus-claim-1 already exists":                           true,
+		"Error response from daemon: Pool overlaps with other one on this address space":                       false,
+		"Error response from daemon: endpoint with name kodus-egress already exists in network kodus-claim-1":  false,
+		"Error response from daemon: error while removing network: network kodus-claim-1 has active endpoints": false,
+	} {
+		if got := NameTaken(&ExitError{Command: "docker", Code: 1, Stderr: line}); got != want {
+			t.Errorf("%v for %q", got, line)
+		}
+	}
+	if NameTaken(nil) {
+		t.Error("no error is a taken name")
+	}
+}

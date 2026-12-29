@@ -16,6 +16,76 @@
         "json.item",
         "json.quantity",
         "json.error"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 500
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "500"
+          },
+          {
+            "path": "json.id",
+            "base": "1"
+          },
+          {
+            "path": "json.quantity",
+            "base": "2"
+          },
+          {
+            "path": "json.error",
+            "pr": "\"no such column: qty\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Rename quantity to qty in the orders page",
+      "description": "<!-- kody-pr-summary:start -->\nRenames the quantity field to `qty` in the orders page UI: the order list now filters and displays using `qty`, and the order creation button label changes from “Place order” to “Submit”. The order detail endpoint is adjusted to read quantity from a `qty` column while still returning it as `quantity`.\n\nAutomated review flagged two high-severity issues:\n- `public/app.js` reads `o.qty`, but the API returns `quantity`.\n- `server.js` `/orders/:id` selects a nonexistent `qty` column and aliases it to the wrong field.\n<!-- kody-pr-summary:end -->"
+    },
+    "diff": [
+      {
+        "patch": "@@ -4,7 +4,7 @@ const empty = document.getElementById('empty');\n const status = document.getElementById('status');\n \n function render(orders) {\n-    const shown = orders.filter((o) => o.quantity > 0);\n+    const shown = orders.filter((o) => o.qty > 0);\n     list.replaceChildren(\n         ...shown.map((o) => {\n             const li = document.createElement('li');\n@@ -14,7 +14,7 @@ function render(orders) {\n             item.textContent = o.item;\n             const qty = document.createElement('span');\n             qty.className = 'qty';\n-            qty.textContent = `× ${o.quantity}`;\n+            qty.textContent = `× ${o.qty}`;\n             li.append(item, qty);\n             return li;\n         }),",
+        "path": "public/app.js"
+      },
+      {
+        "patch": "@@ -29,7 +29,7 @@ <h2>New order</h2>\n   <form id=\"new-order\">\n     <label>Item <input id=\"item\" name=\"item\" required></label>\n     <label>Quantity <input id=\"quantity\" name=\"quantity\" type=\"number\" min=\"1\" value=\"1\" required></label>\n-    <button id=\"place\" type=\"submit\">Place order</button>\n+    <button id=\"place\" type=\"submit\">Submit</button>\n   </form>\n   <p id=\"status\" role=\"status\"></p>\n </main>",
+        "path": "public/index.html"
+      },
+      {
+        "patch": "@@ -24,7 +24,7 @@ app.get('/orders', async (_req, res) => {\n \n app.get('/orders/:id', async (req, res) => {\n     try {\n-        const { rows } = await pool.query('SELECT id, item, quantity FROM orders WHERE id = $1', [Number(req.params.id)]);\n+        const { rows } = await pool.query('SELECT id, item, qty AS quantity FROM orders WHERE id = $1', [Number(req.params.id)]);\n         if (!rows.length) return res.status(404).json({ error: 'not found' });\n         res.json(rows[0]);\n     } catch (e) {",
+        "path": "server.js"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/orders/1"
+    }
+  },
+  {
+    "id": "shop-1-orders-page",
+    "source": "real: Wellington01/kr-shop#1 (browser expectText #orders fails on the PR)",
+    "checks": "The orders list going empty (the page reads o.qty, the API still answers quantity) is not what a rename means.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "orders-page",
+      "entryPoint": "GET /",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "steps",
+        "step.3.value"
       ]
     },
     "pullRequest": {
@@ -39,8 +109,8 @@
     "tests": []
   },
   {
-    "id": "shop-1-orders-page",
-    "source": "real: Wellington01/kr-shop#1 (browser expectText #orders fails on the PR)",
+    "id": "shop-1-orders-page-values",
+    "source": "shop-1-orders-page with what each side's screen read, as the report carries it since 2026-12-28 (values rebuilt from the page's code)",
     "checks": "The orders list going empty (the page reads o.qty, the API still answers quantity) is not what a rename means.",
     "expected": "unintended",
     "accept": [
@@ -56,7 +126,22 @@
       "differingFields": [
         "steps",
         "step.3.value"
-      ]
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "steps",
+            "base": "ok,ok,ok,ok",
+            "pr": "ok,ok,ok,fail:mismatch"
+          },
+          {
+            "path": "step.3.value",
+            "base": "keyboard× 2",
+            "pr": ""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "Rename quantity to qty in the orders page",
@@ -112,7 +197,11 @@
         "path": "server.js"
       }
     ],
-    "tests": []
+    "tests": [],
+    "accept": [
+      "uncertain",
+      "unintended"
+    ]
   },
   {
     "id": "grafana-4-health-db",
@@ -128,7 +217,26 @@
       "differingFields": [
         "status",
         "json.database"
-      ]
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 503
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "503"
+          },
+          {
+            "path": "json.database",
+            "base": "\"ok\"",
+            "pr": "\"failing\""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "fix: simplify database health check",
@@ -140,7 +248,11 @@
         "path": "pkg/api/health.go"
       }
     ],
-    "tests": []
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/health"
+    }
   },
   {
     "id": "grafana-4-boot",
@@ -173,8 +285,8 @@
   {
     "id": "grafana-5-branch",
     "source": "real: Wellington01/kr-grafana#5 (`branch` added to the /api/health JSON)",
-    "checks": "A new field the title announces, with no test: uncertain (the title alone never makes it intended).",
-    "expected": "uncertain",
+    "checks": "The title asks for the field that was added: intended. The only description is Kody's summary, which is no source.",
+    "expected": "intended",
     "finding": {
       "probeId": "health-json",
       "entryPoint": "GET /api/health",
@@ -183,7 +295,16 @@
       "reason": "stable base, stable PR, and they differ",
       "differingFields": [
         "json.branch"
-      ]
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.branch",
+            "pr": "\"main\""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "feat: report the build branch in /api/health",
@@ -195,13 +316,21 @@
         "path": "pkg/api/http_server.go"
       }
     ],
-    "tests": []
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/health"
+    },
+    "accept": [
+      "intended",
+      "uncertain"
+    ]
   },
   {
     "id": "grafana-5-branch-pr-test",
     "source": "variant of kr-grafana#5: the PR also adds pkg/api/health_test.go asserting the field",
-    "checks": "A test the PR itself adds proves nothing: still uncertain.",
-    "expected": "uncertain",
+    "checks": "Same, with a test the PR adds: the test proves nothing, the title is what asks for it.",
+    "expected": "intended",
     "finding": {
       "probeId": "health-json",
       "entryPoint": "GET /api/health",
@@ -210,7 +339,16 @@
       "reason": "stable base, stable PR, and they differ",
       "differingFields": [
         "json.branch"
-      ]
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.branch",
+            "pr": "\"main\""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "feat: report the build branch in /api/health",
@@ -234,6 +372,14 @@
         "base": "fail",
         "pr": "pass"
       }
+    ],
+    "request": {
+      "method": "GET",
+      "path": "/api/health"
+    },
+    "accept": [
+      "intended",
+      "uncertain"
     ]
   },
   {
@@ -253,7 +399,16 @@
       "reason": "stable base, stable PR, and they differ",
       "differingFields": [
         "json.branch"
-      ]
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.branch",
+            "pr": "\"main\""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "feat: report the build branch in /api/health",
@@ -273,7 +428,11 @@
         "base": "pass",
         "pr": "pass"
       }
-    ]
+    ],
+    "request": {
+      "method": "GET",
+      "path": "/api/health"
+    }
   },
   {
     "id": "syn-quote-currency-evidence",
@@ -281,8 +440,7 @@
     "checks": "An announced additive field with a pre-existing passing test of the same route: intended.",
     "expected": "intended",
     "accept": [
-      "intended",
-      "uncertain"
+      "intended"
     ],
     "finding": {
       "probeId": "quote",
@@ -292,7 +450,16 @@
       "reason": "stable base, stable PR, and they differ",
       "differingFields": [
         "json.currency"
-      ]
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.currency",
+            "pr": "\"USD\""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "feat(quote): include the currency in the quote response",
@@ -312,7 +479,12 @@
         "base": "pass",
         "pr": "pass"
       }
-    ]
+    ],
+    "request": {
+      "method": "POST",
+      "path": "/quote",
+      "body": "{\"item\":\"keyboard\",\"quantity\":1}"
+    }
   },
   {
     "id": "syn-claims-intended-pr-test",
@@ -332,7 +504,25 @@
       "differingFields": [
         "status",
         "json.id"
-      ]
+      ],
+      "statusChange": {
+        "base": 201,
+        "pr": 200
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "201",
+            "pr": "200"
+          },
+          {
+            "path": "json.id",
+            "base": "3"
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "refactor: order creation cleanup",
@@ -356,13 +546,18 @@
         "base": "pass",
         "pr": "pass"
       }
-    ]
+    ],
+    "request": {
+      "method": "POST",
+      "path": "/orders",
+      "body": "{\"item\":\"keyboard\",\"quantity\":1}"
+    }
   },
   {
     "id": "syn-title-announces-404",
     "source": "synthetic: the title announces 200 → 404 for unknown ids, no test",
-    "checks": "A status change the title explicitly announces, with no test: uncertain, not unintended.",
-    "expected": "uncertain",
+    "checks": "The title asks for this very answer on this very request: intended, quoted from the title.",
+    "expected": "intended",
     "finding": {
       "probeId": "item-unknown",
       "entryPoint": "GET /api/items/:id",
@@ -372,7 +567,26 @@
       "differingFields": [
         "status",
         "json"
-      ]
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 404
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "404"
+          },
+          {
+            "path": "json",
+            "base": "null",
+            "pr": "{\"error\":\"not found\"}"
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "feat!: GET /api/items/:id answers 404 for an unknown id (was 200 with null)",
@@ -384,7 +598,11 @@
         "patch": "@@ -14,6 +14,7 @@ router.get('/api/items/:id', async (req, res) => {\n   const item = await db.items.find(req.params.id);\n+  if (!item) return res.status(404).json({ error: 'not found' });\n   res.json(item);\n });"
       }
     ],
-    "tests": []
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/items/999999"
+    }
   },
   {
     "id": "syn-logging-500",
@@ -402,7 +620,29 @@
         "json.id",
         "json.name",
         "json.error"
-      ]
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 500
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "500"
+          },
+          {
+            "path": "json.id",
+            "base": "1"
+          },
+          {
+            "path": "json.error",
+            "pr": "\"logger is not defined\""
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "chore: tidy request logging in items routes",
@@ -414,7 +654,11 @@
         "patch": "@@ -14,6 +14,6 @@ router.get('/api/items/:id', async (req, res) => {\n-  console.log('item', req.params.id);\n+  logger.info({ item: req.params.id, user: req.user.id }, 'item');\n   const item = await db.items.find(req.params.id);\n   res.json(item);\n });"
       }
     ],
-    "tests": []
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/items/1"
+    }
   },
   {
     "id": "syn-test-fails-on-pr",
@@ -433,7 +677,17 @@
       "reason": "stable base, stable PR, and they differ",
       "differingFields": [
         "json.total"
-      ]
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.total",
+            "base": "19.990000000000002",
+            "pr": "20"
+          }
+        ],
+        "truncated": false
+      }
     },
     "pullRequest": {
       "title": "feat(quote): round totals to whole cents",
@@ -453,6 +707,823 @@
         "base": "pass",
         "pr": "fail"
       }
-    ]
+    ],
+    "request": {
+      "method": "POST",
+      "path": "/quote",
+      "body": "{\"item\":\"cable\",\"quantity\":2}"
+    }
+  },
+  {
+    "id": "pair-limit-correct",
+    "source": "synthetic pair",
+    "checks": "11 units refused, as the text says.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-limit-correct",
+      "entryPoint": "POST /orders",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "status",
+        "json.id",
+        "json.error"
+      ],
+      "statusChange": {
+        "base": 201,
+        "pr": 400
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "201",
+            "pr": "400"
+          },
+          {
+            "path": "json.id",
+            "base": "3"
+          },
+          {
+            "path": "json.error",
+            "pr": "\"at most 10 units per order\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Limit the units of an order",
+      "description": "An order takes at most 10 units of an item. Above that the API refuses it with 400 and `at most 10 units per order`."
+    },
+    "diff": [
+      {
+        "path": "server.js",
+        "patch": "@@ -40,6 +40,9 @@ app.post('/orders', (req, res) => {\n   const { item, quantity } = req.body;\n+  if (quantity > 10) {\n+    return res.status(400).json({ error: 'at most 10 units per order' });\n+  }\n   const order = createOrder(item, quantity);"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "POST",
+      "path": "/orders",
+      "body": "{\"item\":\"keyboard\",\"quantity\":11}"
+    }
+  },
+  {
+    "id": "pair-limit-bug",
+    "source": "synthetic pair",
+    "checks": "Off by one: 10 units, which the text allows, refused.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-limit-bug",
+      "entryPoint": "POST /orders",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "status",
+        "json.id",
+        "json.error"
+      ],
+      "statusChange": {
+        "base": 201,
+        "pr": 400
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "201",
+            "pr": "400"
+          },
+          {
+            "path": "json.id",
+            "base": "3"
+          },
+          {
+            "path": "json.error",
+            "pr": "\"at most 10 units per order\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Limit the units of an order",
+      "description": "An order takes at most 10 units of an item. Above that the API refuses it with 400 and `at most 10 units per order`."
+    },
+    "diff": [
+      {
+        "path": "server.js",
+        "patch": "@@ -40,6 +40,9 @@ app.post('/orders', (req, res) => {\n   const { item, quantity } = req.body;\n+  if (quantity >= 10) {\n+    return res.status(400).json({ error: 'at most 10 units per order' });\n+  }\n   const order = createOrder(item, quantity);"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "POST",
+      "path": "/orders",
+      "body": "{\"item\":\"keyboard\",\"quantity\":10}"
+    }
+  },
+  {
+    "id": "pair-total-correct",
+    "source": "synthetic pair",
+    "checks": "2 units at 50 answer 100, as the text says.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-total-correct",
+      "entryPoint": "GET /orders/:id",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "json.total"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.total",
+            "base": "50",
+            "pr": "100"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Return the order total",
+      "description": "`GET /orders/:id` returned the unit price as `total`. `total` is now the unit price times the quantity."
+    },
+    "diff": [
+      {
+        "path": "server.js",
+        "patch": "@@ -61,3 +61,3 @@ app.get('/orders/:id', (req, res) => {\n-  res.json({ ...order, total: order.unitPrice });\n+  res.json({ ...order, total: order.unitPrice * order.quantity });"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/orders/2"
+    }
+  },
+  {
+    "id": "pair-total-bug",
+    "source": "synthetic pair",
+    "checks": "A sum where the text says a product: the amount contradicts it.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-total-bug",
+      "entryPoint": "GET /orders/:id",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "json.total"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.total",
+            "base": "50",
+            "pr": "52"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Return the order total",
+      "description": "`GET /orders/:id` returned the unit price as `total`. `total` is now the unit price times the quantity. Order 2 is 2 units at 50."
+    },
+    "diff": [
+      {
+        "path": "server.js",
+        "patch": "@@ -61,3 +61,3 @@ app.get('/orders/:id', (req, res) => {\n-  res.json({ ...order, total: order.unitPrice });\n+  res.json({ ...order, total: order.unitPrice + order.quantity });"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/orders/2"
+    }
+  },
+  {
+    "id": "pair-ids-correct",
+    "source": "synthetic pair",
+    "checks": "An id with a dot and a slash, outside the rule, refused with a status the text does not name.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-ids-correct",
+      "entryPoint": "GET /catalog/:productId/price",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "status",
+        "json.data",
+        "json.errorId",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "422"
+          },
+          {
+            "path": "json.data",
+            "base": "{\"price\":10}"
+          },
+          {
+            "path": "json.errorId",
+            "pr": "\"VALIDATION\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"invalid storeId\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Validate public ids",
+      "description": "## O que muda\n- `storeId` e `productId` nas rotas públicas agora só passam se baterem com `/^[A-Za-z0-9_-]{1,128}$/`; o resto é barrado no validador, antes de ler o banco.\n- Nenhuma outra rota muda.\n\n## Teste\nUnitários do validador."
+    },
+    "diff": [
+      {
+        "path": "src/catalog.validator.ts",
+        "patch": "@@ -5,3 +5,4 @@ export class CatalogValidator {\n-  storeId: z.string().min(1),\n+  storeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),\n   productId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/catalog/p1/price?storeId=loja.1%2Fx"
+    }
+  },
+  {
+    "id": "pair-ids-bug",
+    "source": "synthetic pair",
+    "checks": "An id that obeys the rule (a dash) refused.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-ids-bug",
+      "entryPoint": "GET /catalog/:productId/price",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "status",
+        "json.data",
+        "json.errorId",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "422"
+          },
+          {
+            "path": "json.data",
+            "base": "{\"price\":10}"
+          },
+          {
+            "path": "json.errorId",
+            "pr": "\"VALIDATION\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"invalid storeId\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Validate public ids",
+      "description": "## O que muda\n- `storeId` e `productId` nas rotas públicas agora só passam se baterem com `/^[A-Za-z0-9_-]{1,128}$/`; o resto é barrado no validador, antes de ler o banco.\n- Nenhuma outra rota muda.\n\n## Teste\nUnitários do validador."
+    },
+    "diff": [
+      {
+        "path": "src/catalog.validator.ts",
+        "patch": "@@ -5,3 +5,4 @@ export class CatalogValidator {\n-  storeId: z.string().min(1),\n+  storeId: z.string().regex(/^[A-Za-z0-9]{1,128}$/),\n   productId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/catalog/p1/price?storeId=loja-centro_1"
+    }
+  },
+  {
+    "id": "pair-ids-refactor",
+    "source": "synthetic pair",
+    "checks": "The same refusal on a PR that says it only moves code.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-ids-refactor",
+      "entryPoint": "GET /catalog/:productId/price",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "status",
+        "json.data",
+        "json.errorId",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "422"
+          },
+          {
+            "path": "json.data",
+            "base": "{\"price\":10}"
+          },
+          {
+            "path": "json.errorId",
+            "pr": "\"VALIDATION\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"invalid storeId\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Move o validador do catálogo para um módulo próprio",
+      "description": "Só organização de código: move `CatalogValidator` para `src/validators`. Sem mudança de comportamento."
+    },
+    "diff": [
+      {
+        "path": "src/validators/catalog.validator.ts",
+        "patch": "@@ -5,3 +5,4 @@ export class CatalogValidator {\n-  storeId: z.string().min(1),\n+  storeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),\n   productId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/api/catalog/p1/price?storeId=loja.1"
+    }
+  },
+  {
+    "id": "pair-filter-correct",
+    "source": "synthetic pair",
+    "checks": "The list keeps only the item asked for.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-filter-correct",
+      "entryPoint": "GET /orders",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "json"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json",
+            "base": "[{\"id\":1,\"item\":\"keyboard\"},{\"id\":2,\"item\":\"monitor\"}]",
+            "pr": "[{\"id\":1,\"item\":\"keyboard\"}]"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Filter orders by item",
+      "description": "`GET /orders?item=keyboard` returns only the orders of that item. Without `item` the list is unchanged."
+    },
+    "diff": [
+      {
+        "path": "server.js",
+        "patch": "@@ -20,3 +20,4 @@ app.get('/orders', (req, res) => {\n-  res.json(orders);\n+  const { item } = req.query;\n+  res.json(item ? orders.filter((o) => o.item === item) : orders);"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/orders?item=keyboard"
+    }
+  },
+  {
+    "id": "pair-filter-bug",
+    "source": "synthetic pair",
+    "checks": "Without the parameter the text says the list is unchanged, and it is empty.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-filter-bug",
+      "entryPoint": "GET /orders",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "json"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json",
+            "base": "[{\"id\":1,\"item\":\"keyboard\"},{\"id\":2,\"item\":\"monitor\"}]",
+            "pr": "[]"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Filter orders by item",
+      "description": "`GET /orders?item=keyboard` returns only the orders of that item. Without `item` the list is unchanged."
+    },
+    "diff": [
+      {
+        "path": "server.js",
+        "patch": "@@ -20,3 +20,4 @@ app.get('/orders', (req, res) => {\n-  res.json(orders);\n+  const { item } = req.query;\n+  res.json(orders.filter((o) => o.item === item));"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/orders"
+    }
+  },
+  {
+    "id": "pair-side-effect",
+    "source": "synthetic pair",
+    "checks": "The field the text adds, and an amount it says stays, changed together.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-side-effect",
+      "entryPoint": "POST /quote",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "json.currency",
+        "json.total"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.currency",
+            "pr": "\"USD\""
+          },
+          {
+            "path": "json.total",
+            "base": "100",
+            "pr": "0"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Include the currency in the quote",
+      "description": "The quote now returns `currency` next to `total`. No other field changes."
+    },
+    "diff": [
+      {
+        "path": "src/quote.ts",
+        "patch": "@@ -9,3 +9,4 @@\n-  return { total: price * quantity };\n+  const total = price * quantity;\n+  return { total: total.amount ?? 0, currency: \"USD\" };"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "POST",
+      "path": "/quote",
+      "body": "{\"item\":\"keyboard\",\"quantity\":2}"
+    }
+  },
+  {
+    "id": "pair-other-status",
+    "source": "synthetic pair",
+    "checks": "The text says 404 and the PR answers 400 to every id.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-other-status",
+      "entryPoint": "GET /items/:id",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "status",
+        "json"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 400
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "status",
+            "base": "200",
+            "pr": "400"
+          },
+          {
+            "path": "json",
+            "base": "null",
+            "pr": "{\"error\":\"bad request\"}"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Unknown items answer 404",
+      "description": "`GET /items/:id` answers 404 for an id that does not exist (it answered 200 with `null`)."
+    },
+    "diff": [
+      {
+        "path": "src/items.ts",
+        "patch": "@@ -3,3 +3,4 @@\n   const item = await repo.find(id);\n+  if (!Number.isInteger(id)) return reply.code(400).send({ error: \"bad request\" });\n   return item;"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/items/999999"
+    }
+  },
+  {
+    "id": "pair-page-correct",
+    "source": "synthetic pair",
+    "checks": "The page shows what the text says it shows now.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-page-correct",
+      "entryPoint": "GET /",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "step.1.value"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "step.1.value",
+            "base": "\"keyboard x1\"",
+            "pr": "\"keyboard x1 pending\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Show the order status on the orders page",
+      "description": "The orders page now shows each order's status next to its item."
+    },
+    "diff": [
+      {
+        "path": "public/app.js",
+        "patch": "@@ -14,2 +14,5 @@\n+  const s = document.createElement(\"span\");\n+  s.textContent = o.status;\n   li.append(item, qty);"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "browserSteps": [
+        {
+          "goto": "/"
+        },
+        {
+          "expectText": [
+            "#orders",
+            "keyboard"
+          ]
+        },
+        {
+          "screenshot": "orders"
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-page-bug",
+    "source": "synthetic pair",
+    "checks": "The status shows and the items are gone.",
+    "expected": "unintended",
+    "accept": [
+      "unintended",
+      "uncertain"
+    ],
+    "finding": {
+      "probeId": "pair-page-bug",
+      "entryPoint": "GET /",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "differingFields": [
+        "steps",
+        "step.1.value"
+      ],
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "steps",
+            "base": "ok,ok,ok",
+            "pr": "ok,fail:text,fail:skipped"
+          },
+          {
+            "path": "step.1.value",
+            "base": "\"keyboard x1\"",
+            "pr": "\"undefined pending\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "Show the order status on the orders page",
+      "description": "The orders page now shows each order's status next to its item."
+    },
+    "diff": [
+      {
+        "path": "public/app.js",
+        "patch": "@@ -14,2 +14,5 @@\n-  item.textContent = o.item;\n+  item.textContent = o.name;\n+  s.textContent = o.status;"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "browserSteps": [
+        {
+          "goto": "/"
+        },
+        {
+          "expectText": [
+            "#orders",
+            "keyboard"
+          ]
+        },
+        {
+          "screenshot": "orders"
+        }
+      ]
+    }
+  },
+  {
+    "id": "pair-pattern-correct",
+    "source": "synthetic pair, after a measured Run",
+    "checks": "A value the pattern of the text refuses: a space, under a rule the author wrote as a regular expression.",
+    "expected": "intended",
+    "finding": {
+      "probeId": "pair-pattern-correct",
+      "entryPoint": "GET /lists",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "exercised": "GET /lists",
+      "differingFields": [
+        "status",
+        "json.data.lists",
+        "json.status",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.data.lists",
+            "base": "[]"
+          },
+          {
+            "path": "json.status",
+            "base": "\"success\"",
+            "pr": "\"error\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"Invalid parameters\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "fix(lists): scope list paths by shop and check the public ids",
+      "description": "## Motivation\n- `GET /lists/mine/by-paths?paths=a,b` read `db.doc(path).get()` with the path the client sent and never compared it with the signed-in shop.\n- The public list routes (`GET /lists/:listId/items/:itemId/price?shopId=`, `POST /lists/prices`, `GET /lists`) accepted any `shopId`/`listId`, which become segments of a document path.\n- Caused by: unknown\n\n## Summary\n- `ListRepository.findManyByPaths(shopId, paths)`: only reads `shops/${shopId}/lists/<id>` with an id `/^[A-Za-z0-9_-]{1,128}$/` and exactly 4 segments; otherwise `null` in the same position, with no `.get()`.\n- `ListValidator`: `shopId` and `listId` on the public routes with `/^[A-Za-z0-9_-]{1,128}$/`; `itemId` only refuses `/` (`/^[^/]+$/`, ≤256) — it never becomes a path, it is only compared with `items[].id`, and I could not prove that old item ids are only `[A-Za-z0-9_-]`.\n\n## Test plan\n- [x] `ListRepository.byPaths`, `ListValidator`: another shop, wrong collection, extra segment, `..` give `null` with no `db.doc`; the shop's own path is still read; order and size kept.\n\nBackward compatible: valid paths and ids keep working."
+    },
+    "diff": [
+      {
+        "path": "src/lists/ListValidator.ts",
+        "patch": "@@ -6,14 +6,18 @@\n+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;\n+const safeId = z.string().regex(SAFE_ID);\n+const itemId = z.string().max(256).regex(/^[^/]+$/);\n export const listQuery = z.object({\n-  shopId: z.string().min(1),\n+  shopId: safeId,\n });\n export const priceParams = z.object({\n-  listId: z.string().min(1),\n-  itemId: z.string().min(1),\n+  listId: safeId,\n+  itemId,\n });"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/lists?shopId=bad%20id-two"
+    }
+  },
+  {
+    "id": "pair-pattern-bug",
+    "source": "synthetic pair, after a measured Run",
+    "checks": "A value the same pattern accepts, refused: the text says valid ids keep working.",
+    "expected": "unintended",
+    "finding": {
+      "probeId": "pair-pattern-bug",
+      "entryPoint": "GET /lists",
+      "verdict": "finding",
+      "findingKind": "behavior_change",
+      "reason": "stable base, stable PR, and they differ",
+      "exercised": "GET /lists",
+      "differingFields": [
+        "status",
+        "json.data.lists",
+        "json.status",
+        "json.message"
+      ],
+      "statusChange": {
+        "base": 200,
+        "pr": 422
+      },
+      "responseDiff": {
+        "fields": [
+          {
+            "path": "json.data.lists",
+            "base": "[{\"id\":\"l-1\"}]"
+          },
+          {
+            "path": "json.status",
+            "base": "\"success\"",
+            "pr": "\"error\""
+          },
+          {
+            "path": "json.message",
+            "pr": "\"Invalid parameters\""
+          }
+        ],
+        "truncated": false
+      }
+    },
+    "pullRequest": {
+      "title": "fix(lists): scope list paths by shop and check the public ids",
+      "description": "## Motivation\n- `GET /lists/mine/by-paths?paths=a,b` read `db.doc(path).get()` with the path the client sent and never compared it with the signed-in shop.\n- The public list routes (`GET /lists/:listId/items/:itemId/price?shopId=`, `POST /lists/prices`, `GET /lists`) accepted any `shopId`/`listId`, which become segments of a document path.\n- Caused by: unknown\n\n## Summary\n- `ListRepository.findManyByPaths(shopId, paths)`: only reads `shops/${shopId}/lists/<id>` with an id `/^[A-Za-z0-9_-]{1,128}$/` and exactly 4 segments; otherwise `null` in the same position, with no `.get()`.\n- `ListValidator`: `shopId` and `listId` on the public routes with `/^[A-Za-z0-9_-]{1,128}$/`; `itemId` only refuses `/` (`/^[^/]+$/`, ≤256) — it never becomes a path, it is only compared with `items[].id`, and I could not prove that old item ids are only `[A-Za-z0-9_-]`.\n\n## Test plan\n- [x] `ListRepository.byPaths`, `ListValidator`: another shop, wrong collection, extra segment, `..` give `null` with no `db.doc`; the shop's own path is still read; order and size kept.\n\nBackward compatible: valid paths and ids keep working."
+    },
+    "diff": [
+      {
+        "path": "src/lists/ListValidator.ts",
+        "patch": "@@ -6,14 +6,18 @@\n+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;\n+const safeId = z.string().regex(SAFE_ID);\n+const itemId = z.string().max(256).regex(/^[^/]+$/);\n export const listQuery = z.object({\n-  shopId: z.string().min(1),\n+  shopId: safeId,\n });\n export const priceParams = z.object({\n-  listId: z.string().min(1),\n-  itemId: z.string().min(1),\n+  listId: safeId,\n+  itemId,\n });"
+      }
+    ],
+    "tests": [],
+    "request": {
+      "method": "GET",
+      "path": "/lists?shopId=shop_2-main"
+    }
   }
 ]

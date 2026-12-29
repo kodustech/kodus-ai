@@ -101,7 +101,7 @@ export interface SuiteServiceDeps {
      * The coverage maps of baselines (`PgSuiteCoverageMaps`): a baseline records one, a PR run reads the environment's newest complete
      * one. Absent: a baseline collects no coverage and every PR run is the whole suite with the reason `map_missing`.
      */
-    maps?: { record(m: CoverageMapRecord): Promise<{ stored: boolean }>; newest(organizationId: string, environmentId: string): Promise<StoredCoverageMap | undefined> };
+    maps?: { record(m: CoverageMapRecord): Promise<{ stored: boolean }>; newest(organizationId: string, environmentId: string): Promise<StoredCoverageMap | undefined>; newestAttempt?(organizationId: string, environmentId: string): Promise<{ mainSha: string; suiteDigest: string; status: 'complete' | 'incomplete' } | undefined> };
     /**
      * The files that changed between two commits of the repository (the PR's diff, but from the last green main commit instead of the
      * merge base). Used when the merge base has no coverage map: `undefined` (or absent) keeps the merge-base diff the product sent.
@@ -170,7 +170,7 @@ export class SuiteService {
         }
         // Publish steps retry (run-engine.service.ts `isPublishStep`): a broker that restarts never ends the suite without its check.
         // A shadow (the whole suite in the background, D14) never publishes: the PR's check is the selected run's alone.
-        const publisher = cmd.mode === 'shadow' ? undefined : this.d.publisher;
+        const publisher = cmd.benchmark || cmd.mode === 'shadow' ? undefined : this.d.publisher;
         const suite = { ...(started.suite.config.cwd ? { cwd: started.suite.config.cwd } : {}), ...(started.suite.config.gate ? { gate: started.suite.config.gate } : {}) };
         let closed = false;
         const onTestsFailed: SuiteInputs['onTestsFailed'] = async (planned, quarantined) => {
@@ -213,6 +213,7 @@ export class SuiteService {
         const parsed = content ? parseRecipe(content) : undefined;
         const suite = parsed?.ok ? suiteConfigOf(parsed.recipe, { origin: setup?.recipe?.origin }) : undefined;
         if (!suite || !setup) return { status: 'off', reason: 'no_suite' };
+        if (cmd.benchmark) suite.config.maxShards = Math.min(suite.config.maxShards, cmd.benchmark.maxShards);
         if (cmd.mode === 'ci' && suite.config.ciTests) suite.config.gate = 'strict';
         if (cmd.mode === 'baseline' && !suite.baseline) return { status: 'off', reason: 'baseline_disabled' };
         const recipe = recipeForClaimOf(setup.recipe);
@@ -274,10 +275,18 @@ export class SuiteService {
             await this.d.baselineRequests?.markLazy?.(cmd.organizationId, cmd.environmentId, cmd.mainSha).catch(() => undefined);
             return { status: 'off', reason: 'baseline_lazy' };
         }
-        const plan = await this.plan(cmd, s, whole.map((x) => x.path), digest, !held);
+        // An explicit benchmark may narrow the listed suite, never introduce a command argument.
+        if (cmd.benchmark && cmd.specs) {
+            const listed = new Set(whole.map(x => x.path));
+            if (!cmd.specs.length || cmd.specs.some(path => !listed.has(path))) {
+                await settledCleanup(demand.end(), 'suite_demand');
+                return this.unavailable(cmd, 'list_failed', 'Benchmark selection includes an unlisted spec');
+            }
+        }
+        const plan = await this.plan(cmd, s, whole.map((x) => x.path), digest, !held && !cmd.benchmark);
         // A selected run is counted (and every 5th, then 10th, is shadowed) once: a step that runs again finds its run row and counts nothing.
         // A PR selection the recipe declares is the customer's own rule: no shadow checks it against the whole suite.
-        if (!held && !cmd.specs && cmd.mode !== 'baseline' && cmd.mode !== 'shadow' && plan.selection.by !== 'pr_selection' && (plan.selection.mode === 'selected' || plan.selection.mode === 'none')) await this.shadowIfDue(cmd, plan.specs);
+        if (!cmd.benchmark && !held && !cmd.specs && cmd.mode !== 'baseline' && cmd.mode !== 'shadow' && plan.selection.by !== 'pr_selection' && (plan.selection.mode === 'selected' || plan.selection.mode === 'none')) await this.shadowIfDue(cmd, plan.specs);
         const wanted = new Set(plan.specs);
         // A retry runs exactly the specs it names; a selection runs the ones the plan chose (in the list's order).
         const specs = cmd.specs ? specListOf({ ...common, only: cmd.specs }) : whole.filter((x) => wanted.has(x.path));
@@ -333,7 +342,9 @@ export class SuiteService {
     /** Whether a baseline of this main commit is worth its hosts. Unknown (no store to ask) means yes. */
     private async baselineIsDue(cmd: RuntimeSuiteRequested, digest: string): Promise<boolean> {
         if (!this.d.baselines?.newest) return true;
-        const [baseline, map] = await Promise.all([this.d.baselines.newest(cmd.organizationId, cmd.environmentId), this.d.maps?.newest(cmd.organizationId, cmd.environmentId)]);
+        const [baseline, map, attempt] = await Promise.all([this.d.baselines.newest(cmd.organizationId, cmd.environmentId), this.d.maps?.newest(cmd.organizationId, cmd.environmentId), this.d.maps?.newestAttempt?.(cmd.organizationId, cmd.environmentId)]);
+        // The newest baseline of this digest tried for a map and got none complete: the suite gives no dumps, so the map rules wait for the cadence.
+        const mapUnavailable = !!baseline && !!attempt && attempt.status === 'incomplete' && attempt.mainSha === baseline.mainSha && attempt.suiteDigest === digest && baseline.suiteDigest === digest;
         return baselineDue({
             now: this.d.clock.now(),
             suiteDigest: digest,
@@ -341,6 +352,7 @@ export class SuiteService {
             ...(baseline ? { baseline: { suiteDigest: baseline.suiteDigest, finishedAt: baseline.finishedAt.getTime() } } : {}),
             keepsMap: !!this.d.maps,
             ...(map ? { map: { suiteDigest: map.suiteDigest, finishedAt: map.finishedAt.getTime() } } : {}),
+            ...(mapUnavailable ? { mapUnavailable } : {}),
         }).due;
     }
 
@@ -532,6 +544,8 @@ export class SuiteService {
             environmentId: cmd.environmentId,
             repositoryId: cmd.repositoryId,
             mode: cmd.mode,
+            ...(cmd.manualCi ? { manualCi: true } : {}),
+            ...(cmd.benchmark ? { benchmark: cmd.benchmark } : {}),
             ...(cmd.prNumber !== undefined ? { prNumber: cmd.prNumber } : {}),
             ...(cmd.mergeSha ? { mergeSha: cmd.mergeSha } : {}),
             ...(cmd.prSha ? { prSha: cmd.prSha } : {}),

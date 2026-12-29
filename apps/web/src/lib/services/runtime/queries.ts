@@ -86,7 +86,6 @@ import { isTerminalRunState } from "./labels";
 import { withRepositoriesAnswer } from "./model/environment-repositories";
 import { withIntentResult } from "./model/findings";
 import { PREVIEW_POLL_MS, previewStep } from "./model/preview";
-import { isEnvironmentBusy } from "./model/environment";
 import {
     changedEnvironmentIds,
     environmentsRefetchInterval,
@@ -658,7 +657,11 @@ const useEnvironmentSetupWatch = (
     opts: { complete: boolean; progress?: boolean },
 ) => {
     const queryClient = useQueryClient();
-    const busy = (shown ?? []).some((e) => isEnvironmentBusy(e));
+    // The raw state, as environmentsRefetchInterval reads it: a setup past the API's in-flight time is no longer busy
+    // for the button, but its record can still end (its workflow or the worker's sweep), so it is still watched.
+    const busy = (shown ?? []).some(
+        (e) => e.state === "setup_requested" || e.state === "setting_up",
+    );
     const statuses = useQuery({
         queryKey: runtimeKeys.environmentStatuses(),
         queryFn: listRuntimeEnvironmentStatuses,

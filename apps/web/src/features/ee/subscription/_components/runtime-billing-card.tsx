@@ -163,7 +163,12 @@ export function RuntimeBillingCard() {
                     </table>
                     <p className="text-text-tertiary text-[11px] leading-relaxed">
                         Billed per second. Larger VMs draw faster from included
-                        minutes (M = 2×, L = 3×, XL = 6×).
+                        minutes (
+                        {data.rates
+                            .filter((rate) => rate.multiplier !== 1)
+                            .map((rate) => `${rate.label} = ${rate.multiplier}×`)
+                            .join(", ")}
+                        ).
                     </p>
                 </div>
             )}

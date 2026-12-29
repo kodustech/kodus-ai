@@ -1,5 +1,7 @@
 import { RUN_PLAN_PATH, type RunPlanRequest, type RunPlanResponse, RunPlanResponseSchema } from '@libs/runtime/contracts/run-plan';
 
+import type { LivePlanner } from '@libs/runtime/planner';
+
 import { type CanaryVault, CanaryLeakError, containsCanary } from '../canary/canary';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
@@ -16,10 +18,14 @@ export interface RunPlanCall {
     /** Sealed to the Run. */
     runToken: string;
     body: RunPlanRequest;
+    /** The base machine, for a planner that runs beside it (RunPlanClient.live): never part of the body, never sent. */
+    live?: LivePlanner;
 }
 
 /** One round of the product's test planner (ADR-069). */
 export interface RunPlanClient {
+    /** The planner runs in this process, so its commands and rehearsals answer inside one round (RunPlanCall.live). */
+    readonly live?: boolean;
     /** Throws LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError or CanaryLeakError: the Run handles them as any LLM call's. */
     plan(call: RunPlanCall): Promise<RunPlanResponse>;
 }
@@ -41,6 +47,7 @@ const SCOPE_SUBJECT: Record<string, [subject: string, resets: string]> = {
     run: ['this Run', 'a new Run starts with a fresh budget'],
     pull_request: ['this pull request', 'it does not reset by itself: raise the limit to test this pull request again'],
     org_day: ['this organization for the day', 'it resets at 00:00 UTC'],
+    fork_day: ["this organization's fork pull requests for the day", 'it resets at 00:00 UTC'],
 };
 
 /** The product's budget refusal, with the scope that refused and what the Run ends with as its reason. */
@@ -236,6 +243,10 @@ export class CanaryGuardedRunPlanClient implements RunPlanClient {
         private readonly inner: RunPlanClient,
         private readonly vault: CanaryVault,
     ) {}
+
+    get live(): boolean {
+        return this.inner.live === true;
+    }
 
     async plan(call: RunPlanCall): Promise<RunPlanResponse> {
         if (containsCanary(JSON.stringify(call.body), this.vault.forRun(call))) throw new CanaryLeakError('llm_prompt');

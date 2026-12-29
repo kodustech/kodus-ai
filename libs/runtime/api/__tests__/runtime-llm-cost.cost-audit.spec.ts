@@ -103,6 +103,24 @@ function expr(e: any, doc: any): any {
     if (keys.length === 1 && keys[0].startsWith('$')) {
         const arg = e[keys[0]];
         switch (keys[0]) {
+            case '$and':
+                return arg.every((x: any) => expr(x, doc));
+            case '$not':
+                return !expr(arg[0], doc);
+            case '$eq':
+                return same(expr(arg[0], doc), expr(arg[1], doc));
+            case '$ifNull':
+                return expr(arg[0], doc) ?? expr(arg[1], doc);
+            case '$indexOfBytes':
+                return expr(arg[0], doc)?.indexOf(expr(arg[1], doc)) ?? null;
+            case '$lt':
+                return expr(arg[0], doc) < expr(arg[1], doc);
+            case '$in':
+                return expr(arg[1], doc).includes(expr(arg[0], doc));
+            case '$switch': {
+                const branch = arg.branches.find((b: any) => expr(b.case, doc));
+                return expr(branch ? branch.then : arg.default, doc);
+            }
             case '$literal':
                 return arg;
             case '$add':
@@ -124,6 +142,7 @@ function expr(e: any, doc: any): any {
 const same = (a: any, b: any) => (a instanceof Date || b instanceof Date ? +a === +b : a === b);
 function matches(doc: any, query: Record<string, any>): boolean {
     return Object.entries(query).every(([path, cond]) => {
+        if (path === '$and') return (cond as any[]).every((part) => matches(doc, part));
         const v = pathOf(doc, path);
         const ops = cond && typeof cond === 'object' && !(cond instanceof Date) && !Array.isArray(cond) && Object.keys(cond).every((k) => k.startsWith('$'));
         if (!ops) return same(v, cond);
@@ -131,6 +150,8 @@ function matches(doc: any, query: Record<string, any>): boolean {
             switch (op) {
                 case '$gte':
                     return v != null && v >= arg;
+                case '$lt':
+                    return v != null && v < arg;
                 case '$lte':
                     return v != null && v <= arg;
                 case '$in':
@@ -146,7 +167,10 @@ function aggregate(docs: any[], pipeline: any[]): any[] {
     for (const stage of pipeline) {
         const [name] = Object.keys(stage);
         const spec = stage[name];
+        if (!rows.length && name !== '$unionWith') continue;
         if (name === '$match') rows = rows.filter((d) => matches(d, spec));
+        else if (name === '$set') rows = rows.map((doc) => ({ ...doc, ...expr(spec, doc) }));
+        else if (name === '$unionWith' && spec.coll === 'observability_telemetry') rows = rows.concat(aggregate(docs, spec.pipeline));
         else if (name === '$group') {
             const { _id, ...acc } = spec;
             const groups = new Map<string, any>();

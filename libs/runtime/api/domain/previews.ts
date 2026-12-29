@@ -1,6 +1,6 @@
 import { createPrivateKey, type KeyObject } from 'crypto';
 
-import type { PreviewAuditAction, PreviewOpen, PreviewRef, PreviewSettings, PreviewSide, PreviewView } from '@libs/runtime/contracts/preview';
+import type { PreviewAuditAction, PreviewOpen, PreviewRef, PreviewSettings, PreviewSettingsUpdate, PreviewSide, PreviewView } from '@libs/runtime/contracts/preview';
 
 // The runtime-worker's preview routes (PREVIEW_ROUTES on its env-session
 // listener, docs/runtime/preview-urls.md §9.2). The worker owns the preview
@@ -35,7 +35,8 @@ export const RUNTIME_PREVIEW_SETTINGS_STORE = Symbol.for('RuntimeApi.PreviewSett
 export interface RuntimePreviewSettingsStore {
     /** The stored settings with the defaults filled in (previewSettingsOf): never null. */
     getPreviewSettings(organizationId: string): Promise<PreviewSettings>;
-    setPreviewSettings(organizationId: string, settings: PreviewSettings): Promise<void>;
+    /** One atomic write; an option left out keeps its stored value. */
+    setPreviewSettings(organizationId: string, settings: PreviewSettingsUpdate): Promise<void>;
 }
 
 /** One row of runtime_preview_audit as the owner reads it: ids, an action and its reason, counts. Never an IP, a path or a token. */

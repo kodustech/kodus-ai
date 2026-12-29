@@ -257,6 +257,15 @@ describe('CLI sandbox clone against a self-managed git host', () => {
 
         return new CloneParamsResolverService(
             new CodeManagementService(integrationService as any, factory),
+            {
+                // The workspace selected the repository on its connection.
+                findAllOfTeamByConfigKey: jest.fn(async () => [
+                    {
+                        integration: { uuid: 'int-1' },
+                        configValue: [{ id: '42', name: 'group/repo' }],
+                    },
+                ]),
+            } as any,
         );
     };
 

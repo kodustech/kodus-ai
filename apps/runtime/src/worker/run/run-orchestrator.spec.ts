@@ -1,4 +1,5 @@
 import { FakeEnvironmentRuntime } from '@libs/runtime/environment';
+import { IntentClassifier } from '../intent/intent-classifier';
 
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { shopRunRequest } from '../../e2e/fixtures';
@@ -298,7 +299,10 @@ describe('runRuntimeRun', () => {
             const { acquire, result, published, stream, projection } = await run(req);
 
             expect(acquire).not.toHaveBeenCalled();
-            expect(result).toMatchObject({ state: 'partly_tested', verdictState: 'partly_tested', conclusion: 'neutral', title: 'Partly tested' });
+            // It compared none of the PR's entry points: the check says so, as the lists and the Run page do; the conclusion stays neutral.
+            expect(result).toMatchObject({ state: 'partly_tested', verdictState: 'partly_tested', conclusion: 'neutral', title: 'Nothing tested' });
+            expect((await projection.get(req.runId))!.check).toEqual({ conclusion: 'neutral', title: 'Nothing tested' });
+            expect(finalOnly(published)[0].check).toMatchObject({ conclusion: 'neutral', title: 'Nothing tested' });
             const states = (await stream.read(req.organizationId, req.runId))!.events.filter((e) => e.type === 'state').map((e) => e.data.state);
             expect(states).toEqual(['partly_tested']);
             expect((await projection.get(req.runId))!.bootMs).toBeUndefined();
@@ -992,20 +996,6 @@ describe('intent', () => {
         expect(commands.some((c) => c.startsWith('true '))).toBe(false);
     });
 
-    it('does not hand the pull request title to the intent classifier, whose eval has not run with one', async () => {
-        const { env } = envWithTests({ base: 0, pr: 0 });
-        const { deps, projection } = inMemoryRunDeps({ env, turns: turnsWith([ORDERS_SPEC], '{"intent":"intended","testId":"orders-spec"}') });
-        const classify = jest.spyOn(deps.intent, 'classify');
-        const base = shopRunRequest();
-        const req = { ...base, pullRequest: { ...base.pullRequest, title: 'Return 500 on empty cart' } };
-        await seed(projection, req);
-
-        await runRuntimeRun(req, deps);
-
-        expect(classify).toHaveBeenCalled();
-        for (const [, ctx] of classify.mock.calls) expect(ctx.title).toBeUndefined();
-    });
-
     it('a test the PR changes keeps the regression', async () => {
         const { env } = envWithTests({ base: 0, pr: 0 });
         const { deps, projection } = inMemoryRunDeps({ env, turns: turnsWith([ORDERS_SPEC], '{"intent":"intended","testId":"orders-spec"}') });
@@ -1178,8 +1168,8 @@ describe('canaries (halted)', () => {
 
         const result = await runRuntimeRun(req, h.deps);
 
-        // No probe ran: every entry point is unverified, so the computed verdict is partly_tested.
-        expect(result).toMatchObject({ state: 'halted', verdictState: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · security event' });
+        // No probe ran: every entry point is unverified, so the computed verdict is partly_tested, and nothing was compared.
+        expect(result).toMatchObject({ state: 'halted', verdictState: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested · security event' });
         expect(sent).toHaveBeenCalledTimes(1);
         const run = await h.projection.get(req.runId);
         expect(run).toMatchObject({ state: 'halted', verdictState: 'partly_tested', securityEvent: { kind: 'canary', where: 'llm_prompt' } });
@@ -1190,7 +1180,7 @@ describe('canaries (halted)', () => {
         // The check is never removed; the comment is the normal one plus the security event.
         const out = finalOnly(h.published);
         expect(out.map((p) => p.kind)).toEqual(['check', 'comment']);
-        expect(out[0].check).toMatchObject({ conclusion: 'action_required', title: 'Partly tested · security event' });
+        expect(out[0].check).toMatchObject({ conclusion: 'action_required', title: 'Nothing tested · security event' });
         expect(out[1].report!.securityEvent).toBe(true);
         expect([...h.claims.claims.values()].every((c) => c.released)).toBe(true);
         assertNoCanary(await everything(h, req.runId, req.organizationId), req);
@@ -1614,6 +1604,51 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
     });
 });
 
+describe("a difference the PR's own text asks for (three intended refusals failed the check, 2026-12-28)", () => {
+    const http = (status: number, body: string) => ({ http: { status, headers: {}, body } });
+    const QUOTE = 'An order with no items is refused before the database is read.';
+    const run = async (pr: ReturnType<typeof http>, from: { fork?: boolean } = {}, main = http(200, '{"id":1}')) => {
+        const fake = new FakeEnvironmentRuntime({
+            shop: { ...SCENARIOS.shop, probes: { 'orders-empty-cart': { base: () => main, pr: () => pr } } },
+        });
+        const h = inMemoryRunDeps({ env: fake });
+        const base = shopRunRequest();
+        const req = { ...base, pullRequest: { ...base.pullRequest, ...from, title: 'Validate orders', description: QUOTE } };
+        const plan = JSON.parse(shopTurns[1].text);
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [plan.probes[0]], tests: [], claims: [], rejected: [], cannotProve: [], explored: 0 });
+        const classifier = new IntentClassifier({ complete: async () => ({ text: JSON.stringify({ intent: 'intended', source: 'description', quote: QUOTE }), usage: { inputTokens: 1, outputTokens: 1 } }) });
+        const classify = jest.spyOn(classifier, 'classify');
+        h.deps.intent = classifier;
+        await seed(h.projection, req);
+        return { ...h, result: await runRuntimeRun(req, h.deps, { forkApproved: true }), classify };
+    };
+
+    it('a server error of main that the PR no longer answers is no regression, even from a fork', async () => {
+        const { result, published, classify } = await run(http(200, '{"flavors":[null]}'), { fork: true }, http(500, '{"message":"Internal error"}'));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 1 intended change' });
+        expect(classify).not.toHaveBeenCalled();
+        const comment = finalOnly(published).find((p) => p.kind === 'comment')!;
+        expect(comment.report!.paths[0]).toMatchObject({ intent: 'intended', intendedBy: 'recovered' });
+    });
+
+    it('waits for a person, with the sentence beside it, instead of failing the check', async () => {
+        const { result, published, classify } = await run(http(422, '{"message":"no items"}'));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 1 intended change' });
+        const [, ctx] = classify.mock.calls[0];
+        expect(ctx.sources).toEqual([{ source: 'title', text: 'Validate orders' }, { source: 'description', text: QUOTE }]);
+        expect(JSON.parse(ctx.requests!.get('orders-empty-cart') as string)).toEqual({ method: 'POST', path: '/orders', body: '{"items":[]}' });
+        const comment = finalOnly(published).find((p) => p.kind === 'comment')!;
+        expect(comment.report!.paths[0]).toMatchObject({ intent: 'intended', intendedBy: 'text', intendedQuote: { source: 'description', quote: QUOTE } });
+    });
+
+    it.each([
+        ['the PR answers a 5xx', http(500, '{"message":"boom"}'), {}],
+        ['the text comes from a fork', http(422, '{"message":"no items"}'), { fork: true }],
+    ])('stays a regression when %s', async (_, pr, from) => {
+        expect((await run(pr, from)).result).toMatchObject({ state: 'regression', conclusion: 'failure' });
+    });
+});
+
 describe('a query parameter the PR introduces, describes and refuses a value of', () => {
     // Main never reads `status` on GET /orders, so it answers the list; the PR starts filtering by it,
     // says so in its description, and refuses a status it does not know. New behavior, never a regression.
@@ -1775,11 +1810,36 @@ describe('a changed page served by a service the recipe does not expose', () => 
         expect(stored.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'target_not_exposed', unreachableTarget: { service: 'dashboard', port: 8080 } }]);
     });
 
+    it('run.finished counts only the declined causes the report keeps: a file of a service that did not boot is not counted', async () => {
+        const h = inMemoryRunDeps({ env: new FakeEnvironmentRuntime(SCENARIOS) });
+        const base = shopRunRequest();
+        const req = shopRunRequest({ diff: [{ path: 'src/views/Card.vue', patch: PATCH, content: VUE }], environment: { ...base.environment, services: [{ name: 'dashboard', sourceRoots: ['src/views'] }] } });
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [], tests: [], claims: [], rejected: [], cannotProve: ['src/views/Card.vue: needs a login'], explored: 1, declinedCauses: [{ entryPoint: 'unmapped:src/views/Card.vue', cause: 'needs_login' }] });
+        await seed(h.projection, req);
+        await runRuntimeRun(req, h.deps);
+        expect((await h.projection.get(req.runId))!.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'dashboard' }]);
+        const finished = h.logged.filter((l: any) => l.msg === 'run.finished');
+        expect(finished).toHaveLength(1);
+        expect(finished[0]).not.toHaveProperty('declined');
+    });
+
     it('keeps planner_declined when the service did not boot or the port is already exposed', async () => {
         for (const bad of [{ service: 'ghost', port: 8080 }, { service: 'web', port: 3000 }]) {
             const { projection, req } = await run([{ entryPoint: 'unmapped:src/views/Card.vue', ...bad }]);
             expect((await projection.get(req.runId))!.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'planner_declined' }]);
         }
+    });
+
+    it('a page the planner declined still waits for a person: app code is never unreachable, whatever the planner said', async () => {
+        const { result, published } = await run([]);
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
+
+    it('a service the recipe does not expose still waits for a person: the fix is a recipe line', async () => {
+        const { result, published } = await run([{ entryPoint: 'unmapped:src/views/Card.vue', service: 'dashboard', port: 8080 }]);
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
     });
 });
 
@@ -1816,5 +1876,82 @@ describe('what the cell reported of the Run\'s workloads', () => {
         await seed(h.projection, h.req);
         await runRuntimeRun(h.req, h.deps);
         expect((await h.projection.get(h.req.runId))!.workloadStates).toBeUndefined();
+    });
+});
+
+describe('a Run whose only untested changes no request reaches (owner decision of 2026-12-17)', () => {
+    const SQL = 'GRANT SELECT ON runs TO reader;\n';
+    const file = (path: string, content: string) => ({ path, patch: `@@ -0,0 +1,1 @@\n+${content.trim()}`, content });
+    const run = async (diff: Array<{ path: string; patch: string; content?: string; previousPath?: string }>, causes: Array<{ entryPoint: string; cause: 'no_request_reaches' | 'could_not_trace' }>) => {
+        const h = inMemoryRunDeps({ env: new FakeEnvironmentRuntime(SCENARIOS) });
+        const req = shopRunRequest({ diff });
+        const cannotProve = diff.map((f) => `${f.path}: no request reaches it`);
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [], tests: [], claims: [], rejected: [], cannotProve, explored: 1, declinedCauses: causes });
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        return { ...h, req, result };
+    };
+    const reaches = (paths: string[]) => paths.map((p) => ({ entryPoint: `unmapped:${p}`, cause: 'no_request_reaches' as const }));
+    const DATA_ONLY = ['scripts/runtime/reader-grants.sql', 'db/migrations/002_reader.sql', 'docs/README.md'];
+
+    it('SQL scripts and docs the planner says no request reaches end with a neutral check that says to review them as code', async () => {
+        const { projection, req, result, published } = await run(
+            [file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL), file(DATA_ONLY[2], '# Reader role\n\nGrant the reader role.\n')],
+            reaches(DATA_ONLY),
+        );
+        const title = 'No request reaches these changes · review them as code';
+        expect(result).toMatchObject({ state: 'partly_tested', verdictState: 'partly_tested', conclusion: 'neutral', title });
+        expect((await projection.get(req.runId))!.check).toEqual({ conclusion: 'neutral', title });
+        // The product renders the check from the report: the worker's decision rides on it.
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report).toMatchObject({ state: 'partly_tested', unreachableOnly: true });
+    });
+
+    it('a file the plan names twice with conflicting causes still waits for a person', async () => {
+        const conflicting = [...reaches([DATA_ONLY[0]]), { entryPoint: `unmapped:${DATA_ONLY[0]}`, cause: 'could_not_trace' as const }];
+        const { result } = await run([file(DATA_ONLY[0], SQL)], conflicting);
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+    });
+
+    it('the same files with another cause, or none, still wait for a person', async () => {
+        for (const causes of [DATA_ONLY.map((p) => ({ entryPoint: `unmapped:${p}`, cause: 'could_not_trace' as const })), []]) {
+            const { result } = await run([file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL), file(DATA_ONLY[2], '# Reader role\n\nGrant the reader role.\n')], causes);
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        }
+    });
+
+    it.each([
+        ['a Dockerfile', 'Dockerfile', 'FROM node:24-alpine\n'],
+        ['a lockfile', 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n"],
+        ['a CI workflow', '.github/workflows/deploy.yml', 'on: push\n'],
+    ])('%s riding along untested keeps the Run waiting for a person', async (_label, path, content) => {
+        const { result, published } = await run([file(path, content), file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL)], reaches([DATA_ONLY[0], DATA_ONLY[1]]));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
+
+    it('a declined server config or data file beside them keeps the Run waiting for a person', async () => {
+        for (const extra of [file('nginx/default.conf', 'server { listen 80; }\n'), file('scripts/validation/inventory.json', '{"tables":["runs"]}\n')]) {
+            const { result } = await run([extra, file(DATA_ONLY[0], SQL)], reaches([extra.path, DATA_ONLY[0]]));
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        }
+    });
+
+    it.each([
+        ['renamed', { ...file(DATA_ONLY[1], SQL), previousPath: 'src/queries/002_reader.sql' }],
+        ['deleted', { path: 'db/migrations/001_reader.sql', patch: '@@ -1,1 +0,0 @@\n-GRANT SELECT ON runs TO writer;' }],
+        ['changed with no patch to read (too large or binary)', { path: 'db/migrations/003_reader.sql', patch: '' }],
+    ])('a SQL file the PR %s beside them keeps the Run waiting for a person, even declined as unreachable', async (_label, moved) => {
+        const { result, published } = await run([moved, file(DATA_ONLY[0], SQL)], reaches([moved.path, DATA_ONLY[0]]));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
+
+    it('app source beside them keeps the Run waiting for a person, even declined as unreachable', async () => {
+        const ts = ['apps/runtime/src/shared/persistence/reader-grants.ts', 'apps/runtime/src/shared/persistence/runtime-schema.ts'];
+        const { result } = await run(
+            [file(ts[0], 'export const READER = "reader";\n'), file(ts[1], 'export const SCHEMA = "runtime";\n'), file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL)],
+            reaches([...ts, DATA_ONLY[0], DATA_ONLY[1]]),
+        );
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
     });
 });

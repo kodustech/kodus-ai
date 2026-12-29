@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { runJob } from './run-job.mjs';
 import { NetworkPolicyError, networkDenialExit } from './network-guard.mjs';
 
-const ORIGIN = 'http://app.kody.internal:3000';
+const ORIGIN = 'http://app.localhost:3000';
 const base = { evidence: 'lean', steps: [{ goto: '/profile' }, { waitFor: '#section' }], origin: ORIGIN, viewport: { width: 1280, height: 720 }, timeoutMs: 30_000 };
 
 function fake({ finalPath = '/profile', passwordVisible = false, sectionPresent = false } = {}) {
@@ -27,6 +27,7 @@ function fake({ finalPath = '/profile', passwordVisible = false, sectionPresent 
     }) });
     context.clock = { setFixedTime: async () => {} };
     context.routeWebSocket = async () => {};
+        context.addInitScript = async (_fn, arg) => { (context.inits ??= []).push(arg); };
     context.route = async () => {};
     context.storageState = async () => ({ cookies: [], origins: [] });
     context.tracing = { start: async () => {}, stop: async () => {} };

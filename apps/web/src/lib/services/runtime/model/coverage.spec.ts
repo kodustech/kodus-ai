@@ -4,6 +4,7 @@ import {
     regressionRun,
     regressionView,
 } from "./__fixtures__/run-detail";
+import { UNREACHABLE_ONLY_TITLE } from "../labels";
 import { coverageRows, untestedReason } from "./coverage";
 import { plainText } from "./rich-text";
 import { buildRunPaths } from "./run-paths";
@@ -57,6 +58,40 @@ describe("coverageRows", () => {
         });
     });
 
+    it("a probe that could not sign in links to where a test account is added", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /billing/events/user-status-changed",
+                reason: "inconclusive",
+                inconclusiveCause: "not_authenticated",
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toContain("Add a Header / Token test account under Test Accounts & Auth");
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Add a test account",
+        });
+    });
+
+    it("a probe whose test account was sent and refused points at that account, not at adding one", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /billing/events/user-status-changed",
+                reason: "inconclusive",
+                inconclusiveCause: "not_authenticated",
+                refusedRole: "admin",
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toContain("Kody sent the admin test account");
+        expect(plainText(detail)).not.toContain("Add a Header / Token");
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Check the test account",
+        });
+    });
+
     it("names the missing variable and links to where it is added", () => {
         const payments = rowsOf(regressionRun()).at(-1)!;
         expect(plainText(payments.detail)).toBe(
@@ -95,6 +130,19 @@ describe("coverageRows", () => {
             label: "Not tested",
         });
         expect(plainText(rows.at(-1)!.detail)).toBe("No check reached it.");
+    });
+
+    it("a Review as code Run stored without the planner's cause says no request reaches its files, as its headline does", () => {
+        const uncovered = [{ entryPoint: "pkg/main.go", reason: "no_probe" as const, noProbeCause: "planner_declined" as const }];
+        const reviewAsCode = partlyTestedRun({
+            uncovered,
+            check: { conclusion: "neutral", title: UNREACHABLE_ONLY_TITLE },
+        });
+        const rowOf = (run: ReturnType<typeof partlyTestedRun>) =>
+            plainText(coverageRows(buildRunPaths(run, partlyTestedView().steps), run).at(-1)!.detail);
+        expect(rowOf(reviewAsCode)).toBe("No test for this file: Kody judged that no request can reach it.");
+        // Any other partly tested Run keeps the line of a report with no cause.
+        expect(rowOf(partlyTestedRun({ uncovered }))).toBe("No test for this file: Kody could not test it.");
     });
 
     it("an undecided probe says why by its verdict", () => {
@@ -137,6 +185,32 @@ describe("report facts in plain words", () => {
         expect(plainText(reason.detail)).toBe(
             "No test for this file: Kody explored the app but found no request that reaches it.",
         );
+    });
+
+    it("says why the planner declined a file by its closed cause, and points a login to the environment", () => {
+        const say = (declinedCause?: any) =>
+            untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "planner_declined", ...(declinedCause ? { declinedCause } : {}) }, "env-1");
+        expect(plainText(say("no_request_reaches").detail)).toBe("No test for this file: Kody judged that no request can reach it.");
+        expect(plainText(say("could_not_trace").detail)).toBe("No test for this file: Kody could not find the request that reaches it.");
+        expect(plainText(say("port_not_target").detail)).toBe(
+            "No test for this file: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
+        );
+        expect(plainText(say("job_only").detail)).toBe(
+            "No test for this file: only a queue, a scheduled job, an LLM call or a webhook no service of the environment serves reaches it, so no probe can reach it from outside. Check it by hand, or through the request that enqueues it.",
+        );
+        expect(plainText(say("other").detail)).toBe("No test for this file: Kody could not test it.");
+        expect(plainText(say().detail)).toBe("No test for this file: Kody could not test it.");
+        const login = say("needs_login");
+        expect(plainText(login.detail)).toBe(
+            "No test for this file: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it. Add or check one under Test Accounts & Auth on the environment page (email and password accounts sign in Flows, not probes).",
+        );
+        expect(login.action?.href).toContain("env-1");
+    });
+
+    it("says the probe could not authenticate without claiming both versions refused it", () => {
+        const text = plainText(untestedReason({ entryPoint: "POST /things", reason: "inconclusive", inconclusiveCause: "not_authenticated" }, "env-1").detail);
+        expect(text).toContain("could not authenticate");
+        expect(text).not.toMatch(/both/);
     });
 
     it("says why a browser probe could not play and what to do, from the category the cell named", () => {
@@ -228,6 +302,17 @@ describe("report facts in plain words", () => {
         );
     });
 
+    it("names the service the environment does not boot, and links to the environment", () => {
+        const { detail, action } = untestedReason(
+            { entryPoint: "unmapped:apps/web/x.tsx", reason: "no_probe", noProbeCause: "service_not_booted", notBootedService: "web" },
+            "env-1",
+        );
+        expect(plainText(detail)).toBe(
+            "This file belongs to the web service, which this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+        );
+        expect(action).toEqual({ href: "/runtime/environments/env-1", label: "Open the environment" });
+    });
+
     it("keeps the generic line for a no_probe with no recorded cause", () => {
         const reason = untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe" }, "env-1");
         expect(plainText(reason.detail)).toBe("No check reached it.");
@@ -240,5 +325,27 @@ describe("report facts in plain words", () => {
         const cold = rows.filter((r) => plainText(r.detail).includes("hit a cold app"));
         expect(cold).toHaveLength(1);
         expect(plainText(cold[0].detail)).toContain("The first try after the reset hit a cold app on this PR and was ignored.");
+    });
+});
+
+describe("a test account the machines could not receive", () => {
+    const row = (uncovered: any, undeliveredAccounts?: string[]) => {
+        const run = partlyTestedRun({ uncovered: [uncovered], uncoveredEntryPoints: [uncovered.entryPoint], undeliveredAccounts } as any);
+        return rowsOf(run, []).find((r) => r.entryPoint === uncovered.entryPoint)!;
+    };
+    it.each([
+        { inconclusiveCause: "not_authenticated", reason: "inconclusive" },
+        { reason: "no_probe", noProbeCause: "planner_declined", declinedCause: "needs_login" },
+        { reason: "inconclusive", inconclusiveCause: "probe_not_sent", probeNotSent: 'the test account "admin" could not reach the test machines' },
+    ])("is not asked for again (%j)", (cause) => {
+        const entry = { entryPoint: "POST /api/admin/users", ...cause };
+        const held = row(entry, ["admin"]);
+        expect(plainText(held.detail)).toContain("Nothing in the pull request causes it");
+        expect(held.action).toBeUndefined();
+        expect(plainText(row(entry).detail)).not.toContain("Nothing in the pull request causes it");
+    });
+    it("does not hide an account that was sent and refused", () => {
+        const refused = { entryPoint: "GET /a", reason: "inconclusive", inconclusiveCause: "not_authenticated", refusedRole: "viewer" };
+        expect(row(refused, ["admin"]).action?.label).toBe("Check the test account");
     });
 });

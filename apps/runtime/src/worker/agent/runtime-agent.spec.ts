@@ -57,12 +57,19 @@ describe('RuntimeAgent plan for a changed file with no route of its own', () => 
         expect(plan.probes.map((p) => [p.entryPoint, p.via])).toEqual([['GET /api/health', 'pkg/api/health.go']]);
     });
 
+    it('sends one request once for the two files it was planned for', async () => {
+        const files = ['pkg/api/health.go', 'pkg/api/ping.go'];
+        const { agent } = agentAnswering({ probes: files.map((via, i) => ({ entryPoint: 'GET /api/health', via, probe: httpProbe(`health-${i}`, '/api/health') })) });
+        const plan = await agent.plan({ ...input, entryPoints: files.map((file) => ({ id: `unmapped:${file}`, kind: 'unmapped' as const, match: { file } })) });
+        expect(plan.probes.map((p) => [p.probe.id, p.via, p.alsoVia])).toEqual([['health-0', files[0], [files[1]]]]);
+    });
+
     it('reads a route without a known file, or a file the diff does not leave unmapped, as unmapped', async () => {
         const { agent } = agentAnswering({
             probes: [
-                { entryPoint: 'GET /api/health', probe: httpProbe('a', '/api/health') },
-                { entryPoint: 'GET /api/health', via: 'pkg/other.go', probe: httpProbe('b', '/api/health') },
-                { entryPoint: 'not a route', via: 'pkg/api/health.go', probe: httpProbe('c', '/api/health') },
+                { entryPoint: 'GET /api/health', probe: httpProbe('a', '/api/health?a') },
+                { entryPoint: 'GET /api/health', via: 'pkg/other.go', probe: httpProbe('b', '/api/health?b') },
+                { entryPoint: 'not a route', via: 'pkg/api/health.go', probe: httpProbe('c', '/api/health?c') },
             ],
         });
         const plan = await agent.plan(input);

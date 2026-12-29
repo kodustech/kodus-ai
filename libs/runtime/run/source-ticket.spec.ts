@@ -51,7 +51,9 @@ describe('source ticket', () => {
     it('refuses another key, a changed byte, a plain sealed token and a non-ticket', () => {
         const ticket = mintSourceTicket(fields, key);
         expect(reasonOf(() => openSourceTicket(ticket, randomBytes(32), now))).toBe('malformed');
-        const flipped = ticket.slice(0, -2) + (ticket.endsWith('A') ? 'B' : 'A') + ticket.slice(-1);
+        // The character that changes is the one compared: a ticket whose second-to-last is already 'A' still changes.
+        const flipped = ticket.slice(0, -2) + (ticket.at(-2) === 'A' ? 'B' : 'A') + ticket.slice(-1);
+        expect(flipped).not.toBe(ticket);
         expect(reasonOf(() => openSourceTicket(flipped, key, now))).toBe('malformed');
         // A token sealed for a Run is not a ticket, even under the same key and prefix.
         const runToken = SOURCE_TICKET_PREFIX + sealSecret(JSON.stringify({ v: 1, ...fields }), key, 'run-1');

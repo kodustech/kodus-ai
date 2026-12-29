@@ -43,14 +43,14 @@ func (s *stubRunner) Run(_ context.Context, spec browser.RunSpec, job []byte, ou
 	_ = png.Encode(&shot, img)
 	result, _ := json.Marshal(map[string]any{
 		"t0Epoch": s.t0.UnixMilli(), "videoStartMs": 5, "steps": []map[string]any{
-			{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20},
+			{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20, "page": "/orders"},
 			{"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0},
-		}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
+		}, "console": []any{}, "network": []map[string]any{{"method": "GET", "url": "http://app.localhost:3000/orders?t=ghs_download", "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
 		"subresources": map[string]any{"timed_out": map[string]any{"fetch": 2}, "pending_at_fence": map[string]any{"eventsource": 1}},
 	})
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": s.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
-		"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders?t=ghs_download"}, "response": map[string]any{"status": 200},
+		"request": map[string]any{"method": "GET", "url": "http://app.localhost:3000/orders?t=ghs_download"}, "response": map[string]any{"status": 200},
 	}}}})
 	tw := tar.NewWriter(out)
 	for _, f := range []struct {
@@ -151,6 +151,9 @@ func TestBrowserProbePlayedInTheRunnerAndUploaded(t *testing.T) {
 	if p == nil || p.Browser == nil || len(p.Browser.Steps) != 2 || !p.Browser.Steps[1].Ok || *p.Browser.Steps[1].Screenshot != 0 {
 		t.Fatalf("result %+v", p)
 	}
+	if p.Browser.Steps[0].Page != nil {
+		t.Fatal("a hub that does not accept browserStepPage was sent a page")
+	}
 	if r.Executor != protocol.ExecutorObserver || p.Executor != "observer" {
 		t.Fatalf("executor %s/%s", r.Executor, p.Executor)
 	}
@@ -164,7 +167,7 @@ func TestBrowserProbePlayedInTheRunnerAndUploaded(t *testing.T) {
 	runner.mu.Lock()
 	spec, job := runner.spec, string(runner.job)
 	runner.mu.Unlock()
-	if spec.Service != "app" || spec.Port != 3000 || spec.ClaimID != "claim-1" || !strings.Contains(job, `"origin":"http://app.kody.internal:3000"`) {
+	if spec.Service != "app" || spec.Port != 3000 || spec.ClaimID != "claim-1" || !strings.Contains(job, `"origin":"http://app.localhost:3000"`) {
 		t.Fatalf("runner spec %+v job %s", spec, job)
 	}
 	if p.Evidence == nil || len(p.Evidence.Refs) != 2 {
@@ -308,5 +311,14 @@ func TestBrowserProbeOnAnotherHTTPServiceAndRefusalOfAnUnexposedOne(t *testing.T
 				t.Fatalf("played=%v port=%d result=%+v", tc.played, spec.Port, result.Probe)
 			}
 		})
+	}
+}
+
+func TestAnOlderHubReadsACoveredClickAsNotFound(t *testing.T) {
+	covered, mismatch, page := protocol.BrowserStepErrorCovered, protocol.BrowserStepErrorMismatch, "/orders"
+	steps := []protocol.BrowserStepOutcome{{Page: &page, Ok: true}, {Error: &covered}, {Error: &mismatch}}
+	withoutStepPages(steps)
+	if steps[0].Page != nil || *steps[1].Error != protocol.BrowserStepErrorNotFound || *steps[2].Error != mismatch || covered != protocol.BrowserStepErrorCovered {
+		t.Fatalf("steps %+v", steps)
 	}
 }

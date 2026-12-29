@@ -13,6 +13,7 @@ export interface StoredSuiteRunRecord {
     environmentId: string;
     repositoryId: string;
     mode: StoredSuiteMode;
+    benchmark?: { maxShards: number; reuseRunner: boolean };
     state: StoredSuiteState;
     prNumber?: number;
     prSha?: string;
@@ -156,6 +157,24 @@ export interface RuntimeSuiteReader {
     /** The newest miss since selection was last turned on (`since`, when given). */
     lastMiss(organizationId: string, environmentId: string, since?: string): Promise<StoredSelectionMiss | null>;
     usageOfMonth(organizationId: string, window: { start: Date; end: Date }): Promise<{ rows: StoredSuiteUsageRow[]; savings: StoredSuiteSavings | null }>;
+    /**
+     * What the environment's stored spec durations add up to (runtime_suite_spec_stats, rows updated in the last
+     * `SPEC_STATS_WINDOW_DAYS`): the input of the measured tuning hints. Null with nothing stored. Optional: a reader without it
+     * gives no hints.
+     */
+    specStatsSummary?(organizationId: string, environmentId: string): Promise<StoredSpecStatsSummary | null>;
+}
+
+/** Spec rows only an active suite keeps fresh; a spec deleted from the suite stops counting after this. */
+export const SPEC_STATS_WINDOW_DAYS = 30;
+
+export interface StoredSpecStatsSummary {
+    specs: number;
+    totalMs: number;
+    longestMs: number;
+    shardStartMs?: number;
+    claimMs?: number;
+    pullStartMs?: number;
 }
 
 export const RUNTIME_SUITE_READER = Symbol.for('RuntimeApi.SuiteReader');

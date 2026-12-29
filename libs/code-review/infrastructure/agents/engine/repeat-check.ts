@@ -985,8 +985,12 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                 } catch (error) {
                     const durationMs = elapsed();
                     const { category } = classifyLLMError(error);
+                    // This read-only judge owns one bounded second pass. A
+                    // failed verdict would otherwise post a duplicate. Never
+                    // replay an individual completion in the transport.
                     if (
                         !isAbortOrHardTimeout(error) &&
+                        category !== LlmErrorCategory.GATEWAY_UNAVAILABLE &&
                         category !== LlmErrorCategory.TRANSIENT &&
                         category !== LlmErrorCategory.RATE_LIMIT
                     ) {

@@ -119,3 +119,28 @@ func TestDeclareArgsAddsTheMissingMirrorArgsToEveryStage(t *testing.T) {
 		t.Fatalf("a stage's own declaration was doubled: %q", got)
 	}
 }
+
+// Seen on a real environment: a seed script written with a heredoc had a SQL
+// "FROM" at the start of a line, and the args went into the middle of the SQL.
+func TestDeclareArgsLeavesTheTextOfAnInstructionAlone(t *testing.T) {
+	for name, body := range map[string]string{
+		"heredoc":           "COPY <<'EOF' /seed.mjs\nawait db.run(`SELECT *\n  FROM orders\nARG CI\n`);\nEOF\n",
+		"heredoc with tabs": "RUN <<-SQL psql\n\tSELECT 1\n\tFROM orders;\n\tSQL\n",
+		"two heredocs":      "COPY <<A <<\"B\" /x/\nFROM a\nA\nFROM b\nB\n",
+		"continued line":    "RUN psql -c 'SELECT * \\\n# a comment\n\n  FROM orders'\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := "FROM node:22 AS app\n" + body + "FROM app\nRUN npm ci\n"
+			want := "FROM node:22 AS app\nARG CI\n" + body + "FROM app\nARG CI\nRUN npm ci\n"
+			if got := string(DeclareArgs([]byte(in), []string{"CI"})); got != want {
+				t.Fatalf("got\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+	// A shift and a here-string open no heredoc, nor does a word nothing closes: the next stage still gets its args.
+	in := "FROM node:22\nRUN echo $((1<<2)) && cat <<<x && echo <<EOF\nFROM scratch\n"
+	want := "FROM node:22\nARG CI\nRUN echo $((1<<2)) && cat <<<x && echo <<EOF\nFROM scratch\nARG CI\n"
+	if got := string(DeclareArgs([]byte(in), []string{"CI"})); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

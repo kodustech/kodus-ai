@@ -391,3 +391,44 @@ func TestATokenTheRevokerRefusesIsNeverSentToTheForge(t *testing.T) {
 		t.Fatalf("err %v, %d downloads with the refused token", err, calls.Load())
 	}
 }
+
+func TestForgeRetryBeforeRevocation(t *testing.T) {
+	good := archive(t, entry{name: "p/a.txt", typ: tar.TypeReg, body: "ok"})
+	for _, tc := range []struct {
+		name       string
+		status     int
+		retryAfter string
+		calls      int32
+		succeeds   bool
+	}{
+		{"transient", 500, "", 2, true},
+		{"persistent", 502, "", 2, false},
+		{"throttled", 503, "60", 1, false},
+		{"forbidden", 403, "", 1, false},
+		{"missing", 404, "", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			rev := &countRevoker{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if rev.n.Load() != 0 || r.Header.Get("Authorization") != "Bearer ghs_test" {
+					t.Error("missing or revoked authorization")
+				}
+				if calls.Add(1) == 2 && tc.succeeds {
+					_, _ = w.Write(good)
+					return
+				}
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			st, err := FetchExtractRevoke(t.Context(), FetchOptions{URL: srv.URL, Token: "ghs_test", Dest: filepath.Join(t.TempDir(), "repo"), WorkDir: t.TempDir(), Extractor: InProcessExtractor{}, Revoker: rev})
+			if (err == nil) != tc.succeeds || (tc.succeeds && st.Files != 1) || calls.Load() != tc.calls || rev.n.Load() != 1 {
+				t.Fatalf("calls=%d revoked=%d files=%d err=%v", calls.Load(), rev.n.Load(), st.Files, err)
+			}
+		})
+	}
+}

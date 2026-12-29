@@ -15,7 +15,7 @@ import { ENTITIES } from './entities';
 export class TypeORMFactory implements TypeOrmOptionsFactory {
     protected config: DatabaseConnection;
 
-    constructor(private readonly configService: ConfigService) {
+    constructor(configService: ConfigService) {
         this.config = configService.get<DatabaseConnection>('postgresDatabase');
 
         if (!this.config) {

@@ -1,4 +1,5 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { EMAIL_PROOF } from '@libs/identity/domain/user/email-proof';
 
 import { CreateProfileUseCase } from '../profile/create.use-case';
 
@@ -9,7 +10,9 @@ import {
     USER_SERVICE_TOKEN,
 } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
+import { environment } from '@libs/ee/configs/environment';
 import { AcceptUserInvitationDto } from '@libs/identity/dtos/accept-user-invitation.dto';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import {
     IProfileService,
@@ -62,6 +65,14 @@ export class AcceptUserInvitationUseCase implements IUseCase {
             throw new NotFoundException('User could not be found');
         }
         const uuid = invitation.userId;
+        // Only the token the invitation email carried proves the address. The
+        // admin can copy a link for any address and accept it, so that one
+        // leaves the address unproven, except on an install that cannot send
+        // email: there the copied link is the only way in, and an unproven
+        // address could never be proven later.
+        const proven =
+            invitation.mailed ||
+            !(environment.API_CLOUD_MODE || isEmailDeliveryConfigured());
 
         const userUpdated = await this.usersService.update(
             {
@@ -70,9 +81,12 @@ export class AcceptUserInvitationUseCase implements IUseCase {
             },
             {
                 status: STATUS.ACTIVE,
-                // The sealed invitation names this address and only reached
-                // whoever the admin sent it to.
-                emailVerifiedAt: new Date(),
+                ...(proven
+                    ? {
+                          emailVerifiedAt: new Date(),
+                          emailVerifiedBy: EMAIL_PROOF.INVITATION,
+                      }
+                    : {}),
                 password: await this.cryptoService.hashPassword(
                     user.password,
                     10,
@@ -99,6 +113,8 @@ export class AcceptUserInvitationUseCase implements IUseCase {
             });
         }
 
-        return userUpdated;
+        // The caller is not signed in: it gets who was activated, never the
+        // stored account.
+        return { uuid, email: userUpdated.email };
     }
 }

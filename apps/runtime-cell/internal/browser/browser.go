@@ -27,10 +27,17 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 )
 
-// AppHost is the name the page reaches the app by; the runner resolves no
-// other (Chromium host-resolver rules, and an /etc/hosts line the driver
-// writes for it).
-const AppHost = "app.kody.internal"
+// AppHost is the name a page of the app is opened at. Chromium treats plain
+// http on a .localhost name as a secure context, as on a developer's machine;
+// on any other http name an app misses crypto.randomUUID, crypto.subtle and
+// Secure cookies, and breaks only here. DialHost is the name Chromium dials
+// for it (it answers .localhost names itself, before /etc/hosts); the runner
+// resolves no other. The driver writes an /etc/hosts line for both. The
+// runner's twin is browser-runner/app-host.mjs, held equal by a test.
+const (
+	AppHost  = "app.localhost"
+	DialHost = "app.kody.internal"
+)
 
 // The design table's bounds (EVIDENCE-CAPTURE-DESIGN "What is captured").
 const (
@@ -43,6 +50,11 @@ const (
 	MaxHARBytes         = 10 << 20
 	// MaxSession bounds the browser session, so the video is never longer.
 	MaxSession = 60 * time.Second
+	// SignInGrace is what a round that signs in first gets past its session:
+	// the sign-in is not one of the probe's steps (LOGIN_GRACE_MS, steps.mjs).
+	// With MaxSession and StartGrace it stays under what the hub waits for a
+	// browser round past the probe's own time (BROWSER_ROUND_GRACE_MS + 10 s).
+	SignInGrace = 30 * time.Second
 	// MinSession is the shortest session the runner takes.
 	MinSession = time.Second
 	// StartGrace is what the container gets past the session to start
@@ -138,8 +150,9 @@ func Check(p protocol.BrowserProbe) error {
 	if p.Viewport.Width < 200 || p.Viewport.Width > 4096 || p.Viewport.Height < 200 || p.Viewport.Height > 4096 {
 		return refuse("invalid_probe", "viewport %dx%d is out of bounds", p.Viewport.Width, p.Viewport.Height)
 	}
-	if p.Role != nil {
-		return refuse("role_unavailable", "browser probes log in by no role yet")
+	if p.Role != nil && (p.Login != nil || !protocol.ValidLoginRole(*p.Role)) {
+		// A role is an open session of the claim (agent.runBrowser checks it); it is never combined with a login.
+		return refuse("role_unavailable", "a browser probe signs in by a role or a login, not both")
 	}
 	if p.Login != nil {
 		if err := checkLogin(p.Login); err != nil {
@@ -238,8 +251,13 @@ func firstOf(pairs ...[]string) []string {
 }
 
 // Session is how long the browser may play the steps: the probe's timeout,
-// at least MinSession and at most MaxSession (the video's bound).
+// at least MinSession and at most MaxSession (the video's bound). A probe that
+// signs in first gets MaxSession: its page is the first use of an app just
+// reset, and a cold one alone takes half of a 30 s probe.
 func Session(p protocol.BrowserProbe) time.Duration {
+	if p.Login != nil {
+		return MaxSession
+	}
 	return min(max(time.Duration(p.TimeoutMs)*time.Millisecond, MinSession), MaxSession)
 }
 
@@ -256,22 +274,30 @@ type job struct {
 	// Login is the environment's test user (docs/runtime/environment-login.md): the runner signs in with it on a
 	// context nothing records before it plays the steps. Its values are masked in every artifact of the round.
 	Login *protocol.BrowserProbeLogin `json:"login,omitempty"`
+	// StorageState is an open session's (agent login_session.go): the recorded context starts from it. Never logged.
+	StorageState json.RawMessage `json:"storageState,omitempty"`
+	// PrivacyMask is what no recorded page may show: the emails of the accounts the claim opened and their local parts
+	// (claims.PrivacyMask), each once, in the case it was saved in. The runner masks an email everywhere it shows and a
+	// local part as a whole token in text and display attributes, before paint, on base and PR alike. Never logged.
+	PrivacyMask []string `json:"privacyMask,omitempty"`
 }
 
 // Job is the runner's stdin for a probe whose app listens on port.
 func Job(p protocol.BrowserProbe, port int) ([]byte, error) {
-	return jobFor(p, port, protocol.EvidenceLevelFull, nil)
+	return jobFor(p, port, protocol.EvidenceLevelFull, nil, nil, nil)
 }
 
-func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network) ([]byte, error) {
+func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network, state json.RawMessage, mask []string) ([]byte, error) {
 	return json.Marshal(job{
-		Evidence:  evidence,
-		Steps:     p.Steps,
-		Viewport:  p.Viewport,
-		Origin:    appScheme + "://" + AppHost + ":" + strconv.Itoa(port),
-		TimeoutMs: Session(p).Milliseconds(),
-		Clock:     p.Clock,
-		Network:   network,
-		Login:     p.Login,
+		Evidence:     evidence,
+		Steps:        p.Steps,
+		Viewport:     p.Viewport,
+		Origin:       appScheme + "://" + AppHost + ":" + strconv.Itoa(port),
+		TimeoutMs:    Session(p).Milliseconds(),
+		Clock:        p.Clock,
+		Network:      network,
+		Login:        p.Login,
+		StorageState: state,
+		PrivacyMask:  mask,
 	})
 }

@@ -1,8 +1,9 @@
 -- What the product API's read-only role (kodus_runtime_reader, API_RUNTIME_DATABASE_READ_URL)
 -- may read in the Runtime database (ADR-025): SELECT on these tables and views only, and
 -- only scope/org/cleared_at of runtime_stops (fail-closed external admission). No write
--- grant of any kind. Idempotent; run against the Runtime database after the Runtime's first
--- boot of each release (the Runtime creates the tables). Applied by dev-runtime-users.sh and,
+-- grant of any kind. Idempotent. The Runtime's schema runner applies it after the migrations on
+-- every boot when the role exists (apps/runtime/src/shared/persistence/reader-grants.ts; the
+-- control plane image carries this file). Also applied by dev-runtime-users.sh and,
 -- in the integration suite, by runtime-reader-grants.integration.spec.ts.
 DO $$
 DECLARE t text;
@@ -30,6 +31,8 @@ BEGIN
       'runtime_org_machine_budget',
       -- Each Run's outcome of the kept checks (v37; ids, outcome and reason code): the kept checks list and its metric.
       'runtime_kept_check_results',
+      -- The learned login's state per role (v88; steps with placeholders only): the account row's "learned / failed".
+      'runtime_login_scripts',
       -- The e2e suite's runs, shards, results, baselines and spec durations (v51; docs/runtime/e2e-suites.md): the suite
       -- page and the environment's suite settings. Results hold redacted errors cut to the evidence limits, never a secret.
       'runtime_suite_runs', 'runtime_suite_shards', 'runtime_suite_results', 'runtime_suite_baselines', 'runtime_suite_spec_stats',

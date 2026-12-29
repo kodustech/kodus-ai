@@ -342,6 +342,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebasedHumanReview?: { headSha: string; baseSha: string; reason: string };
     unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
+    /** This run's own approval landed on the host, on this snapshot: the
+     *  approval check gives it back if the host takes it away on a push that
+     *  leaves this code as it is (#3101). */
+    kodyApproved?: { headSha: string; baseSha: string };
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     approvalReviewSummary?: {
         lineFindings: number;

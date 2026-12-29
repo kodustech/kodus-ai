@@ -14,6 +14,7 @@ import {
     RUNTIME_GIT_PORT,
     RUNTIME_REPO_TOKEN_ISSUER,
     type PullRequestDiff,
+    type RepoCheckout,
     type RuntimeApiConfig,
     type RuntimeEnvironmentSetupReader,
     type RuntimeGitPort,
@@ -139,6 +140,10 @@ export class RuntimeSuiteInputs {
             }
             const map = rule.areas ? files.get(rule.areas.file) : undefined;
             const picked = selectPrSpecs({ rule, specs: sources, changed: changedFiles, ...(typeof map === 'string' ? { areaMap: map } : {}) });
+            // The map was read and no area matched: say why, since only the specs that always run are left (or none at all).
+            if (picked.noArea) {
+                this.logger.log({ message: 'Runtime suite PR selection touched no area', context: RuntimeSuiteInputs.name, metadata: { organizationId: repo.organizationId, repositoryId: repo.repositoryId, reason: picked.noArea.reason, changed: picked.noArea.changed, underRoot: picked.noArea.underRoot, root: rule.areas?.root ?? '' } });
+            }
             if ('error' in picked) return skip(picked.error);
             this.logger.log({ message: 'Runtime suite PR selection applied', context: RuntimeSuiteInputs.name, metadata: { organizationId: repo.organizationId, repositoryId: repo.repositoryId, selected: picked.specs.length, total: picked.total, areas: picked.areas.length } });
             return { prSelection: { specs: picked.specs, total: picked.total, ...(picked.always ? { always: picked.always } : {}), areas: picked.areas.slice(0, 500) } };
@@ -147,11 +152,16 @@ export class RuntimeSuiteInputs {
         }
     }
 
-    /** One sealed download token per claim of a suite with `shards` as its ceiling, bound to `sealTo`. */
-    async tokensFor(repo: SuiteRepo, shards: number, sealTo: string): Promise<string[]> {
-        const tokens: string[] = [];
-        for (let i = 0; i < shards + SUITE_TOKENS_BESIDE_SHARDS; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue(repo), sealTo));
-        return tokens;
+    /**
+     * One sealed download token per claim of a suite with `shards` as its ceiling, bound to `sealTo`. With `checkout` (the commits the
+     * suite's claims fetch, and the setup whose recipe they boot) each also carries the recipe's submodules at those commits.
+     */
+    async tokensFor(repo: SuiteRepo, shards: number, sealTo: string, checkout?: RepoCheckout): Promise<string[]> {
+        const count = shards + SUITE_TOKENS_BESIDE_SHARDS;
+        const input = { ...repo, ...(checkout ? { checkout } : {}) };
+        const tokens = this.repoTokens.issueMany ? await this.repoTokens.issueMany(input, count) : [];
+        while (tokens.length < count) tokens.push(await this.repoTokens.issue(input));
+        return tokens.map((token) => sealForRuntime(this.config, token, sealTo));
     }
 
     /**
@@ -164,16 +174,14 @@ export class RuntimeSuiteInputs {
         if (!mainSha) return undefined;
         const suite = await suiteOfRecipeAt(this.git, input.repo, mainSha, setup);
         if (!suite) return undefined;
-        const [repoToken, ...moreRepoTokens] = await this.tokensFor(input.repo, suite.shards, input.runId);
         const changes = this.changesOf(input.diff);
-        return {
-            mainSha,
-            ...(await this.standingOf(input.repo, mainSha, input.headSha)),
-            repoToken,
-            moreRepoTokens,
-            ...changes,
-            ...(await this.mainSpecsOf(input.repo, mainSha, suite)),
-            ...(await this.prSelectionOf(input.repo, input.headSha, suite, changes.changedFiles)),
-        };
+        // Reads that do not wait for each other.
+        const [[repoToken, ...moreRepoTokens], standing, mainSpecs, prSelection] = await Promise.all([
+            this.tokensFor(input.repo, suite.shards, input.runId, { commits: [mainSha, input.headSha], setup }),
+            this.standingOf(input.repo, mainSha, input.headSha),
+            this.mainSpecsOf(input.repo, mainSha, suite),
+            this.prSelectionOf(input.repo, input.headSha, suite, changes.changedFiles),
+        ]);
+        return { mainSha, ...standing, repoToken, moreRepoTokens, ...changes, ...mainSpecs, ...prSelection };
     }
 }

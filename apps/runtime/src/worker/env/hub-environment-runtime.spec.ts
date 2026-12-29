@@ -511,6 +511,16 @@ describe('acquire on a host of its own', () => {
         expect((await run(shard, { boundKey: 'suite:org-a/sr-1/2', maxClaimSize: null })).size).toEqual(medium);
     });
 
+    it("a preview, on the host bound to its start, asks everything the host grants, and its placement never reaches the hub", async () => {
+        const preview = { consumer: 'preview', previewStart: { previewId: 'prv_aaaaaaaaaaaaaaaaaaaaaaaaaa', start: 1 }, idempotencyKey: 'preview:prv_aaaaaaaaaaaaaaaaaaaaaaaaaa:1', ref: { side: 'pr', sha: 'a'.repeat(40) } };
+        const own = await run(preview, { boundKey: 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.1', maxClaimSize: max });
+        expect(own.size).toEqual(max);
+        expect(own).not.toHaveProperty('previewStart');
+        // Another start's host, or a shared cell: the asked size.
+        expect((await run(preview, { boundKey: 'run:org-a/prv_aaaaaaaaaaaaaaaaaaaaaaaaaa.2', maxClaimSize: max })).size).toEqual(medium);
+        expect((await run(preview, { boundKey: null, maxClaimSize: max })).size).toEqual(medium);
+    });
+
     it("an environment's own setup and a template build's setup, on the host bound to them, ask the VM's grant", async () => {
         const large = { memoryMb: 32_768, cpus: 4 };
         const vm = { memoryMb: 29_729, cpus: 4 };
@@ -728,10 +738,15 @@ describe("a Run side's round snapshot through the hub", () => {
         expect(calls[2].body).not.toHaveProperty('roundSnapshotId');
     });
 
-    it('answers a round the hub refused as an error, never a snapshot', async () => {
+    it('answers a round the hub refused as no snapshot, never a snapshot nor a lost link', async () => {
         const env = runtime(client(async () => ({ status: 409, text: JSON.stringify({ code: 'refused', message: 'the cell keeps no snapshots' }) })));
         const stepId = '6f1c2d3e-4b5a-5c6d-8e7f-001122334455';
-        expect(await env.snapshotRound('claim-1', stepId)).toEqual({ code: 'transport_lost', stepId });
+        expect(await env.snapshotRound('claim-1', stepId)).toEqual({ code: 'snapshot_unavailable', cause: 'refused', refusal: 'hub_refused' });
+    });
+
+    it("passes the hub's own answer through: a cell without snapshots is snapshot_unavailable", async () => {
+        const env = runtime(client(async () => ({ status: 200, text: JSON.stringify({ code: 'snapshot_unavailable', cause: 'no_feature' }) })));
+        expect(await env.snapshotRound('claim-1', '6f1c2d3e-4b5a-5c6d-8e7f-001122334455')).toEqual({ code: 'snapshot_unavailable', cause: 'no_feature' });
     });
 });
 

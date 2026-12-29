@@ -226,6 +226,37 @@ func TestASetupsPushIsSealedForTheBuildsAfterIt(t *testing.T) {
 	}
 }
 
+// A setup on a host made from a template pushed its image's new layers on top
+// of every earlier setup's: the seed only grew, a couple of GB a generation,
+// until a setup no longer fitted the disk. The next setup's seed holds its own
+// images only; its services share it.
+func TestTheNextSetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
+	d, docker := registryDriver(t)
+	seedRegistry(t, d)
+	old := filepath.Join(seedDir(d), "docker", "registry", "v2", "blobs", "sha256", "ee", strings.Repeat("e", 64), "data")
+	setup := machine("claim-next-setup", bakeEnv)
+	asSetup(d, setup, true)
+	var blobs []string
+	sums := []string{strings.Repeat("c", 64), strings.Repeat("d", 64)}
+	docker.duringBuild = func(dockercli.BuildRun) {
+		sum := sums[len(blobs)]
+		blobs = append(blobs, writeBlob(t, docker.registries[len(docker.registries)-1].StorageDir, sum, 0o644))
+	}
+	for _, service := range []string{"api", "web"} {
+		if _, _, err := d.runBuild(context.Background(), setup, sandbox.Build{Service: service, Context: project(t), Dockerfile: "Dockerfile"}, "kodus-build/s-"+service+":claim", "net", "resolv", bakeSubnet, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the previous setup's layer stayed in the seed: %v", err)
+	}
+	for _, b := range blobs {
+		if _, err := os.Stat(b); err != nil {
+			t.Fatalf("a service of the setup lost what another pushed: %v", err)
+		}
+	}
+}
+
 // What a build pushes is bounded like a tarball: past the cell's image bound
 // it is refused as too large and never pulled.
 func TestABuildThatPushesPastTheImageBoundIsRefused(t *testing.T) {

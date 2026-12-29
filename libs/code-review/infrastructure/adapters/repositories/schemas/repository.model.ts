@@ -13,7 +13,12 @@ export enum AstGraphStatus {
 }
 
 @Entity('repositories')
-@Unique('UQ_repositories_platform_external', ['platform', 'externalId'])
+// One record per Git connection: servers number repositories alike.
+@Unique('UQ_repositories_connection_external', [
+    'integrationConfigId',
+    'platform',
+    'externalId',
+])
 export class RepositoryModel extends CoreModel {
     @Column({ type: 'uuid', name: 'integration_config_id' })
     integrationConfigId: string;

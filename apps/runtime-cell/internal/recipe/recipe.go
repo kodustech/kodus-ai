@@ -82,6 +82,10 @@ type Recipe struct {
 	// outside, so the cell reads it and does nothing with it; the ports the
 	// probes reach are services.expose.
 	Expose yaml.Node `yaml:"expose"`
+	// Submodules are the git submodule paths the checkout needs. The claim
+	// brings each one's content (protocol claim.acquire submodules); the cell
+	// refuses to build a recipe that lists one the claim did not bring.
+	Submodules []string `yaml:"submodules"`
 }
 
 type Services struct {

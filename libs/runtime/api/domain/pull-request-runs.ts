@@ -1,4 +1,5 @@
 import type { EnvironmentSetupState, RuntimeRunProjection } from '@libs/runtime/run';
+import { testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 
 // The Runs of a page of pull requests, as the pull requests screens read them:
 // per PR its latest Run and the latest Run of each commit, in one read. The
@@ -24,7 +25,7 @@ export type PullRequestRunRecord = Pick<
     Partial<
         Pick<
             RuntimeRunProjection,
-            'baseBranch' | 'verdictState' | 'phase' | 'startedAt' | 'finishedAt' | 'findings' | 'probes' | 'bootFailure'
+            'baseBranch' | 'verdictState' | 'phase' | 'startedAt' | 'finishedAt' | 'findings' | 'probes' | 'bootFailure' | 'check'
         >
     > & {
         /** Only what each probe set out to check; the specs stay in the store. */
@@ -86,6 +87,17 @@ export interface PullRequestRunView {
     newEndpointErrors?: number;
     /** Probes the Run sent. */
     probes: number;
+    /**
+     * The PR's entry points a probe compared on both versions (testedEntryPointCount): the Run page's
+     * "tested" count, so the list and the page name a partly tested Run the same way ("Nothing tested" at 0).
+     */
+    tested: number;
+    /**
+     * The Run's published check, as the Runs list and the Run page read it (run-public-view.ts publicRunCheck), so the
+     * list names a Run left only with changes no request reaches "Review as code" as they do. Absent before the Run
+     * published one, and for an errored Run, whose stored title the public view never shows.
+     */
+    check?: { conclusion: string; title: string };
     /** The side that did not boot, when one did not. */
     bootFailureSide?: 'base' | 'pr';
     firstRegression?: FirstRegressionView;
@@ -187,6 +199,8 @@ export function pullRequestRunView(run: PullRequestRunRecord): PullRequestRunVie
         regressions: regressions.length,
         ...(newEndpointErrors > 0 ? { newEndpointErrors } : {}),
         probes: run.probes?.length ?? 0,
+        tested: testedEntryPointCount([...(run.findings ?? []), ...(run.probes ?? [])]),
+        ...(run.check && run.state !== 'errored' ? { check: { conclusion: run.check.conclusion, title: run.check.title } } : {}),
         ...(side === 'base' || side === 'pr' ? { bootFailureSide: side } : {}),
         ...(firstRegression ? { firstRegression } : {}),
     };

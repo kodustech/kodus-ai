@@ -754,7 +754,7 @@ export async function syncE2BSandboxRepo(
     // The create's depth: a depth-1 fetch marks the tip shallow and cuts off
     // the parent a graph incremental diffs against, even one already there.
     const depth = params.includeParentCommit ? 2 : 1;
-    const fetchCmd = `git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}`;
+    const fetchCmd = `git fetch --depth=${depth} -- ${safeCloneUrl} ${safeRefspec}`;
 
     // `git checkout -f` only overwrites TRACKED files — a file the previous
     // round's agent left in the working tree (scratch output, an untracked
@@ -1505,7 +1505,7 @@ export class E2BSandboxService implements ISandboxProvider {
         const depth = params.includeParentCommit ? 2 : 1;
         // Git's messages pinned to English so a refusal of the remote's object
         // format can be told apart (git-object-format.ts).
-        const fetchCmd = `LC_ALL=C git fetch --depth=${depth} ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
+        const fetchCmd = `LC_ALL=C git fetch --depth=${depth} -- ${safeCloneUrl} ${safeRefspec}:${safeLocalRef}`;
 
         const attempt = (format?: GitObjectFormat, startOver = false) =>
             sandbox.commands
@@ -1734,7 +1734,7 @@ export class E2BSandboxService implements ISandboxProvider {
         const safeBaseBranch = shSingleQuote(baseBranch);
         const safeCloneUrl = shSingleQuote(cloneUrl);
 
-        const baseCmd = `cd ${REPO_DIR} && git fetch --depth=1 ${safeCloneUrl} refs/heads/${safeBaseBranch}:refs/remotes/origin/${safeBaseBranch}`;
+        const baseCmd = `cd ${REPO_DIR} && git fetch --depth=1 -- ${safeCloneUrl} refs/heads/${safeBaseBranch}:refs/remotes/origin/${safeBaseBranch}`;
 
         try {
             const result = await sandbox.commands.run(baseCmd, {

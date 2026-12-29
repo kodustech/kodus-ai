@@ -66,7 +66,7 @@ export class RuntimeRunRepoTokensUseCase {
         try {
             // Independent mints: the members' do not wait for the PR repository's.
             [minted, workspace] = await Promise.all([
-                this.requests.mintRepoTokens({ organizationId: run.organizationId, teamId: run.teamId, repositoryId: run.repositoryId, repositoryName: run.repositoryName, runId: run.runId }),
+                this.requests.mintRepoTokens({ organizationId: run.organizationId, teamId: run.teamId, repositoryId: run.repositoryId, repositoryName: run.repositoryName, runId: run.runId, ...(await this.checkoutOf(run)) }),
                 this.memberTokens(run),
             ]);
         } catch (e) {
@@ -81,6 +81,12 @@ export class RuntimeRunRepoTokensUseCase {
             metadata: { ...meta, repositories: 1 + (workspace?.length ?? 0) },
         });
         return { ...minted, ...(workspace ? { workspace } : {}) };
+    }
+
+    /** The Run's commits when its repository is the environment's primary (the one whose recipe lists submodules). */
+    private async checkoutOf(run: { organizationId: string; environmentId: string; repositoryId: string; baseSha: string; headSha: string }) {
+        const env = await this.environments?.get(run.organizationId, run.environmentId);
+        return env?.repositoryId === run.repositoryId ? { checkout: { environmentId: run.environmentId, baseSha: run.baseSha, headSha: run.headSha } } : {};
     }
 
     /** Fresh tokens of every other repository a multi-repository Run pinned (its stored target); none for a Run of one. */

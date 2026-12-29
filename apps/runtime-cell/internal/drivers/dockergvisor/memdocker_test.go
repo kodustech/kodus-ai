@@ -238,7 +238,7 @@ func (m *memDocker) RunHolder(_ context.Context, h dockercli.HolderSpec) (docker
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.containers[h.Name]; ok {
-		return dockercli.Container{}, fmt.Errorf("conflict: container %s exists", h.Name)
+		return dockercli.Container{}, fmt.Errorf("Conflict. The container name %q is already in use by container \"c0\"", "/"+h.Name)
 	}
 	m.seq++
 	c := dockercli.Container{

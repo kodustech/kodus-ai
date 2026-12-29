@@ -297,6 +297,19 @@ describe('CodeManagementRuntimeGitAdapter: file reads per commit (Git API call c
         return { calls, adapter: new CodeManagementRuntimeGitAdapter(codeManagement) };
     };
 
+    it('answers null for a file too large to read alone, keeps the others, and still throws on any other failure', async () => {
+        const read = (message: string) =>
+            new CodeManagementRuntimeGitAdapter({
+                getFilesContentAtRef: async () => new Map([['a.ts', 'a']]),
+                getFileContentAtRef: async (i: any) => {
+                    if (i.path === 'big.ts') throw new Error(message);
+                    return 'b';
+                },
+            } as any).readFilesAtCommit({ ...repo, paths: ['a.ts', 'big.ts', 'b.ts'], maxBytes: 1024 });
+        expect(await read('big.ts is 2048 bytes, more than 1024')).toEqual(new Map([['a.ts', 'a'], ['big.ts', null], ['b.ts', 'b']]));
+        await expect(read('502 from the platform')).rejects.toThrow('502');
+    });
+
     it('reads 120 files with batch calls and no per-file call (was 120 per-file calls)', async () => {
         const { calls, adapter } = platform();
         const out = (await adapter.readFilesAtCommit({ ...repo, paths, maxBytes: 1024 })) as Map<string, string | null>;
@@ -342,5 +355,48 @@ describe('CodeManagementRuntimeGitAdapter: file reads per commit (Git API call c
     it('says unsupported_platform when the platform reads no file at a commit', async () => {
         const adapter = new CodeManagementRuntimeGitAdapter({ getFilesContentAtRef: async () => undefined, getFileContentAtRef: async () => undefined } as any);
         expect(await adapter.readFilesAtCommit({ ...repo, paths: ['a.ts'], maxBytes: 1024 })).toBe('unsupported_platform');
+    });
+});
+
+describe('CodeManagementRuntimeGitAdapter.isCommandByIdentity', () => {
+    const input = (identity: { id?: string; login?: string }) => ({
+        organizationId: 'org',
+        teamId: 'team',
+        repositoryId: 'repo-1',
+        repositoryName: 'acme/shop',
+        prNumber: 7,
+        commentId: '901',
+        identity,
+    });
+    const reading = (stored: unknown) => {
+        const readComment = jest.fn(async () => stored);
+        return { readComment, adapter: new CodeManagementRuntimeGitAdapter({ readComment } as any) };
+    };
+
+    it('reads the comment back by its id, on the PR the event names', async () => {
+        const { readComment, adapter } = reading({ login: 'maria', authorId: '42', body: '@kody proof', pullRequestNumber: 7 });
+        expect(await adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(true);
+        expect(readComment).toHaveBeenCalledWith(
+            expect.objectContaining({ commentId: '901', pullRequestNumber: 7, repository: expect.objectContaining({ id: 'repo-1', name: 'shop', owner: 'acme' }) }),
+        );
+    });
+
+    it('tells the author by id where both name one, and by login otherwise', async () => {
+        // A login can be a display name another user takes: the id decides.
+        expect(await reading({ login: 'maria', authorId: '99', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(false);
+        expect(await reading({ login: 'Maria', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42', login: 'maria' }))).toBe(true);
+        expect(await reading({ login: 'mallory', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ login: 'maria' }))).toBe(false);
+        // Bitbucket Cloud uuids come with or without braces.
+        expect(await reading({ login: 'x', authorId: '{ABC-1}', body: '@kody proof', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: 'abc-1' }))).toBe(true);
+    });
+
+    it('denies a comment that is not a Runtime command, on another PR, or not there', async () => {
+        expect(await reading({ login: 'maria', authorId: '42', body: 'LGTM', pullRequestNumber: 7 }).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+        expect(await reading({ login: 'maria', authorId: '42', body: '@kody proof', pullRequestNumber: 8 }).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+        expect(await reading(null).adapter.isCommandByIdentity(input({ id: '42' }))).toBe(false);
+    });
+
+    it('is unknown when the platform cannot say', async () => {
+        expect(await reading(undefined).adapter.isCommandByIdentity(input({ id: '42' }))).toBeUndefined();
     });
 });

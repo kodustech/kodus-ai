@@ -1,8 +1,8 @@
 import { DM_Sans, Overpass_Mono } from "next/font/google";
+import { TagManager } from "src/core/components/analytics/tag-manager.client";
 import { Toaster } from "@components/ui/toaster/toaster";
 import { TooltipProvider } from "@components/ui/tooltip";
 import type { PublicConfig } from "@config/publicConfig";
-import { GoogleTagManager } from "@next/third-parties/google";
 import { ConfigProvider } from "@providers/ConfigProvider";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
 import QueryProvider from "src/core/providers/query.provider";
@@ -80,8 +80,6 @@ export default function RootLayout({ children }: React.PropsWithChildren) {
 
     return (
         <html lang="en" className="dark" style={{ colorScheme: "dark" }}>
-            <GoogleTagManager gtmId="GTM-T2TMHK7K" />
-
             <body
                 className={cn(
                     "bg-background text-text-primary flex h-screen w-screen flex-col overflow-hidden",
@@ -89,6 +87,7 @@ export default function RootLayout({ children }: React.PropsWithChildren) {
                     dm_sans.className,
                 )}>
                 <script dangerouslySetInnerHTML={{ __html: configScript }} />
+                <TagManager />
                 <ConfigProvider value={publicConfig}>
                     <TooltipProvider delayDuration={0} skipDelayDuration={0}>
                         <QueryProvider>

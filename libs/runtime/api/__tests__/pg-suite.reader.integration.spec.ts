@@ -152,6 +152,20 @@ const at = (day: number, hour = 10) => new Date(Date.UTC(2026, 10, day, hour));
             expect(await reader.selectionState('org-b', 'env-1')).toEqual({ off: false, fullPrsLeft: 0 });
         });
 
+        it('sums the measured spec durations of the environment for the tuning hints: specs apart from the engine keys, fresh rows only, nothing of another organization', async () => {
+            await owner.query('TRUNCATE runtime.runtime_suite_spec_stats');
+            expect(await reader.specStatsSummary('org-a', 'env-1')).toBeNull();
+            const stat = (org: string, spec: string, p50: number, age = '0 days') =>
+                owner.query(`INSERT INTO runtime.runtime_suite_spec_stats (organization_id, environment_id, spec, p50_ms, last_ms, samples, updated_at) VALUES ($1, 'env-1', $2, $3, $3, 3, now() - $4::interval)`, [org, spec, p50, age]);
+            await stat('org-a', 'a.cy.ts', 30_000);
+            await stat('org-a', 'b.cy.ts', 90_000);
+            await stat('org-a', 'gone.cy.ts', 999_000, '40 days');
+            await stat('org-a', ':shard-start', 50_000);
+            await stat('org-a', ':pull-start', 12_000);
+            expect(await reader.specStatsSummary('org-a', 'env-1')).toEqual({ specs: 2, totalMs: 120_000, longestMs: 90_000, shardStartMs: 50_000, pullStartMs: 12_000 });
+            expect(await reader.specStatsSummary('org-b', 'env-1')).toBeNull();
+        });
+
         it('reads what became of the newest baseline request, with its reason, through the read-only role, and nothing for another organization', async () => {
             expect(await reader.lastBaselineRequest('org-a', 'env-1')).toBeNull();
             const ask = (sha: string, state: string, reason: string | null, day: number) =>

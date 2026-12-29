@@ -1,6 +1,31 @@
 import { splitUnifiedDiff } from './split-unified-diff';
 
 describe('splitUnifiedDiff', () => {
+    it('keeps a final blank context line, which the hunk header counts', () => {
+        const diff = [
+            'diff --git a/a.ts b/a.ts',
+            '--- a/a.ts',
+            '+++ b/a.ts',
+            '@@ -1,2 +1,2 @@',
+            '-x',
+            '+y',
+            ' ',
+            'diff --git a/b.ts b/b.ts',
+            '--- a/b.ts',
+            '+++ b/b.ts',
+            '@@ -1,2 +1,2 @@',
+            '-x',
+            '+y',
+            ' ',
+            '',
+        ].join('\n');
+
+        expect(splitUnifiedDiff(diff).map((file) => file.patch)).toEqual([
+            '@@ -1,2 +1,2 @@\n-x\n+y\n ',
+            '@@ -1,2 +1,2 @@\n-x\n+y\n ',
+        ]);
+    });
+
     it('splits a multi-file git diff into one patch per file, from its first hunk', () => {
         const diff = [
             'diff --git a/src/a.ts b/src/a.ts',

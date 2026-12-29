@@ -13,7 +13,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { classifyGraphJobError } from '@libs/code-review/workflow/graph-job-failure';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 import { GraphIndexerService } from '@libs/code-review/infrastructure/adapters/services/graph/graph-indexer.service';
-import { KodusGraphCli } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
+import {
+    KODUS_GRAPH_VERSION,
+    KodusGraphCli,
+} from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
 import { AstGraphRepository } from '@libs/code-review/infrastructure/adapters/repositories/astGraph.repository';
 import { AstGraphStatus } from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
 import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
@@ -103,6 +106,7 @@ describe('GraphIndexerService', () => {
             incrementalUpdate: jest
                 .fn()
                 .mockResolvedValue({ nodeCount: 1, edgeCount: 1 }),
+            storedFileHashes: jest.fn().mockResolvedValue([]),
         } as any;
 
         mockSandbox = createMockSandbox();
@@ -170,7 +174,7 @@ describe('GraphIndexerService', () => {
         it('should find preinstalled kodus-graph through the Bun global bin path', async () => {
             mockSandbox.run
                 .mockResolvedValueOnce({
-                    stdout: '/home/node/.bun/bin/kodus-graph\n0.3.0',
+                    stdout: `/home/node/.bun/bin/kodus-graph\n${KODUS_GRAPH_VERSION}`,
                     stderr: '',
                     exitCode: 0,
                 })
@@ -466,6 +470,94 @@ describe('GraphIndexerService', () => {
                 },
             );
             expect(mockAstGraphRepo.updateBuildStatus).not.toHaveBeenCalled();
+        });
+
+        it('narrows a complete snapshot to the files whose content changed', async () => {
+            const node = (file: string, hash: string) => ({
+                kind: 'function',
+                name: 'f',
+                qualified_name: `${file}::f`,
+                file_path: file,
+                line_start: 1,
+                line_end: 2,
+                language: 'typescript',
+                is_test: false,
+                file_hash: hash,
+            });
+            const edge = (file: string) => ({
+                kind: 'IMPORTS',
+                source_qualified: file,
+                target_qualified: 'src/same.ts',
+                file_path: file,
+                line: 1,
+            });
+            mockSandbox.readFile.mockResolvedValue(
+                JSON.stringify({
+                    metadata: {
+                        file_hashes: {
+                            'src/same.ts': 'h-same',
+                            'src/edited.ts': 'h-new',
+                            'src/index.ts': 'h-index',
+                        },
+                    },
+                    nodes: [
+                        node('src/same.ts', 'h-same'),
+                        node('src/edited.ts', 'h-new'),
+                    ],
+                    edges: [edge('src/same.ts'), edge('src/index.ts')],
+                }),
+            );
+            mockAstGraphRepo.storedFileHashes.mockResolvedValue([
+                { filePath: 'src/same.ts', fileHash: 'h-same' },
+                { filePath: 'src/edited.ts', fileHash: 'h-old' },
+                { filePath: 'src/removed.ts', fileHash: 'h-gone' },
+            ]);
+
+            await service.incrementalUpdate({
+                repositoryId: REPO_ID,
+                sandbox: mockSandbox,
+                expectedSha: 'prior',
+                newSha,
+                changedFiles: null,
+            });
+
+            // The edited file, the edge-only file (no stored hash) and the
+            // removed file are replaced; the unchanged file is left alone.
+            expect(mockAstGraphRepo.incrementalUpdate).toHaveBeenCalledWith(
+                REPO_ID,
+                ['src/edited.ts', 'src/index.ts', 'src/removed.ts'],
+                [node('src/edited.ts', 'h-new')],
+                [edge('src/index.ts')],
+                {
+                    sha: newSha,
+                    expectedSha: 'prior',
+                    signal: undefined,
+                    job: undefined,
+                },
+            );
+        });
+
+        it('keeps the stored graph and retries when the stored hashes cannot be read', async () => {
+            mockAstGraphRepo.storedFileHashes.mockRejectedValue(
+                Object.assign(
+                    new Error('canceling statement due to statement timeout'),
+                    { code: '57014' },
+                ),
+            );
+            const failure = await service
+                .incrementalUpdate({
+                    repositoryId: REPO_ID,
+                    sandbox: mockSandbox,
+                    expectedSha: 'prior',
+                    newSha,
+                    changedFiles: null,
+                })
+                .catch((error) => error);
+            expect(failure).toBeInstanceOf(Error);
+            expect(classifyGraphJobError(failure)).toBe(
+                ErrorClassification.RETRYABLE,
+            );
+            expect(mockAstGraphRepo.incrementalUpdate).not.toHaveBeenCalled();
         });
 
         it('publishes an empty diff without invoking the parser', async () => {

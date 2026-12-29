@@ -63,6 +63,9 @@ function run(prepareContext: Record<string, unknown>) {
             organizationAndTeamData: { organizationId: 'org1', teamId: 't1' },
             thread: { id: 'th1' },
             prepareContext: prepareContext as any,
+            organizationAccess: {
+                repositories: [{ id: '42', names: ['ledger'] }],
+            },
         },
     );
 }

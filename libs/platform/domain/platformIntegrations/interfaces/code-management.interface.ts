@@ -1,4 +1,5 @@
 import { Reaction } from '@libs/code-review/domain/codeReviewFeedback/enums/codeReviewCommentReaction.enum';
+import type { OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
     FileChange,
@@ -71,6 +72,28 @@ export interface HostAccount {
     node_id: string;
     /** GitHub: `Bot` for an App, `User` for a person. */
     type?: string;
+}
+
+/** Which pull request comment to read back from the provider. */
+export interface ReadCommentParams {
+    organizationAndTeamData: OrganizationAndTeamData;
+    repository: { id: string; name?: string; owner?: string };
+    commentId: string | number;
+    /** A comment on a line of the diff, not on the conversation. */
+    onDiff?: boolean;
+    /** The PR the comment is on, where the provider reads comments per PR. */
+    pullRequestNumber?: number;
+    /** Azure Repos: a comment id is unique only within its thread. */
+    threadId?: string | number;
+}
+
+/** A comment as the provider stores it. */
+export interface StoredComment {
+    login: string;
+    /** The author's id, where the provider names users by one. */
+    authorId?: string;
+    body: string;
+    pullRequestNumber?: number;
 }
 
 export interface ICodeManagementService extends ICommonPlatformIntegrationService {
@@ -168,6 +191,9 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         includeLabels?: boolean;
         // Azure agent routing only. Approval snapshots must stay label-independent.
         includeAgentLabels?: boolean;
+        // Only the state is read: skips extra lookups (Bitbucket Cloud full
+        // commit hashes) that would cost provider calls per PR.
+        stateOnly?: boolean;
     }): Promise<PullRequest | null>;
     getRepositories(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -478,6 +504,13 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<boolean | undefined>;
 
     /**
+     * A pull request comment as the provider stores it: who wrote it, the
+     * text and the PR number. Null when the repository has no such comment,
+     * undefined when the provider could not say.
+     */
+    readComment?(params: ReadCommentParams): Promise<StoredComment | null | undefined>;
+
+    /**
      * The default branch and the commit at its head, read from the Git API.
      * Null when the repository or the branch is not there (empty repo).
      * Optional: a provider without it cannot set up a Kody Runtime environment.
@@ -498,6 +531,34 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         base: string;
         head: string;
     }): Promise<{ mergeBase: string; behindBy: number } | null>;
+
+    /**
+     * The last commits that changed `path`, newest first, up to the commit `ref`. Empty when there are none there, null when they cannot be read.
+     * Optional: a provider without it leaves the Runtime's planner without the file's history.
+     */
+    listFileCommits?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        limit: number;
+    }): Promise<Array<{ sha: string; date?: string; message: string }> | null>;
+
+    /**
+     * The commit a submodule's gitlink pins at `path` in an exact commit, or
+     * null when that path is not a submodule there.
+     */
+    getSubmoduleAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: {
+            id: string;
+            name: string;
+            owner?: string;
+            fullName?: string;
+        };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null>;
 
     /**
      * One file's text at an exact commit (no branch fallback), or null when the
@@ -614,6 +675,20 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<PullRequestReviewState | null>;
+
+    /**
+     * Where Kody's own approval stands, and whether the host took it away on
+     * its own when the branch moved (#3101). Absent where the host's history
+     * cannot tell an automatic removal from a person's (Bitbucket Data Center).
+     */
+    getOwnApprovalState?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+        /** The head Kody last approved by our records, when a host's history
+         *  cannot show an approval Kody's account withdrew (Bitbucket Cloud). */
+        lastApprovedHeadSha?: string;
+    }): Promise<OwnApprovalState | null>;
 
     dismissOwnPullRequestApprovals?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

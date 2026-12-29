@@ -24,6 +24,7 @@ const UNKNOWN_MODEL = '(unknown)';
  * are flat (everything billed at `default`), correct for non-tiered models.
  */
 export interface CostUsageRow {
+    kodusCost?: CostBreakdown;
     input: number;
     output: number;
     outputReasoning: number;
@@ -59,17 +60,31 @@ export class ModelCostCalculator {
     async spendByModel(
         rows: CostUsageRow[],
         overrides?: ManualPricingOverrides,
+        legacyKodus?: ReadonlySet<string>,
     ): Promise<ModelSpend[]> {
-        const perModel = this.bucketByModel(rows);
-
-        const out: ModelSpend[] = [];
-        for (const [model, agg] of perModel) {
-            out.push({
-                model,
-                spentUsd: await this.costForModel(model, agg, overrides),
-            });
+        const perModel = this.bucketByModel(rows.filter((r) => !r.kodusCost));
+        const totals = new Map<string, number>();
+        for (const row of rows) {
+            if (!row.kodusCost) continue;
+            const key = row.model?.trim() || UNKNOWN_MODEL;
+            totals.set(key, (totals.get(key) ?? 0) + row.kodusCost.total);
         }
-        return out;
+
+        const gateway = new Map(totals);
+        for (const [model, agg] of perModel) {
+            totals.set(
+                model,
+                (totals.get(model) ?? 0) +
+                    (await this.costForModel(model, agg, overrides)),
+            );
+        }
+        return Array.from(totals, ([model, spentUsd]) => ({
+            model,
+            spentUsd,
+            ...(legacyKodus?.has(model)
+                ? { kodusSpentUsd: spentUsd }
+                : gateway.has(model) && { kodusSpentUsd: gateway.get(model) }),
+        }));
     }
 
     /** Total billed cost across every model in the given usage rows. */

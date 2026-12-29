@@ -28,6 +28,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/observer"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/recipe"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // A Run's whole path on microVMs (docs/runtime/isolation-p3-snapshots.md,
@@ -349,12 +350,7 @@ func (d *Driver) RunRecipe(ctx context.Context, ref driver.MachineRef, projectDi
 	return nil
 }
 
-func tailOf(s string, n int) string {
-	if len(s) > n {
-		return s[len(s)-n:]
-	}
-	return s
-}
+func tailOf(s string, n int) string { return redact.Tail(s, n) }
 
 // initdbBinds are the project's files the compose file binds into
 // postgres's /docker-entrypoint-initdb.d, relative to the project.

@@ -31,6 +31,11 @@ const SERIES = [
     { key: "cacheWrite", label: "Cache write", color: CHART_COLORS.muted },
     { key: "output", label: "Output", color: CHART_COLORS.success },
     { key: "outputReasoning", label: "Reasoning", color: CHART_COLORS.warning },
+    {
+        key: "unallocated",
+        label: "No rate breakdown",
+        color: CHART_COLORS.danger,
+    },
 ] as const;
 
 type SeriesKey = (typeof SERIES)[number]["key"];
@@ -143,11 +148,17 @@ export const Chart = ({
         setIsMounted(true);
     }, []);
 
+    const visibleSeries = SERIES.filter(
+        (s) =>
+            s.key !== "unallocated" ||
+            (unit === "usd" && data.some((row) => row.kodusUnallocatedUsd)),
+    );
+
     // Cockpit-style legend toggles — never allow hiding every series.
     const toggle = (key: SeriesKey) => {
         setHidden((prev) => {
             const next = { ...prev, [key]: !prev[key] };
-            if (SERIES.every((s) => next[s.key])) return prev;
+            if (visibleSeries.every((s) => next[s.key])) return prev;
             return next;
         });
     };
@@ -169,7 +180,7 @@ export const Chart = ({
 
     // Rows arrive one-per-model — merge them per x value. Both modes split
     // input into uncached + cache read and output into output + reasoning, so
-    // the four disjoint series still sum to the true total (no double count).
+    // the disjoint series still sum to the true total (no double count).
     const transformedData = useMemo(() => {
         const seriesValues = (
             d: (typeof data)[number],
@@ -177,6 +188,7 @@ export const Chart = ({
             if (unit === "usd") {
                 const cost = rowCost(d, pricing[d.model]);
                 return {
+                    unallocated: d.kodusUnallocatedUsd ?? 0,
                     input: cost.uncachedInput,
                     cacheRead: cost.cacheRead,
                     cacheWrite: cost.cacheWrite,
@@ -190,6 +202,7 @@ export const Chart = ({
             return {
                 // ai@7: input = noCache + cacheRead + cacheWrite; the "Input"
                 // band is the noCache remainder so the bands stay disjoint.
+                unallocated: 0,
                 input: Math.max(0, (d.input || 0) - cacheRead - cacheWrite),
                 cacheRead,
                 cacheWrite,
@@ -351,7 +364,7 @@ export const Chart = ({
                                 />
                             }
                         />
-                        {SERIES.map((series, i) => (
+                        {visibleSeries.map((series, i) => (
                             <Bar
                                 key={series.key}
                                 dataKey={series.key}
@@ -363,7 +376,7 @@ export const Chart = ({
                                 radius={
                                     i === 0
                                         ? [0, 0, 5, 5]
-                                        : i === SERIES.length - 1
+                                        : i === visibleSeries.length - 1
                                           ? [5, 5, 0, 0]
                                           : undefined
                                 }
@@ -395,7 +408,7 @@ export const Chart = ({
             </div>
 
             <div className="flex items-center gap-5">
-                {SERIES.map((series) => (
+                {visibleSeries.map((series) => (
                     <button
                         key={series.key}
                         type="button"

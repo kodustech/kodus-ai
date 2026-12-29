@@ -2,7 +2,13 @@ import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Injectable, Logger } from '@nestjs/common';
 import { CronExpression } from '@nestjs/schedule';
 
-import { PullRequestClassifierService } from '@libs/ee/analytics-warehouse';
+import {
+    ClassifierModelResolver,
+    PullRequestClassifierService,
+} from '@libs/ee/analytics-warehouse';
+import { environment } from '@libs/ee/configs/environment';
+import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
+import { LLM_TASK } from '@libs/llm/llm-tasks';
 import { DistributedLockService } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 const LOCK_KEY = 'CRON:ANALYTICS_CLASSIFIER';
@@ -32,7 +38,21 @@ export class AnalyticsClassifierCron {
     constructor(
         private readonly classifier: PullRequestClassifierService,
         private readonly distributedLockService: DistributedLockService,
+        private readonly permissionValidationService: PermissionValidationService,
     ) {}
+
+    /**
+     * Self-hosted runs one org, so the classifier uses its BYOK model (the same
+     * slot Kody Issues gets). Cloud batches mix orgs and stay on the managed key.
+     */
+    private modelResolver(): ClassifierModelResolver | undefined {
+        if (environment.API_CLOUD_MODE) return undefined;
+        return (organizationId) =>
+            this.permissionValidationService.resolveTaskSlot(
+                { organizationId },
+                LLM_TASK.codeReview,
+            );
+    }
 
     // `||` so that docker-compose's `${VAR:-}` empty-string fallthrough
     // hits the default instead of crashing the cron lib.
@@ -71,7 +91,9 @@ export class AnalyticsClassifierCron {
         this.running = true;
         const start = Date.now();
         try {
-            const res = await this.classifier.run();
+            const res = await this.classifier.run({
+                resolveModel: this.modelResolver(),
+            });
             if (res.scanned > 0) {
                 this.logger.log(
                     `analytics classifier done in ${Date.now() - start}ms — ${JSON.stringify(res)}`,

@@ -512,6 +512,27 @@ func TestAnEnvironmentsDataDiskIsSizedFromItsSetupsPeak(t *testing.T) {
 	}
 }
 
+// A failed boot's message is masked whole and then cut, at a whole word.
+func TestAFailedBootsMessageIsMaskedBeforeItIsCut(t *testing.T) {
+	const value = "synthetic app-value-Zq81Lm" // a value with a space is cut at a word too
+	d, ref, _, bin := envDriver(t)
+	src := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(src, "repo"), 0o755)
+	if err := d.Upload(context.Background(), ref, src, "workspace", nil); err != nil {
+		t.Fatal(err)
+	}
+	said := value + strings.Repeat("y", 1990)
+	_ = os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nprintf '%s' '"+said+"' >&2\nexit 1\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(bin, "df"), []byte("#!/bin/sh\necho '  Size Avail'\necho '8589934592 4294967296'\n"), 0o755)
+	_, err := d.Up(context.Background(), driver.UpRequest{
+		Ref: ref, Compose: []byte("services: {app: {image: a}}\n"), ProjectDir: filepath.Join(src, "repo"),
+		Redact: func(text string) string { return strings.ReplaceAll(text, value, "[redacted:environment]") },
+	})
+	if err == nil || !strings.Contains(err.Error(), "yyyy") || strings.Contains(err.Error(), "Zq81Lm") {
+		t.Fatalf("a failed boot: %.200v", err)
+	}
+}
+
 // A boot that fails on a full data disk is the cell's disk capacity, named:
 // below the ceiling the environment's next machines get the ceiling; at the
 // ceiling the blocker says so. A boot that fails with room left stays the

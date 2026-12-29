@@ -107,6 +107,8 @@ describe("the last setup, read while its section is closed", () => {
                     state: "setting_up",
                     setup: setup({
                         state: "setting_up" as EnvironmentSetup["state"],
+                        // Asked for just now: one past the API's 3 h is no longer on its way (isEnvironmentBusy).
+                        requestedAt: new Date().toISOString(),
                         finishedAt: undefined,
                         steps: [
                             { name: "recipe", state: "done" },
@@ -120,7 +122,7 @@ describe("the last setup, read while its section is closed", () => {
 
     it("an environment never set up has nothing recorded", () => {
         expect(setupTakeaway(env())).toBe("No setup recorded yet.");
-        expect(setupTakeaway(env({ state: "setup_requested" }))).toBe(
+        expect(setupTakeaway(env({ state: "setup_requested", setupRequestedAt: new Date().toISOString() }))).toBe(
             "Waiting for the Runtime to pick up the request.",
         );
     });

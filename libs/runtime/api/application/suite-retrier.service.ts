@@ -46,7 +46,7 @@ export class RuntimeSuiteRetrier {
         const at = this.now();
         const key = `suite-retry:${input.suiteRunId}:failed:${at.toISOString().slice(0, 16)}`;
         const retryRunId = uuidV5From(sha256(`suite-retry:${run.organizationId}:${key}`));
-        const [repoToken, ...moreRepoTokens] = await this.inputs.tokensFor(repo, suite.shards, key);
+        const [repoToken, ...moreRepoTokens] = await this.inputs.tokensFor(repo, suite.shards, key, { commits: [input.mainSha, target.headSha], setup });
         const head = this.bindings && target.fork === false ? await this.git.getPullRequestHead?.({ ...repo, prNumber: target.pullRequestNumber }) : undefined;
         const trusted = !!head && head.headSha === target.headSha && !head.fork && !botAuthored(head);
         const bindings = run.environmentId ? (await this.bindings?.pin({organizationId: run.organizationId, environmentId: run.environmentId},key,trusted,setup?.configurationRevision))?.suite : undefined;

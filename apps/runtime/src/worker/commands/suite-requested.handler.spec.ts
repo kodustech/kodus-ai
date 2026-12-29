@@ -45,6 +45,15 @@ describe('SuiteRequestedHandler', () => {
         expect(order.at(-1)).toBe('start');
     });
 
+    it("a benchmark starts beside the PR's CI and cancels none of its suites", async () => {
+        const asked: unknown[] = [];
+        const started: unknown[] = [];
+        const h = new SuiteRequestedHandler({ start: async (c) => (started.push(c), 'wf-1') }, { cancelPullRequest: async (i: unknown) => (asked.push(i), 1) });
+        await h.handle(body({ mode: 'ci', prNumber: 9, prSha: 'b'.repeat(40), mergeBase: 'a'.repeat(40), manualCi: true, benchmark: { maxShards: 2, reuseRunner: true } }));
+        expect(asked).toEqual([]);
+        expect(started).toEqual([expect.objectContaining({ benchmark: { maxShards: 2, reuseRunner: true } })]);
+    });
+
     it('answers invalid for a request that breaks the contract, and starts nothing', async () => {
         const started: unknown[] = [];
         const h = new SuiteRequestedHandler({ start: async (c) => (started.push(c), 'wf-1') });

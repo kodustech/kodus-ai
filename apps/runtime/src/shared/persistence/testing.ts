@@ -6,7 +6,7 @@ import type { RunClaimUsage } from '@libs/runtime/api/domain/run-cost';
 import type { DistributedLocks } from './locks';
 import type { OrganizationPurgeStore } from './organization-purge';
 import { type CommandStore, type EgressApprovalRecord, type EgressAuditRecord, egressScopes } from './pg-command-store';
-import { normalizedSerial, OPEN_STATES, type PreviewAuditEntry, type PreviewPatch, type PreviewRow, type PreviewSessionRow, type PreviewStore } from './preview-store';
+import { normalizedSerial, OPEN_STATES, type PreviewAuditEntry, type PreviewPatch, type PreviewRow, type PreviewSessionRow, type PreviewStill, type PreviewStore } from './preview-store';
 import { type PlacedSession, type PullRequestRef, SESSION, sessionRef, type SnapshotPlacements } from './snapshot-placements';
 
 /** One process: a promise chain per key (unit tests, the in-memory stack). */
@@ -174,9 +174,11 @@ export class InMemoryPreviewStore implements PreviewStore {
         const r = this.previews.get(previewId);
         return r && r.organizationId === organizationId ? structuredClone(r) : null;
     }
-    async updatePreview(organizationId: string, previewId: string, patch: PreviewPatch, from?: readonly PreviewState[]) {
+    async updatePreview(organizationId: string, previewId: string, patch: PreviewPatch, from?: readonly PreviewState[], still: PreviewStill = {}) {
         const r = this.previews.get(previewId);
         if (!r || r.organizationId !== organizationId || (from && !from.includes(r.state))) return false;
+        if (still.expiresBy && r.expiresAt > still.expiresBy) return false;
+        if (still.tokenSealedBefore && !(r.tokenSealedAt && r.tokenSealedAt < still.tokenSealedBefore)) return false;
         const next = { ...r } as Record<string, unknown>;
         for (const [k, v] of Object.entries(patch)) {
             if (v === undefined) delete next[k];
@@ -185,9 +187,17 @@ export class InMemoryPreviewStore implements PreviewStore {
         this.previews.set(previewId, structuredClone(next as unknown as PreviewRow));
         return true;
     }
-    async listOpenPreviews(limit: number) {
+    async listDuePreviews(limit: number, at: { now: string; tokenSealedBefore: string }) {
         return [...this.previews.values()]
             .filter((p) => OPEN_STATES.includes(p.state))
+            .filter(
+                (p) =>
+                    p.state === 'starting' ||
+                    p.state === 'ready' ||
+                    !!p.wakeRequestedAt ||
+                    p.expiresAt <= at.now ||
+                    (!!p.tokenSealedAt && p.tokenSealedAt < at.tokenSealedBefore && !!(p.sealedRepoToken || p.appBindings)),
+            )
             .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
             .slice(0, limit)
             .map((p) => structuredClone(p));
@@ -199,9 +209,9 @@ export class InMemoryPreviewStore implements PreviewStore {
     async audit(entry: PreviewAuditEntry) {
         this.audits.push({ ...entry, at: entry.at ?? new Date().toISOString() });
     }
-    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number) {
+    async openPreviewsOfPullRequest(organizationId: string, repositoryId: string, prNumber: number, environmentId?: string) {
         return [...this.previews.values()]
-            .filter((p) => p.organizationId === organizationId && p.repositoryId === repositoryId && p.prNumber === prNumber && OPEN_STATES.includes(p.state))
+            .filter((p) => p.organizationId === organizationId && p.repositoryId === repositoryId && p.prNumber === prNumber && (!environmentId || p.environmentId === environmentId) && OPEN_STATES.includes(p.state))
             .map((p) => structuredClone(p));
     }
     async openEnvironmentPreviews(organizationId: string, environmentId: string) {
@@ -288,6 +298,7 @@ export class InMemoryOrganizationPurgeStore implements OrganizationPurgeStore {
     readonly claims = new Map<string, Array<{ claimId: string; runId: string | null }>>();
     readonly cordoned: string[] = [];
     hostsKept = 0;
+    snapshotsQueued = 0;
     deleteCalls = 0;
 
     async liveClaims(organizationId: string) {
@@ -304,6 +315,6 @@ export class InMemoryOrganizationPurgeStore implements OrganizationPurgeStore {
         this.deleteCalls++;
         const deleted = this.rows.get(organizationId) ?? {};
         this.rows.delete(organizationId);
-        return { deleted, hostsKept: this.hostsKept };
+        return { deleted, hostsKept: this.hostsKept, snapshotsQueued: this.snapshotsQueued };
     }
 }

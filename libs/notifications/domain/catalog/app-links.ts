@@ -34,6 +34,15 @@ export const autoPauseHistoryLink = (): string =>
 export const repositorySettingsLink = (repositoryId?: string): string =>
     `/settings/code-review/${repositoryId ?? 'global'}/general`;
 
+/**
+ * Git settings, opening the credential update of the connection when one is
+ * named; the page ignores a connection that has no credential to update.
+ */
+export const gitCredentialLink = (integrationId?: unknown): string =>
+    typeof integrationId === 'string' && integrationId
+        ? `/settings/git?updateCredential=${encodeURIComponent(integrationId)}`
+        : '/settings/git';
+
 export const APP_LINKS = {
     rulesLibrary: '/library/kody-rules',
     models: '/byok',

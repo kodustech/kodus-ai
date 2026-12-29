@@ -171,7 +171,7 @@ func (r *Recipe) normalizeResources() error {
 			case "medium":
 				r.resourceSize = &ResourceSize{CPUs: 4, MemoryMB: 16384}
 			case "large":
-				r.resourceSize = &ResourceSize{CPUs: 4, MemoryMB: 32768}
+				r.resourceSize = &ResourceSize{CPUs: 8, MemoryMB: 32768}
 			default:
 				return errors.New("size: unknown preset")
 			}

@@ -21,12 +21,23 @@ export interface LlmRequest {
     messages: LlmMessage[];
     /** This turn's output budget, over the gateway's default; the product lowers it to what the Run's budget has left. */
     maxOutputTokens?: number;
+    /** Ends the turn when it aborts (a stopped Run, the caller's own timeout). */
+    signal?: AbortSignal;
+    /** No send, and no wait, past this time (epoch ms): the turn's own timeout ends there too. */
+    deadline?: number;
 }
 
 export interface LlmResponse {
     text: string;
     usage: { inputTokens: number; outputTokens: number; measurement?: 'partial' | 'unknown' };
 }
+
+/** The tokens of two turns; `partial` when one of them was not measured. */
+export const addUsage = (a: LlmResponse['usage'], b: LlmResponse['usage']): LlmResponse['usage'] => {
+    const inputTokens = a.inputTokens + b.inputTokens;
+    const outputTokens = a.outputTokens + b.outputTokens;
+    return { inputTokens, outputTokens, ...(a.measurement || b.measurement ? { measurement: inputTokens + outputTokens > 0 ? ('partial' as const) : ('unknown' as const) } : {}) };
+};
 
 export class LlmBudgetExceededError extends Error {
     readonly code = 'llm_budget_exceeded';

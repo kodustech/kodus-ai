@@ -1,0 +1,55 @@
+{
+  "source": "Bitbucket Cloud kodustech/kody-3101-approval-reset PR 1 (2026-12-17): approved, then a push that changed the diff with \"Reset approvals when the source branch is modified\". The PR lists no participant afterwards. UUID renamed.",
+  "activities": [
+    {
+      "update": {
+        "date": "2026-12-17T13:50:41.910545+00:00",
+        "state": "OPEN"
+      }
+    },
+    {
+      "update": {
+        "date": "2026-12-17T13:50:18.808002+00:00",
+        "state": "OPEN"
+      }
+    },
+    {
+      "approval": {
+        "date": "2026-12-17T13:50:13.722676+00:00",
+        "user": {
+          "uuid": "{kody}"
+        }
+      }
+    },
+    {
+      "update": {
+        "date": "2026-12-17T13:49:00.450328+00:00",
+        "state": "OPEN"
+      }
+    },
+    {
+      "update": {
+        "date": "2026-12-17T13:39:05.166531+00:00",
+        "state": "OPEN"
+      }
+    },
+    {
+      "update": {
+        "date": "2026-12-17T13:38:46.994017+00:00",
+        "state": "OPEN"
+      }
+    },
+    {
+      "update": {
+        "date": "2026-12-17T13:38:06.725037+00:00",
+        "state": "OPEN"
+      }
+    },
+    {
+      "update": {
+        "date": "2026-12-17T13:38:06.596118+00:00",
+        "state": "OPEN"
+      }
+    }
+  ]
+}

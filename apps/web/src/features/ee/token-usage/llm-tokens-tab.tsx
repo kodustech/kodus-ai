@@ -292,8 +292,14 @@ export async function LlmTokensTab({
         data = mockData;
     }
 
+    // The period's models, not only the current view's: By PR, By review and
+    // By developer rows carry only PR-linked spans, while the cards, "Where
+    // tokens go" and the per-model table count every span of the period.
     const uniqueModels: string[] = Array.from(
-        new Set(data.map((d) => d.model)),
+        new Set([
+            ...(summary?.byModel ?? []).map((m) => m.model),
+            ...data.map((d) => d.model),
+        ]),
     );
 
     let pricing = {};

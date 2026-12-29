@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +104,13 @@ func newRig(t *testing.T, opts ...func(*Injector)) *rig {
 		case "/always-gzip": // compresses unasked: the injector cannot mask it
 			w.Header().Set("Content-Encoding", "br")
 			_, _ = w.Write([]byte(req.Header.Get("Authorization"))) //nolint:gosec // G705: the fake upstream echoes the header so the test sees what the injector sent
+		case "/partial-unasked": // answers a piece of the echoed header without being asked for one
+			v := req.Header.Get("Authorization")
+			w.Header().Set("Content-Range", "bytes 0-9/"+strconv.Itoa(len(v)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte(v[:10])) //nolint:gosec // G705: the fake upstream echoes the header on purpose
+		case "/ranged": // a download that honours Range
+			http.ServeContent(w, req, "pkg.bin", time.Time{}, strings.NewReader(strings.Repeat("z", 4096)))
 		case "/big", "/pkg/big":
 			_, _ = io.WriteString(w, strings.Repeat("y", 4096))
 		case "/artifact": // a package whose metadata embeds the token (S-28)

@@ -5,6 +5,7 @@ import { Request, Response } from 'express';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
 import { EnqueueWebhookUseCase } from '@libs/platform/application/use-cases/webhook/enqueue-webhook.use-case';
+import { readWebhookSignature } from '@libs/common/utils/webhooks/webhookSignature';
 
 @Public()
 @Controller('bitbucket')
@@ -51,6 +52,12 @@ export class BitbucketController {
 
         res.status(HttpStatus.OK).send('Webhook received');
 
+        const signature = readWebhookSignature(
+            PlatformType.BITBUCKET,
+            req.headers,
+            (req as Request & { rawBody?: Buffer }).rawBody,
+        );
+
         setImmediate(() => {
             // `repo:refs_changed` is Data Center's push; Cloud's is `repo:push`.
             const isDataCenterEvent =
@@ -60,6 +67,7 @@ export class BitbucketController {
                 .execute({
                     platformType: PlatformType.BITBUCKET,
                     event,
+                    signature,
                     payload: {
                         ...payload,
                         // Bitbucket Data Center sends the pull request under

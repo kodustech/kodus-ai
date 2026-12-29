@@ -134,6 +134,7 @@ import type {
 import type {
     ExploredCommand as LibExploredCommand,
     RunBuildSteps as LibRunBuildSteps,
+    RunQueueWait as LibRunQueueWait,
 } from "@libs/runtime/run/run-projection";
 import type { Uncovered } from "@libs/runtime/run/run-report";
 import type {
@@ -191,6 +192,9 @@ export type RunCapacityWait = {
     nextFreeAt?: string;
 };
 
+/** Why a queued Run waits for a slot: its organization's limit, or the limit across Kodus (libs/runtime/run RunQueueWait). */
+export type RunQueueWait = LibRunQueueWait;
+
 export type RunBootFailure = {
     side: "base" | "pr";
     /** A blocker kind (`toolchain`, `external_service`…). */
@@ -201,6 +205,8 @@ export type RunBootFailure = {
     errorLine?: string;
     logTail: string[];
     at: string;
+    /** A PR side the egress proxy stopped: the hosts it denied (libs/runtime/run/boot-failure.ts). */
+    deniedHosts?: string[];
 };
 
 export const RUN_STATES = [
@@ -253,9 +259,11 @@ export type RuntimeRun = {
     phase?: string;
     /** While a side waits for room on a host (phase `capacity`), and kept when the wait ended the Run; older Runs omit the numbers. */
     capacityWait?: RunCapacityWait | null;
+    /** While queued: the queue limit that holds the Run; null once the queue released it; absent on older Runs. */
+    queueWait?: RunQueueWait | null;
     reason?: string;
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
-    budgetCause?: "run" | "pull_request" | "org_day";
+    budgetCause?: "run" | "pull_request" | "org_day" | "fork_day";
     /** An errored Run: the closed cause the worker chose from code (ERROR_CAUSES in libs/runtime/contracts/enums.ts); absent on older Runs. */
     errorCause?:
         | "planner_refused"
@@ -326,6 +334,8 @@ export type RuntimeRun = {
     }>;
     /** A side built with no cache: the cell had evicted the environment's build state. */
     coldBuild?: { side: "base" | "pr" };
+    /** Test accounts the Run's machines could not receive (names only). */
+    undeliveredAccounts?: string[];
     /** Each side's claim.ready.timing, when its cell reported one. */
     bootTiming?: Partial<Record<"base" | "pr", ClaimBootTiming>>;
     /** Each side's boot builds, step by step; a side whose cell sent nothing is missing, older Runs have none. */
@@ -349,7 +359,11 @@ export type RuntimeRun = {
     bootFailure?: RunBootFailure;
     bootFailureDetail?: RunBootFailure;
     /** What the cell reported of the Run's workloads (a service OOM-killed or exited, the claim's oom_kill count), whatever the checks failed on; at most 8, redacted. */
-    workloadStates?: Array<{ side: "base" | "pr"; signature: string; message: string }>;
+    workloadStates?: Array<{
+        side: "base" | "pr";
+        signature: string;
+        message: string;
+    }>;
     /** Every repository of a multi-repository environment and its commits on both sides (detail only); absent for one repository. */
     workspace?: RunWorkspaceRef[];
     /** Past the longest its state may last (the hang detector); absent within its bound. Nothing was stopped. */
@@ -503,7 +517,10 @@ export type RuntimeRunSummary = Pick<
             | "updatedAt"
             | "cost"
         >
-    >;
+    > & {
+        /** The PR's entry points a probe compared on both versions (the Run page's tested count); absent from an older API. */
+        tested?: number;
+    };
 
 /** Closed sets of the evidence key {orgId}/{runId}/{side}/{stepId}/{type}. */
 export type EvidenceSide = "base" | "pr" | "setup";
@@ -611,6 +628,7 @@ export type RuntimeEnvironment = Omit<
 export type RuntimeEnvironmentStatus = {
     environmentId: string;
     state?: RuntimeEnvironment["state"];
+    setupRequestedAt?: string;
     setup?: {
         state: NonNullable<RuntimeEnvironment["setup"]>["state"];
         requestedAt: string;
@@ -867,8 +885,10 @@ export type RuntimeMachineMinutesLimitChange = {
 
 export type RuntimeSettings = {
     stopState?: RuntimeStopState;
-    /** Daily token budget per org, enforced at the LLM gateway (§11). */
+    /** The org's own LLM tokens per UTC day, enforced at the LLM gateway (§11); null: the default below applies. */
     tokenBudgetPerDay?: number | null;
+    /** The deployment's day when an operator set one, what an org that set none gets; null: no day limit. */
+    tokenBudgetPerDayDefault?: number | null;
     /**
      * The org's own exercised-lines threshold, 0..100 (0: never changes the
      * verdict); null: the default below applies (docs/runtime/exercised-lines.md §7).
@@ -959,6 +979,8 @@ export interface RuntimePreviewOffer {
     prReason?: string;
     idleMinutes: number;
     ceilingMinutes: number;
+    /** Absent from an older API: off. */
+    whilePullRequestOpen?: boolean;
     secrets: PreviewSecrets;
 }
 

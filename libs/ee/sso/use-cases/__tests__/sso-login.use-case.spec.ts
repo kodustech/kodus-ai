@@ -31,6 +31,14 @@ describe('SSOLoginUseCase', () => {
                 active: true,
                 domains: ['kodus-test.com'],
             }),
+            // The domain is held by this organization alone.
+            find: jest.fn().mockResolvedValue([
+                {
+                    active: true,
+                    domains: ['kodus-test.com'],
+                    organization: { uuid: organizationId },
+                },
+            ]),
         };
 
         const useCase = new SSOLoginUseCase(
@@ -132,6 +140,7 @@ describe('SSOLoginUseCase', () => {
                 {
                     status: STATUS.ACTIVE,
                     emailVerifiedAt: expect.any(Date),
+                    emailVerifiedBy: 'sso',
                     password: 'rotated-hash',
                 },
             );
@@ -261,6 +270,7 @@ describe('SSOLoginUseCase', () => {
             email,
             status: STATUS.ACTIVE,
             emailVerifiedAt: null,
+            emailVerifiedBy: 'sso',
             organization: { uuid: organizationId },
         };
         authService.validateUser.mockResolvedValue(existing);
@@ -272,6 +282,7 @@ describe('SSOLoginUseCase', () => {
             {
                 status: STATUS.ACTIVE,
                 emailVerifiedAt: expect.any(Date),
+                emailVerifiedBy: 'sso',
                 password: 'rotated-hash',
             },
         );
@@ -295,6 +306,7 @@ describe('SSOLoginUseCase', () => {
             {
                 status: STATUS.ACTIVE,
                 emailVerifiedAt: new Date('2026-01-01T00:00:00Z'),
+                emailVerifiedBy: 'sso',
             },
         );
         expect(authService.revokeSessions).not.toHaveBeenCalled();
@@ -311,6 +323,7 @@ describe('SSOLoginUseCase', () => {
                 email,
                 status,
                 emailVerifiedAt: null,
+                emailVerifiedBy: 'sso',
                 organization: { uuid: organizationId },
             });
 

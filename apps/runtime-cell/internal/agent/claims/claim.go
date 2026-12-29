@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,10 +78,15 @@ type Claim struct {
 	// SecretToken is the OpenBao token the hub minted for this claim, to read
 	// OrgSecrets with: in memory only, taken out of Acquire, sent to the
 	// injector in the claim's policy (agent.takeSecretToken).
-	SecretToken   policy.SecretToken
-	BindingToken  policy.SecretToken
-	BindingReadMu sync.Mutex
-	bindingValues map[string]string
+	SecretToken     policy.SecretToken
+	BindingToken    policy.SecretToken
+	BindingReadMu   sync.Mutex
+	bindingValues   map[string]string
+	knownValues     map[string]string
+	loginIdentities map[string]bool
+	sessions        map[string]*Session
+	held            map[heldKey]HeldValue
+	heldEpoch       int // counts DropSessions: an answer of the state before it is not kept
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -251,6 +258,7 @@ func (c *Claim) Release() State {
 		close(c.settled)
 	}
 	c.state = Released
+	c.sessions = nil
 	for _, cancel := range c.cancels {
 		cancel()
 	}
@@ -741,14 +749,149 @@ func (c *Claim) RememberBinding(ref, value string) {
 	c.bindingValues[ref] = value
 }
 
+// Session is a learned login kept in claim memory, per role (docs/runtime/environment-login.md "Learned login"):
+// the storage state the runner returned, and an Authorization header value when the app's frontend sent one.
+// Service is the http expose it was opened on: an HTTP probe carries it only to that service.
+type Session struct {
+	Service       string
+	StorageState  []byte
+	Cookies       []SessionCookie
+	Authorization string
+}
+
+// SessionCookie is one cookie of a session: what the cell needs to build a Cookie header. Expires is the storage
+// state's unix seconds (zero or negative: a session cookie); Path scopes it to the probe's path.
+type SessionCookie struct {
+	Name, Value, Domain, Path string
+	Expires                   float64
+}
+
+// LoginLabel and LoginLocalLabel are the labels of a test account's email and of its local part (RememberKnown).
+const (
+	LoginLabel      = "login"
+	LoginLocalLabel = "login-local"
+)
+
+// RememberKnown registers a value the cell must mask (a test account's email, a session cookie) under label.
+func (c *Claim) RememberKnown(label, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.knownValues == nil {
+		c.knownValues = map[string]string{}
+	}
+	c.knownValues[label+"\x00"+value] = value
+}
+
+// SetSession keeps the session of a role; it replaces an earlier one.
+func (c *Claim) SetSession(role string, s *Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Released {
+		return
+	}
+	if c.sessions == nil {
+		c.sessions = map[string]*Session{}
+	}
+	c.sessions[role] = s
+}
+
+// SessionOf is the open session of a role, if any.
+func (c *Claim) SessionOf(role string) (*Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.sessions[role]
+	return s, ok
+}
+
+// DropSessions forgets every session: the app's state was reset or the claim ended.
+func (c *Claim) DropSessions() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessions = nil
+	c.heldEpoch++
+	c.held = nil // their masks stay (knownValues): a log may still print them
+}
+
+// HeldValue is a value a probe's answer carried that the redaction masks (a token the app issued), kept for the later probes
+// of the claim (probe.run hold). Service is the one that answered it: it goes back to that service only. Derived: the
+// request it was answered to carried a credential of the environment, itself or through another Derived value.
+type HeldValue struct {
+	Service, Value string
+	Derived        bool
+}
+
+// heldKey: two probes of a claim may use the same name, so a value is kept by the step that captured it.
+type heldKey struct{ step, name string }
+
+// HeldEpoch is the machine state a probe starts on, for Hold.
+func (c *Claim) HeldEpoch() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.heldEpoch
+}
+
+// Hold keeps a value until the machine is reset or the claim ends. False: not kept, the claim ended or the machine was
+// reset since epoch, so the value is the old state's.
+func (c *Claim) Hold(epoch int, step, name string, h HeldValue) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Released || epoch != c.heldEpoch {
+		return false
+	}
+	if c.held == nil {
+		c.held = map[heldKey]HeldValue{}
+	}
+	c.held[heldKey{step, name}] = h
+	return true
+}
+
+// HeldOf is the value step captured under name, if it is still kept.
+func (c *Claim) HeldOf(step, name string) (HeldValue, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, ok := c.held[heldKey{step, name}]
+	return h, ok
+}
+
 func (c *Claim) BindingRedactions() []redact.Known {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var known []redact.Known
-	for _, v := range c.bindingValues {
-		known = append(known, redact.Known{Label: "environment", Value: v})
+	// A fixed order: the redactor keeps the first label of a spelling, so an email also remembered as a session value
+	// always reads [redacted:login], in every rebuild (a Go map ranges in a random order).
+	keys := slices.SortedFunc(maps.Keys(c.knownValues), func(a, b string) int {
+		if r := knownRank(a) - knownRank(b); r != 0 {
+			return r
+		}
+		return strings.Compare(a, b)
+	})
+	for _, k := range keys {
+		v := c.knownValues[k]
+		label, _, _ := strings.Cut(k, "\x00")
+		// "login" values are an account's email, matched in any letter case; "login-local" is its local part, matched in any
+		// letter case as a whole token only (an ordinary word and a URL path stay as they are). Both read [redacted:login].
+		switch label {
+		case LoginLocalLabel:
+			known = append(known, redact.Known{Label: LoginLabel, Value: v, Fold: true, Token: true})
+		default:
+			known = append(known, redact.Known{Label: label, Value: v, Fold: label == LoginLabel})
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.bindingValues)) {
+		known = append(known, redact.Known{Label: "environment", Value: c.bindingValues[k]})
 	}
 	return known
+}
+
+// knownRank orders a known value's key by its label: the account's email first, then its local part, then the rest.
+func knownRank(key string) int {
+	switch label, _, _ := strings.Cut(key, "\x00"); label {
+	case LoginLabel:
+		return 0
+	case LoginLocalLabel:
+		return 1
+	}
+	return 2
 }
 
 func (c *Claim) HasAppBindings() bool {

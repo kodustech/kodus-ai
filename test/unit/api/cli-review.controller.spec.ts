@@ -279,6 +279,7 @@ describe('CliReviewController', () => {
         mockJwtService.verify.mockReturnValue(JWT_PAYLOAD);
         mockAuthService.validateUser.mockResolvedValue({
             email: USER_EMAIL,
+            organization: { uuid: ORG_ID },
             role: JWT_PAYLOAD.role,
             status: STATUS.ACTIVE,
         });
@@ -413,6 +414,7 @@ describe('CliReviewController', () => {
             it('throws 401 when user role has changed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: 'member',
                     status: STATUS.ACTIVE,
                 });
@@ -438,6 +440,7 @@ describe('CliReviewController', () => {
                     });
                     mockAuthService.validateUser.mockResolvedValue({
                         email: USER_EMAIL,
+                        organization: { uuid: ORG_ID },
                         role: JWT_PAYLOAD.role,
                         status,
                     });
@@ -452,7 +455,9 @@ describe('CliReviewController', () => {
                             BEARER_JWT,
                             TEAM_ID,
                         ),
-                    ).rejects.toThrow('This account cannot use this session. Sign in to the app to continue.');
+                    ).rejects.toThrow(
+                        'This account cannot use this session. Sign in to the app to continue.',
+                    );
                     expect(mockEnqueueCliReview.execute).not.toHaveBeenCalled();
                 },
             );
@@ -460,6 +465,7 @@ describe('CliReviewController', () => {
             it('throws 401 when user account is removed', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: JWT_PAYLOAD.role,
                     status: STATUS.REMOVED,
                 });
@@ -810,6 +816,7 @@ describe('CliReviewController', () => {
                     });
                     mockAuthService.validateUser.mockResolvedValue({
                         email: USER_EMAIL,
+                        organization: { uuid: ORG_ID },
                         role: JWT_PAYLOAD.role,
                         status,
                     });
@@ -830,6 +837,7 @@ describe('CliReviewController', () => {
             it('returns valid=false when user is inactive', async () => {
                 mockAuthService.validateUser.mockResolvedValue({
                     email: USER_EMAIL,
+                    organization: { uuid: ORG_ID },
                     role: JWT_PAYLOAD.role,
                     status: STATUS.REMOVED,
                 });
@@ -1504,6 +1512,55 @@ describe('CliReviewController', () => {
     // =========================================================================
     // GET /cli/trial/status
     // =========================================================================
+
+    describe('reviews without an account — only on the hosted product', () => {
+        const { environment } = jest.requireActual(
+            '@libs/ee/configs/environment',
+        );
+        const cloud = environment.API_CLOUD_MODE;
+
+        beforeEach(() => {
+            environment.API_CLOUD_MODE = false;
+            mockExecuteCliReview.execute.mockClear();
+            mockTrialRateLimiter.checkRateLimit.mockClear();
+        });
+        afterEach(() => {
+            environment.API_CLOUD_MODE = cloud;
+        });
+
+        it('refuses POST /cli/trial/review before anything runs', async () => {
+            await expect(
+                controller.trialReview({
+                    diff: 'diff --git a/x b/x\n+const x = 1;',
+                    fingerprint: 'fp-abc-123',
+                    gitRemote: 'https://github.com/acme/app.git',
+                } as any),
+            ).rejects.toMatchObject({ status: 403 });
+
+            expect(mockTrialRateLimiter.checkRateLimit).not.toHaveBeenCalled();
+            expect(mockExecuteCliReview.execute).not.toHaveBeenCalled();
+        });
+
+        it('refuses POST /cli/public/review-pr before anything runs', async () => {
+            const execute = jest.spyOn(
+                (controller as any).publicPrReviewUseCase,
+                'execute',
+            );
+            execute.mockClear();
+
+            await expect(
+                controller.publicPrReview(
+                    {
+                        prUrl: 'https://github.com/acme/app/pull/1',
+                        fingerprint: 'fp-abc-123',
+                    } as any,
+                    { status: jest.fn() },
+                ),
+            ).rejects.toMatchObject({ status: 403 });
+
+            expect(execute).not.toHaveBeenCalled();
+        });
+    });
 
     describe('GET /cli/trial/status', () => {
         it('returns trial status without incrementing counter', async () => {

@@ -182,6 +182,7 @@ export class PgRunProjectionStore implements RunProjectionStore {
         if (filter.environmentId) add((n) => `environment_id = ${n}`, filter.environmentId);
         if (filter.requestedSince) add((n) => `requested_at >= ${n}::timestamptz`, filter.requestedSince);
         if (filter.trigger) add((n) => `trigger = ${n}`, filter.trigger);
+        if (filter.exceptStates) add((n) => `state <> ALL(${n}::text[])`, filter.exceptStates);
         values.push(Math.min(filter.limit ?? 50, MAX_RUN_LIST_LIMIT));
         const res = await this.db.query(
             `SELECT ${RUN_COLUMNS.selectList} FROM ${RUNTIME_RUNS_TABLE} WHERE ${where.join(' AND ')}

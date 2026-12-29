@@ -54,20 +54,19 @@ export function decideForkRun(setting: unknown, head: Pick<PullRequestHead, 'for
     return { start: true, fork: false };
 }
 
-/** A fork Run's LLM tokens: a quarter of the plan's per-Run budget, at least one. */
-export const FORK_LLM_BUDGET_DIVISOR = 4;
-
-export function forkRunMaxTokens(perRun: number): number {
-    return Math.max(1, Math.floor(perRun / FORK_LLM_BUDGET_DIVISOR));
-}
+/** The share of the org's own day that every fork Run together may take. */
+export const FORK_DAY_DIVISOR = 4;
 
 /**
  * What every fork Run of an org may spend together in a UTC day: the deployment's
  * API_RUNTIME_LLM_MAX_TOKENS_PER_FORK_DAY (never above the org's day), else a quarter of
- * the org's day (after its own Settings budget), so forks opened by anyone cannot
- * spend the org's whole day.
+ * the org's day that applies (its own Settings budget or the deployment's default), so
+ * forks opened by anyone cannot spend the org's whole day. Neither is set: no limit.
+ * Whether a fork's PR runs at all is the environment's own choice (skip, ask for an
+ * approval, run), so a Run it allowed is not cut short by a second, hidden rule.
  */
-export function forkDayLimit(limits: { perOrgPerDay: number; perForkPerDay?: number }): number {
-    if (limits.perForkPerDay && limits.perForkPerDay > 0) return Math.min(limits.perForkPerDay, limits.perOrgPerDay);
-    return Math.max(1, Math.floor(limits.perOrgPerDay / FORK_LLM_BUDGET_DIVISOR));
+export function forkDayLimit(limits: { perOrgPerDay?: number; perForkPerDay?: number }): number | undefined {
+    const orgDay = limits.perOrgPerDay && limits.perOrgPerDay > 0 ? limits.perOrgPerDay : undefined;
+    if (limits.perForkPerDay && limits.perForkPerDay > 0) return orgDay === undefined ? limits.perForkPerDay : Math.min(limits.perForkPerDay, orgDay);
+    return orgDay === undefined ? undefined : Math.max(1, Math.floor(orgDay / FORK_DAY_DIVISOR));
 }

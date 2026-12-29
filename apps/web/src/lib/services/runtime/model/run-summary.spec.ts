@@ -107,6 +107,36 @@ describe("runSummary", () => {
         },
     );
 
+    it("a Run left only with changes no request reaches asks for a code review, not a rerun, as its check does", () => {
+        const run = partlyTestedRun({
+            probes: [],
+            findings: [],
+            uncoveredEntryPoints: ["unmapped:scripts/grants.sql"],
+            uncovered: [
+                {
+                    entryPoint: "unmapped:scripts/grants.sql",
+                    reason: "no_probe",
+                    noProbeCause: "planner_declined",
+                },
+            ],
+            check: {
+                conclusion: "neutral",
+                title: "No request reaches these changes · review them as code",
+            },
+        });
+        const summary = summaryOf(run, []);
+        expect(summary.headline).toBe(
+            "No request reaches what is left: review it as code",
+        );
+        expect(plainText(summary.todo!.text)).toContain("as code");
+        const plain = partlyTestedRun({
+            probes: [],
+            findings: [],
+            check: { conclusion: "action_required", title: "Partly tested" },
+        });
+        expect(summaryOf(plain, []).headline).not.toContain("as code");
+    });
+
     it("does not turn a historical successful check into proof when no completed comparison remains in the record", () => {
         const run = partlyTestedRun({
             state: "no_regressions",
@@ -802,12 +832,20 @@ describe("the verdict's one action", () => {
             expect(s.todo?.action).toEqual({ kind: "run_again" });
         });
         it("names the budget that stopped an errored Run, and offers Run again only where it helps", () => {
-            const of = (budgetCause: "run" | "pull_request" | "org_day") =>
+            const of = (budgetCause: "run" | "pull_request" | "org_day" | "fork_day") =>
                 summaryOf(partlyTestedRun({ state: "errored", budgetCause }));
             expect(of("run").todo?.action).toEqual({ kind: "run_again" });
             expect(of("pull_request").headline).toBe("This pull request used up its model budget");
             expect(of("pull_request").todo?.action).toBeUndefined();
-            expect(plainText(of("org_day").todo!.text)).toContain("00:00 UTC");
+            expect(plainText(of("org_day").todo!.text)).toBe("The budget resets at 00:00 UTC; Run again after that.");
+            expect(of("fork_day").headline).toBe("Pull requests from forks used up their model budget for the day");
+            expect(plainText(of("fork_day").todo!.text)).toBe("The budget resets at 00:00 UTC; Run again after that.");
+            // A cause a newer API sends and this page does not know: a neutral text, never a crash.
+            const unknown = summaryOf(partlyTestedRun({ state: "errored", budgetCause: "team_day" as never }));
+            expect(unknown.headline).toBe("Kody stopped this Run because a model budget was used up");
+            expect(unknown.todo?.action).toEqual({ kind: "run_again" });
+            // A name the record inherits (constructor) is unknown too.
+            expect(summaryOf(partlyTestedRun({ state: "errored", budgetCause: "constructor" as never })).headline).toBe("Kody stopped this Run because a model budget was used up");
         });
         it("names the cause of an errored Run, marks the Kodus-side ones, and keeps the old text without a cause", () => {
             const refused = summaryOf(partlyTestedRun({ state: "errored", errorCause: "planner_refused" }));

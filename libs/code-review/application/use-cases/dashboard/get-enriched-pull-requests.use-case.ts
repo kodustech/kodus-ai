@@ -624,10 +624,12 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
                             createdAt: pullRequest.createdAt,
                             updatedAt: pullRequest.updatedAt,
                             provider: pullRequest.provider,
+                            // No author when the host lookup that names it
+                            // failed, as when it refused the credential.
                             author: {
-                                id: pullRequest.user.id,
-                                username: pullRequest.user.username,
-                                name: pullRequest.user.name,
+                                id: pullRequest.user?.id,
+                                username: pullRequest.user?.username,
+                                name: pullRequest.user?.name,
                             },
                             isDraft: pullRequest.isDraft,
                             reviewedCommitSha: commitInfo.reviewedCommitSha,

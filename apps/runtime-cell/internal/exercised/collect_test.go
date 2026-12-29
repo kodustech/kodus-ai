@@ -2,6 +2,7 @@ package exercised
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -91,5 +92,75 @@ func TestStartsPastTheBoundAreUnknown(t *testing.T) {
 	got, err := Answer(context.Background(), []File{{Path: "src/a.js", Lines: []int{1}}}, dir, fromTestdata)
 	if !errors.Is(err, ErrCoverageTooLarge) || got[0].Measured || got[0].Reason != ReasonCoverageTooLarge {
 		t.Fatalf("got %+v %v", got[0], err)
+	}
+}
+
+// Answer, the cell's reader, pairs a plain script's later flush with the
+// whole flush of its URL wherever the two sit in the directory, as Measure
+// does: the later one sorts first here, so the length has to be known
+// before any file is painted.
+func TestAnswerPaintsAPlainLaterFlushBesideItsWholeFlush(t *testing.T) {
+	first := load(t, "coverage-plain.json") // line 6 and 7 never ran
+	first.Result[0].Functions[2].Ranges[0].Count = 0
+	later := load(t, "coverage-plain.json")
+	never := later.Result[0].Functions[2] // [37,89): ran since the last flush
+	never.Ranges[0].Count = 3
+	later.Result[0].Functions = []Function{never}
+	files := []File{{Path: "src/plain.js", Lines: []int{2, 6, 7}}}
+	write := func(dir, name string, cov *Coverage) {
+		raw, err := json.Marshal(cov)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	write(dir, "coverage-7-1700000000000-0.json", later)
+	write(dir, "coverage-7-1700000000001-0.json", first)
+	started(t, dir, 7)
+	got, err := Answer(context.Background(), files, dir, fromTestdata)
+	if want := (Result{Path: "src/plain.js", Changed: 3, Exercised: 3, Measured: true}); err != nil || got[0] != want {
+		t.Fatalf("got %+v %v, want %+v", got[0], err, want)
+	}
+	alone := t.TempDir()
+	write(alone, "coverage-7-1700000000000-0.json", later)
+	started(t, alone, 7)
+	if got, _ := Answer(context.Background(), files, alone, fromTestdata); got[0].Measured || got[0].Reason != ReasonUnmappedSource {
+		t.Fatalf("a later flush alone: got %+v, want unmapped", got[0])
+	}
+}
+
+// A whole flush longer than MaxScriptUnits never gives a length: a later
+// flush is never painted over a checkout file of that size.
+func TestAWholeFlushPastMaxScriptUnitsGivesNoLength(t *testing.T) {
+	m := newMeasurer(context.Background(), []File{{Path: "src/plain.js", Lines: []int{1}}}, fromTestdata)
+	m.whole = map[string]int{}
+	huge := Script{URL: "file:///app/src/plain.js", Functions: []Function{{Ranges: []Range{{Start: 0, End: MaxScriptUnits + 1, Count: 1}}}}}
+	m.noteWhole(huge, nil)
+	if n, ok := m.whole[huge.URL]; ok {
+		t.Fatalf("a whole flush of %d units gave the length %d", MaxScriptUnits+1, n)
+	}
+}
+
+// An ended ctx stops Answer before it reads a file: a count whose wait
+// expired (coverage.Counter, without the mapping slot) never holds the
+// directory's coverage. The file here cannot be read, so only a check
+// before the read answers coverage_too_large.
+func TestAnswerReadsNothingOnceCtxEnded(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "coverage-7-1700000000000-0.json"), []byte("{}"), 0); err != nil {
+		t.Fatal(err)
+	}
+	started(t, dir, 7)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := Answer(ctx, []File{{Path: "src/plain.js", Lines: []int{2}}}, dir, fromTestdata)
+	if !errors.Is(err, ErrCoverageTooLarge) || got[0].Reason != ReasonCoverageTooLarge {
+		t.Fatalf("got %+v %v, want coverage_too_large before any read", got[0], err)
 	}
 }

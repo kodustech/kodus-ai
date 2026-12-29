@@ -42,6 +42,7 @@ describe('invitation token', () => {
         expect(openInvitation(token, INVITATION_TTL_MS)).toEqual({
             userId: 'u-1',
             email: 'dev@example.test',
+            mailed: false,
         });
         expect(openInvitation(token, INVITATION_TTL_MS + 1)).toBeNull();
     });

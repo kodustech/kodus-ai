@@ -38,9 +38,12 @@ import { checkPermissions } from '@libs/identity/infrastructure/adapters/service
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
+import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 
 @ApiTags('CLI Reviews')
 @ApiStandardResponses()
+// A team named by the request is one of the session's organization.
+@UseGuards(TenantScopeGuard)
 @Controller('cli-reviews')
 export class CliReviewsController {
     constructor(

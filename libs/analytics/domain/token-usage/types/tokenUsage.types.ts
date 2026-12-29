@@ -18,6 +18,10 @@ export type TokenUsageQueryContract = {
     /** Internal: PR numbers resolved from `repositoryId`. */
     prNumbers?: number[];
     byok: boolean;
+    /** Internal pricing dimension, removed before returning the report. */
+    splitCredentials?: boolean;
+    /** Internal: verified gateway credentials for pre-receipt usage. */
+    gatewayIds?: string[];
 };
 
 /** Token counts for a single tier bucket of calls. */
@@ -31,6 +35,23 @@ export interface TierUsage {
 }
 
 export interface BaseUsageContract {
+    credentialId?: string;
+    /** Actual serving quotes for gateway calls, including fallback. */
+    kodusCost?: CostBreakdown;
+    /** At least one gateway call had no known unit price. Its debit may still be known. */
+    kodusPricingMissing?: boolean;
+    /** Recorded debit included in the total without a token breakdown. */
+    kodusUnallocatedUsd?: number;
+    /** Per-tier debits for gateway rows, aligned with byTier. */
+    costByTier?: CostBreakdown[];
+    kodusRates?: Array<{
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    }>;
+    kodusCacheSavings?: number;
+    catalogCacheSavings?: number;
     model: string;
     /** Flat totals across every tier bucket — sum of `byTier`. */
     input: number;
@@ -58,6 +79,7 @@ export interface BaseUsageContract {
  * with its `isByok`.
  */
 export type RuntimeTokenUsageQueryContract = {
+    gatewayIds?: string[];
     organizationId: string;
     start: Date;
     end: Date;
@@ -146,8 +168,7 @@ export interface UsageByTaskModelSpanContract {
     lastAt: string;
 }
 
-export interface DailyUsageByDeveloperResultContract
-    extends UsageByDeveloperResultContract {
+export interface DailyUsageByDeveloperResultContract extends UsageByDeveloperResultContract {
     date: string; // YYYY-MM-DD
 }
 
@@ -178,9 +199,8 @@ export type ApiPricingSource = 'manual' | 'catalog' | 'missing';
  * consumes for each model row.
  */
 export interface EnrichedModelUsage extends BaseUsageContract {
+    ownKeyCostUsd?: number;
     cost: CostBreakdown;
-    /** Cost per bracket, aligned index-for-index with `byTier`. */
-    costByTier?: CostBreakdown[];
     pricingSource: ApiPricingSource;
 }
 

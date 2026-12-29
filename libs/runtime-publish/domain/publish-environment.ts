@@ -14,7 +14,7 @@ import { KODY_RUNTIME_CHECK_NAME } from './runtime-publish.ports';
 export interface PublishEnvironment {
     /** '' for the environment the PR's repository is the primary of (or of one repository); else a digest of its primary. */
     key: string;
-    /** The environment's name (its primary's alias), only for an environment where the PR's repository is a member. */
+    /** The environment's name: its primary's alias where the PR's repository is a member, its own name where it shares its primary. */
     name?: string;
 }
 
@@ -27,7 +27,11 @@ export interface PublishEnvironment {
 export function publishEnvironmentOf(target: {
     repositoryId: string;
     workspace?: ReadonlyArray<{ repositoryId: string; alias: string }>;
+    /** The slot the product stored for an environment sharing its primary repository with others (run-target.ts). */
+    publishEnvironment?: { key: string; name: string };
 }): PublishEnvironment {
+    // Several environments of one repository: each under its own comment and check, named after the environment.
+    if (target.publishEnvironment?.key && target.publishEnvironment.name) return { key: target.publishEnvironment.key, name: target.publishEnvironment.name };
     const primary = target.workspace?.[0];
     if (!primary || primary.repositoryId === target.repositoryId) return { key: '' };
     return {

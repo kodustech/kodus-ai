@@ -6,6 +6,7 @@ import { AutomationStatus } from '@libs/automation/domain/automation/enum/automa
 import { AutomationMessage } from '@libs/automation/domain/automation/enum/automation-status';
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
+import { buildUserPrompt } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
 import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 describe('FetchChangedFilesStage', () => {
@@ -463,6 +464,100 @@ describe('FetchChangedFilesStage', () => {
             'malformed.ts',
         ]);
         expect(result.changedFiles[0]).toEqual(binary);
+    });
+
+    describe('trailing deletion hunks reach the prompt (#3176)', () => {
+        const addHunk = [
+            '@@ -1,3 +1,4 @@',
+            ' import logging',
+            '+import os',
+            ' logger = logging.getLogger(__name__)',
+            ' ',
+        ];
+        const delHunk = [
+            '@@ -40,4 +41,3 @@ def charge(order):',
+            '     except PaymentFailed:',
+            '         logger.exception("Payment failed")',
+            '-        raise',
+            ' ',
+        ];
+        const files = [
+            {
+                filename: 'add_then_del.py',
+                status: 'modified',
+                patch: [...addHunk, ...delHunk].join('\n'),
+            },
+            {
+                filename: 'del_then_add.py',
+                status: 'modified',
+                patch: [...delHunk, ...addHunk].join('\n'),
+            },
+            {
+                filename: 'del_only.py',
+                status: 'modified',
+                patch: delHunk.join('\n'),
+            },
+        ];
+
+        it('puts the added line and the removed line of each file in the user prompt, in source order', async () => {
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                files,
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockImplementation(
+                async (_o, _r, _p, kept) => kept,
+            );
+
+            const result = await stage.execute(context);
+            const prompt = buildUserPrompt(
+                {
+                    remoteCommands: {},
+                    changedFiles: result.changedFiles,
+                    languageResultPrompt: 'en-US',
+                    prNumber: 1,
+                } as any,
+                {
+                    identity: {
+                        name: 'bug-agent',
+                        description: 'x',
+                        goal: 'x',
+                        expertise: [],
+                    },
+                    categoryPrompt: '<Category>bugs</Category>',
+                    categoryLabel: 'bug',
+                    allowedLabels: ['bug'],
+                    supportsMixed: false,
+                } as any,
+            );
+
+            const section = (name: string, next?: string) =>
+                prompt.slice(
+                    prompt.indexOf(`### ${name}`),
+                    next ? prompt.indexOf(`### ${next}`) : undefined,
+                );
+            const addFirst = section('add_then_del.py', 'del_then_add.py');
+            expect(addFirst.indexOf('+import os')).toBeGreaterThan(-1);
+            expect(addFirst.indexOf('-        raise')).toBeGreaterThan(
+                addFirst.indexOf('+import os'),
+            );
+            const delFirst = section('del_then_add.py', 'del_only.py');
+            expect(delFirst.indexOf('-        raise')).toBeGreaterThan(-1);
+            expect(delFirst.indexOf('+import os')).toBeGreaterThan(
+                delFirst.indexOf('-        raise'),
+            );
+            expect(result.changedFiles[2].patchWithLinesStr).toBe(
+                [
+                    "## file: 'del_only.py'",
+                    '@@ -40,4 +41,3 @@ def charge(order):',
+                    '    41      except PaymentFailed:',
+                    '    42          logger.exception("Payment failed")',
+                    '       -        raise',
+                    '    43  ',
+                ].join('\n'),
+            );
+            expect(section('del_only.py')).toContain(
+                result.changedFiles[2].patchWithLinesStr,
+            );
+        });
     });
 
     describe('a patch longer than the line limit (#2206)', () => {

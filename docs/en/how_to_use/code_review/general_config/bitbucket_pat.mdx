@@ -49,13 +49,13 @@ Kody does not use `admin:repository:bitbucket` or `read:pipeline:bitbucket`. CI 
 
 - Once the token is generated with all the required scopes, paste it into Kodus: during onboarding (**Connect your Git tool** → **Bitbucket** tab → **Connect via token**), or later in the sidebar under **Repositories** → **Connect a provider** → **Bitbucket**. Fill in **Username**, **Email** and **API token**, then click **Validate and save**.
 - To create the webhook that delivers pull request events, Kody needs `read:webhook:bitbucket` and `write:webhook:bitbucket`, and the token's user must be an admin of the repository.
-- To replace a token, click **Reset** on the **Bitbucket** card on **Repositories**, choose **Just reset the integration**, then connect again with the new token.
+- To replace a token, click **Update credential** on the **Bitbucket** card on **Repositories**, paste the new API token and click **Update credential**. Leave **Email** blank to keep the current one. Webhooks, selected repositories and settings are kept. API tokens expire after at most a year, and reviews are skipped from then until the token is replaced.
 
 ---
 
 ## Bitbucket Data Center
 
-For a self-hosted Bitbucket Data Center, turn on **Bitbucket Data Center** (marked **Alpha**) in the same form. The API token and its scopes above apply to Bitbucket Cloud only. Data Center connects with basic authentication instead: fill in **Username**, **Bitbucket Data Center Base URL** (for example `https://bitbucket.your-company.com`) and **Basic auth password**, then click **Validate and save**.
+For a self-hosted Bitbucket Data Center, turn on **Bitbucket Data Center** (marked **Alpha**) in the same form. The API token and its scopes above apply to Bitbucket Cloud only. Data Center connects with basic authentication instead: fill in **Username**, **Bitbucket Data Center Base URL** (for example `https://bitbucket.your-company.com`) and **Basic auth password**, then click **Validate and save**. To replace the password later, use **Update credential** on the connection the same way.
 
 ---
 

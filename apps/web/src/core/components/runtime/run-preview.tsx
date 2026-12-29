@@ -88,16 +88,19 @@ export const PreviewSideRow = ({
     href,
     view,
     refusal,
+    keep,
 }: {
     title: string;
     href: string;
     view?: RuntimePreview;
     /** Why this side does not open (a fork's PR side): shown instead of the button. */
     refusal?: string;
+    /** The Run's preview lives as long as its pull request: an ended one opens again. */
+    keep?: boolean;
 }) => {
     const { userId } = useAuth();
     const isOwner = usePermission(Action.Manage, ResourceType.RuntimePreview);
-    const status = previewSideStatus(view);
+    const status = previewSideStatus(view, keep);
     return (
         <div className="bg-card-lv2/40 flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3">
             <div className="flex min-w-0 flex-col gap-0.5">
@@ -177,8 +180,8 @@ export const RunPreviewCard = ({
             }>
             {offer.available ? (
                 <div className="flex flex-col gap-2">
-                    <PreviewSideRow title="PR version" href={previewHref(run.runId, "pr")} view={side("pr")} refusal={offer.prReason} />
-                    <PreviewSideRow title="Base version" href={previewHref(run.runId, "base")} view={side("base")} />
+                    <PreviewSideRow title="PR version" href={previewHref(run.runId, "pr")} view={side("pr")} refusal={offer.prReason} keep={offer.whilePullRequestOpen} />
+                    <PreviewSideRow title="Base version" href={previewHref(run.runId, "base")} view={side("base")} keep={offer.whilePullRequestOpen} />
                     <PreviewFootnote offer={offer} views={[side("pr"), side("base")]} />
                 </div>
             ) : (

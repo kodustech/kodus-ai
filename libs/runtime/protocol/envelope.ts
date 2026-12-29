@@ -92,6 +92,7 @@ export const CLAIM_SCOPED_TYPES: ReadonlySet<MessageType> = new Set<MessageType>
     'claim.release',
     'probe.run',
     'browser.explore',
+    'session.open',
     'exec',
     'upload',
     'exec.cancel',

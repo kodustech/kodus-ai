@@ -155,8 +155,10 @@ describe('a Run on a heavy pilot app', () => {
     describe('e. the total budget', () => {
         // Base 7 min, PR 7 min, each reset 3 min: the Run lasts about 19 min, inside the 45.
         const inside = { bootMs: 7 * MIN, resetMs: 3 * MIN };
-        // Each reset 15 min: the six resets cannot fit in 45 min.
-        const beyond = { bootMs: 7 * MIN, resetMs: 15 * MIN };
+        // Each reset 10 min: the first probe is decided at 37 min, and the second one's next round would end at 47.
+        const beyond = { bootMs: 7 * MIN, resetMs: 10 * MIN };
+        // Each reset 20 min: the first probe's second base round would end at 47.
+        const nothingDecided = { bootMs: 7 * MIN, resetMs: 20 * MIN };
 
         it('inside the budget the Run ends with a verdict and a reason for each probe, never errored', async () => {
             const out = await runHeavy({ base: inside, pr: inside });
@@ -173,9 +175,18 @@ describe('a Run on a heavy pilot app', () => {
             expect(runPastLimit({ state: 'testing', bootingAt, capacityWait: null }, at(46))).toBe(true);
         });
 
-        // The Run stops starting rounds at its own 45 min (from the start recorded in a step), as the sweeper would end it.
-        it('past the budget the Run ends timed_out with the ran_too_long cause and a reason that names the time', async () => {
-            const out = await runHeavy({ base: beyond, pr: beyond });
+        // The round in flight used to pass the 45 min: the sweeper cancelled the Run and the probes it had decided were lost.
+        it('a Run out of time ends before the sweeper, with the regression it decided', async () => {
+            const out = await runHeavy({ base: beyond, pr: beyond }, { scenario: { probes: protectedApp(200, 401) } });
+            expect(out.tookMs).toBeLessThan(RUN_TIMEOUT_MS);
+            expect(out.result?.state).toBe('regression');
+            expect((out.run.probes ?? []).map((p) => p.verdict)).toEqual(['finding']);
+            expect(out.run.timeoutCause).toBe('ran_too_long');
+        });
+
+        it('with no probe decided the Run ends timed_out with the ran_too_long cause and a reason that names the time', async () => {
+            const out = await runHeavy({ base: nothingDecided, pr: nothingDecided });
+            expect(out.tookMs).toBeLessThan(RUN_TIMEOUT_MS);
             expect(out.result?.state).toBe('timed_out');
             expect(out.run.timeoutCause).toBe('ran_too_long');
             expect(out.run.reason).toMatch(/min/);

@@ -5,7 +5,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 ## Owns
 - Running the binary: `dockercli.go` `CLI`, `ExecCommand`, `ExecCommandWith`, `MinimalEnv` (only `passEnv` reaches docker), bounded stdout, `ExitError` with a redacted tail of stderr; `daemon_says.go` (`NoSuchImage`, `NoSuchContainer`, `RemovalInProgress`, `NotConnected`, `PoolOverlap`); `Remove` takes a container already gone as removed and, when another removal is taking it down, waits (bounded) until the daemon no longer has it.
 - Holders and sandboxes: `dockercli.go` `HolderSpec`, `RunHolder` (runtime, claim network, no capability, read-only root, the cell's resolver, `ValidDiskSize`); `sandbox.go` `SandboxSpec`, `SandboxArgs`, `RunSandbox`, `ExecStream` (the guest agent's stream over docker exec).
-- Builds: `dockercli.go` `BuildRun`, `RunBuild` (rootless BuildKit in a container on the claim network, plain progress, the cell trust bundle and secrets by id when asked); `builder_log.go` `ReadBuilderLog`; `registry.go` `BuildPush`, `BuiltDigest`, `RunRegistry`, `PullImage` (by digest only).
+- Builds: `dockercli.go` `BuildRun`, `RunBuild` (rootless BuildKit in a container on the claim network, plain progress, the cell trust bundle and secrets by id when asked); `builder_log.go` `ReadBuilderLog`; `builder_prune.go` brings the state a build leaves under `GCKeepStorage`, oldest first; `registry.go` `BuildPush`, `BuiltDigest`, `RunRegistry`, `PullImage` (by digest only).
 - Loading a built image: `image_tarball.go` `LoadImage`, `CheckImageTarball` (exactly the one image asked for, bounded size and entries).
 - Compose verbs over `composecmd` argv: `ComposeProject`, `ComposeUp`, `ComposeBuild`, `ComposeExec`, `ComposeLogs`, `ComposePs` and the rest; `Exec`, `ExecArgs` for a `kodyexec.Request` in a container.
 - Networks, volumes and labels: `NetworkCreate`, `NetworkConnect`, `Volumes`, `VolumeRemove`, `List`, `Inspect`, `LabelsOf` (every container's id, names and the labels asked for in one `docker ps`, each value printed through the template's `json`, so a label cannot forge a field; what the driver's ownership check reads); tag/label spelling `LabelFromTag`, `TagFromLabel`, `CeilingTags`.
@@ -20,6 +20,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 - Which compose file is allowed: `internal/compose/sandbox`. What a driver does with these calls: `internal/drivers/*`.
 
 ## Rules and limits
+- A service image is pulled only from a registry whose host answers at public addresses (`registryIsPublic`, `ErrRegistryInside`; `netguard.RefusedDestination` judges each answer, Docker Hub is not looked up). The daemon resolves the name again, so a name that changes its answer between the two lookups is not covered, nor where a registry redirects the daemon.
 - A command never inherits the cell's environment unless the caller hands one: compose would interpolate `${VAR}` from it (`TestCommandsDoNotSeeTheCellsEnvironment`).
 - Output read into memory is bounded (`maxStdout`); an error carries only a redacted tail of stderr (`redact`, `TestErrorsCarryARedactedTailOfStderr`).
 - What a build leaves is untrusted: a tarball naming another image is refused before `docker load`, and a built digest is parsed as untrusted text.
@@ -38,7 +39,7 @@ The one adapter to the `docker` binary on the cell's host. `drivers/dockergvisor
 
 ## Module map
 
-Files (20, tests apart): `builder_log.go`, `cache_manifest.go`, `cgroup.go`, `copy_helper.go`, `daemon_says.go`, `disk_usage.go`, `dockercli.go`, `host_layers.go`, `image_config.go`, `image_labels.go`, `image_tarball.go`, `iobound.go`, `lowpriority.go`, `nofollow_other.go`, `nofollow_unix.go`, `output.go`, `registry.go`, `registry_pull.go`, `sandbox.go`, `service_image.go`
+Files (21, tests apart): `builder_log.go`, `builder_prune.go`, `cache_manifest.go`, `cgroup.go`, `copy_helper.go`, `daemon_says.go`, `disk_usage.go`, `dockercli.go`, `host_layers.go`, `image_config.go`, `image_labels.go`, `image_tarball.go`, `iobound.go`, `lowpriority.go`, `nofollow_other.go`, `nofollow_unix.go`, `output.go`, `registry.go`, `registry_pull.go`, `sandbox.go`, `service_image.go`
 
 Imports these Runtime modules:
 
@@ -47,6 +48,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/composecmd`](../composecmd/AGENTS.md)
 - [`apps/runtime-cell/internal/driver`](../driver/AGENTS.md)
 - [`apps/runtime-cell/internal/kodyexec`](../kodyexec/AGENTS.md)
+- [`apps/runtime-cell/internal/netguard`](../netguard/AGENTS.md)
 - [`apps/runtime-cell/internal/redact`](../redact/AGENTS.md)
 
 Imported by:

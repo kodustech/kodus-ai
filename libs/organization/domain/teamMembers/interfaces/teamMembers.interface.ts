@@ -40,7 +40,8 @@ export interface IInviteResult {
     status:
         | 'invite_sent'
         | 'user_already_registered_in_other_organization'
-        | 'user_not_invitable_in_organization';
+        | 'user_not_invitable_in_organization'
+        | 'invalid_email';
     uuid?: string;
     message: string;
     /** False when the install cannot send the invitation email. */

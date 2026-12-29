@@ -89,7 +89,7 @@ const makeStage = (wholeHistory: PrDecisionRecord[]) => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        { findForConnection: jest.fn().mockResolvedValue(null) } as any,
         reviewOrchestrator as any,
         { runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()) } as any,
         {
@@ -459,7 +459,8 @@ describe('AgentReviewStage — repeat check (#2097)', () => {
         expect(published(result)).toEqual([]);
         expect(
             result.discardedSuggestions.filter(
-                (s) => s.priorityStatus === PriorityStatus.DISCARDED_BY_REVERSAL,
+                (s) =>
+                    s.priorityStatus === PriorityStatus.DISCARDED_BY_REVERSAL,
             ),
         ).toEqual([
             expect.objectContaining({

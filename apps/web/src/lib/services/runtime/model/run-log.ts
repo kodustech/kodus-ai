@@ -11,7 +11,7 @@ import type { RunStepView, RunStreamView } from "../stream";
 import { baseVersionLabel } from "./base-version";
 import { publicationLine } from "./publication";
 import type { RunPaths } from "./run-paths";
-import { buildStepsLine, type RunTiming } from "./run-timing";
+import { buildStepsLine, plannedChecks, type RunTiming } from "./run-timing";
 
 // The Run log: everything the cells ran, in order, grouped by phase (boot
 // main, build this PR, explore, test, report). Built from the stream's
@@ -312,12 +312,17 @@ export const buildRunLog = (
             text: "preparing to compare the same checks on both versions",
             failed: false,
         });
-    const replay = view.phases.find((p) => p.phase === "replay");
-    if (replay?.counts?.probes !== undefined)
+    const replay = view.phases.filter((p) => p.phase === "replay").at(-1);
+    const planned = plannedChecks(view);
+    const plannedText =
+        planned !== undefined
+            ? `${planned} ${planned === 1 ? "check" : "checks"} planned`
+            : undefined;
+    if (replay && plannedText)
         test.push({
             id: "replay",
             at: replay.at,
-            text: `${replay.counts.probes} ${replay.counts.probes === 1 ? "check" : "checks"} planned`,
+            text: plannedText,
             failed: false,
         });
     for (const step of view.steps) {
@@ -536,9 +541,7 @@ export const buildRunLog = (
             id: "test",
             title: `Compare ${baseLabel} and this PR`,
             note: [
-                replay?.counts?.probes !== undefined
-                    ? `${replay.counts.probes} ${replay.counts.probes === 1 ? "check" : "checks"} planned`
-                    : undefined,
+                plannedText,
                 compared.size
                     ? `${compared.size} ${compared.size === 1 ? "comparison" : "comparisons"} recorded`
                     : "No comparison recorded",
@@ -566,11 +569,17 @@ export const buildRunLog = (
                 publication && !publication.postsToPullRequest
                     ? "Report"
                     : "Report on the PR",
-            status: statusOf(
-                report,
-                false,
-                reportWarn || report.some((line) => line.attention),
-            ),
+            // A live Run has no report yet: the queued or progress comment and the open check are not it.
+            status:
+                live && !report.some((line) => line.failed)
+                    ? view.verdict
+                        ? "running"
+                        : "pending"
+                    : statusOf(
+                          report,
+                          false,
+                          reportWarn || report.some((line) => line.attention),
+                      ),
             durationMs: phaseMs("report"),
             lines: report,
         });

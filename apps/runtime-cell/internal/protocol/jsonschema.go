@@ -34,6 +34,7 @@ type node struct {
 	Minimum       *big.Float
 	Maximum       *big.Float
 	Pattern       *regexp.Regexp
+	URI           bool // format: uri, which zod's z.url() emits with no pattern
 }
 
 func compileSchema(raw json.RawMessage) (*node, error) {
@@ -127,8 +128,16 @@ func compileSchema(raw json.RawMessage) (*node, error) {
 			if err = json.Unmarshal(v, &p); err == nil {
 				n.Pattern, err = regexp.Compile(p)
 			}
-		case "$schema", "format":
-			// format is backed by pattern in every place zod emits it.
+		case "format":
+			// date-time and uuid are backed by pattern. uri has none: z.url()
+			// takes what `new URL` parses, which always opens with a scheme.
+			// That is the one necessary condition checked here, so the cell is
+			// never stricter than zod.
+			var f string
+			if err = json.Unmarshal(v, &f); err == nil {
+				n.URI = f == "uri"
+			}
+		case "$schema":
 		default:
 			return nil, fmt.Errorf("unsupported schema keyword %q", k)
 		}
@@ -138,6 +147,8 @@ func compileSchema(raw json.RawMessage) (*node, error) {
 	}
 	return n, nil
 }
+
+var uriScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 
 type schemaError struct {
 	path string
@@ -258,6 +269,9 @@ func (n *node) validate(v any, path string) error {
 		}
 		if n.Pattern != nil && !n.Pattern.MatchString(x) {
 			return &schemaError{path, "does not match " + n.Pattern.String()}
+		}
+		if n.URI && !uriScheme.MatchString(x) {
+			return &schemaError{path, "is not a URL"}
 		}
 	case json.Number:
 		f, _ := new(big.Float).SetString(string(x))

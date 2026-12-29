@@ -1,4 +1,5 @@
-import { coveredEntryPoint, diffRefOf } from '@libs/runtime/entry-points';
+import { coverageOf, diffRefOf } from '@libs/runtime/entry-points';
+import { isTestFile } from '@libs/runtime/entry-points/no-effect';
 import { exercisedOf } from '@libs/runtime/probe/exercised';
 import {
     baseUnstableFields,
@@ -11,9 +12,14 @@ import {
     decideDescribedAdditions,
     decideDescribedRefusal,
     browserIntentChecksFor,
+    clearsServerError,
     decideBrowserIntent,
+    readsOfPage,
     decideStatedIntent,
+    refusedForAnotherReason,
     leavesOfFinding,
+    ownIntentCheckFor,
+    routeFailedFor,
     sameHttpRequest,
     statedIntentChecksFor,
     NORMALIZER_VERSION,
@@ -34,7 +40,7 @@ import type { StabilityOutcome } from './ports';
 import { browserRefusalOf } from './probe-fields';
 import { probeProofOf } from './probe-proof';
 import { exitedNoteOf } from './unreachable';
-import { replayProbe, type RoundOut } from './replay';
+import { replayProbe, replaySequence, type RoundOut } from './replay';
 import {
     givenWithRunIdentity,
     skewedByIdentity,
@@ -57,6 +63,16 @@ const reasonNamingExit = (reason: string, verdict: string, steps: Parameters<typ
     return note ? `${note}; ${reason}` : reason;
 };
 
+/**
+ * The intent a finding starts with. Every one starts unintended; only the diff that spells it out, a server error of main
+ * that is gone, or the intent classifier later on can downgrade it.
+ */
+function firstIntentOf(decision: { verdict: string; intendedChange?: unknown }, steps: Parameters<typeof clearsServerError>[0]): Pick<ProbeVerdict, 'intent' | 'recovered'> {
+    if (decision.verdict !== 'finding') return { intent: undefined };
+    if (clearsServerError(steps)) return { intent: 'intended', recovered: true };
+    return { intent: decision.intendedChange ? 'intended' : 'unintended' };
+}
+
 const withFirstBaseRound = (out: RoundOut | undefined) => (out ? { firstBaseRound: out } : {});
 
 /** A probe's first base round played ahead, when it ran on the claim, image and snapshot the replay uses. */
@@ -66,12 +82,17 @@ function firstBaseRoundOf(run: RunScope, ready: ReadySides, index: number): Roun
     return ahead.rounds[index];
 }
 
-/** Each planned probe on both sides, in plan order: its gate decision, and what it covered from the observer's request log. */
-export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, behavior: TestedRun['entryPoints'], securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
+/**
+ * Each planned probe on both sides, in plan order: its gate decision, and what it covered from the observer's request log.
+ * `keptChecks`: how many of the repository's kept checks play after them; the phase event carries it so the Run page counts
+ * every check the test plans to send, not the plan's alone.
+ */
+export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, behavior: TestedRun['entryPoints'], securityOf: (claimId: string) => Promise<string | undefined>, keptChecks = 0): Promise<void> {
     const { deps, req, canaries, ctx } = run;
     const { plan } = t;
     await phase(deps, req, 'replay', {
         probes: plan.probes.length,
+        keptChecks,
         explored: plan.explored,
         exploreFailed: run.tally.exploreFailed,
         viaRoutes: plan.probes.filter((p) => p.via).length,
@@ -91,35 +112,43 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
     const stability = deps.stability;
     const history: Record<string, StabilityRecord[]> = stability && wanted.length ? await deps.step('stability:read', () => stability.read(scope, wanted)) : {};
     const outcomes: StabilityOutcome[] = [];
+    const policies = plan.probes.map((_, index) => stabilityPolicyFor(keys[index] ? (history[keys[index]!] ?? []) : []));
+    // In plan order, each probe decided on its own rounds as before; a side the current probe no longer needs starts the
+    // next probe's rounds meanwhile (replay.ts replaySequence). Its span is the wait for each probe's result, which can
+    // include rounds of the next probe: named apart from runtime.run.replay (one probe's own replay, kept checks and intent).
+    const replays = replaySequence(
+        plan.probes.map((planned, index) => ({
+            run: { runId: req.runId, attempt: req.attempt },
+            index,
+            // As the first base round played it: the base claim's identity, the same probe on both sides (S-36).
+            probe: withRunIdentity(planned.probe, ready.base.identity),
+            assertions: planned.assertions,
+            ...(planned.given ? { given: givenWithRunIdentity(planned.given, ready.base.identity) } : {}),
+            securityOf,
+            claims: { base: ready.base.claimId, pr: ready.pr.claimId },
+            pinnedImageId: ready.pinnedImageId,
+            readyAt: ready.readyAt,
+            rounds: ready.rounds,
+            env: deps.env,
+            step: deps.step,
+            ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
+            ...(deps.sleep ? { sleep: deps.sleep } : {}),
+            ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
+            canaries,
+            ...(run.roles ? { roles: run.roles } : {}),
+            ...(req.environment.ready ? { ready: req.environment.ready } : {}),
+            ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
+            ...withFirstBaseRound(firstBaseRoundOf(run, ready, index)),
+            stability: policies[index],
+        })),
+        { prior: [...t.allSteps] },
+    );
     for (const [index, planned] of plan.probes.entries()) {
         const key = keys[index];
-        const policy = stabilityPolicyFor(key ? (history[key] ?? []) : []);
-        const replayed = await run.span('runtime.run.replay')(() =>
-            replayProbe({
-                run: { runId: req.runId, attempt: req.attempt },
-                index,
-                // As the first base round played it: the base claim's identity, the same probe on both sides (S-36).
-                probe: withRunIdentity(planned.probe, ready.base.identity),
-                assertions: planned.assertions,
-                ...(planned.given ? { given: givenWithRunIdentity(planned.given, ready.base.identity) } : {}),
-                securityOf,
-                claims: { base: ready.base.claimId, pr: ready.pr.claimId },
-                pinnedImageId: ready.pinnedImageId,
-                rounds: ready.rounds,
-                env: deps.env,
-                step: deps.step,
-                ...(deps.cancellationSignal ? { cancellation: deps.cancellationSignal } : {}),
-                ...(deps.sleep ? { sleep: deps.sleep } : {}),
-                ...(run.deadlineAt !== undefined ? { deadlineAt: run.deadlineAt, now: () => deps.now().getTime() } : {}),
-                canaries,
-                ...(run.roles ? { roles: run.roles } : {}),
-                ...(req.environment.ready ? { ready: req.environment.ready } : {}),
-                ...(deps.evidence ? { evidence: runEvidence(deps, req, 'probe') } : {}),
-                ...withFirstBaseRound(firstBaseRoundOf(run, ready, index)),
-                prior: [...t.allSteps],
-                stability: policy,
-            }),
-        );
+        const policy = policies[index];
+        const read = await run.span('runtime.run.replay.sequence')(() => replays.next());
+        const replayed = read.done ? undefined : read.value;
+        if (!replayed) break;
         const { steps, lanes, responseDiff, statusChange, sameClientError } = replayed;
         // A side that never answered after its resets: no verdict of this probe, none of the next ones; the Run says which side.
         if (replayed.unreachable) {
@@ -129,7 +158,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         }
         // A probe sent the base's drawn identity on a Run whose sides do not share one: its result never enters the history.
         const skewed = !!ready.identityMismatch && usesRunIdentity(planned.probe);
-        if (key && !skewed) {
+        // One settled by an earlier probe's rounds played none of its own: nothing to learn about its stability.
+        if (key && !skewed && steps.length > 0) {
             outcomes.push({
                 probeKey: key,
                 probeIndex: index,
@@ -143,9 +173,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         t.allSteps.push(...steps);
         // What the probe covered comes from the observer's request log on both
         // sides, never from the label the agent wrote.
-        const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
         const proof = probeProofOf(steps, planned.probe.id, ready);
-        const entryPoint = coveredEntryPoint(planned.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') }, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
+        const entryPoint = coverageOf(planned.entryPoint, t.verdictEntryPoints, steps, replayed.decision.verdict, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
         // A route the diff adds that main answers as absent is new behavior, not a regression (decideNewEndpoint).
         const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
         const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
@@ -186,11 +215,10 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
             probeId: planned.probe.id,
             entryPoint,
             ...(exercised ? { exercised } : {}),
-            ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via } : {}),
+            ...(planned.via && entryPoint === planned.entryPoint ? { via: planned.via, ...(planned.alsoVia?.length ? { alsoVia: planned.alsoVia } : {}) } : {}),
             verdict: decision.verdict,
             findingKind: decision.findingKind,
-            // Every finding starts unintended; only the diff (above) or the intent classifier below can downgrade it.
-            intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
+            ...firstIntentOf(decision, steps),
             reason: reasonNamingExit(intendedChange ? redactPatterns(decision.reason).text : decision.reason, decision.verdict, steps, (text) => redactCanaries(redactPatterns(text).text, canaries)),
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
@@ -212,6 +240,8 @@ export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRu
         });
         deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
     }
+    // Nothing is running between two results: this only closes the sequence.
+    await replays.return(undefined);
     if (stability && outcomes.length) await deps.step('stability:record', () => stability.record({ ...scope, runId: req.runId }, outcomes));
 }
 
@@ -244,6 +274,7 @@ export async function replayKeptChecks(run: RunScope, ready: ReadySides, t: Test
                     securityOf,
                     claims: { base: ready.base.claimId, pr: ready.pr.claimId },
                     pinnedImageId: ready.pinnedImageId,
+                    readyAt: ready.readyAt,
                     rounds: ready.rounds,
                     env: deps.env,
                     step: deps.step,
@@ -292,6 +323,17 @@ const cleanStatedIntents = (results: StatedIntentResult[], request: string) =>
 
 const checkOf = (p: IntentProbe): StatedIntentCheck => ({ probeId: p.probe.id, intent: p.intent, assertions: p.intentAssertions });
 
+/** A header that carries a credential (a bearer, a cookie, an API key or token). */
+const CREDENTIAL_HEADER = /^(?:authorization|proxy-authorization|cookie)$|token|api[-_]?key|auth/i;
+
+/**
+ * The probe was sent with a declared role or a credential header: a 401/403 to it is the app refusing that credential
+ * (stated-intent.ts). Read for an intent probe only: a planned twin pairs with one whatever its role, and a failure
+ * there would list a mismatch beside the intent probe's not tested.
+ */
+export const carriesCredential = (p: Probe): boolean =>
+    p.spec.kind === 'http' && (p.spec.role !== undefined || Object.keys(p.spec.headers ?? {}).some((name) => CREDENTIAL_HEADER.test(name)));
+
 /**
  * The intent probes (docs/runtime/intent-oracle.md), after the plan's probes
  * and the kept checks. One whose request a planned probe already sent is not
@@ -310,6 +352,25 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
     if (t.intentProbes.length) await phase(deps, req, 'intent_probes', { probes: t.intentProbes.length });
     const firstIndex = t.plan.probes.length + (req.keptChecks?.length ?? 0);
     const policy = stabilityPolicyFor([]);
+    const reworded: Array<{ at: number; read: (failed: ReadonlySet<string>, unplayed: ReadonlySet<string>) => void }> = [];
+    // Counted once, with the verdict it ends on.
+    const count = (at: number) => deps.metrics.recordVerdict(t.verdicts[at].verdict, { orgId: req.organizationId });
+    // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
+    const failedSoFar = () => new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
+    /** The probe the Run stopped at and the ones after it: sentences it never checked. */
+    const fromHere = (i: number): ReadonlySet<string> => new Set(t.intentProbes.slice(i).map((p) => p.probe.id));
+    let unplayed: ReadonlySet<string> = new Set();
+    const readAgain = (unplayed: ReadonlySet<string>) => {
+        const failed = failedSoFar();
+        for (const { at, read } of reworded) {
+            read(failed, unplayed);
+            count(at);
+        }
+        return failed;
+    };
+    // What this PR answered to the requests played before these ones, by route: it tells a wrong request from a promise not kept.
+    const answeredOnRoute = new Map<string, Array<{ base: number; pr: number }>>();
+    for (const { entryPoint, statusChange } of t.verdicts) if (statusChange) answeredOnRoute.set(entryPoint, [...(answeredOnRoute.get(entryPoint) ?? []), statusChange]);
     for (const [i, ip] of t.intentProbes.entries()) {
         // A request the plan already sent is read on that probe's rounds (below), not played again.
         if (t.plan.probes.some((p) => sameHttpRequest(p.probe, ip.probe))) continue;
@@ -320,10 +381,13 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 run: { runId: req.runId, attempt: req.attempt },
                 index: firstIndex + i,
                 probe,
+                // The sign-in or the data its planned request was sent with (planner/intent-author.ts servedRoutesOf).
+                ...(ip.given ? { given: givenWithRunIdentity(ip.given, ready.base.identity) } : {}),
                 intent: [check],
                 securityOf,
                 claims: { base: ready.base.claimId, pr: ready.pr.claimId },
                 pinnedImageId: ready.pinnedImageId,
+                readyAt: ready.readyAt,
                 rounds: ready.rounds,
                 env: deps.env,
                 step: deps.step,
@@ -337,28 +401,43 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
                 prior: [...t.allSteps],
                 stability: policy,
             }),
-        );
+        ).catch((e: unknown) => {
+            // The Run stops here (its time ended) and ends with what was decided: what waits is read again now. A sentence
+            // never checked may have failed, so on its route a reworded message is neither explained nor a regression.
+            readAgain(fromHere(i));
+            throw e;
+        });
         const { steps, lanes, responseDiff, statusChange } = replayed;
         t.allSteps.push(...steps);
         // A side that never answered after its resets: no verdict of this probe, none of the next ones.
         if (replayed.unreachable) {
             t.unreachable = replayed.unreachable;
+            unplayed = fromHere(i);
             break;
         }
-        const requestsOf = (side: 'base' | 'pr') => steps.filter((x) => x.side === side).flatMap((x) => x.requests ?? []);
         const proof = probeProofOf(steps, ip.probe.id, ready);
-        const entryPoint = coveredEntryPoint(ip.entryPoint, t.verdictEntryPoints, { base: requestsOf('base'), pr: requestsOf('pr') }, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
-        const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff: t.entryPoints.some((e) => e.id === entryPoint && e.added === true) });
+        const entryPoint = coverageOf(ip.entryPoint, t.verdictEntryPoints, steps, replayed.decision.verdict, { prCrashed: kindOf(proof.pr) === 'app_crashed' });
+        const addedByDiff = t.entryPoints.some((e) => e.id === entryPoint && e.added === true);
+        const added = decideNewEndpoint(replayed.decision, steps, { addedByDiff });
         const intended = decideIntendedChange(added, steps, { diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) });
         const skewed = skewedByIdentity(intended, ip.probe, ready.identityMismatch);
         const cleanLeaf = (text: string) => redactCanaries(redactPatterns(text).text, canaries);
-        const { decision, statedIntents, leaves } = decideStatedIntent(skewed, steps, [check], {
+        const reading = {
             mismatch: true,
+            entryPoint,
+            addedByDiff,
+            credentialed: carriesCredential(ip.probe),
             pinnedImageId: ready.pinnedImageId,
+            readyAt: ready.readyAt,
             clean: cleanLeaf,
             spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, entryPoint) }),
             ...(probe.spec.kind === 'http' && probe.spec.body ? { requestBody: probe.spec.body } : {}),
-        });
+        };
+        const read = decideStatedIntent(skewed, steps, [check], reading);
+        const elsewhere = read.decision.verdict === 'intent_mismatch' && !skewed.differingFields?.length && entryPoint !== 'unmapped'
+            ? refusedForAnotherReason(ip.intentAssertions, steps, answeredOnRoute.get(entryPoint) ?? [])
+            : undefined;
+        const { decision, statedIntents, leaves } = elsewhere ? { ...read, decision: { ...read.decision, verdict: 'inconclusive' as const, reason: elsewhere }, statedIntents: [] } : read;
         const intendedChange = decision.intendedChange?.map((c) => ({ ...c, base: redactPatterns(c.base).text, pr: redactPatterns(c.pr).text }));
         const exercised = exercisedOf(ip.probe.spec);
         t.verdicts.push({
@@ -367,7 +446,7 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             ...(exercised ? { exercised } : {}),
             verdict: decision.verdict,
             findingKind: decision.findingKind,
-            intent: decision.verdict === 'finding' ? (intendedChange ? 'intended' : 'unintended') : undefined,
+            ...firstIntentOf(decision, steps),
             reason: intendedChange ? redactPatterns(decision.reason).text : decision.reason,
             ...(intendedChange ? { intendedChange } : {}),
             differingFields: decision.differingFields,
@@ -385,12 +464,24 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
             source: 'intent',
             ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(ip.probe)) } : {}),
         });
-        deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+        // Read again below, once the other intent probes were played: a message it says is reworded may explain it.
+        const own = ownIntentCheckFor(ip);
+        if (decision.verdict === 'finding' && own.rewordings) {
+            const at = t.verdicts.length - 1;
+            reworded.push({ at, read: (failed, unplayed) => {
+                const again = routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, failed) ? undefined : decideStatedIntent(skewed, steps, [own], reading);
+                if (again?.decision.verdict === 'described_change') {
+                    const stated = cleanStatedIntents(again.statedIntents, intentRequestOf(ip.probe));
+                    t.verdicts[at] = routeFailedFor({ probe: ip.probe, entryPoint }, t.intentProbes, unplayed)
+                        ? withoutFinding(t.verdicts[at], 'inconclusive', ROUTE_NOT_ALL_CHECKED, stated)
+                        : withoutFinding(t.verdicts[at], 'described_change', again.decision.reason, stated);
+                }
+            } });
+        } else count(t.verdicts.length - 1);
     }
     // The planned probes: the plan's verdicts come first, in plan order. Each gets the checks of an intent probe of
     // its request, else the rules over response fields of those of its route, which only ever explain (kr-shop #12).
-    // An intent probe whose assertions failed on its own request: its route lends no value-dependent refusal (kr-shop #44).
-    const failedIntents = new Set(t.verdicts.filter((v) => v.source === 'intent' && v.statedIntents?.some((r) => r.failures.length > 0)).map((v) => v.probeId));
+    const failedIntents = readAgain(unplayed);
     for (const [index, planned] of t.plan.probes.entries()) {
         const v = t.verdicts[index];
         if (!v || v.probeId !== planned.probe.id) continue;
@@ -404,23 +495,35 @@ export async function replayIntentProbes(run: RunScope, ready: ReadySides, t: Te
         const steps = t.allSteps.filter((s) => ids.has(s.stepId));
         const { decision, statedIntents, leaves } = decideStatedIntent(v, steps, checks, {
             mismatch: false,
+            entryPoint: v.entryPoint,
+            addedByDiff: t.entryPoints.some((e) => e.id === v.entryPoint && e.added === true),
             pinnedImageId: ready.pinnedImageId,
             clean: (text) => redactCanaries(redactPatterns(text).text, canaries),
             spelled: leafSpelledByDiff({ diff: req.diff, reachableFiles: routeFilesOf(t.entryPoints, v.entryPoint) }),
             ...(planned.probe.spec.kind === 'http' && planned.probe.spec.body ? { requestBody: planned.probe.spec.body } : {}),
         });
         const explained = decision.verdict === 'described_change';
-        if (explainOnly && !explained) continue;
+        // A success whose body its text does not prove: not proven, so neither the finding nor a described change (unprovenSuccess).
+        const unproven = decision.verdict === 'inconclusive' && v.verdict !== 'inconclusive';
+        if (explainOnly && !explained && !unproven) continue;
         const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
         t.verdicts[index] = {
-            ...(explained ? rest : v),
+            ...(explained || unproven ? rest : v),
             verdict: decision.verdict,
             reason: decision.reason,
             ...(leaves ? { leafChanges: leaves } : {}),
             ...(statedIntents.length ? { statedIntents: cleanStatedIntents(statedIntents, intentRequestOf(planned.probe)) } : {}),
         };
-        if (explained) deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
+        if (explained || unproven) deps.metrics.recordVerdict(decision.verdict, { orgId: req.organizationId });
     }
+}
+
+const ROUTE_NOT_ALL_CHECKED = "the PR's text says this message changes, but the Run stopped before its other sentences about this route were checked";
+
+/** A finding its own sentence explains (a described change, or inconclusive when the Run could not check the rest), with nothing of the finding left on it. */
+function withoutFinding(v: TestedRun['verdicts'][number], verdict: 'described_change' | 'inconclusive', reason: string, statedIntents: TestedRun['verdicts'][number]['statedIntents']): TestedRun['verdicts'][number] {
+    const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;
+    return { ...rest, verdict, reason, statedIntents };
 }
 
 /**
@@ -436,7 +539,8 @@ function readBrowserIntents(run: RunScope, ready: ReadySides, t: TestedRun, inde
     if (!checks.length || !v) return;
     const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
     const steps = t.allSteps.filter((s) => ids.has(s.stepId));
-    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId });
+    const reads = readsOfPage(probe, t.plan.probes.map((p) => p.probe), t.allSteps, ready.pinnedImageId);
+    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId, files: run.req.diff.filter((f) => !isTestFile(f.path)), reads });
     if (!statedIntents.length) return;
     const explained = decision.verdict === 'described_change';
     const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;

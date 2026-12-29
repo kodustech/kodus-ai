@@ -314,6 +314,72 @@ describe("buildRunLog", () => {
         );
     });
 
+    it("the comparison's planned count includes the intent probes the plan did not have", () => {
+        const base = partlyTestedView();
+        const view = {
+            ...base,
+            phases: [
+                ...base.phases.map((p) =>
+                    p.phase === "replay"
+                        ? { ...p, counts: { ...p.counts, probes: 0 } }
+                        : p,
+                ),
+                {
+                    phase: "intent_probes",
+                    at: "2026-11-09T21:59:00.000Z",
+                    counts: { probes: 2 },
+                },
+            ],
+        };
+        const test = logOf(partlyTestedRun(), view).find((g) => g.id === "test")!;
+        expect(test.note).toMatch(/^2 checks planned/);
+        expect(test.lines.find((l) => l.id === "replay")?.text).toBe(
+            "2 checks planned",
+        );
+    });
+
+    it.each(["queued", "testing"] as const)(
+        "a %s Run with only its queued comment and open check has not reported yet",
+        (state) => {
+            const run = partlyTestedRun({
+                state,
+                publication: {
+                    postsToPullRequest: true,
+                    check: { status: "pending", at: "2026-11-09T21:57:00.000Z" },
+                    comment: { status: "pending", showing: "queued" },
+                    settled: false,
+                },
+            });
+            const view = {
+                ...partlyTestedView(),
+                states: [{ state: "queued" as const, at: "2026-11-09T21:57:00.000Z" }],
+                verdict: undefined,
+            };
+            const report = logOf(run, view).find((g) => g.id === "report")!;
+            expect(report.status).toBe("pending");
+        },
+    );
+
+    it("a live Run whose verdict is out is still reporting", () => {
+        const run = partlyTestedRun({
+            state: "testing",
+            publication: {
+                postsToPullRequest: true,
+                check: { status: "pending" },
+                comment: { status: "pending", showing: "reporting" },
+                settled: false,
+            },
+        });
+        const view = {
+            ...partlyTestedView(),
+            states: partlyTestedView().states.filter(
+                (s) => s.state !== "partly_tested",
+            ),
+        };
+        const report = logOf(run, view).find((g) => g.id === "report")!;
+        expect(report.status).toBe("running");
+    });
+
     it("the report says what reached the PR, retries included", () => {
         const report = logOf().find((g) => g.id === "report")!;
         expect(report.lines.map((l) => l.text)).toEqual([

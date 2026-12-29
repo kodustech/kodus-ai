@@ -1,9 +1,11 @@
 import { signalAccountRefusal } from './provider-account-signal';
+import { PREVIEW_CEILING_MINUTES } from '@libs/runtime/contracts/preview';
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
 import { isWarmKey } from '@libs/runtime/fleet/warm-host';
 import { isProviderError } from '@libs/runtime/fleet/provider-error';
+import { isPreviewHostKey, isRunHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import { settledCleanup } from '../shared/observability/degrade';
 import type { EgressHostsReader } from './egress-hosts';
@@ -11,7 +13,7 @@ import type { FleetMetrics } from './fleet-metrics';
 import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
 import { classHashOf, SPARE_RESUME_LIMIT_MS, type SpareHostStore } from './spare-hosts';
-import { ownFailureOf, SETUP_REFUSED_FAILURE } from './template/template-store';
+import { isPlatformBakeFailure, ownFailureOf, SETUP_REFUSED_FAILURE } from './template/template-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
 // workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
@@ -69,6 +71,8 @@ export interface SetupHostAdoption {
     providerId: string;
     /** What the host was created from: the environment's ready template, or the pool's cell base. */
     source: 'template' | 'base';
+    /** The pool's cell base when the host was created: its disk holds that base's cell. */
+    cellBase: string;
 }
 
 /**
@@ -84,7 +88,7 @@ export interface SetupHostAdopter {
      * The setup's host is gone and no build adopted it (it ended for any reason: nothing adopted it, the offer timed out, it
      * expired or failed, the pool is not adoptable): the build starts the old way, for the admitted image pools. Never throws.
      */
-    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source'>): Promise<void>;
+    ended(req: Omit<SetupHostAdoption, 'providerId' | 'source' | 'cellBase'>): Promise<void>;
 }
 
 /** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
@@ -92,12 +96,17 @@ export const ENVIRONMENT_FAILURE = 'bake_failed';
 /**
  * A build failure that is the environment's own: its setup did not bake, or the product refused its setup before it booted
  * anything (the download token, no commit, an unreadable recipe). Read under the `retries_stopped:<n>:` a stop puts in front,
- * which every third bake failure and every setup refusal carries.
+ * which every third bake failure and every setup refusal carries. A failed image bake after a ready setup (isPlatformBakeFailure,
+ * including the `bake_failed:<cell reason>` rows written before it had its own word) is Kodus's, never the environment's.
  */
 export const isEnvironmentFailure = (failed: string) => {
+    if (isPlatformBakeFailure(failed)) return false;
     const own = ownFailureOf(failed);
     return own.startsWith(ENVIRONMENT_FAILURE) || own.startsWith(SETUP_REFUSED_FAILURE);
 };
+
+/** A Run whose sides run on hosts of their own (`run:<org>/<run>/base` and `/pr`): a cold side cannot pass alone (run-orchestrator.ts coldPair). */
+const isSplitRunSide = (boundKey: string) => /^run:.+\/(base|pr)$/.test(boundKey);
 
 export interface PerRunTiming {
     /** Between provider reads while the host boots. */
@@ -232,6 +241,10 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             }
             const from = template ?? cellBaseOf(pool.hostClass) ?? null;
             if (!from && NEEDS_TEMPLATE.has(pool.provider)) throw new HostFailed('template_missing');
+            // The cell base the machine runs: the template was built on it (resolved by it), or the host boots from it. Kept on
+            // the host row, so a Run whose two sides got machines of different bases (a pool apply between them) is never compared.
+            const cellBase = cellBaseOf(pool.hostClass);
+            const createdPatch = (providerId: string) => ({ providerId, ...(cellBase ? { cellBase } : {}) });
             if (!providerId) {
                 // Known before anything else can fail: a host the provider made is always destroyed (v-core N9).
                 // A Run's or a suite shard's host made from its environment's template may resume a stopped spare of it (§7.0.2).
@@ -241,7 +254,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 // A create that waited for room: the host's own deadlines count from when it was made, not from when the Run asked.
                 startedAt = Math.max(startedAt, created.madeAt);
                 const made = providerId;
-                await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', createdPatch(made)), FLEET_STEP_RETRY);
                 if (created.spare) await d.step('spare.row', () => dropSpareRow(made, d), FLEET_STEP_RETRY);
             }
             const runningAt = await waitRunning(cur, providerId, provider, pool, startedAt, d, t);
@@ -262,7 +275,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 providerId = recreated.host.providerId;
                 startedAt = Math.max(startedAt, recreated.madeAt);
                 const made = providerId;
-                await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', createdPatch(made)), FLEET_STEP_RETRY);
                 d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
                 const replacedRunningAt = await waitRunning(cur, providerId, provider, pool, startedAt, dd, t);
                 if (!(await waitRegistered(cur, providerId, provider, pool, replacedRunningAt, dd, t))) throw new HostFailed('registration_timeout');
@@ -309,13 +322,13 @@ const isSetupKey = (boundKey: string) => boundKey.startsWith('setup:');
 /** How long a setup host asks the template build to adopt it while the setup's record has not settled: its claim is released a moment before the record is saved. */
 export const ADOPT_WAIT_MS = 10 * 60_000;
 
-/** A Run's bound key (`run:<org>/<run>`); a suite shard's host never waits for a template (e2e-suites.md section 5). */
+/** A Run's bound key (`run:<org>/<run>`) or a preview's, which has its shape; a suite shard's host never waits for a template (e2e-suites.md section 5). */
 const RUN_BOUND_PREFIX = 'run:';
 
 /** A Run of the pool still asks for a machine: its demand has no host yet, or its host was asked for and has no machine (it waits for room or its template). */
 async function runWaitsForMachine(poolId: string, d: PerRunHostDeps): Promise<boolean> {
     for (const demand of await d.store.openDemand(poolId)) {
-        if (!demand.boundKey.startsWith(RUN_BOUND_PREFIX)) continue;
+        if (!isRunHostKey(demand.boundKey)) continue;
         if (!demand.hostId) return true;
         const host = await d.store.host(demand.hostId);
         if (host && host.state === 'requested' && !host.providerId) return true;
@@ -333,7 +346,7 @@ class RunNoLongerAsks extends Error {}
  * The environment's template is being built (the Run that triggered it, or an earlier one, started it): the host is not
  * made yet. The Run's demand stays unmet, so its acquire keeps getting `no_capacity` (hostStarting) and waits within the
  * Run's own budget; checked every `serveCheckMs`, durable. When the build ends ready the host starts from it; when it ends
- * failed with the environment's own failure (`bake_failed`) the demand fails `template_failed` (the Run says the environment's setup failed; the pool's breaker is not touched), and any other failure boots cold; when the Run stops asking,
+ * failed with the environment's own failure (`bake_failed`) the demand fails `template_failed` (the Run says the environment's setup failed; the pool's breaker is not touched), a failed image bake (Kodus's) fails a Run split per side `template_unavailable` and boots a shared pair cold, and any other failure boots cold; when the Run stops asking,
  * or `maxRunMinutes` pass, nothing more is waited for (the host then builds cold, as before).
  */
 async function waitForTemplate(
@@ -357,6 +370,7 @@ async function waitForTemplate(
                 // cell base does not: the trigger built again, and this Run waits above). A cold boot on the Run's own host can never
                 // pass (a cold pair needs both sides on one cell, run-orchestrator.ts coldPair): the Run is told now, not after two VMs.
                 if (s.build && isEnvironmentFailure(s.build.failed)) throw new HostFailed('template_failed');
+                platformBakeFailed(s.build);
                 // A template that is simply absent, or a platform failure from before this Run, keeps the cold boot.
                 return { template: null, waitedMs };
             }
@@ -365,12 +379,25 @@ async function waitForTemplate(
             if (ready) return { template: ready, waitedMs };
             // Only the environment's own failure (its setup did not bake or was refused) is told to the Run; a platform failure (provider, save, watchdog) boots cold as before.
             if (s.build && isEnvironmentFailure(s.build.failed)) throw new HostFailed('template_failed');
+            platformBakeFailed(s.build);
             return { template: null, waitedMs };
         }
         if (!s.asked) throw new RunNoLongerAsks();
         if (s.now - startedAt >= pool.perRun.maxRunMinutes * 60_000) return { template: null, waitedMs };
         await d.sleep(t.serveCheckMs);
         waitedMs = s.now - startedAt + t.serveCheckMs;
+    }
+
+    /**
+     * The image bake failed on Kodus's side (isPlatformBakeFailure): never the environment's setup. A Run whose pair shares this host
+     * boots it cold; a Run split per side cannot pass with a cold side, so its demand ends `template_unavailable` now (Kodus's
+     * words, the build is tried again by itself) instead of after two cold VMs. The alarm is the build's own log (template.bake_failed),
+     * once per failure: not one per host of every Run while the build waits.
+     */
+    function platformBakeFailed(build: 'building' | { failed: string } | null) {
+        if (!build || build === 'building' || !isPlatformBakeFailure(build.failed) || !isSplitRunSide(input.boundKey)) return;
+        d.log?.('fleet.host.template_unavailable', { hostId: input.hostId, poolId: input.poolId, boundKey: input.boundKey, failure: build.failed });
+        throw new HostFailed('template_unavailable');
     }
 }
 
@@ -428,8 +455,9 @@ async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: Pe
     const writes: Array<[string, () => Promise<void>]> = [
         ['demand.fail', () => d.store.failDemand(poolId, boundKey, failure)],
         // The environment's own setup failure is the environment's, not the pool's: it never trips the breaker every tenant shares.
-        // Nor is a full provider account: the host waited for room to its deadline, and every tenant would share the breaker's 5 min of no hosts.
-        ...(failure === 'template_failed' || room ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
+        // Nor is a template Kodus could not bake (one environment's image, not the pool's hosts), nor a full provider account: the
+        // host waited for room to its deadline, and every tenant would share the breaker's 5 min of no hosts.
+        ...(failure === 'template_failed' || failure === 'template_unavailable' || room ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
         ['host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: failure })],
     ];
     let first: unknown;
@@ -463,9 +491,9 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
     let madeAt = startedAt;
     let waitedForRoom = false;
     for (let attempt = 0; ; attempt++) {
-        const yields = waitedForRoom && !boundKey.startsWith(RUN_BOUND_PREFIX);
+        const yields = waitedForRoom && !isRunHostKey(boundKey);
         const r = await d.step(`create:${attempt}`, async () => {
-            // A suite shard's host that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
+            // A suite shard's host (or a preview's) that waits for room leaves it to a Run of the pool that waits for a machine (the reconcile
             // pass orders the same way): the room a host's end frees goes to the Run, and the shard asks again a wait later.
             if (yields && (await runWaitsForMachine(poolId, d))) {
                 d.log?.('fleet.host.yields_to_run', { hostId, poolId, attempt });
@@ -738,7 +766,10 @@ async function waitRegistered(cur: PerRunHostInput, providerId: string, provider
  * and the teardown below ends it once the row ends, whatever the build's outcome.
  */
 async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvider, providerId: string, startedAt: number, d: PerRunHostDeps, t: PerRunTiming, adopt?: { source: 'template' | 'base'; adopted: boolean }): Promise<PerRunOutcome> {
-    const until = startedAt + pool.perRun.maxRunMinutes * 60_000;
+    // A preview has its own limit, whatever a Run's is here. It counts from the app being up, this one from the host's create: the boot between them is added.
+    const until = isPreviewHostKey(input.boundKey)
+        ? startedAt + Math.max(pool.perRun.maxRunMinutes, PREVIEW_CEILING_MINUTES) * 60_000 + (bootTimeoutSeconds(pool.perRun) + pool.perRun.registrationTimeoutSeconds) * 1000
+        : startedAt + pool.perRun.maxRunMinutes * 60_000;
     const ttl = hostTtlSecondsOf(pool.hostClass);
     let lastExtend = startedAt;
     let waitingSince: number | undefined;
@@ -778,7 +809,7 @@ async function serve(input: PerRunHostInput, pool: HostPool, provider: HostProvi
         if (adopt && !adopt.adopted && !s.asked && s.claims === 0 && s.pushes === 0) {
             waitingSince ??= s.now;
             if (s.now - waitingSince <= ADOPT_WAIT_MS) {
-                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source }), FLEET_STEP_RETRY);
+                const answer = await d.step(`adopt:${i}`, () => d.adopter!.adopt({ organizationId: input.organizationId, environmentId: input.environmentId ?? '', poolId: input.poolId, boundKey: input.boundKey, hostId: input.hostId, providerId, source: adopt.source, cellBase: cellBaseOf(pool.hostClass) ?? '' }), FLEET_STEP_RETRY);
                 if (answer === 'adopted' || answer === 'wait') {
                     adopt.adopted = answer === 'adopted';
                     await d.sleep(t.serveCheckMs);

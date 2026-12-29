@@ -1,9 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 
-import {
-    IntegrationCategory,
-    PlatformType,
-} from '@libs/core/domain/enums';
+import { IntegrationCategory, PlatformType } from '@libs/core/domain/enums';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { GithubService } from '@libs/platform/infrastructure/adapters/services/github/github.service';
@@ -110,7 +107,21 @@ describe('CloneParamsResolver × real platform adapters (self-managed host)', ()
         );
 
         return {
-            resolver: new CloneParamsResolverService(codeManagementService),
+            resolver: new CloneParamsResolverService(codeManagementService, {
+                // The workspace selected the repository on its connection.
+                findAllOfTeamByConfigKey: jest.fn(async () =>
+                    connected
+                        ? [
+                              {
+                                  integration: { uuid: 'int-1' },
+                                  configValue: [
+                                      { id: '42', name: 'group/repo' },
+                                  ],
+                              },
+                          ]
+                        : [],
+                ),
+            } as any),
             codeManagementService,
             integrationService,
         };
@@ -192,9 +203,7 @@ describe('CodeManagementService.getCloneParams (platform not supplied)', () => {
             })),
             findOne: jest
                 .fn()
-                .mockResolvedValue(
-                    connected ? { platform: connected } : null,
-                ),
+                .mockResolvedValue(connected ? { platform: connected } : null),
             getPlatformAuthDetails: jest.fn().mockResolvedValue({
                 accessToken: 'oauth-token',
                 authMode: AuthMode.OAUTH,

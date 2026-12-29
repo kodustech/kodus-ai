@@ -279,6 +279,8 @@ export function envErrorEvidence(e: EnvError): { code: EnvError['code']; reason:
             return { code: e.code, reason: "the claim's cell cannot take files; nothing was written" };
         case 'upload_failed':
             return { code: e.code, reason: `the upload wrote nothing: ${e.reason}` };
+        case 'snapshot_unavailable':
+            return { code: e.code, reason: "the claim's cell kept no memory snapshot; nothing was lost" };
     }
 }
 

@@ -11,10 +11,11 @@ import { createLogger } from '@libs/core/log/logger';
 import type { RunTargetWorkspaceRef } from '@libs/runtime-publish/domain/run-target';
 import { DIFF_TRUNCATED_MARKER_PATH, RuntimeRunRequestedSchema, type RuntimeRunRequested } from '@libs/runtime/run';
 import type { RunWorkspaceRepository } from '@libs/runtime/run/run-messages';
+import type { EnvironmentRecipeRecord } from '@libs/runtime/run/environment-setup';
 import type { ForkApprovalTokens } from '@libs/runtime/contracts/runtime-commands';
 import type { PartlyTestedCheck } from '@libs/runtime/contracts/enums';
 
-import { forkMayRunUnheld, forkRunMaxTokens } from '../domain/fork-policy';
+import { forkMayRunUnheld } from '../domain/fork-policy';
 import { RUN_TOKEN_DEFAULT_TTL_SECONDS, signRunToken } from '../domain/run-token';
 import {
     RUNTIME_API_CONFIG,
@@ -29,6 +30,7 @@ import {
     type EnvironmentRepository,
     type KeptCheckStore,
     type LinkedTask,
+    type OrgTeam,
     type ProductEnvironment,
     type PullRequestDiff,
     type PullRequestHead,
@@ -44,6 +46,7 @@ import { sealForRuntime } from './secret-sealer';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { RuntimePullRequestDescriptions } from './pr-author-description.service';
 import { isAgentAuthor } from './agent-author';
+import { parseRecipe } from '@libs/runtime/protocol/recipe';
 
 /** A branch name the request may carry (what the report says a repository ran from), or nothing. */
 const branchOf = (branch: string | undefined) => (branch && branch.length <= 256 ? { branch } : {});
@@ -87,6 +90,42 @@ export class EnvironmentNotPreparedException extends ConflictException {
     }
 }
 
+const RECIPE_COMPOSE_MAX_BYTES = 262_144;
+
+/** A recipe path as the repository names it: no leading `./`. */
+const repoPath = (path: string) => path.replace(/^(?:\.\/)+/, '');
+
+/**
+ * The PR's base commit lacks a compose file the environment's recipe names (the recipe comes from the default branch, the
+ * base side boots the PR's base commit): a base from before the recipe cannot boot, and its failure would read as one
+ * on main. The trigger answers it with its own reason (`base_predates_recipe`).
+ */
+export class BasePredatesRecipeException extends ConflictException {
+    constructor() {
+        super("This pull request's base predates the environment's recipe; once its base branch has the recipe's compose files, update the branch");
+    }
+}
+
+/**
+ * A compose file the environment's recipe names differs between the PR's base commit and its head (or is at one only),
+ * and the PR does not change it: the base branch moved the environment since this branch was made, so the two sides
+ * would boot different environments and the difference would read as the PR's. The trigger answers it with its own
+ * reason (`base_environment_changed`).
+ */
+export class BaseEnvironmentChangedException extends ConflictException {
+    /** @param path The compose file that differs, as the repository names it. */
+    constructor(readonly path: string) {
+        super(`The base's environment changed since this branch (${path}); update the branch`);
+    }
+}
+
+/** The environment and the commits of a Run's primary repository, so its download tokens carry the recipe's submodules. */
+export interface RunCheckout {
+    environmentId: string;
+    baseSha: string;
+    headSha: string;
+}
+
 @Injectable()
 export class RuntimeRunRequestBuilder {
     private readonly logger = createLogger(RuntimeRunRequestBuilder.name);
@@ -118,7 +157,7 @@ export class RuntimeRunRequestBuilder {
         // Kept for the constructor's order only: a Run request carries no suite any more (Proof and Proof Flows are separate, 2026-12-08).
         @Optional()
         @Inject(RuntimeSuiteInputs)
-        private readonly suiteInputs?: RuntimeSuiteInputs,
+        suiteInputs?: RuntimeSuiteInputs,
         // Optional: a builder made without it sends the body as the Git API answered it.
         @Optional()
         @Inject(RuntimePullRequestDescriptions)
@@ -191,19 +230,29 @@ export class RuntimeRunRequestBuilder {
         if (!environment?.imageId) {
             throw new EnvironmentNotPreparedException();
         }
+        // A simulation runs past PRs, merged or closed, that nobody can update: the check's answer would ask for the impossible.
+        if (input.trigger !== 'simulate' && own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe))) {
+            throw new BasePredatesRecipeException();
+        }
         const members = await this.membersOf(env, own.repositoryId);
         const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha, baseSha: head.baseSha }));
+        const changedOnBase = input.trigger !== 'simulate' && own.repositoryId === env.repositoryId ? await this.environmentChangedOnBase({ ...orgTeam, ...repo }, head, diff, environment.servingRecipe?.recipe) : undefined;
+        if (changedOnBase) {
+            throw new BaseEnvironmentChangedException(changedOnBase);
+        }
         const now = this.now();
-        const maxTokens = this.maxTokensFor(head.fork);
+        const maxTokens = this.config.llmBudget.perRun;
         // Every commit is pinned before any token is minted: a repository Kodus cannot read stops the Run with nothing issued.
         const pins = members.length > 1 ? await this.pinWorkspace({ ...orgTeam, members, own: own.repositoryId, head, pinned: input.workspace }) : undefined;
-        const tokens = await this.mintTokens({ ...orgTeam, ...repo, runId, attempt, prNumber, fork: head.fork });
+        // The environment's primary repository carries the recipe's submodules: their tokens ride with its own (submodule-tokens.ts).
+        const checkout = own.repositoryId === env.repositoryId ? { environmentId: env.environmentId, baseSha: head.baseSha, headSha: head.headSha } : undefined;
+        const tokens = await this.mintTokens({ ...orgTeam, ...repo, runId, attempt, prNumber, fork: head.fork, checkout });
         const linked = await this.linkedTasksOf({ ...orgTeam, repositoryName: repo.repositoryName, head });
         // The author's own words, even when the code review replaced the body with Kody's summary (intent-oracle.md).
         const description = this.descriptions
             ? await this.descriptions.forRun({ organizationId: env.organizationId, repositoryId: own.repositoryId, prNumber }, head.description)
             : head.description;
-        const workspace = pins ? await this.sealWorkspace({ ...orgTeam, pins, runId }) : undefined;
+        const workspace = pins ? await this.sealWorkspace({ ...orgTeam, pins, runId, environmentId: env.environmentId }) : undefined;
         const ownMember = members.find((m) => m.repositoryId === own.repositoryId);
         const fullName =
             input.repositoryFullName ??
@@ -217,6 +266,7 @@ export class RuntimeRunRequestBuilder {
         const grants = await this.bindings?.pin(env, runId, !head.fork && !botAuthored(head) && input.trigger !== 'external_finding', environment.configurationRevision);
         return RuntimeRunRequestedSchema.parse({
             ...(grants?.roles ? { configuredRoles: grants.roles } : {}),
+            ...(grants?.logins ? { configuredLogins: grants.logins } : {}),
             ...(grants?.app ? { appCredentials: grants.app } : {}),
             runId,
             attempt,
@@ -249,10 +299,11 @@ export class RuntimeRunRequestBuilder {
                 imageId: environment.imageId,
                 ...(environment.setupKey ? { setupKey: environment.setupKey } : {}),
                 expose: environment.expose ?? [],
+                ...(environment.services?.length ? { services: environment.services } : {}),
             },
             ...diffForRun(diff),
             ...tokens,
-            budget: { maxTokens },
+            ...(maxTokens === undefined ? {} : { budget: { maxTokens } }),
             // The org's setting as it is now: the Run is judged by it even if the org changes it later.
             ...(exercisedThreshold !== undefined ? { exercisedLinesThresholdPercent: exercisedThreshold } : {}),
             // Only the org's neutral fallback travels: absent, the Run's partly tested check needs action (the default).
@@ -378,6 +429,7 @@ export class RuntimeRunRequestBuilder {
         organizationId: string;
         teamId: string;
         runId: string;
+        environmentId: string;
         pins: Awaited<ReturnType<RuntimeRunRequestBuilder['pinWorkspace']>>;
     }): Promise<RunWorkspaceRepository[]> {
         return Promise.all(
@@ -385,7 +437,8 @@ export class RuntimeRunRequestBuilder {
                 const entry = { repositoryId: member.repositoryId, fullName: member.fullName, alias: member.alias, role: member.role, ...ref };
                 if (ref.source === 'pull_request') return entry;
                 const repo = { organizationId: input.organizationId, teamId: input.teamId, repositoryId: member.repositoryId, repositoryName: member.repositoryName };
-                const [base, pr] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+                const side = (sha: string) => (member.role === 'primary' ? { checkout: { commits: [sha], environmentId: input.environmentId } } : {});
+                const [base, pr] = await Promise.all([this.repoTokens.issue({ ...repo, ...side(ref.baseSha) }), this.repoTokens.issue({ ...repo, ...side(ref.headSha) })]);
                 return {
                     ...entry,
                     sealedRepoToken: sealForRuntime(this.config, base, input.runId),
@@ -416,7 +469,8 @@ export class RuntimeRunRequestBuilder {
                 const member = members.find((m) => m.repositoryId === ref.repositoryId);
                 if (!member) return undefined;
                 const repo = { organizationId: input.env.organizationId, teamId: input.env.teamId, repositoryId: member.repositoryId, repositoryName: member.repositoryName };
-                const [base, pr] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+                const side = (sha: string) => (member.role === 'primary' ? { checkout: { commits: [sha], environmentId: input.env.environmentId } } : {});
+                const [base, pr] = await Promise.all([this.repoTokens.issue({ ...repo, ...side(ref.baseSha) }), this.repoTokens.issue({ ...repo, ...side(ref.headSha) })]);
                 return { repositoryId: member.repositoryId, sealedRepoToken: sealForRuntime(this.config, base, input.runId), sealedPrRepoToken: sealForRuntime(this.config, pr, input.runId) };
             }),
         );
@@ -438,6 +492,7 @@ export class RuntimeRunRequestBuilder {
         attempt: number;
         prNumber: number;
         fork: boolean;
+        checkout?: RunCheckout;
     }): Promise<Pick<RuntimeRunRequested, 'repoToken' | 'prRepoToken' | 'runToken'>> {
         const { repoToken, prRepoToken } = await this.mintRepoTokens(input);
         const runToken = signRunToken(
@@ -448,7 +503,7 @@ export class RuntimeRunRequestBuilder {
                 teamId: input.teamId,
                 repositoryId: input.repositoryId,
                 prNumber: input.prNumber,
-                maxTokens: this.maxTokensFor(input.fork),
+                ...(this.config.llmBudget.perRun === undefined ? {} : { maxTokens: this.config.llmBudget.perRun }),
                 ...(input.fork ? { fork: true as const } : {}),
                 exp: Math.floor(this.now().getTime() / 1000) + RUN_TOKEN_DEFAULT_TTL_SECONDS,
             },
@@ -462,17 +517,79 @@ export class RuntimeRunRequestBuilder {
      * runId: a fork approval, and a Run whose own expired while it waited for
      * room on a cell (POST /internal/runtime/run-repo-tokens).
      */
-    async mintRepoTokens(input: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string; runId: string }): Promise<{ repoToken: string; prRepoToken: string }> {
+    async mintRepoTokens(input: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string; runId: string; checkout?: RunCheckout }): Promise<{ repoToken: string; prRepoToken: string }> {
         this.ensureTokenConfig();
         const repo = { organizationId: input.organizationId, teamId: input.teamId, repositoryId: input.repositoryId, repositoryName: input.repositoryName };
-        // One per side: each claim revokes the token it fetched with.
-        const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+        const c = input.checkout;
+        const side = (sha: string) => (c ? { checkout: { commits: [sha], environmentId: c.environmentId } } : {});
+        // One per side: each claim revokes the token it fetched with. With `checkout`, each bundles the submodules its commit pins.
+        const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue({ ...repo, ...(c ? side(c.baseSha) : {}) }), this.repoTokens.issue({ ...repo, ...(c ? side(c.headSha) : {}) })]);
         return { repoToken: sealForRuntime(this.config, repoToken, input.runId), prRepoToken: sealForRuntime(this.config, prRepoToken, input.runId) };
     }
 
-    /** A fork's code runs on a smaller LLM budget than the plan's per-Run one (ADR-030). */
-    private maxTokensFor(fork: boolean): number {
-        return fork ? forkRunMaxTokens(this.config.llmBudget.perRun) : this.config.llmBudget.perRun;
+    /**
+     * Whether a compose file the serving recipe names is absent at the PR's base commit. A file the claim lays itself is
+     * never looked for: Kody's authored `files` and a committed recipe's `.kodus/` `buildFiles` reach both sides from the
+     * setup's record (recipe-for-claim.ts), so a base without them still boots. False whenever it cannot be told (no
+     * recipe, no compose file named, a platform that cannot read it, a Git failure): the Run goes on as before.
+     */
+    private async recipeMissingAtBase(
+        target: OrgTeam & { repositoryId: string; repositoryName: string; sha: string },
+        recipe: Pick<EnvironmentRecipeRecord, 'state' | 'content' | 'files' | 'buildFiles'> | undefined,
+    ): Promise<boolean> {
+        const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
+        if (!parsed?.ok) return false;
+        // What recipeForClaimOf lays: Kody's files, else the committed recipe's build files, and only for a recipe found.
+        const laidFiles = recipe?.state === 'found' ? (recipe.files?.length ? recipe.files : (recipe.buildFiles ?? [])) : [];
+        const laid = new Set(laidFiles.map((f) => repoPath(f.path)));
+        try {
+            for (const file of parsed.recipe.composeFiles) {
+                const path = repoPath(file);
+                if (laid.has(path)) continue;
+                const text = await this.git.readFileAtCommit({ ...target, path, maxBytes: RECIPE_COMPOSE_MAX_BYTES });
+                if (text === null) return true;
+            }
+        } catch (error) {
+            this.logger.warn({ message: 'Runtime: the recipe could not be read at the base commit; the Run goes on', context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * The first compose file the serving recipe names that differs between the PR's base and head commits (text, or
+     * present at one only) while the PR does not change it. Files the claim lays itself are the same on both sides and are
+     * skipped. Undefined whenever it cannot be told: no recipe, a changed-files list that may be incomplete (fewer files
+     * than the provider counts; with no count, a cut diff, though a cut patch alone keeps every path), a fork's head that
+     * answers no file (its commits may not be readable with the base repository's token), a platform that cannot read a
+     * file, a Git failure. The Run goes on as before.
+     */
+    private async environmentChangedOnBase(
+        target: OrgTeam & { repositoryId: string; repositoryName: string },
+        head: Pick<PullRequestHead, 'baseSha' | 'headSha' | 'changedFilesCount' | 'fork'>,
+        diff: PullRequestDiff,
+        recipe: Pick<EnvironmentRecipeRecord, 'state' | 'content' | 'files' | 'buildFiles'> | undefined,
+    ): Promise<string | undefined> {
+        const parsed = recipe?.content ? parseRecipe(recipe.content) : undefined;
+        if (!parsed?.ok) return undefined;
+        if (head.changedFilesCount !== undefined ? head.changedFilesCount > diff.files.length : diff.truncated) return undefined;
+        const changed = new Set([...diff.files.map((f) => repoPath(f.path)), ...(diff.removedFiles ?? []).map(repoPath)]);
+        const laidFiles = recipe?.state === 'found' ? (recipe.files?.length ? recipe.files : (recipe.buildFiles ?? [])) : [];
+        const laid = new Set(laidFiles.map((f) => repoPath(f.path)));
+        try {
+            for (const file of parsed.recipe.composeFiles) {
+                const path = repoPath(file);
+                if (laid.has(path) || changed.has(path)) continue;
+                const [base, atHead] = await Promise.all([head.baseSha, head.headSha].map((sha) => this.git.readFileAtCommit({ ...target, sha, path, maxBytes: RECIPE_COMPOSE_MAX_BYTES })));
+                if (base === 'unsupported_platform' || atHead === 'unsupported_platform') return undefined;
+                if (atHead === null && head.fork) continue;
+                if (base !== atHead) return path;
+            }
+        } catch (error) {
+            this.logger.warn({ message: "Runtime: the recipe's compose files could not be compared at the base and head; the Run goes on", context: RuntimeRunRequestBuilder.name, error: error as Error, metadata: { organizationId: target.organizationId, repositoryId: target.repositoryId } });
+            return undefined;
+        }
+        return undefined;
     }
 
     private ensureTokenConfig(): void {

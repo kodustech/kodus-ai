@@ -45,6 +45,19 @@ func TestRefusedDestination(t *testing.T) {
 	if got := RefusedDestination(net.ParseIP("169.254.169.254"), all); got != "link_local" {
 		t.Errorf("metadata inside an owned network: %q", got)
 	}
+	// Azure's wire server has a public-looking address and answers a VM as
+	// the metadata service does: it used to pass as any internet host. It is
+	// refused in every spelling, inside a network the cell owns too.
+	for _, ip := range []string{"168.63.129.16", "::ffff:168.63.129.16", "64:ff9b::a83f:8110"} {
+		for _, internal := range [][]*net.IPNet{own, all} {
+			if got := RefusedDestination(net.ParseIP(ip), internal); got != "special_address" {
+				t.Errorf("%s: %q, want special_address", ip, got)
+			}
+		}
+	}
+	if got := RefusedDestination(net.ParseIP("168.63.129.17"), own); got != "" {
+		t.Errorf("the address next to the platform's: %q", got)
+	}
 	if _, err := ParseCIDRs("10.0.0.0/33"); err == nil {
 		t.Error("bad cidr accepted")
 	}

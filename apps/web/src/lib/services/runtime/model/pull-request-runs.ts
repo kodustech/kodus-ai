@@ -1,6 +1,14 @@
 import type { ResponseDiff, RunState, VerdictState } from "../contracts";
 import { shortSha } from "../format";
-import { isTerminalRunState, runStateLabel, type Tone } from "../labels";
+import {
+    isTerminalRunState,
+    isUnreachableOnly,
+    runOutcomeLabel,
+    runOutcomeTone,
+    runStateLabel,
+    verdictChipLabel,
+    type Tone,
+} from "../labels";
 import { baseVersionLabel } from "./base-version";
 import { stillWaitingForCapacity } from "./capacity-wait";
 
@@ -41,6 +49,10 @@ export type PrRunView = {
     /** 5xx on endpoints the PR adds: not regressions, though the Run fails. Absent when none. */
     newEndpointErrors?: number;
     probes: number;
+    /** The PR's entry points a probe compared on both versions (the Run page's tested count); absent from an older API. */
+    tested?: number;
+    /** The Run's check (the Run page's and the Runs list's), read for "Review as code"; absent from an older API. */
+    check?: { conclusion: string; title: string };
     bootFailureSide?: "base" | "pr";
     firstRegression?: PrRunFirstRegression;
 };
@@ -235,15 +247,21 @@ export const runCell = (
         };
     return {
         kind: "other",
-        label: runStateLabel(run.state),
-        tone:
-            run.state === "partly_tested"
-                ? "alert"
-                : run.state === "timed_out" || run.state === "errored"
-                  ? "warning"
-                  : run.state === "halted"
-                    ? "danger"
-                    : "neutral",
+        // The Run page's chip words (verdictChipLabel): "Nothing tested" for a partly tested Run that compared no path,
+        // "Review as code" (neutral) where its check says no request reaches what is left.
+        label:
+            run.tested === undefined
+                ? runOutcomeLabel(run)
+                : verdictChipLabel(run.state, run.tested, run.check),
+        tone: isUnreachableOnly(run)
+            ? runOutcomeTone(run)
+            : run.state === "partly_tested"
+              ? "alert"
+              : run.state === "timed_out" || run.state === "errored"
+                ? "warning"
+                : run.state === "halted"
+                  ? "danger"
+                  : "neutral",
         runId: run.runId,
         ...extra,
     };

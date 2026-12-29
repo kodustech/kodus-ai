@@ -1,3 +1,4 @@
+import type { EnvironmentScope } from './environment-scope';
 import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { KeptCheckOutcomeKind, KeptCheckProbe, KeptCheckStaleReason } from '@libs/runtime/contracts/kept-check';
@@ -62,14 +63,18 @@ export type { RunProjectionReader, RunStreamStore, RuntimeRunProjection };
  * in-memory one of the tests) is read with `list`.
  */
 export type RunSummaryReader = RunProjectionReader & {
-    listSummaries?(filter: RunListFilter, reportFields: readonly string[]): Promise<RuntimeRunProjection[]>;
+    /** `eachFields`: of each object of these report arrays (`findings`, `probes`), only these keys, so a count reads two keys and not the evidence. */
+    listSummaries?(filter: RunListFilter, reportFields: readonly string[], eachFields?: RunReportEachFields): Promise<RuntimeRunProjection[]>;
     /** get() of one org's Run with only these report fields (none: its columns only). */
     getSummary?(runId: string, scope: RunScope, reportFields: readonly string[]): Promise<RuntimeRunProjection | null>;
 };
 
+/** Report arrays of the projection a summary may pick keys from, and the keys of each object it reads. */
+export type RunReportEachFields = Partial<Record<'findings' | 'probes', readonly string[]>>;
+
 /** `listSummaries` when the reader has it, else `list` (whole reports). */
-export const listRunSummaries = (reader: RunSummaryReader, filter: RunListFilter, reportFields: readonly string[]) =>
-    reader.listSummaries ? reader.listSummaries(filter, reportFields) : reader.list(filter);
+export const listRunSummaries = (reader: RunSummaryReader, filter: RunListFilter, reportFields: readonly string[], eachFields?: RunReportEachFields) =>
+    reader.listSummaries ? reader.listSummaries(filter, reportFields, eachFields) : reader.list(filter);
 /** @deprecated the API holds a RunProjectionReader; the writer belongs to the runtime-worker. */
 export type { RunProjectionStore };
 
@@ -244,6 +249,8 @@ export interface RuntimeEnvironmentRef {
     /** Current image and exposed services, when the reader knows them. */
     imageId?: string;
     expose?: RuntimeRunRequested['environment']['expose'];
+    /** The compose services the serving setup recorded, with where their code lives; absent on an older setup. */
+    services?: RuntimeRunRequested['environment']['services'];
 }
 
 export interface RuntimeEnvironmentReader {
@@ -344,6 +351,13 @@ export interface RuntimeGitPort {
     /** Whether the Git identity belongs to the org of the integration; undefined when the platform cannot say (which denies). */
     isOrganizationMember(input: OrgTeam & { identity: GitIdentity }): Promise<boolean | undefined>;
     /**
+     * Whether the PR holds this comment, written by this identity, as a Runtime command: a webhook may not be signed,
+     * so who asked is read back from the Git API. undefined when the platform cannot say (which denies).
+     */
+    isCommandByIdentity(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string; identity: GitIdentity },
+    ): Promise<boolean | undefined>;
+    /**
      * The newest open, non-fork pull request of the repository whose source
      * branch is `branch`, with its shas, or null when there is none: the PR a
      * paired repository of a multi-repository Run boots (pair_branches).
@@ -368,6 +382,10 @@ export interface RuntimeGitPort {
     compareWithMain?(
         input: OrgTeam & { repositoryId: string; repositoryName: string; main: string; head: string },
     ): Promise<{ mergeBase: string; behindBy: number } | null | 'unsupported_platform'>;
+    /** The last commits that changed `path`, newest first, up to `sha`. `unsupported_platform` when this platform cannot say. Throws on a Git API failure. */
+    listFileCommits?(
+        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; limit: number },
+    ): Promise<Array<{ sha: string; date?: string; message: string }> | null | 'unsupported_platform'>;
     /**
      * An "eyes" reaction on the PR comment that asked for a Run, so the asker sees it was heard. A platform without comment
      * reactions (Bitbucket, Azure Repos) does nothing. May throw; the caller treats it as best effort.
@@ -384,6 +402,11 @@ export interface RuntimeGitPort {
         input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'>;
     /**
+     * The commit the submodule gitlink at `path` pins in commit `sha`, null when that path is not a submodule there, and
+     * `unsupported_platform` when this platform cannot read it here. Throws on a Git API failure.
+     */
+    readSubmoduleAtCommit?(input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string }): Promise<{ sha: string } | null | 'unsupported_platform'>;
+    /**
      * Several files at one commit, each answered as readFileAtCommit would
      * (text, null when not there), in as few Git API calls as the platform
      * allows (GitHub: one GraphQL query per 50 files). `unsupported_platform`
@@ -391,7 +414,15 @@ export interface RuntimeGitPort {
      * failure or a file larger than maxBytes.
      */
     readFilesAtCommit?(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+        input: OrgTeam & {
+            repositoryId: string;
+            repositoryName: string;
+            paths: string[];
+            sha: string;
+            maxBytes: number;
+            /** Counts the files read one call each because the batch did not settle them (a platform with no batch read): the caller bounds its reads by it. */
+            singleReads?: { count: number };
+        },
     ): Promise<Map<string, string | null> | 'unsupported_platform'>;
     /**
      * Every file path of the repository at an exact commit, from the
@@ -482,7 +513,34 @@ export interface RuntimeRepoTokenIssuer {
      * an org connected with a PAT a source ticket (`run/source-ticket.ts`),
      * never the PAT.
      */
-    issue(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<string>;
+    issue(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }): Promise<string>;
+    /** `count` tokens of `issue`, each its own, for the claims of one suite: what the commits say of the submodules is read once. */
+    issueMany?(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }, count: number): Promise<string[]>;
+    /**
+     * A token for a git submodule's repository, named by owner/name (application/submodule-tokens.ts): GitHub App
+     * installations only. Throws naming the repository and the path when the App does not reach it.
+     */
+    issueForSubmodule?(input: OrgTeam & { repositoryId: string; repositoryName: string; fullName: string; path: string }): Promise<string>;
+}
+
+/**
+ * The commits a download token will fetch and where the recipe they boot comes from, so the issuer bundles the tokens of the
+ * submodules it lists (application/submodule-tokens.ts). Absent: the repository's token alone.
+ */
+export interface RepoCheckout {
+    /** The repository commits the token will fetch (a pooled suite token: main and the PR head). */
+    commits: readonly string[];
+    /** The submodule paths, when the caller already parsed the recipe. */
+    submodules?: readonly string[];
+    /** The environment whose serving setup's recipe decides, when `setup` is not passed. */
+    environmentId?: string;
+    /**
+     * The environment's setup: `sha` is the setup commit on the default branch, the only commit whose recipe and .gitmodules
+     * say which submodules there are and which repository each one is (the other commits give only their pins); `recipe` is
+     * the recipe it booted. Absent, without `sha`, or with a `state` other than active (and no active serving setup for
+     * `environmentId`): no submodule token.
+     */
+    setup?: { sha?: string; state?: string; recipe?: { state?: string; content?: string; origin?: string } | null } | null;
 }
 
 /** The Git connection a source comes from: with the ticket's org, team and repository, the parts of its source scope (`sourceScope`). */
@@ -772,6 +830,19 @@ export interface KeptCheckResultsReader {
     failuresOnLaterPrs(organizationId: string, scope: { environmentId: string; repositoryId?: string }): Promise<number>;
 }
 
+/** The learned login's state per role of an environment (runtime_login_scripts, written by the worker; read only). */
+export interface LoginScriptsReader {
+    /**
+     * Per role. `checkedAt`: the last time the row said something about the account (its state changed, or a session opened
+     * with it); a state older than the account's last save is not about the account as it is now.
+     */
+    states(
+        organizationId: string,
+        environmentId: string,
+    ): Promise<Record<string, { state: 'learned' | 'failed'; at?: string; code?: string; step?: number; checkedAt: string }>>;
+}
+export const RUNTIME_LOGIN_SCRIPTS_READER = Symbol.for('RuntimeApi.LoginScriptsReader');
+
 export const RUNTIME_KEPT_CHECK_RESULTS_READER = Symbol.for('RuntimeApi.KeptCheckResultsReader');
 
 /** `runtime_settings` and `runtime_repository_settings`, product Postgres (§8), written by the API. */
@@ -877,6 +948,11 @@ export interface ProductEnvironment {
      * uses this bundle until it is changed or removed.
      */
     submittedRecipe?: SubmittedRecipe | null;
+    /**
+     * Which PRs of its repository need this environment (environment-scope.ts): a repository can be the primary of
+     * several environments (a monorepo's apps, one product in two shapes). Null or absent: every PR, as before.
+     */
+    scope?: EnvironmentScope | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -916,6 +992,7 @@ export type ProductEnvironmentSettings = Partial<{
     suiteCi: boolean | null;
     suiteCiEvents: SuiteCiEvent[] | null;
     suiteCiPolicy: SuiteCiPolicy | null;
+    scope: EnvironmentScope | null;
 }>;
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */
@@ -929,7 +1006,12 @@ export interface ProductEnvironmentStore {
     getMany?(organizationId: string, environmentIds: readonly string[]): Promise<ProductEnvironment[]>;
     /** findByRepository() of several repositories of one org, in one read: at most one environment per repository. */
     findByRepositories?(organizationId: string, repositoryIds: readonly string[]): Promise<ProductEnvironment[]>;
-    /** Idempotent on (organizationId, repositoryId): returns the existing row when there is one. */
+    /** Every environment the repository is the primary of, the oldest first (the one findByRepository answers). */
+    listByRepository?(organizationId: string, repositoryId: string): Promise<ProductEnvironment[]>;
+    /**
+     * A new environment row. The repository's first environment is made through ensureEnvironment (idempotent on the
+     * repository); another one of the same repository (`additional`) always makes a row.
+     */
     create(input: Omit<ProductEnvironment, 'environmentId' | 'createdAt' | 'updatedAt' | 'state' | 'setupRequestedAt'>): Promise<ProductEnvironment>;
     markSetupRequested(organizationId: string, environmentId: string, at: Date): Promise<void>;
     /** Keeps the recipe a developer's agent sent (env_recipe_submit); the next setup reads it. */
@@ -1041,6 +1123,8 @@ export interface EnvironmentSetupStatus {
     state: EnvironmentSetupRecord['state'];
     requestedAt: string;
     updatedAt: string;
+    /** The latest request whose setup ended without a record of its own (the record's yieldedRequestedAt). */
+    yieldedRequestedAt?: string;
     /** The live progress' own time (the worker saves it without touching updatedAt); only while setting up. */
     progressAt?: string;
 }

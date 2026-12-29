@@ -63,7 +63,8 @@ export class TokensByDeveloperUseCase {
         // EVERY load — so without this it costs ~4s each time. Key + TTL mirror
         // the overview cache (past window immutable → 6h, current → 2min).
         const cacheKey = [
-            'usage:by-dev:v1',
+            'usage:by-dev:v3',
+            JSON.stringify(query.gatewayIds?.slice().sort() ?? null),
             daily ? 'daily' : 'agg',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
@@ -76,7 +77,8 @@ export class TokensByDeveloperUseCase {
             query.developer || '',
         ].join('|');
         const cached = await this.cacheService.getFromCache<
-            DailyUsageByDeveloperResultContract[] | UsageByDeveloperResultContract[]
+            | DailyUsageByDeveloperResultContract[]
+            | UsageByDeveloperResultContract[]
         >(cacheKey);
         if (cached) return cached;
 
@@ -158,12 +160,30 @@ export class TokensByDeveloperUseCase {
     ): UsageByDeveloperResultContract[] {
         const grouped = new Map<string, UsageByDeveloperResultContract>();
 
+        const rates = new Map<
+            string,
+            Map<
+                string,
+                NonNullable<
+                    UsageByDeveloperResultContract['kodusRates']
+                >[number]
+            >
+        >();
         for (const usage of usages) {
             const { developer, model, ...rest } = usage;
-            const key = `${developer}-${model}`;
+            const key = JSON.stringify([developer, model, !!usage.kodusCost]);
 
+            if (usage.kodusRates?.length) {
+                const seen = rates.get(key) ?? new Map();
+                for (const rate of usage.kodusRates)
+                    seen.set(JSON.stringify(rate), rate);
+                rates.set(key, seen);
+            }
             if (!grouped.has(key)) {
-                grouped.set(key, { developer, model, ...rest });
+                grouped.set(
+                    key,
+                    structuredClone({ developer, model, ...rest }),
+                );
             } else {
                 const existing = grouped.get(key)!;
 
@@ -172,10 +192,54 @@ export class TokensByDeveloperUseCase {
                 existing.total += rest.total;
                 existing.outputReasoning += rest.outputReasoning;
 
-                grouped.set(key, existing);
+                existing.cacheRead =
+                    (existing.cacheRead ?? 0) + (rest.cacheRead ?? 0);
+                existing.cacheWrite =
+                    (existing.cacheWrite ?? 0) + (rest.cacheWrite ?? 0);
+                if (rest.kodusCost && existing.kodusCost) {
+                    if (rest.kodusUnallocatedUsd)
+                        existing.kodusUnallocatedUsd =
+                            (existing.kodusUnallocatedUsd ?? 0) +
+                            rest.kodusUnallocatedUsd;
+                    if (rest.kodusPricingMissing)
+                        existing.kodusPricingMissing = true;
+                    for (const k of [
+                        'input',
+                        'output',
+                        'cacheRead',
+                        'cacheWrite',
+                        'total',
+                    ] as const) {
+                        existing.kodusCost[k] += rest.kodusCost[k];
+                        rest.costByTier?.forEach((tier, i) => {
+                            const target = existing.costByTier?.[i];
+                            if (target) target[k] += tier[k];
+                        });
+                    }
+                    existing.kodusCacheSavings =
+                        (existing.kodusCacheSavings ?? 0) +
+                        (rest.kodusCacheSavings ?? 0);
+                }
+                rest.byTier?.forEach((tier, index) => {
+                    const buckets = (existing.byTier ??= []);
+                    const target = buckets[index];
+                    if (!target) buckets[index] = { ...tier };
+                    else
+                        for (const k of [
+                            'input',
+                            'output',
+                            'total',
+                            'outputReasoning',
+                            'cacheRead',
+                            'cacheWrite',
+                        ] as const)
+                            target[k] += tier[k];
+                });
             }
         }
 
+        for (const [key, seen] of rates)
+            grouped.get(key)!.kodusRates = [...seen.values()];
         return Array.from(grouped.values());
     }
 }

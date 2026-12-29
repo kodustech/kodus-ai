@@ -36,7 +36,7 @@ export class GenerateKodusConfigFileUseCase {
         private readonly parametersService: IParametersService,
 
         @Inject(CODE_BASE_CONFIG_SERVICE_TOKEN)
-        private readonly codeBaseConfigService: ICodeBaseConfigService,
+        codeBaseConfigService: ICodeBaseConfigService,
 
         @Inject(REQUEST)
         private readonly request: Request & {

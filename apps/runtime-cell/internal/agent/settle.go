@@ -19,6 +19,9 @@ func (a *Agent) bringUp(ctx context.Context, c *claims.Claim, hard time.Time) {
 	defer cancel()
 	if !c.SetPrepareCancel(cancel) {
 		c.FinishPrepare()
+		// Released before its preparation began: no step will fetch, so the
+		// download tokens it was given are revoked here.
+		a.revokeUnprepared(ctx, c)
 		a.cleanupReleased(ctx, c)
 		return
 	}

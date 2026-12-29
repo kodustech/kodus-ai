@@ -9,6 +9,9 @@ import {
     attemptsLine,
     environmentSuiteFacts,
     failureGroups,
+    SUITE_EXAMPLES,
+    SUITE_TUNING_EXAMPLE,
+    suiteTuningLines,
     mainLine,
     selectionBanner,
     serviceDownLines,
@@ -21,6 +24,7 @@ import {
     suiteVerdict,
     whySpecs,
 } from "./suite";
+import { parseRecipe } from "@libs/runtime/protocol/recipe";
 
 const MAIN = "a41c0d3".padEnd(40, "0");
 const failure = (
@@ -451,6 +455,47 @@ describe("the environment settings: facts and the paused banner", () => {
             "Up to the recipe's default",
             "Strict: anything unconfirmed fails the check too",
         ]);
+    });
+
+    it("says whether hosts and batches are the recipe's or automatic, and where the suite is configured", () => {
+        const facts = (recipe: Partial<NonNullable<RuntimeEnvironmentSuite["recipe"]>>) =>
+            Object.fromEntries(
+                environmentSuiteFacts(env({ recipe: { ...env().recipe!, ...recipe } })).map((f) => [f.label, f.value]),
+            );
+        const declared = facts({ source: "repository", tuning: "declared", maxHosts: 3, batch: { specs: 4, targetSeconds: 180 } });
+        expect(declared["Maximum hosts per run"]).toBe("3 (set by suite.shards)");
+        expect(declared["Specs per runner command"]).toBe("At most 4 specs, about 3 minutes of work (set by suite.batch)");
+        expect(declared["Configured in"]).toBe("The repository's .kodus/workspace.yaml");
+        const generated = facts({ source: "environment", origin: "inferred", tuning: "automatic", maxHosts: 24 });
+        expect(generated["Maximum hosts per run"]).toBe("Automatic, up to 24, sized from measured spec times · suite.shards is not applied to a generated recipe");
+        expect(generated["Specs per runner command"]).toBe("Automatic, sized from measured spec and runner start times");
+        expect(generated["Configured in"]).toMatch(/inferred from the repository and its CI/);
+        expect(facts({ source: "environment", origin: "submitted", tuning: "automatic", maxHosts: 24, shards: undefined })["Maximum hosts per run"]).toBe(
+            "Automatic, up to 24, sized from measured spec times",
+        );
+    });
+
+    it("writes each measured hint with the YAML that applies it", () => {
+        const lines = suiteTuningLines([
+            { kind: "shards_ceiling", shards: 2, suggestedShards: 5, atCeilingMinutes: 16, atSuggestedMinutes: 7 },
+            { kind: "spec_cap", longestSeconds: 150, suggestedSeconds: 480 },
+            { kind: "batch_start", batchSpecs: 1, pullStartSeconds: 50, suggestedSpecs: 5 },
+            { kind: "host_start", startSeconds: 360, targetSeconds: 600 },
+            { kind: "shard_cap", longestSeconds: 1440, shardTimeoutSeconds: 1500, suggestedSeconds: 2220 },
+        ]);
+        expect(lines.map((l) => l.yaml)).toEqual(["shards: 5", "timeout:\n  spec: 480s", "batch:\n  specs: 5", undefined, "timeout:\n  shard: 2220s"]);
+        expect(lines[0].body).toContain("about 16 minutes");
+        expect(lines[3].body).toContain("6 minutes");
+        expect(suiteTuningLines(undefined)).toEqual([]);
+    });
+
+    it("every example the setup guide shows is a suite block the recipe parser accepts, with and without the optional tuning", () => {
+        for (const e of SUITE_EXAMPLES) {
+            const parsed = parseRecipe(`version: 1\n${e.yaml}\n`);
+            expect(parsed).toMatchObject({ ok: true, recipe: { suite: { runner: e.runner } } });
+            const tuned = parseRecipe(`version: 1\n${e.yaml}\n${SUITE_TUNING_EXAMPLE}\n`);
+            expect(tuned).toMatchObject({ ok: true, recipe: { suite: { shards: 6, batch: { specs: 4, targetSeconds: 180 }, timeoutSeconds: { spec: 300, shard: 1500 } } } });
+        }
     });
 
     it("says why there is no baseline: waiting for the main template, queued, running, no suite at that commit, or replaced by a newer commit", () => {

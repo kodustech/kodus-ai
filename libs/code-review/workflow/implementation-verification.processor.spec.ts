@@ -150,6 +150,7 @@ describe('ImplementationVerificationProcessor', () => {
             {
                 onDiffSource: expect.any(Function),
                 onRemovedFiles: expect.any(Function),
+                includeAllCompareHunks: true,
             },
         );
     });

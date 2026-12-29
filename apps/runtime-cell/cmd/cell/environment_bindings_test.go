@@ -49,16 +49,16 @@ func TestEnvironmentBindingReaderPresentsTheCellIdentity(t *testing.T) {
 	t.Setenv("RUNTIME_OPENBAO_ADDR", s.URL)
 	t.Setenv("RUNTIME_OPENBAO_CA_FILE", filepath.Join(dir, "ca.pem"))
 
-	read, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"))
+	read, viaHub, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = read(context.Background(), "org-a", "env-1", "ref-v1", "s.syntheticBindingToken")
-	if reached.Load() != 1 {
+	if viaHub || reached.Load() != 1 {
 		t.Fatal("the request did not get past the TLS handshake with the cell identity")
 	}
 
-	if _, err := environmentBindingReader(filepath.Join(dir, "missing.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem")); err == nil {
+	if _, _, err := environmentBindingReader(filepath.Join(dir, "missing.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), ""); err == nil {
 		t.Fatal("an identity that does not load was accepted")
 	}
 	other := t.TempDir()
@@ -67,17 +67,17 @@ func TestEnvironmentBindingReaderPresentsTheCellIdentity(t *testing.T) {
 	}
 	t.Setenv("RUNTIME_OPENBAO_CLIENT_CERT_FILE", filepath.Join(other, "cert.pem"))
 	t.Setenv("RUNTIME_OPENBAO_CLIENT_KEY_FILE", filepath.Join(dir, "key.pem"))
-	if _, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem")); err == nil {
+	if _, _, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), ""); err == nil {
 		t.Fatal("RUNTIME_OPENBAO_CLIENT_CERT_FILE was not the pair used")
 	}
 	t.Setenv("RUNTIME_OPENBAO_CLIENT_CERT_FILE", "")
 	t.Setenv("RUNTIME_OPENBAO_CLIENT_KEY_FILE", "")
 	t.Setenv("RUNTIME_OPENBAO_VIA_HUB", "https://not-a-wss-hub")
-	if _, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem")); err == nil {
+	if _, _, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), ""); err == nil {
 		t.Fatal("a hub relay that is not wss was accepted")
 	}
 	t.Setenv("RUNTIME_OPENBAO_VIA_HUB", "wss://runtime-hub:8443")
-	if _, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem")); err != nil {
+	if _, _, err := environmentBindingReader(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"), filepath.Join(dir, "ca.pem"), ""); err != nil {
 		t.Fatalf("via the hub: %v", err)
 	}
 }

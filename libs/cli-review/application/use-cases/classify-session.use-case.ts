@@ -61,7 +61,7 @@ export class ClassifySessionUseCase {
 
     constructor(
         private readonly sessionEventRepository: SessionEventRepository,
-        private readonly observabilityService: ObservabilityService,
+        observabilityService: ObservabilityService,
         private readonly permissionValidationService: PermissionValidationService,
     ) {}
 

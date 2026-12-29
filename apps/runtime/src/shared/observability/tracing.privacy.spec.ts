@@ -2,17 +2,18 @@ import { SpanStatusCode, trace } from '@opentelemetry/api';
 import {
     InMemorySpanExporter,
     SimpleSpanProcessor,
-} from '@opentelemetry/sdk-trace-base';
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+} from '@opentelemetry/sdk-trace';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
+import { registerTracerProvider } from '@libs/core/observability/register-tracer-provider';
 import { withRunSpan } from '@libs/runtime/telemetry/runtime-telemetry';
 import { inSpan } from './tracing';
 
 describe('Runtime exception telemetry (#2487)', () => {
     const exporter = new InMemorySpanExporter();
-    const provider = new NodeTracerProvider({
-        spanProcessors: [new SimpleSpanProcessor(exporter)],
+    const provider = new TracerProvider({
+        spanProcessors: [new SimpleSpanProcessor({ exporter: exporter })],
     });
-    beforeAll(() => provider.register());
+    beforeAll(() => registerTracerProvider(provider));
     afterEach(() => exporter.reset());
     afterAll(async () => {
         await provider.shutdown();

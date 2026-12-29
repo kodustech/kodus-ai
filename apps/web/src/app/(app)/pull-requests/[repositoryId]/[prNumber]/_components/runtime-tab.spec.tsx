@@ -7,6 +7,8 @@ import { render, screen, within } from "@testing-library/react";
 
 import { PrRuntimeTab } from "./runtime-tab";
 
+// What the selected Run carries beyond the defaults (a test sets it, the next one resets it).
+let mockRunPatch: Record<string, unknown> = {};
 jest.mock("@services/runtime/queries", () => ({
     useRuntimeRuns: () => ({}),
     useRuntimeRun: (runId: string) => ({
@@ -16,6 +18,7 @@ jest.mock("@services/runtime/queries", () => ({
             prNumber: 4,
             state: "regression",
             headSha: "abcd1234",
+            ...mockRunPatch,
         },
     }),
     useRunStream: () => ({ view: { steps: [] } }),
@@ -122,3 +125,21 @@ it.each([undefined, null])(
         expect(screen.getByText("What Kody tested")).toBeInTheDocument();
     },
 );
+
+it("a Run left only with changes no request reaches reads as its check does: review as code", () => {
+    (useRunSuite as jest.Mock).mockReturnValue({ data: undefined });
+    mockRunPatch = {
+        state: "partly_tested",
+        check: {
+            conclusion: "neutral",
+            title: "No request reaches these changes · review them as code",
+        },
+    };
+    try {
+        render(proofTab);
+        expect(screen.getByText("Review as code")).toBeInTheDocument();
+        expect(screen.queryByText("Partly tested")).not.toBeInTheDocument();
+    } finally {
+        mockRunPatch = {};
+    }
+});

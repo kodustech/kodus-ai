@@ -79,16 +79,41 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 
-// Track Set-Cookie headers seen on the response stream so we can
-// surface the exact value the API emitted, in case the browser jar
-// inspection comes back empty (e.g. cookie got rejected).
-const setCookieHeaders = [];
+// Track each sso_handoff Set-Cookie line seen on the response stream, so
+// the Domain the API gave it is still read once the web's callback has
+// consumed and removed the cookie. A response carries several Set-Cookie
+// lines; each one is read on its own.
+const handoffLines = [];
 page.on("response", async (resp) => {
-    const sc = await resp.headerValue("set-cookie").catch(() => null);
-    if (sc && sc.toLowerCase().includes("sso_handoff")) {
-        setCookieHeaders.push({ url: resp.url(), value: sc });
+    const headers = await resp.headersArray().catch(() => []);
+    for (const { name, value } of headers) {
+        if (name.toLowerCase() !== "set-cookie") continue;
+        for (const line of value.split("\n")) {
+            if (/^\s*sso_handoff=/i.test(line)) {
+                handoffLines.push({ url: resp.url(), line: line.trim() });
+            }
+        }
     }
 });
+
+/** The attributes of one Set-Cookie line, with its value left out. */
+const cookieLine = (line) => {
+    const [pair, ...attributes] = line.split(";").map((p) => p.trim());
+    const value = pair.slice(pair.indexOf("=") + 1);
+    const attr = (key) =>
+        attributes
+            .find((a) => a.toLowerCase().startsWith(`${key.toLowerCase()}=`))
+            ?.slice(key.length + 1)
+            .trim();
+    return {
+        set: value !== "",
+        domain: attr("Domain") ?? "(no Domain attribute)",
+        secure: attributes.some((a) => a.toLowerCase() === "secure"),
+        redacted: [`sso_handoff=${value ? "<value>" : ""}`, ...attributes].join(
+            "; ",
+        ),
+    };
+};
 
 try {
     log("step 1: navigate to API SSO login");
@@ -127,19 +152,30 @@ try {
         // 15s lifetime — if the callback consumed it already we won't see
         // it on the jar. Fall back to the raw Set-Cookie header capture.
         log("sso_handoff already consumed; falling back to Set-Cookie headers");
-        if (setCookieHeaders.length === 0) {
+        const lines = handoffLines.map((h) => cookieLine(h.line));
+        const issued = lines.find((l) => l.set);
+        if (!issued) {
             fail("no sso_handoff cookie was emitted by the API callback");
         }
-        const raw = setCookieHeaders[setCookieHeaders.length - 1].value;
-        const m = raw.match(/Domain\s*=\s*([^;]+)/i);
-        const observedDomain = m ? m[1].trim() : "(no Domain attribute)";
-        if (observedDomain !== expectedDomain) {
+        if (issued.domain !== expectedDomain || !issued.secure) {
             fail(
-                `cookie Domain mismatch: expected="${expectedDomain}" observed="${observedDomain}"`,
-                `raw Set-Cookie: ${raw}`,
+                `cookie Domain mismatch: expected="${expectedDomain}" observed="${issued.domain}" secure=${issued.secure}`,
+                `Set-Cookie: ${issued.redacted}`,
             );
         }
-        log(`PASS (from Set-Cookie header): Domain=${observedDomain}`);
+        // The callback removes it with the Domain it was given; a removal
+        // under another Domain would leave the cookie in the browser.
+        for (const removal of lines.filter((l) => !l.set)) {
+            if (removal.domain !== expectedDomain) {
+                fail(
+                    `sso_handoff removed under another Domain: expected="${expectedDomain}" observed="${removal.domain}"`,
+                    `Set-Cookie: ${removal.redacted}`,
+                );
+            }
+        }
+        log(
+            `PASS (from Set-Cookie header): Domain=${issued.domain}, Secure=true, removed under the same Domain`,
+        );
     } else {
         if (handoff.domain !== expectedDomain) {
             fail(

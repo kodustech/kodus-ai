@@ -274,7 +274,7 @@ describe('the acquire of each side', () => {
 describe('round snapshots (RUNTIME_ROUND_SNAPSHOTS)', () => {
     async function run(opts: { rounds: boolean; refuse?: boolean }) {
         const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
-        if (opts.refuse) env.snapshotRound = async (_c, stepId) => ({ code: 'transport_lost', stepId });
+        if (opts.refuse) env.snapshotRound = async () => ({ code: 'snapshot_unavailable', cause: 'no_feature' });
         const taken = jest.spyOn(env, 'snapshotRound');
         const r = await runAndReplay(shopRunRequest(), env, (h) => {
             if (opts.rounds) h.deps.roundSnapshots = true;
@@ -312,6 +312,17 @@ describe('round snapshots (RUNTIME_ROUND_SNAPSHOTS)', () => {
             expect(r.env.resets.length).toBeGreaterThan(0);
             expect(r.env.resetRounds.every((x) => x === undefined)).toBe(true);
         }
+    });
+
+    it('logs why a side has no round: a cell without snapshots is not a lost link', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS, () => new Date());
+        env.snapshotRound = async () => ({ code: 'snapshot_unavailable', cause: 'refused', refusal: 'snapshot_unsupported' });
+        const h = inMemoryRunDeps({ env, canaries: vault });
+        h.deps.roundSnapshots = true;
+        await runRuntimeRun(shopRunRequest(), h.deps);
+        const none = h.logged.filter((e) => e.msg === 'run.round.none');
+        expect(none.map((e) => e.side).sort()).toEqual(['base', 'pr']);
+        for (const e of none) expect(e).toMatchObject({ code: 'snapshot_unavailable', cause: 'refused', refusal: 'snapshot_unsupported' });
     });
 
     it('takes the round before the agent plans or explores, at the state of first ready', async () => {

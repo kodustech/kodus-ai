@@ -439,6 +439,12 @@ export interface ReviewAgentOutput {
     /** Of `suggestions`, how many heavy mode's lenses produced. The agent's
      *  own count leaves them out. */
     specialistFindings?: number;
+    /** Heavy mode lenses that failed (the call threw) and that ran, by label,
+     *  for the model this output ran on. Carried as data, not a warning: a
+     *  batch with no failed lens must still say which lenses ran, so the
+     *  batch runner can tell a lens that failed everywhere from one that
+     *  failed on part of the PR. Absent when no lens ran. */
+    heavyLenses?: { modelName: string; failed: string[]; ran: string[] };
     /** Fidelity warnings emitted by this agent's loop (small context window
      *  forced compact prompt, dropped callGraph, etc). Empty when no
      *  adaptive strategy fired. */

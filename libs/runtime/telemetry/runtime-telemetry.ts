@@ -257,7 +257,7 @@ export class RuntimeMetrics {
     recordStuckDetected(subject: string) {
         this.stuckDetected.add(1, { [ATTR.stuckSubject]: subject });
     }
-    recordMaintenancePass(outcome: 'ran' | 'skipped' | 'failed') {
+    recordMaintenancePass(outcome: 'ran' | 'skipped' | 'refused' | 'failed') {
         this.maintenancePass.add(1, { outcome });
     }
     /** A survived failure (feature: DEGRADE_FEATURES; a value outside it is recorded as "other"). */

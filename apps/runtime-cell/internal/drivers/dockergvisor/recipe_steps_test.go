@@ -283,3 +283,12 @@ func TestASeedTheDatabaseRunsAtItsInitIsNotRepeated(t *testing.T) {
 		t.Fatalf("seeded again at init: %v %+v", err, docker.inputs)
 	}
 }
+
+// The end kept of a long output starts at a whole word: part of a value would match no redaction.
+func TestTheEndOfAFailedStepsOutputStartsAtAWholeWord(t *testing.T) {
+	const value = "synthetic-app-value-Zq81Lm"
+	got := lastLines("start "+value+" "+strings.Repeat("y ", 495), "")
+	if strings.Contains(got, value[len(value)-6:]) || !strings.HasPrefix(got, "...y y") {
+		t.Fatalf("got %q", got[:40])
+	}
+}

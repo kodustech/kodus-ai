@@ -12,6 +12,7 @@ describe('ValidateCliKeyUseCase, dashboard sessions', () => {
         const user = {
             uuid: 'user-1',
             email: 'dev@acme.dev',
+            organization: { uuid: 'org-1' },
             role: 'owner',
             status,
         };

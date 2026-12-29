@@ -1,4 +1,8 @@
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
+import {
+    gitlabOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { isTransientProviderError } from './transient-provider-error';
 import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -56,6 +60,11 @@ import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integ
 import { resolveGitlabDraftStatus } from '@libs/common/utils/webhooks/gitlab-draft.utils';
 import { CacheService } from '@libs/core/cache/cache.service';
 import {
+    deriveWebhookSecret,
+    signsExistingWebhooks,
+    webhookSecretUpgradePolicy,
+} from '@libs/common/utils/webhooks/webhookSignature';
+import {
     CreateAuthIntegrationResult,
     CreateAuthIntegrationStatus,
     GitlabPullRequestState,
@@ -88,6 +97,10 @@ import {
 } from '@libs/integrations/domain/integrations/contracts/integration.service.contracts';
 import { MCPManagerService } from '@libs/mcp-server/services/mcp-manager.service';
 import { ICodeManagementService } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
+import type {
+    ReadCommentParams,
+    StoredComment,
+} from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 
 import { createLogger } from '@libs/core/log/logger';
 import { hasKodyMarker } from '@libs/common/utils/codeManagement/codeCommentMarkers';
@@ -2378,22 +2391,6 @@ export class GitlabService implements Omit<
         }
     }
 
-    private formatDeploymentTypeFromDeploy(workflows) {
-        return {
-            type: 'deployment',
-            madeBy: 'Kody',
-            value: {
-                workflows: workflows.flatMap((repo) =>
-                    repo.productionWorkflows.map((workflow) => ({
-                        id: workflow.id,
-                        name: workflow.name,
-                        repo: repo.repo,
-                    })),
-                ),
-            },
-        };
-    }
-
     async getMergeRequestFromRepository(
         gitlab: InstanceType<typeof Gitlab>,
         projectId: string,
@@ -2505,7 +2502,11 @@ export class GitlabService implements Omit<
 
             return pullRequestsWithFiles;
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'getPullRequestsWithFiles failed',
+                context: 'GitlabService',
+                error,
+            });
         }
     }
 
@@ -2628,7 +2629,11 @@ export class GitlabService implements Omit<
 
             return pullRequestCodeReviewTime;
         } catch (error) {
-            console.log(error);
+            this.logger.error({
+                message: 'getPullRequestsForRTTM failed',
+                context: 'GitlabService',
+                error,
+            });
         }
     }
 
@@ -3371,13 +3376,6 @@ export class GitlabService implements Omit<
         }
     }
 
-    private shouldIndexRepositories(params: any): boolean {
-        return (
-            params.configKey === IntegrationConfigKey.REPOSITORIES &&
-            params?.configValue?.length > 0
-        );
-    }
-
     /**
      * The repositories config of `repository` on the GitLab instance that
      * sent the webhook (`host`, or the same `group/project` under that id).
@@ -3643,12 +3641,18 @@ export class GitlabService implements Omit<
             // below — the whole point of this PR is that a project without a
             // hook says WHY (#1983).
             let gitlabAPI: ReturnType<GitlabService['instanceGitlabApi']>;
+            let integrationId: string | undefined;
+            let host: string | undefined;
+            let signExisting = false;
             try {
                 const gitlabAuthDetail = await this.getAuthDetails(
                     organizationAndTeamData,
                 );
 
                 gitlabAPI = this.instanceGitlabApi(gitlabAuthDetail);
+                integrationId = gitlabAuthDetail?.integrationId;
+                host = gitlabAuthDetail?.host;
+                signExisting = signsExistingWebhooks(gitlabAuthDetail);
             } catch (error) {
                 // An expired or revoked token means no webhook can be created
                 // for ANY selected project: record one failure per project
@@ -3669,6 +3673,7 @@ export class GitlabService implements Omit<
             }
 
             const failures: Record<string, { reason: string; at: string }> = {};
+            let unsigned = 0;
 
             // One project failing must not cost the others their hook, and it
             // must leave a trace. The caller fires this method without awaiting
@@ -3677,12 +3682,21 @@ export class GitlabService implements Omit<
             // webhook and no review ever ran (#1983).
             for (const repo of selection) {
                 try {
-                    await this.ensureSingleKodusHook(
+                    const signed = await this.ensureSingleKodusHook(
                         gitlabAPI,
                         repo.id,
                         webhookUrl,
                         organizationAndTeamData,
+                        deriveWebhookSecret({
+                            platformType: PlatformType.GITLAB,
+                            host,
+                            repositoryId: repo.id,
+                        }),
+                        signExisting,
                     );
+                    if (!signed) {
+                        unsigned += 1;
+                    }
                     this.logger.log({
                         message: 'Webhook added to project',
                         context: GitlabService.name,
@@ -3716,6 +3730,19 @@ export class GitlabService implements Omit<
                 failures,
                 startedAt,
             );
+
+            // Every selected project now sends the token, so unsigned
+            // deliveries for this integration can go.
+            if (
+                integrationId &&
+                selection.length > 0 &&
+                unsigned === 0 &&
+                Object.keys(failures).length === 0
+            ) {
+                await this.authIntegrationService.markWebhooksSigned(
+                    integrationId,
+                );
+            }
         } catch (error) {
             // The caller fires this method unawaited and only swallows the
             // rejection: auth resolution, or a missing REPOSITORIES config that
@@ -3747,6 +3774,8 @@ export class GitlabService implements Omit<
         }
 
         let gitlabAPI: ReturnType<GitlabService['instanceGitlabApi']>;
+        let host: string | undefined;
+        let signExisting = false;
         const webhookUrl = process.env.API_GITLAB_CODE_MANAGEMENT_WEBHOOK;
 
         try {
@@ -3756,9 +3785,12 @@ export class GitlabService implements Omit<
                 );
             }
 
-            gitlabAPI = this.instanceGitlabApi(
-                await this.getAuthDetails(organizationAndTeamData),
+            const authDetails = await this.getAuthDetails(
+                organizationAndTeamData,
             );
+            host = authDetails?.host;
+            signExisting = signsExistingWebhooks(authDetails);
+            gitlabAPI = this.instanceGitlabApi(authDetails);
         } catch (error) {
             this.logger.error({
                 message: 'Could not start GitLab webhook setup',
@@ -3772,17 +3804,29 @@ export class GitlabService implements Omit<
             return failWebhookSetupForAll(repositories, error, labels);
         }
 
-        const result = await runWebhookSetup(
+        let unsigned = 0;
+        const setup = await runWebhookSetup(
             repositories,
-            (repo) =>
-                this.ensureSingleKodusHook(
+            async (repo) => {
+                const signed = await this.ensureSingleKodusHook(
                     gitlabAPI,
                     repo.id,
                     webhookUrl,
                     organizationAndTeamData,
-                ),
+                    deriveWebhookSecret({
+                        platformType: PlatformType.GITLAB,
+                        host,
+                        repositoryId: repo.id,
+                    }),
+                    signExisting,
+                );
+                if (!signed) {
+                    unsigned += 1;
+                }
+            },
             labels,
         );
+        const result = unsigned ? { ...setup, unsigned } : setup;
 
         this.logger.log({
             message: 'GitLab webhook setup finished',
@@ -4027,13 +4071,30 @@ export class GitlabService implements Omit<
         projectId: string | number,
         webhookUrl: string,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<void> {
+        token?: string,
+        signExisting = webhookSecretUpgradePolicy.enabled,
+    ): Promise<boolean> {
         const listKodusHooks = async () =>
             ((await gitlabAPI.ProjectHooks.all(projectId)) ?? []).filter(
                 (hook) => hook?.url === webhookUrl,
             );
 
+        // GitLab never returns a hook's token, so a hook that may predate it
+        // is edited to set it rather than compared first, and only by the
+        // secret upgrade or for an integration already signed: otherwise an
+        // existing hook is left as it was. A failure here must reach the
+        // caller: the integration is only marked as signed when every
+        // project's hook took the token.
+        const upgrade = !!token && signExisting;
+        const setToken = (hook) =>
+            gitlabAPI.ProjectHooks.edit(projectId, hook.id, webhookUrl, {
+                noteEvents: true,
+                mergeRequestsEvents: true,
+                token,
+            });
+
         let hooks = await listKodusHooks();
+        let created = false;
 
         if (hooks.length === 0) {
             await gitlabAPI.ProjectHooks.add(projectId, webhookUrl, {
@@ -4041,14 +4102,23 @@ export class GitlabService implements Omit<
                 enableSslVerification: true,
                 noteEvents: true,
                 issuesEvents: true,
+                ...(token ? { token } : {}),
             });
+            created = true;
             // Another pass may have added its own hook in the meantime.
             hooks = await listKodusHooks();
         }
 
         if (hooks.length <= 1) {
-            return;
+            if (upgrade && hooks.length === 1 && !created) {
+                await setToken(hooks[0]);
+            }
+            return !!token && hooks.length === 1 && (created || upgrade);
         }
+
+        // The hook this pass just added carries the token, and the one kept
+        // may be another, so the kept one gets it too.
+        const signKept = !!token && (created || upgrade);
 
         const isExecutable = (hook) =>
             (hook?.alert_status ?? 'executable') === 'executable';
@@ -4065,7 +4135,8 @@ export class GitlabService implements Omit<
                 Number(a.id) - Number(b.id),
         );
 
-        if (!hasEvents(kept)) {
+        // When signing, `setToken` turns the events on too, after the cleanup.
+        if (!signKept && !hasEvents(kept)) {
             try {
                 await gitlabAPI.ProjectHooks.edit(
                     projectId,
@@ -4118,6 +4189,12 @@ export class GitlabService implements Omit<
                 },
             });
         }
+
+        // Last, so a failure here still leaves the duplicates removed.
+        if (signKept) {
+            await setToken(kept);
+        }
+        return signKept;
     }
 
     async getPullRequestReviewComment(params: any): Promise<any | null> {
@@ -4380,7 +4457,8 @@ export class GitlabService implements Omit<
                     reactions.thumbsUp > 0 ||
                     reactions.thumbsDown > 0 ||
                     (comment.notes[0].reactions &&
-                        (summaryIds.has(comment.id) || summaryIds.has(comment.notes[0].id)))
+                        (summaryIds.has(comment.id) ||
+                            summaryIds.has(comment.notes[0].id)))
                 );
             })
             .map((comment) => ({
@@ -4939,6 +5017,60 @@ export class GitlabService implements Omit<
                 metadata: {
                     repository: params.repository,
                     prNumber: params.prNumber,
+                },
+            });
+            return null;
+        }
+    }
+
+    /** Whether GitLab reset Kody's approval on a push (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.id || !prNumber) return null;
+        try {
+            const gitlabAPI = this.instanceGitlabApi(
+                await this.getAuthDetails(organizationAndTeamData),
+            );
+            const [approvalSettings, currentUser] = await Promise.all([
+                gitlabAPI.MergeRequestApprovals.showConfiguration(
+                    repository.id,
+                    { mergerequestIId: prNumber },
+                ),
+                gitlabAPI.Users.showCurrentUser(),
+            ]);
+            // No list is no evidence either way: the state stays unknown.
+            if (
+                !Array.isArray(approvalSettings?.approved_by) ||
+                currentUser?.id === undefined
+            )
+                return null;
+            const approvedByKody = approvalSettings.approved_by.some(
+                (approval) => approval?.user?.id === currentUser.id,
+            );
+            if (approvedByKody) return 'approved';
+            const notes = await gitlabAPI.MergeRequestNotes.all(
+                repository.id,
+                prNumber,
+                { sort: 'asc', orderBy: 'created_at' },
+            );
+            return gitlabOwnApprovalState({
+                approvedByKody,
+                kody: { id: currentUser.id, username: currentUser.username },
+                notes,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on MR!${prNumber}`,
+                context: GitlabService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
                 },
             });
             return null;
@@ -5969,6 +6101,65 @@ export class GitlabService implements Omit<
         }
     }
 
+    /** A merge request note as GitLab stores it, read by the project, MR and note id. */
+    async readComment(
+        params: ReadCommentParams,
+    ): Promise<StoredComment | null | undefined> {
+        const noteId = Number(params.commentId);
+        const mergeRequestIid = Number(params.pullRequestNumber);
+        if (
+            !Number.isSafeInteger(noteId) ||
+            !Number.isSafeInteger(mergeRequestIid) ||
+            !params.repository.id
+        ) {
+            return undefined;
+        }
+        const authDetails = await this.getAuthDetails(
+            params.organizationAndTeamData,
+        );
+        if (!authDetails) {
+            return undefined;
+        }
+        try {
+            const note: any = await this.instanceGitlabApi(
+                authDetails,
+            ).MergeRequestNotes.show(
+                params.repository.id,
+                mergeRequestIid,
+                noteId,
+            );
+            if (!note || note.noteable_type !== 'MergeRequest') {
+                return null;
+            }
+            return {
+                login: note.author?.username ?? '',
+                authorId:
+                    note.author?.id === undefined || note.author?.id === null
+                        ? undefined
+                        : String(note.author.id),
+                body: note.body ?? '',
+                pullRequestNumber: Number(note.noteable_iid),
+            };
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) {
+                return null;
+            }
+            this.logger.warn({
+                message: 'Could not read a merge request note',
+                context: GitlabService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    teamId: params.organizationAndTeamData.teamId,
+                    repositoryId: params.repository.id,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
+        }
+    }
+
     /**
      * The Runtime archive (code-management.interface.ts): GitLab's tar.gz of
      * one commit, `GET /projects/:id/repository/archive.tar.gz?sha=`, by the
@@ -6086,7 +6277,10 @@ export class GitlabService implements Omit<
             await this.getAuthDetails(params.organizationAndTeamData),
         );
         try {
-            const branch = params.branch ?? (await gitlabAPI.Projects.show(params.repository.id))?.default_branch;
+            const branch =
+                params.branch ??
+                (await gitlabAPI.Projects.show(params.repository.id))
+                    ?.default_branch;
             if (!branch) return null;
             const head = await gitlabAPI.Branches.show(
                 params.repository.id,

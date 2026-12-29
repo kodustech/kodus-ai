@@ -6,7 +6,7 @@
 // sentence (hostFailureOfText), and from the `(reason)` older messages carried.
 
 /** The reasons the fleet gives up on a per-run host (apps/runtime/src/fleet/fleet-store.ts HOST_FAILURES is this list). */
-export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop', 'account_too_small'] as const;
+export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'template_unavailable', 'cell_crashloop', 'account_too_small'] as const;
 export type DiagnosisHostFailure = (typeof DIAGNOSIS_HOST_FAILURES)[number];
 
 /**
@@ -83,6 +83,12 @@ export const HOST_FAILURE_WORDS: Record<DiagnosisHostFailure, HostFailureWords> 
         cause: "the environment's setup ended failed, so there was no image to start the machine from",
         fix: "Fix the setup (the environment's page shows why), run it again, then run this pull request again.",
         side: 'yours',
+    },
+    template_unavailable: {
+        said: `Kodus could not prepare the machine image of this environment (a problem on Kodus's side): ${NOTHING_TO_CHANGE}. Kodus tries again automatically and the team is alerted.`,
+        cause: "Kodus could not prepare the machine image of this environment (on Kodus's side); it is tried again automatically",
+        fix: 'Nothing to change on your side. Kodus prepares the image again automatically and the team is alerted: run it again later.',
+        side: 'kodus',
     },
     account_too_small: {
         said: 'Kodus cannot start, at the same time, the machines of this size the work needs (a Run needs two: main and the pull request).',
