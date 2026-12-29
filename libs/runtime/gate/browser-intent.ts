@@ -142,6 +142,21 @@ const QUOTED = /`([^`]+)`|"([^"]+)"|“([^”]+)”|«([^»]+)»|\*\*([^*]+)\*\*
 const quotedIn = (sentence: string, text: string): boolean =>
     [...sentence.matchAll(QUOTED)].some((m) => m.slice(1).some((q) => q?.toLowerCase().includes(text.toLowerCase())));
 
+const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+/**
+ * Whether the list draws each row on several lines (a heading, a name, a price): most lines hold none of the words, each of
+ * those is on main word for word, and some line does hold one. "Every line" then asks it of lines that are no row.
+ */
+function rowsTakeSeveralLines(words: readonly string[], pr: string, base: readonly string[]): boolean {
+    if (!base.length || base.some(clipped)) return false;
+    const onMain = new Set(base.flatMap(linesOf));
+    const has = (l: string) => words.some((w) => l.toLowerCase().includes(w.toLowerCase()));
+    const lines = linesOf(pr);
+    const holding = lines.filter(has);
+    return holding.length > 0 && holding.length * 2 < lines.length && lines.every((l) => has(l) || onMain.has(l));
+}
+
 /**
  * Whether the text is the author's own words and not what the page writes: the sentence does not quote it, and no line of
  * the diff has it ("Show remaining actions" for a page that writes "105 actions left") or one writes it in other letters
@@ -187,14 +202,18 @@ export function readsOfPage(probe: Probe, planned: readonly Probe[], steps: read
 const newOnPage = (text: string, reads: readonly PageRead[]) =>
     reads.some((r) => r.base.length > 0 && r.pr.length > 0 && r.pr.every((t) => t.includes(text)) && !r.base.some((t) => t.includes(text) || clipped(t)));
 
-function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[], reads: readonly PageRead[]): StatedIntentResult {
+function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[], reads: readonly PageRead[], base: GateStep[]): StatedIntentResult {
     const failures: StatedIntentResult['failures'] = [];
     let held = 0;
     let inconclusive = 0;
     for (const a of check.assertions) {
         const outcomes = rounds.map((r) => evaluateBrowserIntentAssertion(a, textOf(a, spec, r)));
         const failed = outcomes.find((o) => o.outcome === 'failed');
-        if (failed && a.kind === 'textIncludes' && (addedOnlyInAttributes(a.value, files) || onlyDescribed(a.value, check.intent.quote, files) || newOnPage(a.value, reads))) inconclusive++;
+        const saysNothing =
+            a.kind === 'textIncludes'
+                ? () => addedOnlyInAttributes(a.value, files) || onlyDescribed(a.value, check.intent.quote, files) || newOnPage(a.value, reads)
+                : () => rounds.every((r) => rowsTakeSeveralLines(a.anyOf, textOf(a, spec, r) ?? '', base.flatMap((b) => textOf(a, spec, b) ?? [])));
+        if (failed && saysNothing()) inconclusive++;
         else if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
         else if (!outcomes.length || outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
         else held++;
@@ -232,12 +251,12 @@ export function decideBrowserIntent<D extends VerdictLike>(
     const spec = probe.spec;
     const rounds = prRounds(steps, opts.pinnedImageId);
     if (!rounds.length) return { decision, statedIntents: [] };
-    const statedIntents = checks.map((c) => evaluate(c, spec, rounds, opts.files ?? [], opts.reads ?? []));
+    const base = healthyBase(steps);
+    const statedIntents = checks.map((c) => evaluate(c, spec, rounds, opts.files ?? [], opts.reads ?? [], base));
     if (statedIntents.some((r) => r.failures.length || r.inconclusive)) return { decision, statedIntents };
     if (checks.some((c) => c.intent.source === KODY_SUMMARY_SOURCE)) return { decision, statedIntents };
     if (decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return { decision, statedIntents };
     const selectors = checks.flatMap((c) => c.assertions.map((a) => a.selector));
-    const base = healthyBase(steps);
     if (!base.length || !coversEveryDifference(decision.differingFields ?? [], spec, selectors, base, rounds)) return { decision, statedIntents };
     const { findingKind: _kind, intendedChange: _intended, ...rest } = decision;
     return {

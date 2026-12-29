@@ -213,4 +213,26 @@ describe('browser intent checks', () => {
             expect(read('ã'.repeat(200), [])).toEqual({ failures: 1, inconclusive: 0 });
         });
     });
+
+    // Seen live (2026-12-29): "in the list: At the counter, Table 7" was asked of the list's heading and of each price.
+    describe('every line of a list', () => {
+        const list = (where: string) => `LAUNCHED NOW\nBA001\nGil · ${where}\n$ 7.70\nTo charge at the desk`;
+        const read = (base: string, pr: string) => {
+            const steps = sides(page(pr), page(base));
+            const check: BrowserIntent = { ...statusIntent(), assertions: [{ kind: 'eachLineIncludes', selector: '#orders', anyOf: ['At the counter', 'Table 7'] }] };
+            const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, [check], { pinnedImageId: IMAGE }).statedIntents;
+            return { failures: r.failures.length, inconclusive: r.inconclusive };
+        };
+
+        it('says nothing when each row takes several lines and one of them holds the words', () => {
+            expect(read(list('Takeaway'), list('At the counter'))).toEqual({ failures: 0, inconclusive: 1 });
+            expect(read(list('At the counter'), list('At the counter'))).toEqual({ failures: 0, inconclusive: 1 });
+        });
+
+        it.each([
+            ['no line holds them', list('Takeaway'), list('Delivery')],
+            ['a line the PR changed lacks them', list('Takeaway'), `${list('At the counter')}\nBA002\nAna · Delivery`],
+            ['one of two rows lacks them', 'Gil\nAna', 'Gil · Table 7\nAna'],
+        ])('still fails when %s', (_, base, pr) => expect(read(base, pr)).toEqual({ failures: 1, inconclusive: 0 }));
+    });
 });
