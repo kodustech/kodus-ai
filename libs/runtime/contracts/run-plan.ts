@@ -186,12 +186,24 @@ export function unmappedFilesOf(entryPoints: Pick<EntryPoint, 'id' | 'kind'>[]):
     ];
 }
 
-/** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". A plan keeps the first 50. */
+/** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". A plan keeps 50. */
 export function cannotProveOf(raw: unknown): string[] {
-    return cannotProveLines(raw).slice(0, MAX_CANNOT_PROVE);
+    return keptLines(cannotProveLines(raw));
 }
 
 const MAX_CANNOT_PROVE = 50;
+
+/** The lines a plan keeps: over the limit, the files of one folder that share a reason become the folder's one line. */
+function keptLines(lines: string[]): string[] {
+    if (lines.length <= MAX_CANNOT_PROVE) return lines;
+    const kept = new Map<string, string>();
+    for (const line of lines) {
+        const [, folder, why] = /^(?:unmapped:)?((?:[^\s:/]+\/){2,})[^\s:/]+:\s*(.+)$/s.exec(line) ?? [];
+        const key = folder ? `${folder}: ${why}` : line;
+        kept.set(key, folder && kept.has(key) ? key : line);
+    }
+    return [...kept.values()].slice(0, MAX_CANNOT_PROVE);
+}
 
 /** Every line it gave: what a submission is checked by, so a pull request of more files than a plan keeps lines for can still be accepted. */
 function cannotProveLines(raw: unknown): string[] {
@@ -392,7 +404,9 @@ export const lineNames = (line: string, what: string) => line === what || line.s
 
 /** A `cannotProve` line for every file below a folder: "<folder>/: why", two folders deep at least. */
 const FOLDER_LINE = /^((?:[^\s:/]+\/){2,})(?:\*{1,2})?\s*:/;
-const lineCovers = (line: string, file: string) => {
+/** Whether a line gives the reason of an entry point or file, by its name or, for a file, by a folder above it. */
+export const lineCovers = (line: string, what: string) => {
+    const file = what.startsWith(UNMAPPED_PREFIX) ? what.slice(UNMAPPED_PREFIX.length) : what;
     if (lineNames(line, file) || lineNames(line, `${UNMAPPED_PREFIX}${file}`)) return true;
     const folder = FOLDER_LINE.exec(line.startsWith(UNMAPPED_PREFIX) ? line.slice(UNMAPPED_PREFIX.length) : line)?.[1];
     return !!folder && file.startsWith(folder);
@@ -591,9 +605,9 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         .slice(0, 50)
         .map((c: any) => ({ text: c.text.slice(0, 2_000), probeId: typeof c.probeId === 'string' ? c.probeId : undefined }));
     const declined = cannotProveLines(out.cannotProve);
-    const cannotProve = declined.slice(0, MAX_CANNOT_PROVE);
+    const cannotProve = keptLines(declined);
     const missing = [
-        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !declined.some((c) => lineNames(c, e))),
+        ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !declined.some((c) => lineCovers(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !declined.some((c) => lineCovers(c, f))),
     ];
     const unexplained = declined.map(namedWithoutReason).filter((n): n is string => n !== undefined);

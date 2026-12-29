@@ -360,6 +360,7 @@ describe('why the planner left an entry point with no probe', () => {
 
     it('says the planner listed it as something no request reaches, even after exploring', () => {
         expect(noProbeCauseOf(plan({ explored: 2, cannotProve: ['functions/order/src/api/utils/bag.ts: only a job calls it'] }), file)).toBe('planner_declined');
+        expect(noProbeCauseOf(plan({ cannotProve: ['functions/order/src/: only a job calls it'] }), file)).toBe('planner_declined');
     });
 
     it('gives no cause once the plan has a probe, so a declined file beside a probed route never reads as planner_declined (the neutral outcome needs a plan with no probe)', () => {

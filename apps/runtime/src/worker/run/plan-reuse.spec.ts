@@ -107,6 +107,14 @@ describe('StepPastPlans', () => {
         expect(await new StepPastPlans({ list: async () => [run('other', { verdictState: 'partly_tested', uncovered: [{ entryPoint: 'POST /a', reason: 'no_probe' }] })] }, async (id) => steps[id]).find(q)).toBeUndefined();
     });
 
+    it('takes a plan that declared the uncovered file by a folder above it', async () => {
+        const plan = accepted({ cannotProve: ['apps/mobile/owner/: this environment does not serve the owner app'] });
+        const find = (entryPoint: string) =>
+            new StepPastPlans({ list: async () => [run('r', { verdictState: 'partly_tested', uncovered: [{ entryPoint, reason: 'no_probe' }] })] }, async () => [{ name: 'agent:plan', output: plan }]).find(q);
+        expect(await find('unmapped:apps/mobile/owner/src/Home.tsx')).toEqual({ runId: 'r', plan });
+        expect(await find('unmapped:apps/mobile/waiter/src/Home.tsx')).toBeUndefined();
+    });
+
     it('never a plan that declined an entry point for want of a login: a test account added since reaches the next plan', async () => {
         const uncovered = [{ entryPoint: 'POST /a', reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, declinedCause: 'needs_login' as const }];
         const steps: Record<string, Array<{ name: string; output: unknown }>> = {

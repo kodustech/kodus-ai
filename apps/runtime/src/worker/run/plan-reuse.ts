@@ -1,4 +1,5 @@
 import { insertionOrderJson, sha256Hex } from '@libs/runtime/contracts/derive-id';
+import { lineCovers } from '@libs/runtime/contracts/run-plan';
 
 import type { RunProjectionStore, RuntimeRunProjection } from '@libs/runtime/run';
 
@@ -96,9 +97,9 @@ function planOf(steps: Array<{ name: string; output: unknown }>): unknown {
     return late && !late.claimFailure ? late : undefined;
 }
 
-/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve ("<entry point>: <why>"). */
+/** A plan that left a changed entry point without a probe is only fit to reuse when it said so: the entry point is in its cannotProve, by name or by a folder above it. */
 function declaresGaps(run: RuntimeRunProjection, plan: AgentPlan): boolean {
-    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => c.startsWith(`${u.entryPoint}:`)));
+    return (run.uncovered ?? []).filter((u) => u.reason === 'no_probe').every((u) => (plan.cannotProve ?? []).some((c) => lineCovers(c, u.entryPoint)));
 }
 
 const ASK_AGAIN: ReadonlySet<string> = new Set(['not_authenticated', 'route_not_served', 'probe_not_sent']);

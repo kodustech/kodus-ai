@@ -1,7 +1,7 @@
 import { notBootedServiceOf, type SetupService } from '@libs/runtime/run/service-attribution';
 import { classifyBlocker, type BlockerInput } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
-import { type CannotProveCause, type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
+import { type CannotProveCause, lineCovers, type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
@@ -457,8 +457,7 @@ export function probeNotSentOf(planned: readonly { entryPoint: string; probe: { 
  */
 export function noProbeCauseOf(plan: { probes: unknown[]; rejected: { reason: string }[]; cannotProve: string[]; explored: number }, entryPoint: string): NoProbeCause | undefined {
     if (plan.probes.length) return undefined;
-    const name = entryPoint.replace(/^unmapped:/, '');
-    if (plan.cannotProve.some((line) => line.startsWith(`${name}:`) || line.startsWith(`${entryPoint}:`))) return 'planner_declined';
+    if (plan.cannotProve.some((line) => lineCovers(line, entryPoint))) return 'planner_declined';
     if (plan.rejected.some((r) => r.reason.startsWith('plan: the agent submitted no valid plan'))) return 'plan_failed';
     return plan.explored > 0 ? 'explored_no_probe' : 'no_probe_submitted';
 }

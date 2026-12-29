@@ -1,4 +1,4 @@
-import { checkPlanSubmission, planProblems, RUN_PLAN_LIMITS, RunPlanRequestSchema, RunPlanResponseSchema, validUnreachableTargets } from './run-plan';
+import { checkPlanSubmission, lineCovers, planProblems, RUN_PLAN_LIMITS, RunPlanRequestSchema, RunPlanResponseSchema, validUnreachableTargets } from './run-plan';
 
 const scope = { mapped: ['POST /orders'], unmappedFiles: [] };
 const probe = {
@@ -519,10 +519,16 @@ describe('what a plan declines (cannotProve)', () => {
         expect(declines(['apps/mobile/owner/: no route reaches it'], [], ['GET /orders'])).toEqual(['GET /orders: no probe tests it and it is not in cannotProve']);
     });
 
-    it('accepts more lines than a plan keeps, and keeps the first 50', () => {
+    it('accepts more lines than a plan keeps, and keeps the reason of every file', () => {
         const out = checkPlanSubmission({ probes: [], cannotProve: files.map((f) => `${f}: only the owner app shows it`) }, { mapped: [], unmappedFiles: files });
         expect(planProblems(out)).toEqual([]);
-        expect(out.cannotProve).toHaveLength(50);
+        expect(out.cannotProve).toEqual(['apps/mobile/owner/: only the owner app shows it']);
+        expect(files.every((f) => lineCovers(out.cannotProve[0], `unmapped:${f}`))).toBe(true);
+    });
+
+    it('keeps the first 50 when no two of them share a folder and a reason', () => {
+        const lines = files.map((f, i) => `${f}: reason number ${i}`);
+        expect(checkPlanSubmission({ probes: [], cannotProve: lines }, { mapped: [], unmappedFiles: files }).cannotProve).toEqual(lines.slice(0, 50));
     });
 
     it('says a folder line is possible when many files are left out', () => {
