@@ -336,6 +336,13 @@ describe('a probe whose labels were written inside it', () => {
     // probes ("Unrecognized keys"), the last submission stood without them and two regressions went untested.
     const viaScope = { mapped: ['POST /orders'], unmappedFiles: ['src/services/cart-service.js'] };
 
+    it('names the route without the query the probe sends; the mark of an optional segment stays', () => {
+        const labels = (entryPoint: string, via?: string) => checkPlanSubmission({ probes: [{ entryPoint, ...(via ? { via } : {}), probe: declared }] }, viaScope).probes[0];
+        expect(labels('GET /carts?next=/a&page=2', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts', via: viaScope.unmappedFiles[0] });
+        expect(labels('GET /carts/:id?', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts/:id?' });
+        expect(labels('POST /orders?dry=1')).toMatchObject({ entryPoint: 'POST /orders' });
+    });
+
     it('reads entryPoint and via written inside the probe as the item labels', () => {
         const plan = checkPlanSubmission(
             { probes: [{ probe: { ...declared, entryPoint: 'POST /carts/:id/items', via: 'src/services/cart-service.js' } }] },

@@ -77,6 +77,10 @@ function matchesFrom(want: string[], got: string[], offset: number): boolean {
  * when the declaration names at least one literal segment: `GET /` or `GET /:id` never match by their tail.
  */
 export function requestMatchesEntryPoint(entryPointId: string, req: ObservedRequest): boolean {
+    return requestHits(entryPointId, req, MAX_MOUNT_SEGMENTS);
+}
+
+function requestHits(entryPointId: string, req: ObservedRequest, maxMount: number): boolean {
     const m = /^([A-Z]+)\s+(\/\S*)$/.exec(entryPointId);
     if (!m) return false;
     const [, method, route] = m;
@@ -87,7 +91,7 @@ export function requestMatchesEntryPoint(entryPointId: string, req: ObservedRequ
     const viaMount = (g: string[]) => {
         if (matchesFrom(want, g, 0)) return true;
         if (!hasLiteral) return false;
-        for (let offset = 1; offset <= MAX_MOUNT_SEGMENTS; offset++) if (matchesFrom(want, g, offset)) return true;
+        for (let offset = 1; offset <= maxMount; offset++) if (matchesFrom(want, g, offset)) return true;
         return false;
     };
     if (viaMount(got)) return true;
@@ -98,7 +102,9 @@ export function requestMatchesEntryPoint(entryPointId: string, req: ObservedRequ
 /**
  * The entry point a probe really covered. The agent's label wins only when the
  * observer's log backs it on both sides; otherwise the first diff entry point
- * the log does back; otherwise 'unmapped', which settles nothing and leaves
+ * the log does back, one whose whole path was asked for before one matched
+ * below a mount (`GET /api/reports` is not the page `GET /reports`);
+ * otherwise 'unmapped', which settles nothing and leaves
  * the diff's entry points uncovered (partly tested, never success). When the
  * PR's app crashed on every round, main's log alone backs it (QA 2026-12-13:
  * GET /orders crashed the PR and the comment said no probe reached it).
@@ -110,9 +116,10 @@ export function coveredEntryPoint(
     /** The PR's app crashed on every round (a proved app_crashed side): it logged nothing, so main's log alone backs the route. */
     opts: { prCrashed?: boolean } = {},
 ): string {
-    const backed = (id: string) => sides.base.some((r) => requestMatchesEntryPoint(id, r)) && (opts.prCrashed || sides.pr.some((r) => requestMatchesEntryPoint(id, r)));
+    const backed = (id: string, maxMount = MAX_MOUNT_SEGMENTS) =>
+        sides.base.some((r) => requestHits(id, r, maxMount)) && (opts.prCrashed || sides.pr.some((r) => requestHits(id, r, maxMount)));
     if (entryPointIds.includes(label) && backed(label)) return label;
-    return entryPointIds.find(backed) ?? 'unmapped';
+    return entryPointIds.find((id) => backed(id, 0)) ?? entryPointIds.find((id) => backed(id)) ?? 'unmapped';
 }
 
 /** What a round of a probe tells about coverage: its side and the requests the observer logged (GateStep). */

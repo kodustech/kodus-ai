@@ -57,6 +57,8 @@ export const RUN_PLAN_LIMITS = {
 export const UNMAPPED_PREFIX = 'unmapped:';
 /** `GET /api/health`: the form of a route the agent may name for a file with no route of its own. */
 const ROUTE = /^[A-Z]{3,7} \/\S{0,1023}$/;
+/** `GET /reports?page=2` is the route `GET /reports`; the `?` of an optional segment (`/items/:id?`) is not a query. */
+const routeWithoutQuery = <T>(entryPoint: T) => (typeof entryPoint === 'string' ? entryPoint.replace(/\?[^/].*$/, '') : entryPoint);
 
 export interface PlannedProbe {
     probe: Probe;
@@ -532,10 +534,11 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         }
         ids.add(parsed.data.id);
         const checkedProbe = { probe: parsed.data, ...(asserted.data ? { assertions: asserted.data } : {}), ...(given ? { given } : {}) };
-        if (scope.mapped.includes(item.entryPoint)) {
-            probes.push({ ...checkedProbe, entryPoint: item.entryPoint });
-        } else if (typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) && typeof item.entryPoint === 'string' && ROUTE.test(item.entryPoint)) {
-            probes.push({ ...checkedProbe, entryPoint: item.entryPoint, via: item.via });
+        const route = routeWithoutQuery(item.entryPoint);
+        if (scope.mapped.includes(route)) {
+            probes.push({ ...checkedProbe, entryPoint: route });
+        } else if (typeof item.via === 'string' && scope.unmappedFiles.includes(item.via) && typeof route === 'string' && ROUTE.test(route)) {
+            probes.push({ ...checkedProbe, entryPoint: route, via: item.via });
         } else {
             probes.push({ ...checkedProbe, entryPoint: 'unmapped' });
             unlabelled.push(parsed.data.id);

@@ -82,6 +82,12 @@ describe('entry-point coverage from the observer log (S-32)', () => {
         expect(coveredEntryPoint('POST /orders', ids, { base: [], pr: [] }, { prCrashed: true })).toBe('unmapped');
     });
 
+    it('takes the route asked for whole before one matched below a mount, whatever their order', () => {
+        const api = sent('GET', '/api/reports');
+        expect(coveredEntryPoint('unmapped:src/reader.ts', ['GET /reports', 'GET /api/reports'], { base: api, pr: api })).toBe('GET /api/reports');
+        expect(coveredEntryPoint('unmapped:src/reader.ts', ['GET /reports'], { base: api, pr: api })).toBe('GET /reports');
+    });
+
     it('covers a diff route only when both sides logged the emulator path; unmapped when only one side did', () => {
         const emu = sent('POST', '/demo-project/us-central1/orders-api/stock-checks');
         const eids = ['POST /stock-checks'];
