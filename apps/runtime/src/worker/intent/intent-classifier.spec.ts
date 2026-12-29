@@ -142,8 +142,8 @@ describe('IntentClassifier', () => {
     // Measured (2026-12-28): 10 of 80 answers dropped a character of a long sentence full of patterns, and the change the
     // PR describes was published as a regression.
     describe('a quote copied with a mistake', () => {
-        const WRONG = '{"intent":"intended","source":"description","quote":"An order with an empty cart is refused instead of created."}';
-        const REFUSED = "intended without a sentence of the PR's own text that asks for it (intent: the quote is not in the description: [description] \"An order with an empty cart is refused instead of created.\")";
+        const WRONG = '{"intent":"intended","source":"description","quote":"A basket with nothing in it is turned away instead of stored."}';
+        const REFUSED = "intended without a sentence of the PR's own text that asks for it (intent: the quote is not in the description: [description] \"A basket with nothing in it is turned away instead of stored.\")";
         const turns = (...answers: (string | Error)[]) => {
             const sent: LlmRequest[] = [];
             const gateway: LlmGateway = {
@@ -155,6 +155,15 @@ describe('IntentClassifier', () => {
             };
             return { gateway, sent };
         };
+
+        it('by one word needs no second turn: the sentence kept is the one the author wrote', async () => {
+            const { gateway, sent } = turns('{"intent":"intended","source":"description","quote":"An order with an empty cart is refused instead of created."}');
+            expect(await new IntentClassifier(gateway).classify(refused, ctx())).toMatchObject({
+                intent: 'intended',
+                quote: { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' },
+            });
+            expect(sent).toHaveLength(1);
+        });
 
         it('is asked for once more, and the second copy is held to the same check', async () => {
             const { gateway, sent } = turns(WRONG, QUOTED);

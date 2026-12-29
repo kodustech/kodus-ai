@@ -10,6 +10,8 @@ import { requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import { HttpProbeSchema, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { redactPatterns } from '@libs/runtime/redaction';
 
+import { nearQuoteOf } from './near-quote';
+
 // The intent author (docs/runtime/intent-oracle.md): an agent beside the test
 // planner that writes what the PR says it does as HTTP probes with closed
 // assertions, before the Run tests anything. It reads the PR's title and
@@ -822,21 +824,31 @@ function citeProblem(at: string, { quote, source }: { quote: string; source: str
     return undefined;
 }
 
+type AuthorSources = ReadonlyArray<{ source: string; text: string }>;
+
+/** The quote as its source holds it: word for word, or the span it copies with a slip (near-quote.ts); as written when neither is there. */
+function heldQuoteOf({ quote, source }: { quote: string; source: string }, sources: AuthorSources): string {
+    const text = normalized(sources.find((s) => s.source === source)?.text ?? '');
+    const quoted = normalized(quote);
+    return text.includes(quoted) ? quoted : (nearQuoteOf(quoted, text) ?? quoted);
+}
+
 /** Why the author's own text does not hold this quote as something the app must do; undefined when it does ({@link authorQuoteOf}). */
-export function authorQuoteProblem(cite: { quote: string; source: string }, sources: ReadonlyArray<{ source: string; text: string }>): string | undefined {
+export function authorQuoteProblem(cite: { quote: string; source: string }, sources: AuthorSources): string | undefined {
     if (cite.source === KODY_SUMMARY_SOURCE) return "intent: the quote is from Kody's summary, which is written from the diff";
-    const raw = new Map(sources.map((s) => [s.source, s.text]));
+    const held = { ...cite, quote: heldQuoteOf(cite, sources) };
     const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
-    return citeProblem('intent', cite, texts) ?? quoteProblem('intent', cite, raw);
+    return citeProblem('intent', held, texts) ?? quoteProblem('intent', held, new Map(sources.map((s) => [s.source, s.text])));
 }
 
 /**
- * The quote as the author's own text holds it, whitespace normalized; undefined when it is not in the source named, is
- * about the PR's tests or the problem it fixes, or the source is Kody's summary (written from the diff, it states a bug
- * as intended). What the intent classifier may rest `intended` on (apps/runtime intent-classifier.ts).
+ * The quote as the author's own text holds it, whitespace normalized (the author's words, also where the copy slipped on
+ * one); undefined when it is not in the source named, is about the PR's tests or the problem it fixes, or the source is
+ * Kody's summary (written from the diff, it states a bug as intended). What the intent classifier may rest `intended` on
+ * (apps/runtime intent-classifier.ts).
  */
-export function authorQuoteOf(cite: { quote: string; source: string }, sources: ReadonlyArray<{ source: string; text: string }>): string | undefined {
-    return authorQuoteProblem(cite, sources) ? undefined : normalized(cite.quote);
+export function authorQuoteOf(cite: { quote: string; source: string }, sources: AuthorSources): string | undefined {
+    return authorQuoteProblem(cite, sources) ? undefined : heldQuoteOf(cite, sources);
 }
 
 /**

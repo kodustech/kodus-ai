@@ -753,6 +753,7 @@
             "libs/runtime/planner/intent-author.spec.ts",
             "libs/runtime/planner/known-access-structure.spec.ts",
             "libs/runtime/planner/known-access.spec.ts",
+            "libs/runtime/planner/near-quote.spec.ts",
             "libs/runtime/planner/plan-challenger.spec.ts",
             "libs/runtime/planner/planner-boundary.spec.ts",
             "libs/runtime/planner/planner-parity.spec.ts",
