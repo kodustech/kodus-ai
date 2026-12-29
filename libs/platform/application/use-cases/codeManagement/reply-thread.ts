@@ -357,8 +357,12 @@ export function replyThreadOpener(
             : isKodyComment({ ...root, body: root.body ?? '' }, platformType)
               ? 'kody'
               : 'other';
-    const byId = (id: unknown) =>
-        comments.find((c) => String(c?.id) === String(id));
+    const index = new Map<string, Comment>();
+    for (const c of comments) {
+        const key = String(c?.id);
+        if (!index.has(key)) index.set(key, c);
+    }
+    const byId = (id: unknown) => index.get(String(id));
 
     switch (platformType) {
         case PlatformType.GITHUB:
@@ -390,7 +394,11 @@ export function replyThreadOpener(
                 : openedBy(root);
         }
         case PlatformType.AZURE_REPOS:
-            return !comment?.threadId || comment.id === comment.threadId
+            // Comments are numbered within their thread: the thread's own
+            // root, not its id, says whether this comment opened it.
+            return !comment?.threadId ||
+                (comment.thread?.id != null &&
+                    String(comment.id) === String(comment.thread.id))
                 ? 'other'
                 : openedBy(comment.thread);
         case PlatformType.FORGEJO:

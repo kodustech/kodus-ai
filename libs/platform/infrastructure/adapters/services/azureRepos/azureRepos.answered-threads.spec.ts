@@ -125,4 +125,23 @@ describe('AzureReposService.getAnsweredReviewThreads', () => {
             },
         ]);
     });
+
+    it('keeps a replier Azure names by identity GUID alone', async () => {
+        const answered = await serviceWith([
+            {
+                id: 100,
+                threadContext: fileContext,
+                comments: [
+                    comment(1, { author: kody, commentType: 'codeChange' }),
+                    comment(2, {
+                        author: { id: '22222222-2222-6222-8222-222222222222' },
+                    }),
+                ],
+            },
+        ]).getAnsweredReviewThreads(params);
+
+        expect(answered?.get('100')).toEqual([
+            { aliases: ['22222222-2222-6222-8222-222222222222'] },
+        ]);
+    });
 });

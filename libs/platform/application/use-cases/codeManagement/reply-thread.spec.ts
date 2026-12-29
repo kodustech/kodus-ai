@@ -137,6 +137,25 @@ describe('replyThreadOpener', () => {
             'unknown',
         );
     });
+
+    // Azure numbers comments within their thread, so a reply's number can
+    // equal its thread's id.
+    it('reads an Azure reply numbered like its thread as a reply', () => {
+        expect(
+            replyThreadOpener(
+                { id: 2, threadId: 2, body: 'nope', thread: { id: 1, threadId: 2, body: KODY } } as any,
+                [],
+                PlatformType.AZURE_REPOS,
+            ),
+        ).toBe('kody');
+        expect(
+            replyThreadOpener(
+                { id: 1, threadId: 7, body: '@kody hi', thread: { id: 1, threadId: 7, body: '@kody hi' } } as any,
+                [],
+                PlatformType.AZURE_REPOS,
+            ),
+        ).toBe('other');
+    });
 });
 
 describe('reply-thread on Forgejo (#2790 review)', () => {

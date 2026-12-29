@@ -241,7 +241,9 @@ function azurePerson(
     if (identity.descriptor) person.id = identity.descriptor;
     if (identity.uniqueName) person.handle = identity.uniqueName;
     if (identity.id) person.aliases = [identity.id];
-    return person.id !== undefined || person.handle ? person : null;
+    return person.id !== undefined || person.handle || person.aliases
+        ? person
+        : null;
 }
 
 /** Who replied in a thread, Kody left out. */
