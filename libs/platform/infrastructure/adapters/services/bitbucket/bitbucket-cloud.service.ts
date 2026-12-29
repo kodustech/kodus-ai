@@ -3736,9 +3736,9 @@ export class BitbucketCloudService implements Omit<
                         if (!Array.isArray(existing.events)) {
                             throw new Error('its events could not be read');
                         }
-                        const subscribed: readonly string[] = existing.events;
+                        const subscribed = new Set<string>(existing.events);
                         missingEvents = events.filter(
-                            (e) => !subscribed.includes(e),
+                            (e) => !subscribed.has(e),
                         );
                         if (!missingEvents.length) {
                             return;
