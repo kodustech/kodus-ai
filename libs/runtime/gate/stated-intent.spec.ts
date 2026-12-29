@@ -81,6 +81,14 @@ function replay(p: Probe, base: Answer, pr: Answer, opts: { added?: boolean; int
 const assertion = (a: unknown): IntentAssertion => IntentAssertionSchema.parse(a);
 const check = (probeId: string, quote: string, ...assertions: unknown[]): StatedIntentCheck => ({ probeId, intent: { quote, source: 'description' }, assertions: assertions.map(assertion) });
 
+it('a check whose given requests failed on the PR was never sent: it says nothing of what the PR does', () => {
+    const said = check('intent-1', 'GET /orders/a%2Fb answers 400.', { kind: 'status', status: 400 });
+    const given = 'given request 3 (GET /stores/1) answered 404';
+    const notSent = (['base', 'pr'] as const).flatMap((side) => [1, 2].map((r) => ({ ...round(probe('intent-1', 'GET', '/orders/a%2Fb'), side, r, 200, {}), fields: { given }, given }) as GateStep));
+    const decision = { kind: 'verdict' as const, verdict: 'inconclusive' as const, reason: `the given requests failed on main: ${given}` };
+    expect(decideStatedIntent(decision, notSent, [said], { entryPoint: 'GET /orders/:id', mismatch: true, pinnedImageId: IMAGE })).toEqual({ decision, statedIntents: [] });
+});
+
 describe('decideStatedIntent on kr-shop (docs/runtime/intent-oracle.md)', () => {
     describe('#7/#8 quote with a coupon: POST /orders/quote, a route the PR adds', () => {
         const p = probe('intent-1', 'POST', '/orders/quote', { item: 'monitor', quantity: 2, coupon: 'SAVE20' });
