@@ -125,7 +125,8 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         // The guard aborted it (and counts it), or the page gave it up while the guard still fetched it: not measured, so not held.
         // So is one the page itself cancelled after its answer began (a connection check that reads only the headers, a search
         // typed over): an app does it on every load, and holding it lost every round of that app.
-        if (tracked.left || unmeasured(request) || cancelled(request)) kept.delete(tracked);
+        // Nor does it count towards the network cap: a page that polls and cancels would fill it with requests nobody measures.
+        if ((tracked.left || unmeasured(request) || cancelled(request)) && kept.delete(tracked) && !tracked.file) measured--;
     };
     context.on('request', onRequest);
     context.on('response', onResponse);

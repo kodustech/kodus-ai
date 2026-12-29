@@ -380,6 +380,8 @@ test('a request the page cancelled is not held against the round, and one the ne
     const { result } = await execute(fakePlaywright({ requests: [api, check('net::ERR_ABORTED')] }));
     assert.equal(result.networkComplete, true); assert.deepEqual(result.network.map((n) => n.url), [api.url]);
     assert.equal((await execute(fakePlaywright({ requests: [api, check('net::ERR_CONNECTION_RESET')] }))).result.networkComplete, false);
+    const many = await execute(fakePlaywright({ requests: [...Array.from({ length: 250 }, () => check('net::ERR_ABORTED')), api] }));
+    assert.equal(many.result.networkTruncated, false); assert.deepEqual(many.result.network.map((n) => n.url), [api.url]);
 });
 
 test('more than 200 calls or 200 broken files still leave the round truncated', async () => {
