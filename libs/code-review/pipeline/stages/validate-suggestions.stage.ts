@@ -92,8 +92,16 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
                 return context;
             }
 
+            const suggestionsById = new Map(filtered.map((s) => [s.id, s]));
+            const patchesByFile = new Map(
+                changedFiles.map((f) => [f.filename, f.patch]),
+            );
             const inDiffCandidates = candidates.filter((candidate) =>
-                this.isCommittableRangeValid(candidate, filtered, changedFiles),
+                this.isCommittableRangeValid(
+                    candidate,
+                    suggestionsById,
+                    patchesByFile,
+                ),
             );
 
             if (inDiffCandidates.length === 0) {
@@ -274,13 +282,11 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
      */
     private isCommittableRangeValid(
         candidate: ValidationCandidate,
-        suggestions: Partial<CodeSuggestion>[],
-        files: FileChange[],
+        suggestionsById: Map<string | undefined, Partial<CodeSuggestion>>,
+        patchesByFile: Map<string, string | undefined>,
     ): boolean {
-        const suggestion = suggestions.find((s) => s.id === candidate.id);
-        const patch = files.find(
-            (f) => f.filename === candidate.filePath,
-        )?.patch;
+        const suggestion = suggestionsById.get(candidate.id);
+        const patch = patchesByFile.get(candidate.filePath);
         if (!suggestion || !patch) return false;
 
         try {
