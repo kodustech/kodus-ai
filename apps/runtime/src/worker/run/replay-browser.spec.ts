@@ -10,7 +10,7 @@ import { VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { SCENARIOS } from '../../fake-cell/scenarios';
 import { HmacCanaryVault } from '../canary/canary';
 import type { StepRunner } from './ports';
-import { BROWSER_DEFAULT_CLOCK, replayProbe } from './replay';
+import { BROWSER_DEFAULT_CLOCK, playFirstBaseRound, replayProbe } from './replay';
 import { buildReport } from './report';
 import { checkUploadedRefs } from './run-evidence';
 import { InMemoryEvidenceStore } from '../../shared/evidence/testing';
@@ -125,7 +125,7 @@ describe('replay of a browser probe (ADR-071)', () => {
             const types = a.evidence!.uploads!.map((u) => u.type);
             expect(types).toEqual(expect.arrayContaining(['logs', 'screenshot-0', 'screenshot-9', 'pixeldiff-0', 'video', 'trace', 'har']));
             expect(types).toHaveLength(24);
-            // The page's clock is fixed when the probe sets none.
+            // The page's clock is fixed even when nobody says when.
             expect(a.probe.spec.kind === 'browser' && a.probe.spec.clock).toBe(BROWSER_DEFAULT_CLOCK);
         }
         // The baseline round has nothing to diff against; every later one gets its screenshot of step 2.
@@ -140,6 +140,30 @@ describe('replay of a browser probe (ADR-071)', () => {
             expect(url.pathname).toBe(`/${key}`);
             expect(verifyEvidenceSignature({ key, exp: Number(url.searchParams.get('exp')), sig: url.searchParams.get('sig')!, secret: SECRET })).toBe(true);
         }
+    });
+
+    it("sets the page's clock to when the side's app was ready, on every round, and leaves a clock the probe sets", async () => {
+        const readyAt = { base: Date.parse('2026-03-04T12:00:00.250Z'), pr: Date.parse('2026-03-04T12:01:10.500Z') };
+        const played = async (toPlay: Probe) => {
+            const env = new FakeEnvironmentRuntime(SCENARIOS);
+            const claims = await claimsOf(env);
+            const store = new InMemoryEvidenceStore();
+            const asked = browserCell(env, claims, store, { listShows: 'keyboard × 2\nmonitor × 1', ratio: 0 });
+            await replayProbe({ run: RUN, index: 0, probe: toPlay, claims, pinnedImageId: 'img-shop-1', readyAt, env, step, evidence: evidence(store) });
+            return asked.map((a) => [a.side, a.probe.spec.kind === 'browser' && a.probe.spec.clock]);
+        };
+        const rounds = await played(probe);
+        expect(rounds.filter(([side]) => side === 'base').length).toBeGreaterThan(1);
+        for (const [side, clock] of rounds) expect(clock).toBe(side === 'base' ? '2026-03-04T12:00:00.250Z' : '2026-03-04T12:01:10.500Z');
+        // The base round played before the PR side is ready reads the same clock as the ones after it.
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await claimsOf(env);
+        const store = new InMemoryEvidenceStore();
+        const ahead = browserCell(env, claims, store, { listShows: 'keyboard × 2\nmonitor × 1', ratio: 0 });
+        await playFirstBaseRound({ run: RUN, index: 0, probe, baseClaimId: claims.base, pinnedImageId: 'img-shop-1', baseReadyAt: readyAt.base, env, evidence: evidence(store) });
+        expect(ahead.map((a) => a.probe.spec.kind === 'browser' && a.probe.spec.clock)).toEqual(['2026-03-04T12:00:00.250Z']);
+        const own = '2027-01-01T00:00:00.000Z';
+        for (const [, clock] of await played({ ...probe, spec: { ...probe.spec, clock: own } as Probe['spec'] })) expect(clock).toBe(own);
     });
 
     it('a screen that changed with the same steps keeps visual evidence without a regression', async () => {

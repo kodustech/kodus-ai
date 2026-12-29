@@ -1839,6 +1839,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
     // firstBase's failure reaches the workflow through bootBoth.
     const booted = await observed(firstBase);
     const roundSnapshotId = booted && 'claim' in booted ? booted.roundSnapshotId : undefined;
+    const baseReadyAt = booted && 'claim' in booted ? Date.parse(booted.readyAt) : undefined;
     const securityOf = async (claimId: string) => (await deps.claims.securityViolations(req.organizationId, [claimId]))[0]?.signature;
     const rounds: RoundOut[] = [];
     for (const [index, planned] of plan.probes.entries()) {
@@ -1855,6 +1856,7 @@ async function baseAhead(run: RunScope, firstBase: Promise<AcquireTry>, plan: Ag
                 securityOf,
                 baseClaimId: base.claimId,
                 pinnedImageId: base.manifest.imageId,
+                ...(baseReadyAt === undefined ? {} : { baseReadyAt }),
                 ...(roundSnapshotId ? { rounds: { base: roundSnapshotId } } : {}),
                 env: deps.env,
                 canaries,

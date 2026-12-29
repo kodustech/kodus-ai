@@ -58,9 +58,8 @@ const ROUND_CAPTURE = ['logs', 'db', 'outbound'] as const;
 const BROWSER_ROUND_CAPTURE = ['logs', 'outbound', 'browser'] as const;
 
 /**
- * The clock a browser probe's page reads when the probe sets none: one
- * fixed instant for every round of both sides, so a date on the page is
- * never the difference.
+ * The clock a browser probe's page reads when neither the probe nor the Run says when. A Run says it:
+ * each side's page reads the moment that side's app was ready, the same on every round.
  */
 export const BROWSER_DEFAULT_CLOCK = '2030-01-01T00:00:00.000Z';
 
@@ -90,10 +89,15 @@ export function warmupOf(probe: Probe, i: number): Probe | undefined {
     return { ...probe, id, spec: { ...rest, method: i % 2 === 0 ? 'OPTIONS' : 'HEAD' } };
 }
 
-/** The probe as the cell plays it: a browser probe always on a fixed clock. */
-function probeToPlay(probe: Probe): Probe {
+/**
+ * The probe as the cell plays it: a browser probe always on a fixed clock, set to when its side's app was ready. The app's
+ * data is seeded a little before that, so a screen that lists "the last 30 days" finds it (a made-up date showed an empty
+ * list on both sides), "5 minutes ago" reads the same on both, and a clock on the page moves as the boots did
+ * (gate/seeded-clock.ts).
+ */
+function probeToPlay(probe: Probe, readyAt: number | undefined): Probe {
     if (probe.spec.kind !== 'browser' || probe.spec.clock) return probe;
-    return { ...probe, spec: { ...probe.spec, clock: BROWSER_DEFAULT_CLOCK } };
+    return { ...probe, spec: { ...probe.spec, clock: readyAt === undefined ? BROWSER_DEFAULT_CLOCK : new Date(readyAt).toISOString() } };
 }
 
 /** The screenshots a healthy baseline round uploaded, by the step that took each. */
@@ -190,7 +194,7 @@ export interface ReplayArgs {
 }
 
 /** What a round needs from the replay's arguments. */
-type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'startingErrors' | 'deadlineAt' | 'cancellation'>;
+type RoundArgs = Pick<ReplayArgs, 'run' | 'index' | 'probe' | 'assertions' | 'given' | 'intent' | 'securityOf' | 'claims' | 'pinnedImageId' | 'readyAt' | 'rounds' | 'env' | 'canaries' | 'roles' | 'evidence' | 'ready' | 'now' | 'sleep' | 'answeredClaims' | 'steadyErrors' | 'startingErrors' | 'deadlineAt' | 'cancellation'>;
 
 /** The step name of one round: the same whether the replay or playFirstBaseRound plays it, so its stepId and evidence are the same. */
 const roundName = (args: Pick<RoundArgs, 'index' | 'probe'>, side: 'base' | 'pr', round: number) => `probe:${args.index}:${args.probe.id}:${side}:${round}`;
@@ -223,7 +227,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     const now = args.now ?? Date.now;
     const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const browser = probe.spec.kind === 'browser';
-    const toPlay = probeToPlay(probe);
+    const toPlay = probeToPlay(probe, args.readyAt?.[side]);
     const clean = (text: string) => redactCanaries(redactPatterns(text).text, args.canaries ?? []);
     const masked = <T,>(out: T): T => (args.roles ? args.roles.redact(out) : out);
     const name = roundName(args, side, round);
@@ -390,10 +394,10 @@ function playRound(args: RoundArgs, side: 'base' | 'pr', round: number, knownBas
  * caller runs it inside one, and replayProbe applies what it returned
  * (ReplayArgs.firstBaseRound).
  */
-export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaimId: string }): Promise<RoundOut> {
-    const { baseClaimId, ...rest } = args;
-    // Only the base side plays here: no PR claim is read.
-    return playRound({ ...rest, claims: { base: baseClaimId, pr: '' } }, 'base', 1, undefined, false);
+export function playFirstBaseRound(args: Omit<RoundArgs, 'claims' | 'readyAt'> & { baseClaimId: string; baseReadyAt?: number }): Promise<RoundOut> {
+    const { baseClaimId, baseReadyAt, ...rest } = args;
+    // Only the base side plays here: no PR claim is read, nor when the PR's app was ready.
+    return playRound({ ...rest, claims: { base: baseClaimId, pr: '' }, ...(baseReadyAt === undefined ? {} : { readyAt: { base: baseReadyAt, pr: baseReadyAt } }) }, 'base', 1, undefined, false);
 }
 
 /**
