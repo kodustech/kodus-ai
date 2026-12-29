@@ -35,23 +35,6 @@ function movesOf(base: string, pr: string): number[] | undefined {
     return moves;
 }
 
-/**
- * The fields that differ only because the two machines seeded their data at different moments: every leaf that differs is a
- * time, and every time of the answer moved by the same distance. A distance of whole seconds proves nothing (a PR that adds
- * a minute to a deadline moves it exactly so), and one time that moved by another distance is the PR's: then no field is named.
- */
-export function movedWithTheBoot(fields: readonly string[], base: Record<string, string>, pr: Record<string, string>): string[] {
-    const moved = fields.flatMap((field) => {
-        const moves = Object.hasOwn(base, field) && Object.hasOwn(pr, field) ? movesOf(base[field], pr[field]) : undefined;
-        return moves ? [{ field, moves }] : [];
-    });
-    const all = moved.flatMap((m) => m.moves);
-    if (!all.length) return [];
-    const [least, most] = [Math.min(...all), Math.max(...all)];
-    const oneBoot = most - least <= SEED_JITTER_MS && Math.max(Math.abs(least), Math.abs(most)) <= BOOTS_APART_MAX_MS;
-    return oneBoot && all.some((ms) => ms % 1_000 !== 0) ? moved.map((m) => m.field) : [];
-}
-
 /** When each machine's app was ready (epoch ms): its data was seeded a little before. */
 export interface ReadyTimes {
     base: number;
@@ -60,6 +43,26 @@ export interface ReadyTimes {
 
 /** Two boots end their seeds this much closer or farther than their apps were ready. */
 const READY_JITTER_MS = 90_000;
+
+/**
+ * The fields that differ only because the two machines seeded their data at different moments: every leaf that differs is a
+ * time, every time of the answer moved by the same distance, and that distance is how far apart the two apps were ready. A
+ * distance of whole seconds proves nothing (a PR that adds a minute to a deadline moves it exactly so), and one time that
+ * moved by another distance is the PR's: then no field is named.
+ */
+export function movedWithTheBoot(fields: readonly string[], base: Record<string, string>, pr: Record<string, string>, ready: ReadyTimes): string[] {
+    const moved = fields.flatMap((field) => {
+        const moves = Object.hasOwn(base, field) && Object.hasOwn(pr, field) ? movesOf(base[field], pr[field]) : undefined;
+        return moves ? [{ field, moves }] : [];
+    });
+    const all = moved.flatMap((m) => m.moves);
+    if (!all.length) return [];
+    const [least, most] = [Math.min(...all), Math.max(...all)];
+    const apart = ready.pr - ready.base;
+    const oneBoot = most - least <= SEED_JITTER_MS && Math.abs(apart) <= BOOTS_APART_MAX_MS && all.every((ms) => Math.abs(ms - apart) <= READY_JITTER_MS);
+    return oneBoot && all.some((ms) => ms % 1_000 !== 0) ? moved.map((m) => m.field) : [];
+}
+
 /** A seed ends at most this long before its app is ready. */
 const SEEDED_BEFORE_READY_MIN = 15;
 /** An instant or a clock ("21:46", "21:46:05") inside a text, as a page or an assistant's answer writes the time. */

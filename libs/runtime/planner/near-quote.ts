@@ -55,10 +55,42 @@ export function nearQuoteOf(quote: string, text: string): string | undefined {
 /** A negation, with at most the small words that may stand between it and what it denies, right where the text is cut. */
 const DENIED = /(?:^|[^\p{L}\p{N}])(?:not|never|cannot|without|no\s+longer|\p{L}*n['’]t|n[ãa]o|nunca|jamais|sem)(?:[\s*_`"'“”]+(?:be|to|again|longer|more|mais|the|an?|o|os|as|um|uma))*[\s*_`"'“”]*$/iu;
 
-/** Whether everywhere `text` holds this span it denies it right before: "allow it" cut out of "Never allow it" says the opposite. */
+/** A word that may deny what comes later in its sentence: "We don't want to ...", "No endpoint should ...", "Out of scope: ...". */
+const DENIAL = /(?:^|[^\p{L}\p{N}])(?:not|never|cannot|no|none|nobody|nothing|neither|nor|\p{L}*n['’]t|out\s+of\s+scope|n[ãa]o|nunca|jamais|nenhum\p{L}*|nem|fora\s+d[eo]\s+escopo)(?![\p{L}\p{N}])/iu;
+
+/**
+ * Where one sentence ends and the next starts, in a text whose white space is one space each: after its closing mark, at a
+ * semicolon, a table's bar, or where a list's next item or a heading starts.
+ */
+const SENTENCE_END = /[.!?](?:[*_`"'”’)\]]*)(?=\s|$)|;|\||\s(?=(?:[-*•+]|\d{1,2}[.)]|#{1,6})\s)/gu;
+
+/** The sentence `text` holds from `start` to `end`: where it starts, and where it ends. */
+function sentenceAround(text: string, start: number, end: number): { from: number; to: number } {
+    let from = 0;
+    for (const m of text.matchAll(SENTENCE_END)) {
+        const after = m.index + m[0].length;
+        if (after <= start) from = after;
+        // A quote that brings its own closing mark ends there.
+        else if (after >= end) return { from, to: after };
+    }
+    return { from, to: text.length };
+}
+
+/** Whether everywhere `text` holds this span its sentence denies it before: "allow it" cut out of "Never allow it", or of "We don't want to allow it", says the opposite. */
 export function isDeniedBefore(span: string, text: string): boolean {
     let at = text.indexOf(span);
     if (at < 0 || !span) return false;
-    for (; at >= 0; at = text.indexOf(span, at + 1)) if (!DENIED.test(text.slice(Math.max(0, at - 60), at))) return false;
+    for (; at >= 0; at = text.indexOf(span, at + 1)) {
+        const before = text.slice(sentenceAround(text, at, at + span.length).from, at);
+        if (!DENIED.test(before) && !DENIAL.test(before)) return false;
+    }
     return true;
+}
+
+/** The whole sentence the first place of this span is in, as a person reads it; the span when the text does not hold it. */
+export function sentenceOf(span: string, text: string): string {
+    const at = text.indexOf(span);
+    if (at < 0 || !span) return span;
+    const { from, to } = sentenceAround(text, at, at + span.length);
+    return text.slice(from, to).replace(/\s*[;|]$/, '').replace(/^\s*(?:(?:[-*•+]|\d{1,2}[.)]|#{1,6})\s+)?/, '').trimEnd();
 }

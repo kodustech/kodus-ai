@@ -120,6 +120,15 @@ export function notJsonBodyFields(headers: Record<string, string> | undefined, b
     return { 'body.sha256': createHash('sha256').update(body).digest('hex') };
 }
 
+/** Methods that change nothing: sending one again is a poll or a retry. */
+const READS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** The requests a page made and how each was answered, in one order: which came first and how often a poll repeated both race. A write sent twice is two writes. */
+function requestList(network: NonNullable<ProbeResult['browser']>['network']): string[] {
+    const lines = network.map((n) => ({ read: READS.has(n.method.toUpperCase()), line: `${n.method} ${n.url} ${n.status}` }));
+    return [...new Set(lines.filter((l) => l.read).map((l) => l.line)), ...lines.filter((l) => !l.read).map((l) => l.line)].sort();
+}
+
 export function normalizeFields(probe: Probe, result: ProbeResult, opts: { baselineRound?: boolean } = {}): Record<string, string> {
     const fields: Record<string, string> = {};
     const compare = effectiveCompare(probe);
@@ -137,10 +146,7 @@ export function normalizeFields(probe: Probe, result: ProbeResult, opts: { basel
         if (c === 'lines' && result.http) fields.lines = String(result.http.body.split('\n').length);
         if (c === 'db_count' && result.sql) fields.db_count = String(result.sql.rows.length);
         if (c === 'dom' && result.browser?.dom !== undefined) fields.dom = result.browser.dom;
-        if (c === 'network' && result.browser) {
-            // Which requests the page made and how each was answered, not their order nor how often a poll repeated: both race.
-            fields.network = JSON.stringify([...new Set(result.browser.network.map((n) => `${n.method} ${n.url} ${n.status}`))].sort());
-        }
+        if (c === 'network' && result.browser) fields.network = JSON.stringify(requestList(result.browser.network));
         if (c === 'console' && result.browser) fields.console = String(result.browser.console.filter((m) => m.level === 'error').length);
     }
     return fields;

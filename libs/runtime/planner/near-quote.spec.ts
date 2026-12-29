@@ -1,4 +1,4 @@
-import { isDeniedBefore, nearQuoteOf } from './near-quote';
+import { isDeniedBefore, nearQuoteOf, sentenceOf } from './near-quote';
 
 const TEXT = [
     'Support still tells owners the old name.',
@@ -55,10 +55,45 @@ describe('nearQuoteOf', () => {
     });
 });
 
+describe('sentenceOf', () => {
+    it.each([
+        ['ids with a dot', 'Before. We refuse **ids with a dot** (v1.2 too), with 400. After.', 'We refuse **ids with a dot** (v1.2 too), with 400.'],
+        ['refused with 400', '- No migration - Ids with a dot are refused with 400 - Other', 'Ids with a dot are refused with 400'],
+        ['answers 404', '| `store` missing | answers 404 with the reason |', 'answers 404 with the reason'],
+        ['One. Two', 'Zero. One. Two. Three.', 'One. Two.'],
+        ['not there', 'Something else.', 'not there'],
+    ])('of %j in %j', (span, text, sentence) => {
+        expect(sentenceOf(span, text)).toBe(sentence);
+    });
+});
+
 describe('isDeniedBefore', () => {
     const RULE = 'allow users to read private files';
     it.each([`Never ${RULE}.`, `We do not ${RULE}.`, `Don't **${RULE}**.`, `It must not again ${RULE}.`, `The app no longer ${RULE}.`, `Não ${RULE}.`])('reads the denial cut out of "%s"', (text) => {
         expect(isDeniedBefore(RULE, text)).toBe(true);
+    });
+
+    it.each([
+        `We don't want to ${RULE}.`,
+        `No endpoint should ${RULE}.`,
+        `This PR must not start to ${RULE}.`,
+        `Out of scope: ${RULE}.`,
+        `Out of scope: ${RULE}, and to rename them.`,
+        `Esta PR não deve ${RULE}.`,
+        `Nenhuma rota passa a ${RULE}.`,
+    ])('reads the denial earlier in the sentence of "%s"', (text) => {
+        expect(isDeniedBefore(RULE, text)).toBe(true);
+    });
+
+    it.each([
+        `No migration is needed. Admins ${RULE}.`,
+        `- No migration - Admins ${RULE}`,
+        `1. Never drop a file 2. Admins ${RULE}`,
+        `| not today | Admins ${RULE} |`,
+        `Not a refactor; admins ${RULE}.`,
+        `Without a token, ${RULE}.`,
+    ])('reads none in another sentence or item of "%s"', (text) => {
+        expect(isDeniedBefore(RULE, text)).toBe(false);
     });
 
     it.each([`Now ${RULE}.`, `They could not. ${RULE}.`, `Never ${RULE} by link; ${RULE} by role.`, 'Something else.', ''])('reads none in "%s"', (text) => {

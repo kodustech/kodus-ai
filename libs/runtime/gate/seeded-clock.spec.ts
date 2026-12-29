@@ -4,18 +4,20 @@ import { movedWithTheBoot, textMovedWithTheBoot } from './seeded-clock';
 const F = 'json.data.items';
 const at = (ms: number) => new Date(Date.UTC(2026, 11, 28, 22, 44, 50, 768) + ms).toISOString();
 const items = (seed: number, more: Record<string, unknown> = {}) => JSON.stringify([{ id: 1, startsAt: at(seed), endsAt: at(seed + 172_800_000), ...more }]);
-const moved = (base: string, pr: string) => movedWithTheBoot([F], { [F]: base }, { [F]: pr });
+/** The PR's app was ready this long after main's. */
+const apart = (ms: number) => ({ base: Date.UTC(2026, 11, 28, 22, 45), pr: Date.UTC(2026, 11, 28, 22, 45) + ms });
+const moved = (base: string, pr: string, ready = apart(67_000)) => movedWithTheBoot([F], { [F]: base }, { [F]: pr }, ready);
 
 describe('movedWithTheBoot', () => {
     it('names a field whose every time moved by the one distance between the two boots', () => {
         expect(moved(items(0), items(67_471))).toEqual([F]);
-        expect(moved(items(67_471), items(0))).toEqual([F]);
+        expect(moved(items(67_471), items(0), apart(-67_000))).toEqual([F]);
     });
 
     it('reads a scalar time, an epoch in milliseconds and a time with an offset', () => {
         const base = { 'json.a': `"${at(0)}"`, 'json.b': '1798497890768', 'json.c': '"2026-12-28T19:44:50.768-03:00"' };
         const pr = { 'json.a': `"${at(5_250)}"`, 'json.b': '1798497896018', 'json.c': '"2026-12-28T19:44:56.018-03:00"' };
-        expect(movedWithTheBoot(Object.keys(base), base, pr)).toEqual(Object.keys(base));
+        expect(movedWithTheBoot(Object.keys(base), base, pr, apart(5_000))).toEqual(Object.keys(base));
     });
 
     it('lets a seed that reads the clock more than once drift by less than a second', () => {
@@ -36,7 +38,12 @@ describe('movedWithTheBoot', () => {
 
     it('names nothing when two fields moved by different distances', () => {
         const base = { 'json.a': `"${at(0)}"`, 'json.b': `"${at(0)}"` };
-        expect(movedWithTheBoot(Object.keys(base), base, { 'json.a': `"${at(67_471)}"`, 'json.b': `"${at(97_471)}"` })).toEqual([]);
+        expect(movedWithTheBoot(Object.keys(base), base, { 'json.a': `"${at(67_471)}"`, 'json.b': `"${at(97_471)}"` }, apart(67_000))).toEqual([]);
+    });
+
+    it('names nothing when the times moved by another distance than the two apps were ready apart', () => {
+        expect(moved(items(0), items(-596_583), apart(3_417))).toEqual([]);
+        expect(moved(items(0), items(67_471), apart(-300_000))).toEqual([]);
     });
 });
 
@@ -101,19 +108,25 @@ describe('decideProbe on data seeded at boot', () => {
     });
 
     it('each side repeating its own times is no change, and the masked field is named', () => {
-        expect(run({ [F]: items(0) }, { [F]: items(67_471) })).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });
+        expect(run({ [F]: items(0) }, { [F]: items(67_471) }, { readyAt: apart(67_000) })).toMatchObject({ verdict: 'not_reproduced', maskedFields: [F] });
+    });
+
+    it('a deadline the PR shortens is a change, and so is any moved time when nobody says when the apps were ready', () => {
+        const deadline = (ms: number) => ({ 'json.expiresAt': `"${at(ms)}"` });
+        expect(run(deadline(1_800_000), deadline(1_200_000 + 3_417), { readyAt: apart(3_400) })).toMatchObject({ verdict: 'finding', differingFields: ['json.expiresAt'] });
+        expect(run({ [F]: items(0) }, { [F]: items(67_471) })).toMatchObject({ verdict: 'finding' });
     });
 
     it('a body that is one array is masked the same way', () => {
-        expect(run({ json: items(0) }, { json: items(67_471) })).toMatchObject({ verdict: 'not_reproduced', maskedFields: ['json'] });
+        expect(run({ json: items(0) }, { json: items(67_471) }, { readyAt: apart(67_000) })).toMatchObject({ verdict: 'not_reproduced', maskedFields: ['json'] });
     });
 
     it('does not hide the field that did change', () => {
-        expect(run({ [F]: items(0), 'json.total': '10' }, { [F]: items(67_471), 'json.total': '9' })).toMatchObject({ verdict: 'finding', differingFields: ['json.total'] });
+        expect(run({ [F]: items(0), 'json.total': '10' }, { [F]: items(67_471), 'json.total': '9' }, { readyAt: apart(67_000) })).toMatchObject({ verdict: 'finding', differingFields: ['json.total'] });
     });
 
     it('does not count toward the masked ceiling', () => {
         const many = (seed: number) => Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`json.k${i}`, `"${at(seed)}"`]));
-        expect(run(many(0), many(67_471))).toMatchObject({ verdict: 'not_reproduced' });
+        expect(run(many(0), many(67_471), { readyAt: apart(67_000) })).toMatchObject({ verdict: 'not_reproduced' });
     });
 });

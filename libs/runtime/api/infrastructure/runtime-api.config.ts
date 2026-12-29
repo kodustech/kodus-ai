@@ -88,7 +88,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logEr
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
     const orgDayDefault = orgDayDefaultOf(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, logError);
-    const perRun = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_RUN (or API_RUNTIME_MAX_TOKENS_PER_RUN)', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN ?? env.API_RUNTIME_MAX_TOKENS_PER_RUN, 400_000, logError);
+    const perRun = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_RUN (or API_RUNTIME_MAX_TOKENS_PER_RUN)', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN?.trim() || env.API_RUNTIME_MAX_TOKENS_PER_RUN, 400_000, logError);
     const perPullRequest = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_PR', env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 1_200_000, logError);
     return {
         a2aBaseUrl: env.API_RUNTIME_A2A_BASE_URL || undefined,

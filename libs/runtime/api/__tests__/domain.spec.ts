@@ -234,6 +234,13 @@ describe('Budget', () => {
         });
     });
 
+    it("a blank limit per Run leaves the operator's other one in force", () => {
+        const perRun = (own: string | undefined) => loadRuntimeApiConfig({ API_RUNTIME_LLM_MAX_TOKENS_PER_RUN: own, API_RUNTIME_MAX_TOKENS_PER_RUN: '300000' }).llmBudget.perRun;
+        expect([undefined, '', '  '].map(perRun)).toEqual([300_000, 300_000, 300_000]);
+        expect(perRun('200000')).toBe(200_000);
+        expect(perRun('0')).toBeUndefined();
+    });
+
     it('gives a setup its own ceiling, above a Run ceiling, and no per-PR limit', () => {
         // A Run's 200k cut the recipe author off mid-read (demo-calcom, 11/11): a setup reads far more of a repository.
         const cfg = loadRuntimeApiConfig({});

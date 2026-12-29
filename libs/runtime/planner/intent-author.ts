@@ -10,7 +10,7 @@ import { requestMatchesEntryPoint } from '@libs/runtime/entry-points/coverage';
 import { HttpProbeSchema, ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { redactPatterns } from '@libs/runtime/redaction';
 
-import { isDeniedBefore, nearQuoteOf } from './near-quote';
+import { isDeniedBefore, nearQuoteOf, sentenceOf } from './near-quote';
 
 // The intent author (docs/runtime/intent-oracle.md): an agent beside the test
 // planner that writes what the PR says it does as HTTP probes with closed
@@ -23,7 +23,7 @@ import { isDeniedBefore, nearQuoteOf } from './near-quote';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-28.2';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-29.1';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -270,6 +270,21 @@ function usualOf(own: readonly ServedRoute[]): Record<string, string> | undefine
 
 /** A sentence about what a request lacks. */
 const ABOUT_ABSENCE = /\b(without|missing|absent|lacks?|omit\w*|sem|falta\w*|ausente|ausência|omiti\w*)\b/i;
+
+/** What signs a request in, by the words a sentence uses, with at most a word that says which one: "a push token" is none. */
+const LOGIN_NOUN = String.raw`(?:(?:valid|any|access|auth|bearer|session|user|user's|login|id)\s+)*(?:tokens?|sessions?|logins?|sign[-\s]?ins?|signing\s+in|logging\s+in|being\s+(?:signed|logged)\s+in|auth|authentication|authorization|credentials?|jwt|cookies?)`;
+const LOGIN_NOUN_PT = String.raw`(?:token|sess[ãa]o|login|autentica[çc][ãa]o|autoriza[çc][ãa]o|credencia(?:l|is)|cookie|estar\s+logad[oa]|se\s+autenticar|fazer\s+login)`;
+/** A sentence about a request nobody signed in: sent with a login, it checks something else. "Without a coupon" keeps its own. */
+const ABOUT_NO_LOGIN = new RegExp(
+    [
+        String.raw`\b(?:without|missing|lacks?|lacking|omit\w*|with\s+no)\s+(?:(?:an?|the|its|their)\s+)?${LOGIN_NOUN}(?![\p{L}\p{N}_])`,
+        String.raw`\b${LOGIN_NOUN}\s+(?:is|are)\s+(?:missing|absent|not\s+(?:sent|given|present))\b`,
+        String.raw`\b(?:unauthenticated|anonymously|anonymous\s+(?:requests?|users?|callers?|visitors?|calls?)|not\s+(?:(?:signed|logged)[-\s]in|authenticated)|(?:signed|logged)[-\s]out)\b`,
+        String.raw`(?<!\p{L})(?:sem|falta\w*|omit\w*)\s+(?:(?:um|uma|o|a)\s+)?${LOGIN_NOUN_PT}(?!\p{L})`,
+        String.raw`(?<!\p{L})(?:deslogad[oa]s?|n[ãa]o\s+(?:autenticad|logad)[oa]s?|an[ôo]nim[oa]s?)(?!\p{L})`,
+    ].join('|'),
+    'iu',
+);
 
 /**
  * The author's request sent where the app answers its route: the service and the mount a planned request to that route
@@ -915,7 +930,7 @@ export function authorQuoteProblem(cite: { quote: string; source: string }, sour
     if (cite.source === KODY_SUMMARY_SOURCE) return "intent: the quote is from Kody's summary, which is written from the diff";
     const held = { ...cite, quote: heldQuoteOf(cite, sources) };
     const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
-    if (isDeniedBefore(held.quote, texts.get(cite.source) ?? '')) return `intent: the ${cite.source} denies the quote right before it`;
+    if (isDeniedBefore(held.quote, texts.get(cite.source) ?? '')) return `intent: the sentence of the ${cite.source} the quote is cut from denies it`;
     return citeProblem('intent', held, texts) ?? quoteProblem('intent', held, new Map(sources.map((s) => [s.source, s.text])), { explains: true });
 }
 
@@ -927,6 +942,13 @@ export function authorQuoteProblem(cite: { quote: string; source: string }, sour
  */
 export function authorQuoteOf(cite: { quote: string; source: string }, sources: AuthorSources): string | undefined {
     return authorQuoteProblem(cite, sources) ? undefined : heldQuoteOf(cite, sources);
+}
+
+/** The whole sentence a quote was cut from, as its source holds it, and whether what comes before the quote there denies it. */
+export function quotedSentenceOf(cite: { quote: string; source: string }, sources: AuthorSources): { sentence: string; denied: boolean } {
+    const quote = heldQuoteOf(cite, sources);
+    const text = normalized(sources.find((s) => s.source === cite.source)?.text ?? '');
+    return { sentence: sentenceOf(quote, text), denied: isDeniedBefore(quote, text) };
 }
 
 /**
@@ -1026,9 +1048,9 @@ function intentProbeOf(
     signIn?: SignIn,
     usual?: Record<string, string>,
 ): IntentProbe | string {
-    // A check about the refusal itself, or one that brings its own credential, is sent as written.
+    // A check about the refusal itself, about a request nobody signed in, or one that brings its own credential, is sent as written.
     const refusal = assertions.some((a) => a.kind === 'status' && (a.status === 401 || a.status === 403));
-    const as = refusal || headersThat(request.headers, (name) => SECRET_HEADER.test(name)) ? undefined : signIn;
+    const as = refusal || ABOUT_NO_LOGIN.test(intent.quote) || headersThat(request.headers, (name) => SECRET_HEADER.test(name)) ? undefined : signIn;
     const body = request.body === undefined ? undefined : typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
     const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
     const written = new Set(Object.keys(request.headers ?? {}).map((k) => k.toLowerCase()));

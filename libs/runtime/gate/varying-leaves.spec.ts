@@ -30,6 +30,15 @@ const decide = (base: unknown[], pr: unknown[]) => {
 // Seen live (2026-12-29): four checks read the calls an app sent out, a list whose entries carry the time of each call. Main
 // varied on `json`, the whole answer, and the Run tested nothing.
 describe('a list whose entries carry a time or a generated id', () => {
+    it.each<[string, unknown]>([
+        ['a number', 1_798_538_400_173],
+        ['digits in a text', '1798538400173'],
+    ])('a date that became %s is a change: a client that parses the date breaks', (_, at) => {
+        const main = [[call('2026-12-29T10:00:00.123Z')], [call('2026-12-29T10:00:09.456Z')]];
+        expect(decide(main, [[call('2026-12-29T10:01:00.789Z')], [call('2026-12-29T10:01:08.012Z')]])).toMatchObject({ verdict: 'not_reproduced' });
+        expect(decide(main, [[call(at)], [call(at)]])).toMatchObject({ verdict: 'finding' });
+    });
+
     const main = [[call(T0), call(T0 + 19)], [call(T0 + 20_000), call(T0 + 20_018)]];
 
     it('is the same answer when only those change', () => {

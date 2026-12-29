@@ -2007,7 +2007,7 @@ function withinReserve({ deps, deadlineAt }: RunScope): RunDeps['intent'] {
             untilDeadline<IntentDecision>(
                 { deadlineAt: deadlineAt + RUN_CLASSIFY_GRACE_MS, now: () => deps.now().getTime() },
                 () => deps.intent.classify(finding, ctx),
-                () => ({ intent: 'uncertain', reason: "the Run's time ended before the intent classifier answered" }),
+                () => ({ intent: 'uncertain', reason: "the Run's time ended before the intent classifier answered", unanswered: true }),
                 () => false,
             ),
     };

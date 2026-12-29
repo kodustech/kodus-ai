@@ -920,6 +920,39 @@ describe('where a probe goes, and the status it asserts', () => {
             expect(p.probe.spec).toMatchObject({ role: 'buyer' });
         });
 
+        describe('a sentence about a request nobody signed in', () => {
+            const role = (sentence: string, status: number) => {
+                const description = `${sentence} Quantity 0 is refused.`;
+                const [p] = checkIntentProbes(
+                    answer([{ quote: sentence, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 } }, assertions: [{ kind: 'status', status }] }]),
+                    input({ description, entryPoints: [{ id: 'POST /v1/orders' }], servedRoutes: servedRoutesOf([request({ role: 'buyer' })], DECLARED) }),
+                ).probes;
+                return (p.probe.spec as { role?: string }).role;
+            };
+
+            it.each<[string, number]>([
+                ['`POST /v1/orders` without a token now answers 404.', 404],
+                ['`POST /v1/orders` without a session answers 400.', 400],
+                ['`POST /v1/orders` without signing in answers 200.', 200],
+                ['`POST /v1/orders` without a valid access token answers 404.', 404],
+                ['When the session is missing, `POST /v1/orders` answers 400.', 400],
+                ['Unauthenticated calls to `POST /v1/orders` answer 404.', 404],
+                ['`POST /v1/orders` sem token responde 404.', 404],
+                ['`POST /v1/orders` sem estar logado responde 400.', 400],
+            ])('goes without the login: %s', (sentence, status) => {
+                expect(role(sentence, status)).toBeUndefined();
+            });
+
+            it.each<[string, number]>([
+                ['`POST /v1/orders` without a coupon answers 200.', 200],
+                ['`POST /v1/orders` without a push token answers 400.', 400],
+                ['`POST /v1/orders` for a kit not out of stock answers 200.', 200],
+                ['`POST /v1/orders` sem cupom responde 200.', 200],
+            ])('keeps the login: %s', (sentence, status) => {
+                expect(role(sentence, status)).toBe('buyer');
+            });
+        });
+
         it('never carries a literal credential', () => {
             expect(servedRoutesOf([request({ headers: { authorization: 'Bearer abc' } })], DECLARED)[0]).not.toHaveProperty('signIn');
         });

@@ -31,6 +31,25 @@ describe('normalizeFields on a JSON body', () => {
     });
 });
 
+describe('normalizeFields on the requests a page made', () => {
+    const page = { ...probe, compare: ['network'], spec: { kind: 'browser', steps: [{ goto: '/' }], viewport: { width: 800, height: 600 } } } as Probe;
+    const network = (...calls: Array<[string, string]>) =>
+        normalizeFields(page, {
+            stepId: '00000000-0000-4000-8000-000000000001', executor: 'observer', imageId: 'i', transport: 'ok',
+            browser: { steps: [], console: [], network: calls.map(([method, url], at) => ({ method, url, status: 200, at, ms: 1 })), truncated: false },
+        } as unknown as ProbeResult).network;
+
+    it('a poll that repeats and the order of the requests are no difference', () => {
+        expect(network(['GET', '/a'], ['GET', '/poll'], ['GET', '/poll'])).toBe(network(['GET', '/poll'], ['GET', '/a']));
+        expect(network(['OPTIONS', '/a'], ['HEAD', '/b'], ['OPTIONS', '/a'])).toBe(network(['HEAD', '/b'], ['OPTIONS', '/a']));
+    });
+
+    it('a write sent twice is two writes', () => {
+        expect(network(['POST', '/api/orders'], ['POST', '/api/orders'])).not.toBe(network(['POST', '/api/orders']));
+        expect(network(['POST', '/a'], ['PUT', '/b'])).toBe(network(['PUT', '/b'], ['POST', '/a']));
+    });
+});
+
 describe('normalizeFields on a body the cell cut', () => {
     const cut = (body: string, whole: string, headers: Record<string, string> = {}) =>
         normalizeFields(probe, {

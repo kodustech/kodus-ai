@@ -240,6 +240,20 @@ describe('what a page does beside its steps (console, network)', () => {
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['console'] });
     });
 
+    const consoles = (base: string[], pr: string[]) =>
+        decide([...base.map((console, i) => step('base', i + 1, { ...OKS, console })), ...pr.map((console, i) => step('pr', i + 1, { ...OKS, console }))]);
+
+    it('two counts that are close are one page logging a little more or less, and the console is named as set aside', () => {
+        expect(consoles(['95', '95'], ['94', '94'])).toMatchObject({ verdict: 'not_reproduced', maskedFields: ['console'] });
+        expect(consoles(['95', '95'], ['70', '120'])).toMatchObject({ verdict: 'not_reproduced', maskedFields: ['console'] });
+        expect(consoles(['3', '3'], ['3', '3'])).toMatchObject({ verdict: 'not_reproduced', maskedFields: [] });
+    });
+
+    it('a page that logged 1 error on main and logs 40 on every round of the PR is a finding', () => {
+        expect(consoles(['1', '1'], ['40', '40'])).toMatchObject({ verdict: 'finding', differingFields: ['console'] });
+        expect(consoles(['40', '40'], ['1', '1'])).toMatchObject({ verdict: 'finding', differingFields: ['console'] });
+    });
+
     it('a request that answered 200 on main and answers 500 on the PR is still compared', () => {
         const d = decide([step('base', 1, { ...OKS, network: '["GET /a 200"]' }), step('base', 2, { ...OKS, network: '["GET /a 200"]' }), step('pr', 1, { ...OKS, network: '["GET /a 500"]' }), step('pr', 2, { ...OKS, network: '["GET /a 500"]' })]);
         expect(d).toMatchObject({ kind: 'verdict', verdict: 'finding', differingFields: ['network'] });

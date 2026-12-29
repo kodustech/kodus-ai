@@ -119,6 +119,25 @@ describe('IntentClassifier', () => {
         expect((await said('We must not refuse an order with an empty cart.')).intent).toBe('uncertain');
     });
 
+    it('a quote cut from a sentence that denies it is asked for once more, whole', async () => {
+        const answers = [
+            '{"intent":"intended","source":"description","quote":"refuse an order with an empty cart"}',
+            '{"intent":"intended","source":"description","quote":"It no longer creates an empty order, it will refuse an order with an empty cart."}',
+        ];
+        const text = 'It no longer creates an empty order, it will refuse an order with an empty cart.';
+        const sent: LlmRequest[] = [];
+        const gateway: LlmGateway = { complete: async (req) => (sent.push(req), { text: answers[sent.length - 1], usage: { inputTokens: 1, outputTokens: 1 } }) };
+        const d = await new IntentClassifier(gateway).classify(refused, ctx({ sources: [{ source: 'description', text }] }));
+        expect(sent[1].messages.at(-1)!.content).toContain(JSON.stringify(text));
+        expect(d).toMatchObject({ intent: 'intended', quote: { quote: text } });
+    });
+
+    it('carries the whole sentence the quote was cut from', async () => {
+        const answer = '{"intent":"intended","source":"description","quote":"refuse an order with an empty cart"}';
+        const d = await new IntentClassifier(llm(answer).gateway).classify(refused, ctx({ sources: [{ source: 'description', text: 'Fixes the cart. From now on we **refuse an order with an empty cart**, with 422. Nothing else.' }] }));
+        expect(d.quote?.quote).toBe('From now on we **refuse an order with an empty cart**, with 422.');
+    });
+
     it('a 5xx on both sides is never intended, though the statuses do not differ', async () => {
         const said = JSON.stringify({ intent: 'intended', source: 'description', quote: 'An order with an empty cart is now refused instead of created.' });
         const verdict = { ...finding(), statusChange: undefined };
@@ -267,10 +286,12 @@ describe('classifyIntents', () => {
     describe('two findings that show the very same difference', () => {
         const quote = { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' };
         const shows = (pr: string, truncated = false) => ({ responseDiff: { fields: [{ path: 'step.3.value', base: 'Sign in', pr }], truncated } }) as Partial<ProbeVerdict>;
-        const judged = async (second: Partial<ProbeVerdict>, intent: 'uncertain' | 'unintended' = 'uncertain', more: ProbeVerdict[] = []) => {
+        const page = (goto: string) => JSON.stringify({ browserSteps: [{ click: '#a' }, { goto }, { expectText: ['h1', goto] }] });
+        const SAME_PAGE = new Map([['orders-empty-cart', page('/invite')], ['b', page('/invite')], ['c', page('/invite')]]);
+        const judged = async (second: Partial<ProbeVerdict>, intent: 'uncertain' | 'unintended' = 'uncertain', more: ProbeVerdict[] = [], requests: IntentContext['requests'] = SAME_PAGE, unanswered = false) => {
             const verdicts = [finding(shows('Your invite')), finding({ probeId: 'b', ...second }), ...more];
-            const classifier = { classify: async (v: ProbeVerdict) => (v.probeId === 'b' ? { intent, reason: 'x' } : v.probeId === 'c' ? { intent: 'unintended' as const, reason: 'x' } : { intent: 'intended' as const, quote, reason: 'x' }) };
-            return (await classifyIntents({ verdicts, ctx: ctx(), classifier, step: direct }))[1];
+            const classifier = { classify: async (v: ProbeVerdict) => (v.probeId === 'b' ? { intent, reason: 'x', ...(unanswered ? { unanswered } : {}) } : v.probeId === 'c' ? { intent: 'unintended' as const, reason: 'x' } : { intent: 'intended' as const, quote, reason: 'x' }) };
+            return (await classifyIntents({ verdicts, ctx: ctx({ requests }), classifier, step: direct }))[1];
         };
 
         it('get the same answer when only one could be decided', async () => {
@@ -292,7 +313,25 @@ describe('classifyIntents', () => {
         it.each([['x'.repeat(199) + '…'], ['Your invite [redacted]']])('do not when the text shown is not all of it: %s', async (text) => {
             const verdicts = [finding(shows(text)), finding({ probeId: 'b', ...shows(text) })];
             const classifier = { classify: async (v: ProbeVerdict) => (v.probeId === 'b' ? { intent: 'uncertain' as const, reason: 'x' } : { intent: 'intended' as const, quote, reason: 'x' }) };
-            expect((await classifyIntents({ verdicts, ctx: ctx(), classifier, step: direct }))[1].intent).toBe('uncertain');
+            expect((await classifyIntents({ verdicts, ctx: ctx({ requests: SAME_PAGE }), classifier, step: direct }))[1].intent).toBe('uncertain');
+        });
+
+        // One sentence may refuse the first request and say that the second one keeps working.
+        const http = (path: string, method = 'GET') => JSON.stringify({ method, path });
+        it.each<[string, IntentContext['requests'], string]>([
+            ['the same request', new Map([['orders-empty-cart', http('/orders/a.b')], ['b', http('/orders/a.b')]]), 'intended'],
+            ['another request of the route', new Map([['orders-empty-cart', http('/orders/a.b')], ['b', http('/orders/abc123')]]), 'uncertain'],
+            ['another page', new Map([['orders-empty-cart', page('/invite')], ['b', page('/invite/2')]]), 'uncertain'],
+            ['a request with a part taken out', new Map([['orders-empty-cart', http('/orders/[redacted]')], ['b', http('/orders/[redacted]')]]), 'uncertain'],
+            ['requests nobody recorded', undefined, 'uncertain'],
+        ])('sent as %s: %#', async (_, requests, intent) => {
+            expect((await judged(shows('Your invite'), 'uncertain', [], requests ?? new Map())).intent).toBe(intent);
+        });
+
+        it('do not when no answer came for the second', async () => {
+            expect((await judged(shows('Your invite'), 'uncertain', [], SAME_PAGE, true)).intent).toBe('uncertain');
+            expect(await new IntentClassifier(llm(new Error('503')).gateway).classify(finding(), ctx())).toMatchObject({ intent: 'uncertain', unanswered: true });
+            expect(await new IntentClassifier(llm('no JSON at all').gateway).classify(finding(), ctx())).toMatchObject({ intent: 'uncertain', unanswered: true });
         });
 
         it('never over an "unintended", of its own or of a third', async () => {

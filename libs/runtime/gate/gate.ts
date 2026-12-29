@@ -418,6 +418,22 @@ const isBackgroundOf = (rounds: readonly GateStep[]) => {
     return (field: string) => browser && BACKGROUND_FIELDS.has(field);
 };
 
+/** Error counts this close, of the larger one, are one page logging a little more or less each time. */
+const CONSOLE_NOISE_SHARE = 0.1;
+
+/**
+ * Whether two different console counts say nothing: the page logs errors on every round of both sides, and the count varies
+ * between two rounds of one side, or the two sides are close (95, then 94). A clean console that gains an error, or 1 error
+ * that became 40, is compared.
+ */
+function isConsoleNoise(base: readonly GateStep[], pr: readonly GateStep[]): boolean {
+    const [onBase, onPr] = [base, pr].map((side) => side.map((s) => Number(s.fields.console)));
+    const all = [...onBase, ...onPr];
+    if (!all.every((n) => n > 0) || new Set(all).size === 1) return false;
+    const varies = new Set(onBase).size > 1 || new Set(onPr).size > 1;
+    return varies || Math.max(...all) - Math.min(...all) <= Math.max(...all) * CONSOLE_NOISE_SHARE;
+}
+
 /** One request of a round's list, as `probe-fields.ts` writes `network` (a JSON array of these): `GET /a 200`. */
 const REQUEST_LINE = /^(.*) (\S+)$/s;
 
@@ -541,10 +557,9 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     const notCompared = [...fields].some((f) => isMeasureField(f) && rounds.some((s) => !(f in s.fields)));
     for (const f of [...fields]) if (isMeasureField(f) && (!stepsAgree || rounds.some((s) => !(f in s.fields)))) fields.delete(f);
     const isBackground = isBackgroundOf(rounds);
-    // A page that logs errors on every round of both sides logs another number of them each time: 95 and then 94 is no behavior.
-    // Compared only where one side's console is clean on some round.
-    if (isBackground('console') && rounds.every((s) => s.fields.console !== '0')) fields.delete('console');
     const masked = [...fields].filter((f) => new Set(base.map((s) => s.fields[f])).size > 1);
+    const noisyConsole = isBackground('console') && fields.has('console') && isConsoleNoise(base, pr);
+    if (noisyConsole && !masked.includes('console')) masked.push('console');
     // Fields the history names that this Run's base happened to agree on are masked too (ADR-050 history).
     // A clock reading every round answered as a number is masked even when the base's rounds repeat it: 2 ms twice on one machine
     // and 5 ms twice on the other is the machine, not the PR. One that is missing or stops being a number stays compared.
@@ -561,9 +576,10 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     const steadyOn = (side: GateStep[], f: string) => side.every((s) => s.fields[f] === side[0].fields[f]);
     const repeated = [...fields].filter((f) => (!masked.includes(f) || fromHistory.includes(f)) && steadyOn(base, f) && steadyOn(pr, f) && pr[0].fields[f] !== base[0].fields[f]);
     const inText = opts.readyAt ? textMovedWithTheBoot(repeated, base[0].fields, pr[0].fields, opts.readyAt) : [];
-    const seeded = new Set([...inText, ...movedWithTheBoot(repeated.filter((f) => !inText.includes(f)), base[0].fields, pr[0].fields)]);
+    const inData = opts.readyAt ? movedWithTheBoot(repeated.filter((f) => !inText.includes(f)), base[0].fields, pr[0].fields, opts.readyAt) : [];
+    const seeded = new Set([...inText, ...inData]);
     masked.push(...[...seeded].filter((f) => !masked.includes(f)));
-    const setAside = new Set([...timing, ...seeded]);
+    const setAside = new Set([...timing, ...seeded, ...(noisyConsole ? ['console'] : [])]);
     const stablyDiffers = (f: string) => !masked.includes(f) && pr.every((s) => s.fields[f] === pr[0].fields[f]) && pr[0].fields[f] !== base[0].fields[f];
     // The ceiling guards a verdict read off a body that is mostly noise. A status main repeats and the PR changes on every round
     // is read off no body: a create route answers new ids, dates and tokens each time, and its 201 turned 400 is still a change.

@@ -83,6 +83,11 @@ describe('htmlFields: per-build and per-request noise is not a difference', () =
         expect(assetShape('/_nuxt/fN-BFNGO.js')).toBe('/_nuxt/#.js');
         expect(assetShape('/_nuxt/entry.B_QX-ZKA.css')).toBe('/_nuxt/entry.#.css');
         expect(assetShape('/assets/checkout.js')).toBe('/assets/checkout.js');
+        expect(assetShape('/_nuxt/BOSMWRVU.png')).toBe('/_nuxt/#.png');
+        expect(assetShape('https://cdn.shop.com/assets/logo-BOSMWRVU.webp')).toBe('https://cdn.shop.com/assets/logo-#.webp');
+        // Outside a folder a build writes, a person named the image.
+        expect(assetShape('/img/APPROVED.png')).toBe('/img/APPROVED.png');
+        expect(assetShape('/img/REJECTED.png')).toBe('/img/REJECTED.png');
         expect(assetShape('/img/a-1x.png 1x, /img/a-2x.png 2x')).toBe('/img/a-#.png #,/img/a-#.png #');
     });
 });

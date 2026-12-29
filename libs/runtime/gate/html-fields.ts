@@ -75,6 +75,10 @@ const looksLikeHash = (piece: string) => /\d/.test(piece) || (/[a-z]/.test(piece
  * only (`/_nuxt/BOSMWRVU.js`, `/_nuxt/fN-BFNGO.js`), which the pieces between separators do not tell from words.
  */
 const BUNDLER_HASH = /(^|[/._-])(?=[\w-]{0,7}[A-Z\d])[\w-]{8}(?=\.(?:css|[cm]?js|map|woff2?|ttf|png|jpe?g|webp|avif|gif|svg|ico)$)/;
+const IMAGE = /\.(?:png|jpe?g|webp|avif|gif|svg|ico)$/;
+/** Folders a build writes: an image elsewhere is named by a person (`/img/APPROVED.png`), whatever its letters. */
+const BUILD_FOLDER = /(?:^|\/)(?:_nuxt|_next|_app|assets|build|dist)\//;
+const withoutBundlerHash = (url: string) => (IMAGE.test(url) && !BUILD_FOLDER.test(url) ? url : url.replace(BUNDLER_HASH, '$1#'));
 
 /** Link relations that only tell the browser what to fetch ahead: the page behaves the same without them. */
 const HINT_RELATIONS = new Set(['modulepreload', 'preload', 'prefetch', 'preconnect', 'dns-prefetch']);
@@ -85,11 +89,7 @@ export function assetShape(url: string): string {
     return url
         .split(',')
         .map((part) =>
-            part
-                .trim()
-                .replace(/[?#]\S*/, '')
-                .replace(BUNDLER_HASH, '$1#')
-                .replace(/[A-Za-z0-9]+/g, (piece) => (looksLikeHash(piece) ? '#' : piece)),
+            withoutBundlerHash(part.trim().replace(/[?#]\S*/, '')).replace(/[A-Za-z0-9]+/g, (piece) => (looksLikeHash(piece) ? '#' : piece)),
         )
         .join(',');
 }

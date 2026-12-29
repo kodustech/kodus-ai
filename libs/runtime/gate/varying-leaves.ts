@@ -14,10 +14,11 @@ const MAX_DEPTH = 64;
 
 const isJsonField = (field: string) => field === 'json' || field.startsWith('json.');
 
-/** What a time or a generated id is compared as; undefined for any other value, which stays compared. */
+/** What a time or a generated id is compared as, a time with how it is written: a client that parses a date breaks on a number. Undefined for any other value, which stays compared. */
 const placeholderOf = (value: unknown): string | undefined => {
     if (typeof value === 'string' && UUID.test(value)) return '<id>';
-    return (typeof value === 'number' || typeof value === 'string') && instantOf(String(value)) !== undefined ? '<time>' : undefined;
+    if ((typeof value !== 'number' && typeof value !== 'string') || instantOf(String(value)) === undefined) return undefined;
+    return typeof value === 'number' ? '<time:number>' : /^\d+$/.test(value) ? '<time:digits>' : '<time:date>';
 };
 
 const nestedWithin = (value: unknown, depth: number): boolean =>

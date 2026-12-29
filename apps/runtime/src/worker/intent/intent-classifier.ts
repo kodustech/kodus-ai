@@ -1,6 +1,9 @@
+import { z } from 'zod';
+
+import { parsedJson } from '@libs/runtime/contracts/json-text';
 import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
 import { goesToJudge } from '@libs/runtime/gate';
-import { authorQuoteOf, authorQuoteProblem, statedIntentSources } from '@libs/runtime/planner/intent-author';
+import { authorQuoteOf, authorQuoteProblem, quotedSentenceOf, statedIntentSources } from '@libs/runtime/planner/intent-author';
 import { clipChars } from '@libs/runtime/redaction';
 import type { ProbeVerdict, RuntimeRunRequested } from '@libs/runtime/run';
 import { RESPONSE_DIFF_VALUE_MAX } from '@libs/runtime/run/response-diff';
@@ -62,6 +65,8 @@ export interface IntentDecision {
     /** The sentence of the PR's text that asks for this change: what `intended` rests on. */
     quote?: { source: string; quote: string };
     reason: string;
+    /** `uncertain` because no answer came (the call failed, or it answered outside the contract), not because the text left it open. */
+    unanswered?: boolean;
     /** The tokens the classifier's turn used, when it made one. */
     usage?: LlmResponse['usage'];
 }
@@ -89,6 +94,9 @@ const SYSTEM = [
     'The diff shows how the change was made, never that it was wanted: code that does it is not a reason for "intended". A sentence that only says the pull request is safe or that the difference is expected, without saying what the app must do, is not one either. A test proves nothing alone.',
 ].join('\n');
 
+/** The most of a quote a verdict carries. */
+const QUOTE_CHARS = 500;
+
 /**
  * The one more turn an `intended` gets when its quote is not in the text: models drop a character of a long sentence full
  * of patterns and backticks (measured: 10 of 80 answers on one such description), and the change the author wrote was
@@ -96,6 +104,10 @@ const SYSTEM = [
  */
 const COPY_AGAIN =
     'The quote is not in pullRequestText word for word, so nobody can find it. Answer the same JSON once more: as "quote", only the shortest part of that sentence that asks for this change, copied character by character. If the text has no such sentence, answer "uncertain".';
+
+/** The quote was cut from a sentence that says the opposite before it, or that denies something else: only the whole sentence tells which. */
+const quoteWhole = (sentence: string) =>
+    `The quote leaves out how its sentence starts. The whole sentence is: ${JSON.stringify(clipChars(sentence, QUOTE_CHARS))}. Answer the same JSON once more. If that whole sentence asks for this change, "quote" is the whole sentence, copied character by character. If it says this must not happen, or leaves it out, answer "unintended".`;
 
 type Answer = { intent?: Intent; testId?: string; quote?: string; source?: string };
 
@@ -134,13 +146,20 @@ export type RethrowPredicate = (e: unknown) => boolean;
 const mayBeIntended = (v: ProbeVerdict, serverErrors?: ReadonlySet<string>) =>
     goesToJudge({ ...v, prServerError: (v.statusChange?.pr ?? 0) >= 500 || (serverErrors?.has(v.probeId) ?? false) });
 
-/** The most of a quote a verdict carries. */
-const QUOTE_CHARS = 500;
-
-/** The answer's quote as the PR's own text holds it; undefined when it is not there or states nothing the app must do. */
+/** The answer's quote as the PR's own text holds it, with the whole sentence around it when that fits; undefined when it is not there or states nothing the app must do. */
 function quoteOf(answer: Answer, sources: IntentContext['sources']): string | undefined {
-    const quote = answer.quote && answer.source ? authorQuoteOf({ quote: answer.quote, source: answer.source }, sources) : undefined;
-    return quote && quote.length <= QUOTE_CHARS ? quote : undefined;
+    if (!answer.quote || !answer.source) return undefined;
+    const cite = { quote: answer.quote, source: answer.source };
+    const quote = authorQuoteOf(cite, sources);
+    if (!quote || quote.length > QUOTE_CHARS) return undefined;
+    const { sentence } = quotedSentenceOf(cite, sources);
+    return sentence.length <= QUOTE_CHARS && sentence.includes(quote) ? sentence : quote;
+}
+
+/** What to ask when the quote does not hold: the whole sentence of one cut from a denial, else the same quote copied right. */
+function askForQuote(answer: Answer, sources: IntentContext['sources']): string {
+    const cut = answer.quote && answer.source ? quotedSentenceOf({ quote: answer.quote, source: answer.source }, sources) : undefined;
+    return cut?.denied ? quoteWhole(cut.sentence) : COPY_AGAIN;
 }
 
 /** Why an `intended` answer's quote was refused, with the quote: kept in the Run's step record, the only place that can tell a sentence copied wrong from one that states nothing. */
@@ -152,7 +171,7 @@ function quoteRefusalOf(answer: Answer, sources: IntentContext['sources']): stri
 
 /** The classifier's answer held to the contract: `intended` only with a sentence found in the PR's own text. */
 function decide(answer: Answer, evidence: TestRun[], finding: ProbeVerdict, { sources, serverErrors }: Pick<IntentContext, 'sources' | 'serverErrors'>): IntentDecision {
-    if (!answer.intent) return { intent: 'uncertain', reason: 'intent classifier answered outside the contract' };
+    if (!answer.intent) return { intent: 'uncertain', reason: 'intent classifier answered outside the contract', unanswered: true };
     if (answer.intent !== 'intended') return { intent: answer.intent, reason: `classifier: ${answer.intent}` };
     if (!mayBeIntended(finding, serverErrors)) return { intent: 'uncertain', reason: "a failure of the app is never intended, whatever the PR's text says" };
     const quote = quoteOf(answer, sources);
@@ -214,7 +233,7 @@ export class IntentClassifier implements FindingIntentClassifier {
             answer = parseIntent(res.text);
             usage = res.usage;
             if (answer.intent === 'intended' && answer.quote && ctx.sources.length && mayBeIntended(finding, ctx.serverErrors) && !quoteOf(answer, ctx.sources)) {
-                const again = await this.copyAgain(() => ask([{ role: 'assistant', content: res.text }, { role: 'user', content: COPY_AGAIN }]));
+                const again = await this.copyAgain(() => ask([{ role: 'assistant', content: res.text }, { role: 'user', content: askForQuote(answer, ctx.sources) }]));
                 if (again) {
                     const second = parseIntent(again.text);
                     answer = { ...second, testId: second.testId ?? answer.testId };
@@ -224,7 +243,7 @@ export class IntentClassifier implements FindingIntentClassifier {
         } catch (e) {
             if (this.opts.rethrow?.(e)) throw e;
             // ADR-007: an LLM error never hides a finding; it stays uncertain.
-            return { intent: 'uncertain', reason: `intent classifier unavailable: ${(e as Error)?.message ?? 'error'}`.slice(0, 300) };
+            return { intent: 'uncertain', reason: `intent classifier unavailable: ${(e as Error)?.message ?? 'error'}`.slice(0, 300), unanswered: true };
         }
 
         return { ...decide(answer, evidence, finding, ctx), usage };
@@ -249,16 +268,34 @@ function differenceOf(v: ProbeVerdict): string | undefined {
     return JSON.stringify([v.entryPoint, v.findingKind, v.statusChange?.base, v.statusChange?.pr, v.responseDiff.fields.map((f) => [f.path, f.base, f.pr])]);
 }
 
+const BrowserSent = z.object({ browserSteps: z.array(z.unknown()) });
+const GotoStep = z.object({ goto: z.string() });
+
+/** The page a browser probe opens first, or an HTTP probe's whole request; undefined when it is not known, or a part was taken out. */
+function whatWasAsked(request: unknown): string | undefined {
+    const text = typeof request === 'string' ? request : undefined;
+    if (!text) return undefined;
+    const sent = parsedJson(text);
+    const browser = sent.ok ? BrowserSent.safeParse(sent.value) : undefined;
+    const page = browser?.success ? browser.data.browserSteps.map((s) => GotoStep.safeParse(s)).find((s) => s.success)?.data?.goto : text;
+    return page === undefined || /\[redacted/i.test(page) ? undefined : `${browser?.success ? 'page' : 'request'} ${page}`;
+}
+
 /**
- * A finding the classifier could not decide takes the answer of one it did, when both show the very same difference on
- * the same route: it is one change, and the sentence that asks for it is the same. Never over an `unintended`.
+ * A finding the classifier could not decide takes the answer of one it did, when both opened the same page or sent the same
+ * request and show the very same difference: it is one change, and the sentence that asks for it is the same. Another
+ * request of the route may be one the same sentence says must keep working. Never over an `unintended`, nor when no answer came.
  */
-function agreeOnTheSameDifference(verdicts: ProbeVerdict[], serverErrors?: ReadonlySet<string>): ProbeVerdict[] {
-    const asked = new Map(verdicts.flatMap((v) => (v.intent === 'intended' && v.intendedQuote ? [[differenceOf(v), v.intendedQuote] as const] : [])));
+function agreeOnTheSameDifference(verdicts: ProbeVerdict[], unanswered: ReadonlySet<number>, { requests, serverErrors }: Pick<IntentContext, 'requests' | 'serverErrors'>): ProbeVerdict[] {
+    const changeOf = (v: ProbeVerdict) => {
+        const [asked, difference] = [whatWasAsked(requests?.get(v.probeId)), differenceOf(v)];
+        return asked && difference ? JSON.stringify([asked, difference]) : undefined;
+    };
+    const asked = new Map(verdicts.flatMap((v) => (v.intent === 'intended' && v.intendedQuote ? [[changeOf(v), v.intendedQuote] as const] : [])));
     const refused = new Set(verdicts.flatMap((v) => (v.verdict === 'finding' && v.intent === 'unintended' ? [differenceOf(v)] : [])));
-    return verdicts.map((v) => {
-        const same = v.verdict === 'finding' && v.intent === 'uncertain' ? differenceOf(v) : undefined;
-        const quote = same && !refused.has(same) ? asked.get(same) : undefined;
+    return verdicts.map((v, i) => {
+        const same = v.verdict === 'finding' && v.intent === 'uncertain' && !unanswered.has(i) ? changeOf(v) : undefined;
+        const quote = same && !refused.has(differenceOf(v)) ? asked.get(same) : undefined;
         return quote && mayBeIntended(v, serverErrors) ? { ...v, intent: 'intended' as const, intendedQuote: quote } : v;
     });
 }
@@ -295,7 +332,8 @@ export async function classifyIntents(args: {
         const proposed = d.intent === 'intended' && !quoted ? 'uncertain' : d.intent;
         return { ...v, intent: downgrade(v.intent, proposed), ...(quoted ? { intendedQuote: quoted } : {}) };
     });
-    return agreeOnTheSameDifference(classified, args.ctx.serverErrors);
+    const unanswered = new Set(decisions.flatMap((d, i) => (d?.unanswered ? [i] : [])));
+    return agreeOnTheSameDifference(classified, unanswered, args.ctx);
 }
 
 /** Findings classified at once: bounds the LLM calls in flight and how far one batch can pass the Run's token budget. */
