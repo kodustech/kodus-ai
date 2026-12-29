@@ -1,4 +1,5 @@
-import { systemCacheControl } from './system-cache';
+import { BYOKProvider } from '@libs/llm/model-providers';
+import { conversationCacheControl, systemCacheControl } from './system-cache';
 
 // Uses the REAL registry (provider modules self-register via the barrel import
 // inside system-cache.ts) so the test exercises the actual per-provider wiring —
@@ -88,5 +89,68 @@ describe('systemCacheControl — registry-driven, protocol-aware', () => {
                 model: 'gemini-2.5-pro',
             }),
         ).toBeUndefined();
+    });
+});
+
+describe("conversationCacheControl — automatic caching on Anthropic's own API only", () => {
+    it.each([undefined, 'https://api.anthropic.com/v1'])(
+        'returns the request options for the anthropic provider at %s',
+        (baseURL) => {
+            expect(
+                conversationCacheControl({
+                    provider: BYOKProvider.ANTHROPIC,
+                    model: 'claude-opus-5-6',
+                    baseURL,
+                }),
+            ).toEqual(EPHEMERAL);
+        },
+    );
+
+    it.each([
+        ['anthropic', 'claude-opus-5-6', 'https://llm.example.test/v1'],
+        [
+            'anthropic',
+            'claude-opus-5-6',
+            'https://api.anthropic.com.example.test',
+        ],
+        ['anthropic', 'claude-opus-5-6', 'not a url'],
+        [
+            'anthropic_compatible',
+            'claude-opus-5-6',
+            'https://api.anthropic.com',
+        ],
+        ['amazon_bedrock', 'us.anthropic.claude-opus-5-6', undefined],
+        ['google_vertex', 'claude-opus-5-6', undefined],
+        ['google_gemini', 'gemini-2.5-pro', undefined],
+        ['open_router', 'anthropic/claude-opus-5.6', undefined],
+        ['openai', 'gpt-5.6', undefined],
+        ['moonshot', 'kimi-k2', undefined],
+        ['totally-unknown', 'claude-opus-5-6', undefined],
+    ])('returns nothing for %s / %s at %s', (provider, model, baseURL) => {
+        expect(
+            conversationCacheControl({ provider, model, baseURL } as Parameters<
+                typeof conversationCacheControl
+            >[0]),
+        ).toBeUndefined();
+    });
+
+    it('returns nothing when ANTHROPIC_BASE_URL sends the SDK to a proxy', () => {
+        const before = process.env.ANTHROPIC_BASE_URL;
+        process.env.ANTHROPIC_BASE_URL = 'https://llm.example.test/v1';
+        try {
+            expect(
+                conversationCacheControl({
+                    provider: BYOKProvider.ANTHROPIC,
+                    model: 'claude-opus-5-6',
+                }),
+            ).toBeUndefined();
+        } finally {
+            if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
+            else process.env.ANTHROPIC_BASE_URL = before;
+        }
+    });
+
+    it('returns nothing without a slot (managed/env default)', () => {
+        expect(conversationCacheControl(undefined)).toBeUndefined();
     });
 });

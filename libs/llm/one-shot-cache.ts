@@ -134,18 +134,22 @@ function splitTurn(
     return { role: 'user', content } as ModelMessage & { role: 'user' };
 }
 
-function withRequestOptions(
-    providerOptions: ProviderOptions | undefined,
-    request: PrefixCacheHint['request'],
+const isOptions = (value: unknown): value is ProviderOptions =>
+    !!value && typeof value === 'object';
+
+/** Merge two sets of provider options per vendor, `overrides` winning. */
+export function mergeVendorOptions(
+    base: ProviderOptions | undefined,
+    overrides: ProviderOptions | undefined,
 ): ProviderOptions | undefined {
-    if (!request) return providerOptions;
-    const merged: ProviderOptions = { ...(providerOptions ?? {}) };
-    for (const [vendor, options] of Object.entries(request)) {
+    if (!overrides) return base;
+    const merged: ProviderOptions = { ...base };
+    for (const [vendor, options] of Object.entries(overrides)) {
         const existing = merged[vendor];
-        merged[vendor] = {
-            ...(existing && typeof existing === 'object' ? existing : {}),
-            ...options,
-        };
+        merged[vendor] =
+            isOptions(existing) && isOptions(options)
+                ? { ...existing, ...options }
+                : options;
     }
     return merged;
 }
@@ -219,7 +223,7 @@ export function applyOneShotCache(
                 : system,
             ...(messages ? { messages } : { prompt }),
         },
-        providerOptions: withRequestOptions(
+        providerOptions: mergeVendorOptions(
             cleaned.providerOptions,
             hint.request,
         ),

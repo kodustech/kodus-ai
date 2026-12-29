@@ -64,3 +64,21 @@ export function systemCacheControl(
     // Provider unknown (managed/env default, no slot) → best-effort by name.
     return isAnthropicModel(modelId) ? anthropicHint(modelId) : undefined;
 }
+
+/**
+ * Resolve the request options that make a slot's provider cache a growing
+ * conversation by itself, or `undefined` when it has no such setting. The
+ * managed/env default has no slot, so its transport is unknown and it gets none.
+ */
+export function conversationCacheControl(
+    slot:
+        Pick<ProviderBuildConfig, 'provider' | 'model' | 'baseURL'> | undefined,
+): Record<string, Record<string, unknown>> | undefined {
+    if (!slot || !REGISTRY.has(slot.provider)) return undefined;
+    return REGISTRY.get(slot.provider).conversationCacheControl?.({
+        provider: slot.provider,
+        model: slot.model,
+        baseURL: slot.baseURL,
+        apiKey: '',
+    });
+}

@@ -67,6 +67,27 @@ describe('applyCacheBreakpoints — Anthropic (honors inline markers)', () => {
         expect((out.callTools as any).findFile.providerOptions).toBeUndefined();
     });
 
+    it('marks only the system prompt when the request caches the conversation itself', () => {
+        const messages = [userMsg()];
+        const t = tools();
+        const out = applyCacheBreakpoints({
+            system: 'SYS',
+            messages,
+            tools: t,
+            maxSteps: 4,
+            provider: 'anthropic',
+            model: 'claude-sonnet-4',
+            automaticCache: true,
+        });
+        expect(out.systemArg).toEqual({
+            role: 'system',
+            content: 'SYS',
+            providerOptions: EPHEMERAL,
+        });
+        expect(out.callMessages).toBe(messages);
+        expect(out.callTools).toBe(t);
+    });
+
     it('anthropic_compatible (Kimi/GLM over the anthropic protocol) also gets the marker', () => {
         const out = applyCacheBreakpoints({
             system: 'SYS',
