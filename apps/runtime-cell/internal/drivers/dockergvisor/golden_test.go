@@ -84,7 +84,11 @@ func (c *composeDocker) ComposeConfig(_ context.Context, p dockercli.ComposeProj
 }
 
 func (c *composeDocker) ComposeUp(_ context.Context, p dockercli.ComposeProject) error {
-	_, services := readRendered(composeT, p.File)
+	doc, services := readRendered(composeT, p.File)
+	network := "kodus-claim-1"
+	if n, ok := doc["networks"].(map[string]any)["kodus-claim"].(map[string]any); ok {
+		network = fmt.Sprint(n["name"])
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.upErr[p.Name]; err != nil {
@@ -116,7 +120,7 @@ func (c *composeDocker) ComposeUp(_ context.Context, p dockercli.ComposeProject)
 		if a, ok := s.Networks["kodus-claim"]["ipv4_address"].(string); ok {
 			ip = a
 		}
-		ctr := dockercli.Container{ID: fmt.Sprintf("x%04d", c.seq), PID: 2000 + c.seq, Name: cname, Image: s.Image, Labels: labels, Networks: map[string]string{"kodus-claim-1": ip}}
+		ctr := dockercli.Container{ID: fmt.Sprintf("x%04d", c.seq), PID: 2000 + c.seq, Name: cname, Image: s.Image, Labels: labels, Networks: map[string]string{network: ip}}
 		pg := postgresImages[imageName(c.refOfLocked(s.Image))]
 		mounted := false
 		for _, v := range s.Volumes {
@@ -190,6 +194,9 @@ func (c *composeDocker) ExecInput(ctx context.Context, container string, stdin [
 	defer c.mu.Unlock()
 	if len(argv) > 2 && argv[2] == pgDataDir {
 		return []byte(c.dataDir + "\n"), nil
+	}
+	if len(argv) < 3 || argv[2] != seedScript {
+		return nil, nil
 	}
 	for _, ctr := range c.containers {
 		if ctr.ID == container {

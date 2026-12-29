@@ -19,6 +19,9 @@ const TEMPLATE_BUILDER = { uuid: 'kodus-template-builder' };
 /** How many pending template setups one pass handles. */
 const PASS_LIMIT = 50;
 
+/** A key that could not be asked for waits this long: passes run every few seconds, and each try mints a repository token. */
+export const RETRY_AFTER_MS = 5 * 60_000;
+
 /**
  * Issues the `setup_requested` command for the environment template builds the fleet started (docs/runtime/host-providers.md
  * §8.2). The fleet holds no repository or LLM credentials, so it only records the key it chose on the template row; this
@@ -29,6 +32,7 @@ const PASS_LIMIT = 50;
 export class RuntimeTemplateSetupRequests {
     private readonly logger = createLogger(RuntimeTemplateSetupRequests.name);
     private readonly issued = new Set<string>();
+    private readonly retryAt = new Map<string, number>();
 
     constructor(
         @Inject(RUNTIME_TEMPLATE_SETUP_READER) private readonly reader: RuntimeTemplateSetupReader,
@@ -50,10 +54,11 @@ export class RuntimeTemplateSetupRequests {
         let skipped = 0;
         let failed = 0;
         for (const p of pending) {
-            if (this.issued.has(p.key)) {
+            if (this.issued.has(p.key) || Date.now() < (this.retryAt.get(p.key) ?? 0)) {
                 skipped++;
                 continue;
             }
+            this.retryAt.set(p.key, Date.now() + RETRY_AFTER_MS);
             try {
                 const env = await this.environments.get(p.organizationId, p.environmentId);
                 if (!env || !(await this.release?.isEnabledFor(p.organizationId))) {
@@ -63,6 +68,7 @@ export class RuntimeTemplateSetupRequests {
                 }
                 await this.setups.request(env, TEMPLATE_BUILDER, { key: p.key, boundKey: boundKeyOfTemplate(p.organizationId, p.environmentId) });
                 this.issued.add(p.key);
+                this.retryAt.delete(p.key);
                 requested++;
             } catch (error) {
                 failed++;

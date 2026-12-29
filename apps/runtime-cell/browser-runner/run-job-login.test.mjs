@@ -138,12 +138,14 @@ test('the recorded context hides the account email and its local part, from the 
     assert.deepEqual(g.contexts[0].context.inits[0].values, ['owner@example.test']);
 });
 
-test('a round from an open session reports the storage its context ended with, for the cell to mask', async () => {
+test('a signed-in round reports the storage its context ended with, for the cell to mask', async () => {
     const f = fake();
     const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.localhost' }], origins: [] };
     const out = await run(f, job({ login: undefined, storageState: state }));
     assert.deepEqual(out.result.sessionEnd.cookies.map((c) => c.value), ['state']);
-    const plain = await run(fake());
+    const signedIn = await run(fake());
+    assert.deepEqual(signedIn.result.sessionEnd.cookies.map((c) => c.value), ['state']);
+    const plain = await run(fake(), job({ login: undefined }));
     assert.equal(plain.result.sessionEnd, undefined);
 });
 

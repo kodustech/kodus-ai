@@ -65,6 +65,7 @@ const (
 	FeatureSubmodules            = "submodules"
 	FeatureLoginSessions         = "loginSessions"
 	FeatureHeldValues            = "heldValues"
+	FeatureBrowserStepPage       = "browserStepPage"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -129,6 +130,7 @@ var CellFeatures = []string{
 	FeatureSubmodules,
 	FeatureLoginSessions,
 	FeatureHeldValues,
+	FeatureBrowserStepPage,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -162,6 +164,7 @@ var HubAcceptedFeatures = []string{
 	FeatureBakeFailureDetail,
 	FeatureLoginSessions,
 	FeatureHeldValues,
+	FeatureBrowserStepPage,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).

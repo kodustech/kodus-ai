@@ -1,4 +1,4 @@
-import {checkJob,JobError} from './steps.mjs';
+import {checkJob,JobError,LOGIN_GRACE_MS} from './steps.mjs';
 import {checkExploreRequest} from './explore-job.mjs';
 import {checkPrivacyMask} from './privacy-mask.mjs';
 import {checkNetwork} from './service-routes.mjs';
@@ -20,4 +20,5 @@ export function parseRunnerJob(raw){
     const job=checkJob(raw);return {mode:'replay',job,timeoutMs:job.timeoutMs};
 }
 
-export function runnerDeadlineMs(dispatch){return dispatch.timeoutMs+(dispatch.mode==='explore'||dispatch.mode==='login'?10000:20000);}
+/** When the process ends itself. A replay that signs in first has that time on top (run-job.mjs), or a slow sign-in leaves none to hand the result over. */
+export function runnerDeadlineMs(dispatch){return dispatch.timeoutMs+(dispatch.mode==='explore'||dispatch.mode==='login'?10000:20000)+(dispatch.job?.login?LOGIN_GRACE_MS:0);}

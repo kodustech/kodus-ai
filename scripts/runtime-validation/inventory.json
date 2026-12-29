@@ -674,6 +674,7 @@
             "libs/runtime/api/infrastructure/local-git-repo.reader.spec.ts",
             "libs/runtime/api/infrastructure/openbao-secret-vault.adapter.spec.ts",
             "libs/runtime/api/infrastructure/runtime-pool-scheduler.cron.spec.ts",
+            "libs/runtime/api/infrastructure/runtime-template-setups.cron.spec.ts",
             "libs/runtime/api/infrastructure/worker-rpc-body-parser.spec.ts",
             "libs/runtime/blockers/__tests__/catalog.spec.ts",
             "libs/runtime/blockers/__tests__/classify-blocker.hostile.spec.ts",

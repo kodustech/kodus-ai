@@ -27,6 +27,8 @@ test('legacy replay dispatch remains its old closed browser job',()=>{
 test('exploration hard deadline is request plus10s while replay retains20s',()=>{
  assert.equal(impl.runnerDeadlineMs({mode:'explore',timeoutMs:30000}),40000);
  assert.equal(impl.runnerDeadlineMs({mode:'replay',timeoutMs:30000}),50000);
+ // Seen live: a round that signed in on a slow machine was ended at 50 s, with 60 s of its own to play.
+ assert.equal(impl.runnerDeadlineMs({mode:'replay',timeoutMs:30000,job:{login:{}}}),80000);
 });
 
 test('explore dispatch carries the privacy mask, checked, beside storageState',()=>{
