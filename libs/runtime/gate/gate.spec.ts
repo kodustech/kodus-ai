@@ -746,6 +746,21 @@ describe('decideNewEndpoint', () => {
         expect(d).toMatchObject({ verdict: 'finding', findingKind: 'new_endpoint_error', reason: expect.stringContaining('a route this PR adds answers 502') });
     });
 
+    // Seen live: the PR admits a call main refused with 400 and relays it to a service the environment does not run; its 502 was published as a regression.
+    it('a request main refused that the PR relays to a service that does not answer is not decided', () => {
+        const both = (base: string, pr: string[]) => [step('base', 1, { status: base }, ready), step('base', 2, { status: base }, ready), ...pr.map((status, i) => step('pr', i + 1, { status }, ready))];
+        for (const status of ['502', '503', '504']) {
+            const d = gate(both('400', [status, status]), false);
+            expect(d).toMatchObject({ verdict: 'inconclusive', differingFields: [], reason: expect.stringContaining(`answers ${status}: a service it calls next did not answer`) });
+            expect(d).not.toHaveProperty('findingKind');
+        }
+        // Main served it, or refused who asked; the PR fails by itself, or on some rounds only.
+        for (const [base, pr] of [['200', ['502', '502']], ['401', ['502', '502']], ['403', ['503', '503']], ['400', ['500', '500']]] as const) {
+            expect(gate(both(base, [...pr]), false)).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+        }
+        expect(gate(both('400', ['502', '400', '502']), false)).not.toMatchObject({ reason: expect.stringContaining('did not answer') });
+    });
+
     it('a route the PR removes still fails as a regression', () => {
         // Main answers the route; the PR 404s. The diff removed its declaration, so it is not added.
         const steps = [

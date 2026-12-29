@@ -753,6 +753,29 @@ const statusOf = (s: GateStep) => (s.fields.status !== undefined && /^\d{3}$/.te
 /** The base app was up and routing in this round: its health path answered 2xx or 3xx just before the probe. */
 const baseAnsweredReady = (s: GateStep) => s.readyStatus !== undefined && s.readyStatus >= 200 && s.readyStatus < 400;
 
+const GATEWAY_FAILURE = new Set(['502', '503', '504']);
+
+/**
+ * Main refused the request on every round (a 4xx of its own, never 401/403) and the PR lets it through and answers 502,
+ * 503 or 504: what it calls next did not answer. Nothing that worked broke, and an environment without that service
+ * answers the same whatever the PR's code does, so it is neither a regression nor a pass. A PR 500 stays a finding.
+ */
+function decideUpstreamUnanswered<D extends GateDecision>(decision: D, steps: GateStep[]): D {
+    if (decision.kind !== 'verdict') return decision;
+    const statuses = (side: ProbeSide) => steps.filter((s) => s.executor === 'observer' && s.side === side).map((s) => s.fields.status ?? '');
+    const [base, pr] = [statuses('base'), statuses('pr')];
+    const refused = (s: string) => /^4\d\d$/.test(s) && s !== '401' && s !== '403';
+    if (!base.length || !pr.length || !base.every(refused) || !pr.every((s) => GATEWAY_FAILURE.has(s))) return decision;
+    const { findingKind: _kind, ...rest } = decision;
+    const says = (all: string[]) => [...new Set(all)].join('/');
+    return {
+        ...rest,
+        verdict: 'inconclusive',
+        differingFields: [],
+        reason: `main refuses this request (${says(base)}); the PR accepts it and answers ${says(pr)}: a service it calls next did not answer, which this environment may not have`,
+    } as D;
+}
+
 /**
  * A route the PR adds is new behavior, not a regression (ADR-038 verdicts,
  * decision of 2026-11-12). It turns a `behavior_change` finding
@@ -781,7 +804,7 @@ const baseAnsweredReady = (s: GateStep) => s.readyStatus !== undefined && s.read
  */
 export function decideNewEndpoint<D extends GateDecision>(decision: D, steps: GateStep[], opts: { addedByDiff: boolean }): D {
     if (decision.kind !== 'verdict' || decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return decision;
-    if (!opts.addedByDiff) return decision;
+    if (!opts.addedByDiff) return decideUpstreamUnanswered(decision, steps);
     const observer = steps.filter((s) => s.executor === 'observer');
     const base = observer.filter((s) => s.side === 'base');
     const pr = observer.filter((s) => s.side === 'pr');
