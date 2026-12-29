@@ -401,35 +401,42 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
             return null;
         }
 
+        // The suggestion replaces the original lines from the first to the
+        // last changed line of the hunk, so the unchanged lines between two
+        // edits must stay in its code; otherwise applying it deletes them.
+        // Context before the first change and after the last stays out.
+        const isChange = (line: string) => line[0] === '+' || line[0] === '-';
+        const firstChange = hunk.lines.findIndex(isChange);
+        const lastChange = hunk.lines.findLastIndex(isChange);
+
         const suggestionLines: string[] = [];
-
         let currentLineNum = hunk.oldStart;
-        let firstAddedLineNum: number | null = null;
-        let lastAddedLineNum: number | null = null;
+        let startLine: number | null = null;
+        let endLine: number | null = null;
 
-        for (const line of hunk.lines) {
+        for (const [index, line] of hunk.lines.entries()) {
             const indicator = line[0];
+            if (indicator === '\\') continue;
 
+            // parsePatch keeps the file headers out of hunk lines, so every
+            // '+' line is code, an added '++i;' included.
             if (indicator === '+') {
-                if (!line.startsWith('+++')) {
-                    suggestionLines.push(line.slice(1));
-                }
-            } else if (indicator === '-') {
-                if (firstAddedLineNum === null) {
-                    firstAddedLineNum = currentLineNum;
-                }
-
-                lastAddedLineNum = currentLineNum;
-
-                currentLineNum++;
-            } else if (indicator !== '\\') {
-                currentLineNum++;
+                suggestionLines.push(line.slice(1));
+                continue;
             }
+
+            if (index >= firstChange && index <= lastChange) {
+                startLine ??= currentLineNum;
+                endLine = currentLineNum;
+                if (indicator !== '-') suggestionLines.push(line.slice(1));
+            }
+
+            currentLineNum++;
         }
 
-        if (firstAddedLineNum === null || lastAddedLineNum === null) {
+        if (startLine === null || endLine === null) {
             this.logWarn(
-                'No added lines found in suggestion hunk, marking as complex.',
+                'Suggestion hunk replaces no original line, marking as complex.',
                 { diff },
             );
 
@@ -438,8 +445,8 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
 
         return {
             code: suggestionLines.join('\n'),
-            startLine: firstAddedLineNum,
-            endLine: lastAddedLineNum,
+            startLine,
+            endLine,
         };
     }
 
