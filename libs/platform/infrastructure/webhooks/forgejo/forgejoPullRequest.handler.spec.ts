@@ -250,37 +250,55 @@ describe('ForgejoPullRequestHandler push events', () => {
         expect(outboxRepository.create).not.toHaveBeenCalled();
     });
 
-    it('does not evaluate force pushes for branch deletion payloads', async () => {
-        const payload = makeForgejoPushPayload();
-        payload.after = '0000000000000000000000000000000000000000';
+    it.each([
+        ['SHA-1', 40],
+        ['SHA-256', 64],
+    ])(
+        'does not evaluate force pushes for branch deletion payloads (%s)',
+        async (_format, length) => {
+            const payload = makeForgejoPushPayload();
+            payload.after = '0'.repeat(length);
 
-        await handler.execute({
-            event: 'push',
-            platformType: PlatformType.FORGEJO,
-            payload,
-        } as any);
+            await handler.execute({
+                event: 'push',
+                platformType: PlatformType.FORGEJO,
+                payload,
+            } as any);
 
-        expect(
-            codeManagementService.getCommitsForPullRequestForCodeReview,
-        ).not.toHaveBeenCalled();
-        expect(outboxRepository.create).not.toHaveBeenCalled();
-    });
+            expect(outboxRepository.create).not.toHaveBeenCalled();
+            expect(
+                codeManagementService.getPullRequests,
+            ).not.toHaveBeenCalled();
+            expect(
+                codeManagementService.getCommitsForPullRequestForCodeReview,
+            ).not.toHaveBeenCalled();
+        },
+    );
 
-    it('does not evaluate force pushes for new branch pushes (before is zero SHA)', async () => {
-        const payload = makeForgejoPushPayload();
-        payload.before = '0000000000000000000000000000000000000000';
+    it.each([
+        ['SHA-1', 40],
+        ['SHA-256', 64],
+    ])(
+        'does not evaluate force pushes for new branch pushes (before is zero SHA, %s)',
+        async (_format, length) => {
+            const payload = makeForgejoPushPayload();
+            payload.before = '0'.repeat(length);
 
-        await handler.execute({
-            event: 'push',
-            platformType: PlatformType.FORGEJO,
-            payload,
-        } as any);
+            await handler.execute({
+                event: 'push',
+                platformType: PlatformType.FORGEJO,
+                payload,
+            } as any);
 
-        expect(
-            codeManagementService.getCommitsForPullRequestForCodeReview,
-        ).not.toHaveBeenCalled();
-        expect(outboxRepository.create).not.toHaveBeenCalled();
-    });
+            expect(outboxRepository.create).not.toHaveBeenCalled();
+            expect(
+                codeManagementService.getPullRequests,
+            ).not.toHaveBeenCalled();
+            expect(
+                codeManagementService.getCommitsForPullRequestForCodeReview,
+            ).not.toHaveBeenCalled();
+        },
+    );
 
     it('does not evaluate force pushes when push after sha does not match current PR head', async () => {
         codeManagementService.getPullRequests.mockResolvedValue([
