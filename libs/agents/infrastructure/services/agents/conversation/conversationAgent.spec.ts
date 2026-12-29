@@ -42,6 +42,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 import { z } from 'zod';
 
 import { ConversationAgentProvider } from './conversationAgent';
+import { buildFindingDismissalBlock } from './conversation-prompt';
 import {
     CONVERSATION_FALLBACK_MESSAGE,
     CONVERSATION_PROVIDER_ERROR_MESSAGE,
@@ -631,8 +632,9 @@ describe('ConversationAgentProvider — a replier who cannot dismiss the finding
         expect(JSON.stringify(first.tools ?? [])).not.toContain(
             'KODUS_CREATE_MEMORY',
         );
-        expect(JSON.stringify(first.prompt)).toContain(
-            "list of who can dismiss Kody's findings",
+        const user = first.prompt.find((m: any) => m.role === 'user');
+        expect(user.content.map((part: any) => part.text).join('')).toContain(
+            buildFindingDismissalBlock({ standing: 'not-allowed' }),
         );
     });
 

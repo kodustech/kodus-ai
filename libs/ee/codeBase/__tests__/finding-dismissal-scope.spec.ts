@@ -5,6 +5,20 @@
  */
 import CodeBaseConfigService from '@libs/ee/codeBase/codeBaseConfig.service';
 
+/** What invalid review settings record for a `riskCriteria` that is not a list. */
+const INVALID_RISK_CRITERIA = `Risk or approval settings are invalid: ${JSON.stringify(
+    [
+        {
+            expected: 'array',
+            code: 'invalid_type',
+            path: [],
+            message: 'Invalid input: expected array, received string',
+        },
+    ],
+    null,
+    2,
+)}`;
+
 function service(files: Record<string, string | null> = {}) {
     const svc = Object.create(CodeBaseConfigService.prototype) as any;
     svc.DEFAULT_CONFIG = {
@@ -110,14 +124,16 @@ describe('findingDismissal resolves at repository scope', () => {
             { kodusConfigFileOverridesWebPreferences: true },
             {},
         );
-        expect(config.reviewSettingsError).toContain('/findingDismissal');
+        expect(config.reviewSettingsError).toBe(
+            'Invalid code review settings in kodus-config.yml: /findingDismissal',
+        );
         expect(config.findingDismissal).toEqual({ users: ['1'], teams: [] });
         expect(config.findingDismissalUnreadable).toBe(true);
     });
 
     it('marks a list dropped with invalid review settings as unreadable', async () => {
         const config = await merge(service(), { riskCriteria: 'invalid' }, {});
-        expect(config.reviewSettingsError).toBeDefined();
+        expect(config.reviewSettingsError).toBe(INVALID_RISK_CRITERIA);
         expect(config.findingDismissalUnreadable).toBe(true);
     });
 
@@ -128,7 +144,7 @@ describe('findingDismissal resolves at repository scope', () => {
             {},
             {},
         );
-        expect(config.reviewSettingsError).toBeDefined();
+        expect(config.reviewSettingsError).toBe(INVALID_RISK_CRITERIA);
         expect(config.findingDismissalUnreadable).toBeUndefined();
         expect(config.findingDismissal).toEqual({ users: [], teams: [] });
     });
