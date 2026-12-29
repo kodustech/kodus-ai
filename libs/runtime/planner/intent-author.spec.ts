@@ -897,8 +897,10 @@ describe('where a probe goes, and the status it asserts', () => {
                 expect(sent([store('{{store}}')])).toEqual(TYPE);
             });
 
-            it('never come with a check that the route refuses the request', () => {
-                expect(sent([store('a')], DESCRIPTION, undefined, 403)).toEqual(TYPE);
+            it('leave out who asks on a check that the route refuses the request', () => {
+                const routes = [store('a', { 'X-User-Id': 'u-1' })];
+                expect(sent(routes, DESCRIPTION, undefined, 403)).toEqual({ ...TYPE, 'X-Store-Id': 'a' });
+                expect(sent(routes)).toEqual({ ...TYPE, 'X-Store-Id': 'a', 'X-User-Id': 'u-1' });
             });
 
             it("are the check's own when it writes them or its sentence is about them", () => {

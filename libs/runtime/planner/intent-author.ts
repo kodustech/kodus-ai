@@ -177,6 +177,9 @@ export function requestTemplatesOf(planned: readonly PlannedProbe[], routes: rea
 /** A header that names the app a shared port hands the request to: `x-forwarded-host`, `x-original-host`. */
 const HOST_HEADER = /(^|-)host$/i;
 
+/** A header that says who asks: an app behind a gateway may take it for a sign-in. */
+const IDENTITY_HEADER = /user|account|member|customer|client|email|phone|role|permission|scope|subject|principal|identity|actor|operator|employee|person|login|impersonat/i;
+
 /** A header of HTTP itself: what a check sends there is its own choice, never one to take from another request. */
 const STANDARD_HEADER = /^(accept|content|if|sec|access-control)(-|$)|^(cache-control|connection|date|expect|forwarded|from|origin|pragma|prefer|range|referer|te|trailer|upgrade|user-agent|via|x-http-method-override)$/i;
 
@@ -1030,8 +1033,8 @@ function intentProbeOf(
     const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
     const written = new Set(Object.keys(request.headers ?? {}).map((k) => k.toLowerCase()));
     const quoted = intent.quote.toLowerCase();
-    // A header the check wrote, or its sentence names, is the check's own to send or to leave out. None on a refusal: one may say who asks.
-    const taken = refusal || ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
+    // A header the check wrote, or its sentence names, is the check's own to send or to leave out. On a refusal, none that says who asks.
+    const taken = ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !(refusal && IDENTITY_HEADER.test(name)) && !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
     const headers = { ...(request.headers ?? {}), ...(taken ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
     const probe = ProbeSchema.safeParse({
         id,
