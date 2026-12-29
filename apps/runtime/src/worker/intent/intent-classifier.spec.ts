@@ -262,6 +262,39 @@ describe('classifyIntents', () => {
         expect(out[0].intendedQuote).toEqual(quote);
     });
 
+    // Seen live (2026-12-29): two checks opened the page the PR changed and read the same new text. One was "intended", with
+    // the PR's sentence; the other "uncertain", and the PR was published with a regression.
+    describe('two findings that show the very same difference', () => {
+        const quote = { source: 'description', quote: 'An order with an empty cart is now refused instead of created.' };
+        const shows = (pr: string, truncated = false) => ({ responseDiff: { fields: [{ path: 'step.3.value', base: 'Sign in', pr }], truncated } }) as Partial<ProbeVerdict>;
+        const judged = async (second: Partial<ProbeVerdict>, intent: 'uncertain' | 'unintended' = 'uncertain', more: ProbeVerdict[] = []) => {
+            const verdicts = [finding(shows('Your invite')), finding({ probeId: 'b', ...second }), ...more];
+            const classifier = { classify: async (v: ProbeVerdict) => (v.probeId === 'b' ? { intent, reason: 'x' } : v.probeId === 'c' ? { intent: 'unintended' as const, reason: 'x' } : { intent: 'intended' as const, quote, reason: 'x' }) };
+            return (await classifyIntents({ verdicts, ctx: ctx(), classifier, step: direct }))[1];
+        };
+
+        it('get the same answer when only one could be decided', async () => {
+            expect(await judged(shows('Your invite'))).toMatchObject({ verdict: 'finding', intent: 'intended', intendedQuote: quote });
+        });
+
+        it.each<[string, Partial<ProbeVerdict>]>([
+            ['another text', shows('Page not found')],
+            ['another route', { ...shows('Your invite'), entryPoint: 'GET /other' }],
+            ['a difference that was cut', shows('Your invite', true)],
+            ['no recorded difference', {}],
+            ['another status', { ...shows('Your invite'), statusChange: { base: 200, pr: 500 } }],
+        ])('do not with %s', async (_, second) => {
+            const b = await judged(second);
+            expect(b.intent).toBe('uncertain');
+            expect(b).not.toHaveProperty('intendedQuote');
+        });
+
+        it('never over an "unintended", of its own or of a third', async () => {
+            expect((await judged(shows('Your invite'), 'unintended')).intent).toBe('unintended');
+            expect((await judged(shows('Your invite'), 'uncertain', [finding({ probeId: 'c', ...shows('Your invite') })])).intent).toBe('uncertain');
+        });
+    });
+
     it('never removes a finding, never changes a verdict, only moves intent toward intended', async () => {
         const verdicts: ProbeVerdict[] = [
             finding(),

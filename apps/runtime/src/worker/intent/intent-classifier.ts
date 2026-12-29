@@ -240,6 +240,26 @@ export class IntentClassifier implements FindingIntentClassifier {
     }
 }
 
+/** One key for two findings of a route that show the very same difference; undefined when the recorded one is not whole. */
+function differenceOf(v: ProbeVerdict): string | undefined {
+    if (!v.responseDiff?.fields.length || v.responseDiff.truncated) return undefined;
+    return JSON.stringify([v.entryPoint, v.findingKind, v.statusChange?.base, v.statusChange?.pr, v.responseDiff.fields.map((f) => [f.path, f.base, f.pr])]);
+}
+
+/**
+ * A finding the classifier could not decide takes the answer of one it did, when both show the very same difference on
+ * the same route: it is one change, and the sentence that asks for it is the same. Never over an `unintended`.
+ */
+function agreeOnTheSameDifference(verdicts: ProbeVerdict[], serverErrors?: ReadonlySet<string>): ProbeVerdict[] {
+    const asked = new Map(verdicts.flatMap((v) => (v.intent === 'intended' && v.intendedQuote ? [[differenceOf(v), v.intendedQuote] as const] : [])));
+    const refused = new Set(verdicts.flatMap((v) => (v.verdict === 'finding' && v.intent === 'unintended' ? [differenceOf(v)] : [])));
+    return verdicts.map((v) => {
+        const same = v.verdict === 'finding' && v.intent === 'uncertain' ? differenceOf(v) : undefined;
+        const quote = same && !refused.has(same) ? asked.get(same) : undefined;
+        return quote && mayBeIntended(v, serverErrors) ? { ...v, intent: 'intended' as const, intendedQuote: quote } : v;
+    });
+}
+
 /**
  * Classifies every finding in its own durable step and returns the same
  * verdicts, in the same order, with only `intent` moved toward intended.
@@ -263,7 +283,7 @@ export async function classifyIntents(args: {
         const done = await Promise.all(batch.map(([i, v]) => args.step(`intent:${i}:${v.probeId}`, () => args.classifier.classify(v, args.ctx))));
         batch.forEach(([i], k) => (decisions[i] = done[k]));
     }
-    return args.verdicts.map((v, i) => {
+    const classified = args.verdicts.map((v, i) => {
         const d = decisions[i];
         if (!d) return v;
         if (d.usage) args.onUsage?.(d.usage);
@@ -272,6 +292,7 @@ export async function classifyIntents(args: {
         const proposed = d.intent === 'intended' && !quoted ? 'uncertain' : d.intent;
         return { ...v, intent: downgrade(v.intent, proposed), ...(quoted ? { intendedQuote: quoted } : {}) };
     });
+    return agreeOnTheSameDifference(classified, args.ctx.serverErrors);
 }
 
 /** Findings classified at once: bounds the LLM calls in flight and how far one batch can pass the Run's token budget. */
