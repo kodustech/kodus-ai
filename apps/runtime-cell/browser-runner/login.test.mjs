@@ -76,6 +76,12 @@ test('signing in fills the two fields, submits, waits for the signed-in mark and
     assert.equal(options.recordVideo, undefined); assert.equal(options.recordHar, undefined);
 });
 
+test("the sign-in follows the app's own redirect after the form, as most apps answer it", async () => {
+    const f = fakeBrowser(); let given;
+    await signIn({ ...args(f), install: async (_context, options) => { given = options; return guardFake(f.calls)(); } });
+    assert.equal(given.followRedirects, true); assert.equal(given.origin, 'http://app.localhost:3000');
+});
+
 // A round starts from an app just reset: the sign-in is its first use, and every backend it calls answers cold.
 test('the signed-in element has its own, longer wait, read when the wait starts', async () => {
     const f = fakeBrowser(); let left = 60_000;

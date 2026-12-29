@@ -110,12 +110,13 @@ export function scrubHar(data, login, extra = [], tokens = []) {
 /**
  * Signs in on a throwaway context of `browser` and returns its storage state. `options` are the context options the
  * recorded context uses minus the recording ones; `guard` is installNetworkGuard's settings, so the login page is held
- * to the same network policy. A failure is a LoginError with a code, never the page's own message.
+ * to the same network policy, and the app's own redirect after the form is followed, as in a learned login (login-job.mjs).
+ * A failure is a LoginError with a code, never the page's own message.
  */
 export async function signIn({ browser, login, origin, options, guard, timeout, signedInTimeout = () => timeout, install = installNetworkGuard }) {
     const context = await browser.newContext(options);
     try {
-        const net = await install(context, { origin, ...guard });
+        const net = await install(context, { origin, ...guard, followRedirects: true });
         const page = await context.newPage();
         net.bindPage(page);
         const step = async (code, fn) => {
