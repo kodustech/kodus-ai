@@ -340,6 +340,7 @@ describe('a probe whose labels were written inside it', () => {
         const labels = (entryPoint: string, via?: string) => checkPlanSubmission({ probes: [{ entryPoint, ...(via ? { via } : {}), probe: declared }] }, viaScope).probes[0];
         expect(labels('GET /carts?next=/a&page=2', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts', via: viaScope.unmappedFiles[0] });
         expect(labels('GET /carts/:id?', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts/:id?' });
+        expect(labels('GET /carts/:id??page=2', viaScope.unmappedFiles[0])).toMatchObject({ entryPoint: 'GET /carts/:id?' });
         expect(labels('POST /orders?dry=1')).toMatchObject({ entryPoint: 'POST /orders' });
     });
 

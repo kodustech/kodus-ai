@@ -58,7 +58,7 @@ export const UNMAPPED_PREFIX = 'unmapped:';
 /** `GET /api/health`: the form of a route the agent may name for a file with no route of its own. */
 const ROUTE = /^[A-Z]{3,7} \/\S{0,1023}$/;
 /** `GET /reports?page=2` is the route `GET /reports`; the `?` of an optional segment (`/items/:id?`) is not a query. */
-const routeWithoutQuery = <T>(entryPoint: T) => (typeof entryPoint === 'string' ? entryPoint.replace(/\?[^/].*$/, '') : entryPoint);
+const routeWithoutQuery = <T>(entryPoint: T) => (typeof entryPoint === 'string' ? entryPoint.replace(/\?[^/?].*$/, '') : entryPoint);
 
 export interface PlannedProbe {
     probe: Probe;
