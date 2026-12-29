@@ -683,6 +683,18 @@ describe('a quote that explains a measured difference', () => {
         },
     );
 
+    // Seen live: a PR that removes a flag says under "Motivação" that it is no longer needed, and two changes were published as regressions.
+    it.each([
+        ['Motivação', 'A seleção por loja não é mais necessária.', true],
+        ['Motivation', 'The per-store check is no longer needed.', true],
+        ['Bug', 'The token is no longer required to read an order.', false],
+        ['Motivação', 'O aviso não chega mais ao cliente.', false],
+    ])('under "%s", %j may be: %s', (heading, quote, may) => {
+        const text = `## ${heading}\n- ${quote} A correção vale para todas.`;
+        expect(authorQuoteOf({ quote, source: 'description' }, [{ source: 'description', text }]) !== undefined).toBe(may);
+        expect(quotesProblem(quote, text)).toBe(true);
+    });
+
     it('asserts nothing from the context or the motivation, but the "after" column', () => {
         expect(quotesProblem('Regra vale na hora, na mesma transação do pedido', text)).toBe(true);
         expect(quotesProblem('a regra que a loja pede vale sempre.', text)).toBe(true);

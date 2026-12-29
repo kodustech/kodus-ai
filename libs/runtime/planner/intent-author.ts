@@ -460,6 +460,9 @@ const CONTEXT_HEADING = /^(?:context(?:o)?|background)$/i;
 const TODAY = /\b(?:today|nowadays|until now|previously|formerly|used to|hoje|at[eé] (?:agora|hoje)|anteriormente|antes)\b/i;
 /** Under a motivation or problem heading, a sentence that opens a decision ("Product decision (12/23): the rule always holds"). */
 const DECISION = /\b(?:decision|decided|decis[ãa]o|decidimos|decidiu-se)\b/i;
+/** Under a motivation heading (never a bug's), what the PR retires: a flag or a step "no longer needed" says what goes. */
+const MOTIVATION_HEADING = /^(?:motiva[çc][ãa]o|motivation|why|por ?qu[eê])$/i;
+const RETIRED = /\bno longer (?:needed|necessary|required)\b|\bn[ãa]o (?:é|e|s[ãa]o) mais necess[áa]ri[oa]s?(?!\p{L})/iu;
 const OLD_COLUMN = /^(?:before|old|today|current(?:ly)?|main|antes|hoje|atual(?:mente)?|como era)$/i;
 const NEW_COLUMN = /^(?:after|now|new|this pr|depois|agora|novo|nova|com este pr|como fica)$/i;
 const cellsOf = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => normalized(c.replace(/[*_`]/g, '')));
@@ -468,7 +471,7 @@ const cellsOf = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|')
  * The quote reports what was observed before the PR, or sits in a section (or behind a label) of its source about the
  * problem, or in the "before" column of a table; the "after" column states what the PR does, whatever the section.
  * `explains`: the quote is asked for to explain a difference that was measured, not to assert one. A context section then
- * counts as the problem only where it speaks of today, and a decision under the motivation counts as asked for.
+ * counts as the problem only where it speaks of today, and a decision, or what is no longer needed, under the motivation counts as asked for.
  */
 export function quotesProblem(quoted: string, raw: string | undefined, opts: { explains?: boolean } = {}): boolean {
     if (reportsObservedProblem(quoted)) return true;
@@ -494,7 +497,8 @@ export function quotesProblem(quoted: string, raw: string | undefined, opts: { e
         const label = inlineLabelOf(line) ?? section;
         if (label === undefined || !PROBLEM_HEADING.test(label)) continue;
         if (!opts.explains) return true;
-        if (CONTEXT_HEADING.test(label) ? sentences.some((x) => TODAY.test(x)) || TODAY.test(quoted) : !sentences.length || !sentences.every((x) => DECISION.test(x))) return true;
+        const asked = (x: string) => DECISION.test(x) || (MOTIVATION_HEADING.test(label) && RETIRED.test(x));
+        if (CONTEXT_HEADING.test(label) ? sentences.some((x) => TODAY.test(x)) || TODAY.test(quoted) : !sentences.length || !sentences.every(asked)) return true;
     }
     return false;
 }
