@@ -163,6 +163,9 @@ const trust = (Principal: unknown, Condition?: unknown) =>
 const GH = {
     Federated: `arn:aws:iam::${ACCOUNT}:oidc-provider/token.actions.githubusercontent.com`,
 };
+const claim = (name: string, v: string | string[]) => ({
+    [`token.actions.githubusercontent.com:${name}`]: v,
+});
 const sub = (v: string, op = 'StringLike') => ({
     [op]: { 'token.actions.githubusercontent.com:sub': v },
 });
@@ -205,6 +208,58 @@ describe('outsideTrust', () => {
             GH,
             sub('repo:org/app:*', 'StringNotLike'),
             ['github-any'],
+        ],
+        [
+            'every repository of an owner, by its claim',
+            GH,
+            { StringLike: claim('repository', 'org/*') },
+            ['github-owner'],
+        ],
+        [
+            'an owner, by its claim',
+            GH,
+            { StringEquals: claim('repository_owner', 'org') },
+            ['github-owner'],
+        ],
+        [
+            'one repository or any other',
+            GH,
+            { StringLike: claim('repository', ['org/app', '*']) },
+            ['github-any'],
+        ],
+        ['owners by a pattern', GH, sub('repo:org*/app:*'), ['github-any']],
+        [
+            'one repository of a wide subject',
+            GH,
+            {
+                StringLike: {
+                    ...claim('sub', 'repo:org/*'),
+                    ...claim('repository', 'org/app'),
+                },
+            },
+            [],
+        ],
+        [
+            'an organization or anyone',
+            { AWS: '*' },
+            { StringLike: { 'aws:PrincipalOrgID': ['o-1', '*'] } },
+            ['anyone-conditioned'],
+        ],
+        [
+            'a role name in any account',
+            { AWS: '*' },
+            { ArnLike: { 'aws:PrincipalArn': 'arn:aws:iam::*:role/deploy' } },
+            ['anyone-conditioned'],
+        ],
+        [
+            'the roles of one account',
+            { AWS: '*' },
+            {
+                ArnLike: {
+                    'aws:PrincipalArn': 'arn:aws:iam::999999999999:role/*',
+                },
+            },
+            [],
         ],
     ])('reads trust in %s', (_, principal, condition, expected) => {
         expect([...outsideTrust(trust(principal, condition), ACCOUNT)]).toEqual(

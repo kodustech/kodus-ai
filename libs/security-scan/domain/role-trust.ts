@@ -32,29 +32,55 @@ const KNOWN_GROUP =
 /** Operators that demand a match: a negated or IfExists one lets others in. */
 const DEMANDS =
     /^(?:ForAnyValue:)?(?:String|Arn)(?:Equals|Like)(?:IgnoreCase)?$/i;
-/** Claims that name the repository or its owner. */
-const REPOSITORY =
-    /:(repository|repository_id|repository_owner|repository_owner_id|job_workflow_ref)$/i;
+/** Claims that name the repository, and those that name only its owner. */
+const REPOSITORY = /:(repository|repository_id|job_workflow_ref)$/i;
+const OWNER = /:(repository_owner|repository_owner_id)$/i;
 
-/** The values a statement demands for the keys that match. */
-function demanded(s: Statement, key: RegExp): string[] {
+/** The values each condition demands for the keys that match: any one of a list passes. */
+function demanded(s: Statement, key: RegExp): string[][] {
     return Object.entries(s.Condition ?? {})
         .filter(([operator]) => DEMANDS.test(operator))
         .flatMap(([, keys]) => Object.entries(keys))
         .filter(([k]) => key.test(k))
-        .flatMap(([, v]) => list(v));
+        .map(([, v]) => list(v));
 }
 
-function github(s: Statement): OutsideTrust | undefined {
-    const named = demanded(s, REPOSITORY);
-    if (named.some((v) => v && !/^[*?]/.test(v))) return undefined;
-    const subjects = demanded(s, /:sub$/i);
-    if (!subjects.length || subjects.some((v) => /^(?:[*?]|repo:[*?])/.test(v)))
-        return 'github-any';
-    return subjects.some((v) => /^repo:[^/*?]+\/\*/.test(v))
-        ? 'github-owner'
-        : undefined;
+/** How far a value reaches: one repository, one owner's, or any. */
+const REACH = [undefined, 'github-owner', 'github-any'] as const;
+function reach(name: string): number {
+    if (!name || /^[^/]*[*?]/.test(name)) return 2;
+    return /^[^/]+\/[*?]/.test(name) ? 1 : 0;
 }
+
+/** Every condition must hold, so the narrowest decides; a list is as wide as its widest value. */
+function github(s: Statement): OutsideTrust | undefined {
+    const widest = (values: string[], of: (v: string) => number) =>
+        values.length ? Math.max(...values.map(of)) : 2;
+    return REACH[
+        Math.min(
+            2,
+            ...demanded(s, /:sub$/i).map((values) =>
+                widest(values, (v) =>
+                    v.startsWith('repo:')
+                        ? reach(v.slice('repo:'.length))
+                        : /^[*?]|^$/.test(v)
+                          ? 2
+                          : 0,
+                ),
+            ),
+            ...demanded(s, REPOSITORY).map((values) => widest(values, reach)),
+            ...demanded(s, OWNER).map((values) =>
+                widest(values, (v) => Math.max(1, reach(v))),
+            ),
+        )
+    ];
+}
+
+/** Names an organization or an account, not a pattern any of them fits. */
+const namesGroup = (v: string) =>
+    v.startsWith('arn:')
+        ? /^arn:[^:]*:[^:]*:[^:]*:\d{12}:/.test(v)
+        : /^[^*?]/.test(v);
 
 /** `document` as IAM returns it: JSON, URL-encoded. Throws when it is not. */
 export function outsideTrust(document: string, account: string) {
@@ -69,7 +95,9 @@ export function outsideTrust(document: string, account: string) {
                 ? { AWS: s.Principal }
                 : s.Principal;
         const conditioned = Object.keys(s.Condition ?? {}).length > 0;
-        const inGroup = demanded(s, KNOWN_GROUP).some((v) => v !== '*');
+        const inGroup = demanded(s, KNOWN_GROUP).some(
+            (values) => values.length > 0 && values.every(namesGroup),
+        );
         for (const p of list(principal.AWS)) {
             if (p === '*') {
                 if (!inGroup)
