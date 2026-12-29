@@ -2,7 +2,7 @@ import type { SessionOpenRequest, SessionOpenResult } from '@libs/runtime/contra
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BakeOutcome, BakeRequest, Blocked, Claim, Consumer, EnvError, ExecRequest, LeaseRenewal, ProbeOutcome, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ProbeHold, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ProbeHold, type ClaimSourceRequest, type ClaimSourceResult, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactedOneLine } from '@libs/runtime/redaction';
 import type { RunStreamEvent, RunStreamFiles, RunStreamStore } from '@libs/runtime/run';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
@@ -740,6 +740,11 @@ export class CellHub {
     /** claim.exercised: the PR claim's changed lines its services ran; undefined when the cell does not name exercisedLines. */
     exercised(ref: ClaimRef, stepId: string, request: ExercisedRequest): Promise<ExercisedResult | undefined | EnvError> {
         return this.steps.exercised(ref, stepId, request);
+    }
+
+    /** claim.source: the base claim's checkout listed, read or searched; undefined when the cell does not name claimSource. */
+    source(ref: ClaimRef, stepId: string, request: ClaimSourceRequest): Promise<ClaimSourceResult | undefined | EnvError> {
+        return this.steps.source(ref, stepId, request);
     }
 
     /** claim.snapshot: the claim's workload kept as a memory snapshot (template, session or round). */

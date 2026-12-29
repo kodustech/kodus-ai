@@ -9,6 +9,7 @@ import type {
 import type { AgentLoopInvoker } from '@libs/agent-harness/infrastructure/ai-sdk/agent-loop-invoker';
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import {
+    entriesOf,
     type LivePlanner,
     planTests,
     planWithoutModel,
@@ -32,6 +33,7 @@ import { stableStepId } from '../run/step-id';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { PLAN_RETRY_RESERVE_MS, type RunPlanCall, type RunPlanClient } from './http-run-plan';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
+import { machineSource } from './machine-source';
 import { toModelTurnRequest, toSdkModelTurnResult } from './model-turn-frames';
 import { settled } from '../../shared/observability/degrade';
 import { answerFailure } from './product-call';
@@ -377,7 +379,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
             throw new LlmUnavailableError(
                 'Planner changed-file scope mismatch',
             );
-        // The base tree, once per planning: listing, search and the import walk all start from it.
+        // The platform's base tree, once per planning: listing, search and the import walk all start from it.
         let tree: Promise<string[] | null> | undefined;
         const baseTree = () => {
             tree ??= (async () => {
@@ -396,11 +398,9 @@ export class WorkerRunPlanClient implements RunPlanClient {
             tree.catch(() => (tree = undefined));
             return tree;
         };
-        // A tree that cannot be listed leaves the common words: what it would have confirmed is not kept.
-        const routeWords = async () => routeWordsOf((await settled(baseTree(), 'planner_route_words', { runId: call.runId })) ?? []);
-        let baseFiles: Promise<Set<string> | null> | undefined;
         let singleReads = 0;
-        const batched: Pick<RepoReader, 'paths' | 'readMany' | 'singleReads'> = {
+        const platform: Required<Pick<RepoReader, 'paths' | 'readMany' | 'singleReads' | 'read'>> = {
+            read: async (path, maxBytes) => readOne('base', path, maxBytes),
             singleReads: () => singleReads,
             paths: async () => {
                 const all = await baseTree();
@@ -420,22 +420,35 @@ export class WorkerRunPlanClient implements RunPlanClient {
                 return got;
             },
         };
+        const readOne = async (side: 'base' | 'head', path: string, maxBytes: number) => {
+            const out = await source({ op: 'read', side, path, maxBytes: Math.min(maxBytes, PLANNER_SOURCE_LIMITS.readBytes) });
+            if (!('text' in out)) throw new LlmUnavailableError('Planner read invalid');
+            return out.text;
+        };
+        // The machine first, when it can read its checkout; the head, a file's history and what the machine does not answer are the platform's.
+        const machine = call.baseSource && machineSource((request) => untilAborted(() => orStop(call.baseSource!(request)), signal), platform, call.runId);
+        const basePaths = async (): Promise<string[] | null> => (machine ? machine.paths().catch((e: unknown) => {
+            if (e instanceof RepoPathError) return null;
+            throw e;
+        }) : baseTree());
+        // A tree that cannot be listed leaves the common words: what it would have confirmed is not kept.
+        const routeWords = async () => routeWordsOf((await settled(basePaths(), 'planner_route_words', { runId: call.runId })) ?? []);
+        let baseFiles: Promise<Set<string> | null> | undefined;
         const reader = (side: 'base' | 'head'): RepoReader => ({
             list: async (path) => {
+                if (side === 'base' && machine) {
+                    const all = await basePaths();
+                    if (all) return entriesOf(all, repoPath(path, { dir: true }));
+                }
                 const out = await source({ op: 'list', side, path });
                 if (!('entries' in out))
                     throw new LlmUnavailableError('Planner listing invalid');
                 return out.entries;
             },
-            read: async (path, maxBytes) => {
-                const out = await source({ op: 'read', side, path, maxBytes: Math.min(maxBytes, PLANNER_SOURCE_LIMITS.readBytes) });
-                if (!('text' in out))
-                    throw new LlmUnavailableError('Planner read invalid');
-                return out.text;
-            },
+            read: (path, maxBytes) => (side === 'base' && machine ? machine.read(path, maxBytes) : readOne(side, path, maxBytes)),
             exists: async (path) => {
                 if (side === 'base') {
-                    baseFiles ??= baseTree().then((all) => all && new Set(all));
+                    baseFiles ??= basePaths().then((all) => all && new Set(all));
                     baseFiles.catch(() => (baseFiles = undefined));
                     const files = await baseFiles;
                     if (files) return files.has(repoPath(path));
@@ -449,7 +462,10 @@ export class WorkerRunPlanClient implements RunPlanClient {
             },
             ...(side === 'base'
                 ? {
-                      ...batched,
+                      paths: platform.paths,
+                      readMany: platform.readMany,
+                      singleReads: platform.singleReads,
+                      ...(machine ? { paths: machine.paths, readMany: machine.readMany, grep: machine.grep } : {}),
                       history: async (path: string, limit: number) => {
                           const out = await source({ op: 'history', path, limit });
                           return 'commits' in out ? out.commits : null;
@@ -544,4 +560,14 @@ export class WorkerRunPlanClient implements RunPlanClient {
             throw new LlmUnavailableError('Runtime worker planning failed');
         return answer;
     }
+}
+
+/** The work, or the signal's reason as soon as it aborts: a read of the base machine may take 40 s, and the planning's time does not wait for it. */
+function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    return new Promise<T>((resolve, reject) => {
+        const stop = () => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once: true });
+        void work().then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+    });
 }

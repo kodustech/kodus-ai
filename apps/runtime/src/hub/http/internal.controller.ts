@@ -6,7 +6,7 @@ import { Body, Controller, Get, HttpCode, HttpException, Inject, NotFoundExcepti
 import { z } from 'zod';
 
 import { ProbeSchema } from '@libs/runtime/probe';
-import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, ProbeHoldSchema, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
+import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, ClaimSourceRequestSchema, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, ProbeHoldSchema, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
 import { CLAIM_CONSUMERS } from '@libs/runtime/contracts/enums';
 import { IsolationMinimumSchema } from '@libs/runtime/contracts/isolation';
 import { ClaimSubmoduleSchema, EXEC_SERVICE_PATTERN, MAX_CLAIM_SUBMODULES } from '@libs/runtime/protocol/messages';
@@ -362,6 +362,18 @@ export class InternalController {
         const b = parseBody(z.strictObject({ ...Tenant, stepId: z.uuid(), exercised: ExercisedRequestSchema }), body);
         const r = await this.hub.exercised(ref(claimId, b), b.stepId, b.exercised).catch(mapped);
         return r && 'code' in r ? r : { exercised: r ?? null };
+    }
+
+    /**
+     * claim.source on the base claim: `{ source }` with what its checkout holds, null when the cell
+     * does not name claimSource (nothing was sent) or could not read it; an EnvError when the claim or its cell is gone.
+     */
+    @Post('claims/:claimId/source')
+    @HttpCode(200)
+    async source(@Param('claimId') claimId: string, @Body() body: unknown) {
+        const b = parseBody(z.strictObject({ ...Tenant, stepId: z.uuid(), source: ClaimSourceRequestSchema }), body);
+        const r = await this.hub.source(ref(claimId, b), b.stepId, b.source).catch(mapped);
+        return r && 'code' in r ? r : { source: r ?? null };
     }
 
     /** image.bake for the setup claim's default-branch commit (S-52); 409 when refused. */

@@ -27,6 +27,7 @@ import { explorationEvidence, exploredCommand, putStepOutput, type RunEvidence }
 import { stableStepId } from '../run/step-id';
 import type { SecurityViolation } from '../run/security-violation';
 import type { RunPlanClient } from './http-run-plan';
+import type { BaseSource } from './machine-source';
 import { keepFirstStatuses, notSentAnswer, reconOnBase, withoutHtmlAnsweredApiProbes } from './plan-recon';
 import { eachCheckOnce } from './same-probes';
 import { BrowserRehearsal } from './plan-recon-browser';
@@ -289,7 +290,7 @@ export class RuntimeAgent {
                 ...(notes ? { notes } : {}),
                 ...(recon ? { recon } : {}),
             };
-            const res = await planner.plan({ runId: input.runId, attempt: input.attempt, signal: input.signal, ...(input.deadline !== undefined ? { deadline: input.deadline } : {}), organizationId: input.organizationId, runToken: input.runToken, body, ...(live ? { live: live.planner } : {}) });
+            const res = await planner.plan({ runId: input.runId, attempt: input.attempt, signal: input.signal, ...(input.deadline !== undefined ? { deadline: input.deadline } : {}), organizationId: input.organizationId, runToken: input.runToken, body, ...(live ? { live: live.planner, ...(live.source ? { baseSource: live.source } : {}) } : {}) });
             asked.rounds += 1;
             // The model loop reads a throw in a tool as text and may still submit a plan: what stopped the machine stops the plan too.
             if (live?.seen.violation || (live && 'failed' in live.seen)) throw live.seen.failed ?? new Error('the planning on base stopped');
@@ -539,7 +540,30 @@ export class RuntimeAgent {
                 return seen.answers;
             },
         };
-        return { planner, seen };
+        const source = input.baseCapabilities?.claimSource === 'v1' && !input.holdsAppSecret && this.env.source ? this.baseSource(input, canaries, seen) : undefined;
+        return { planner, seen, ...(source ? { source } : {}) };
+    }
+
+    /** The base machine's checkout for the planner's reads. Undefined when it did not answer: the planner reads the Git platform. */
+    private baseSource(input: AgentInput, canaries: Canary[], seen: { violation?: string }): BaseSource {
+        return async (request) => {
+            if (containsCanary(JSON.stringify(request), canaries)) throw new CanaryLeakError('llm_prompt');
+            let result: Awaited<ReturnType<NonNullable<EnvironmentRuntime['source']>>>;
+            try {
+                result = await this.env.source!(input.baseClaimId, randomUUID(), request);
+            } catch (e) {
+                if (input.signal?.aborted) throw e;
+                return undefined;
+            }
+            if (result === undefined) return undefined;
+            if (isEnvError(result)) {
+                if (result.code !== 'security_violation') return undefined;
+                seen.violation = result.signature;
+                throw new Error('reading the source on base stopped for security');
+            }
+            // The application writes in its checkout too: a decoy it left in a file is not shown, and that call reads the platform.
+            return containsCanary(JSON.stringify(result), canaries) ? undefined : result;
+        };
     }
 
     private async planInTwoTurns(input: AgentInput): Promise<AgentPlan> {

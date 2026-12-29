@@ -34,7 +34,7 @@ import { type ChallengeFailure, PLAN_CHALLENGE_LIMITS, PLAN_CHALLENGER_PROMPT, p
 import { notesForPrompt, readEnvironmentNotes } from './environment-notes';
 import { type KnownAccess, knownAccessForPrompt } from './known-access';
 import { redactForModel, READ_LIMITS, type RepoReader, RepoPathError, repoPath } from './repo-reader';
-import { SEARCH_LIMITS, searchCode } from './code-search';
+import { SEARCH_LIMITS, searchCode, searchTail } from './code-search';
 import { changedLinesByFile, mergeRanges, type Range, WINDOW_LIMITS, windowedView } from './file-window';
 import type { EntryCandidate } from './import-graph/entry-finder';
 import { entriesReaching, GRAPH_BUDGET_STOPS, type GraphOutcome, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
@@ -47,7 +47,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-29.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-29.2';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -856,7 +856,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
         },
         {
             name: 'search_code',
-            description: `Finds a literal text (${SEARCH_LIMITS.minText}-${SEARCH_LIMITS.maxText} characters, not a regex) in the repository at the base commit. Without path it searches the changed files' directories first, then the rest; it reads a bounded number of files, says how many it left out, and returns at most ${SEARCH_LIMITS.matches} lines as path:line: text. Narrow with path when it says files were left out.`,
+            description: `Finds a literal text (${SEARCH_LIMITS.minText}-${SEARCH_LIMITS.maxText} characters, not a regex) in the repository at the base commit. Without path it searches the changed files' directories first, then the rest; it says how much of the repository it searched and what it left out, and returns at most ${SEARCH_LIMITS.matches} lines as path:line: text. Narrow with path when it says files were left out.`,
             inputSchema: {
                 type: 'object',
                 properties: {
@@ -888,7 +888,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader; liv
                         if (at) hits.set(at[1], [...(hits.get(at[1]) ?? []), Number(at[2])]);
                     }
                     state.kept.searches.push(`search ${JSON.stringify(text)}: ${r.matches.length ? r.matches.slice(0, 6).map((m) => m.slice(0, 160)).join(' | ') : 'no match'}`);
-                    const tail = r.skipped > 0 ? `\n[searched ${r.scanned} files; ${r.skipped} more were left out: narrow with path]` : `\n[searched ${r.scanned} files]`;
+                    const tail = `\n${searchTail(r)}`;
                     return { output: `${r.matches.length ? r.matches.join('\n') : 'no match'}${tail}` };
                 } catch (e) {
                     return { output: e instanceof RepoPathError ? e.message : 'the search failed', isError: true };

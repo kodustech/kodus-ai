@@ -5,6 +5,7 @@ import type { LivePlanner } from '@libs/runtime/planner';
 import { type CanaryVault, CanaryLeakError, containsCanary } from '../canary/canary';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import type { FetchLike } from './http-llm-gateway';
+import type { BaseSource } from './machine-source';
 import { LlmBudgetExceededError, LlmProviderQuotaError, LlmUnavailableError } from './llm-gateway';
 import { answerFailure, failureName, neverReached, postToProduct, productWrote, unwrapProductBody } from './product-call';
 
@@ -20,6 +21,8 @@ export interface RunPlanCall {
     body: RunPlanRequest;
     /** The base machine, for a planner that runs beside it (RunPlanClient.live): never part of the body, never sent. */
     live?: LivePlanner;
+    /** The repository read on the base machine, beside `live`; absent when its cell cannot, then the product reads the Git platform. */
+    baseSource?: BaseSource;
 }
 
 /** One round of the product's test planner (ADR-069). */

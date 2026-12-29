@@ -6,7 +6,7 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
 import type { EnvError, ExecRequest, ProbeOutcome, SnapshotRefusal, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { type Envelope, type EvidenceRequest, evidenceRequestFor, type MessageBody, type ProbeHold, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ExercisedRequest, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol';
+import { type Envelope, type EvidenceRequest, evidenceRequestFor, type MessageBody, type ProbeHold, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ExercisedRequest, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema, CLAIM_SOURCE_LIMITS, type ClaimSourceRequest, ClaimSourceRequestSchema, type ClaimSourceResult, ClaimSourceResultSchema } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import type { RunStreamEvent } from '@libs/runtime/run';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
@@ -31,7 +31,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 /** The longest a step's result is awaited (6 h): far past every step's own timeout, far below setTimeout's 2^31-1 ms. */
 const MAX_STEP_WAIT_MS = 6 * 60 * 60_000;
 
-type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'session.open' | 'sandbox.op' | 'claim.snapshot' | 'claim.exercised' | 'upload';
+type StepKind = 'probe.run' | 'exec' | 'machine.reset' | 'browser.explore' | 'session.open' | 'sandbox.op' | 'claim.snapshot' | 'claim.exercised' | 'claim.source' | 'upload';
 // Known cell admission failures only. A customer's arbitrary nack code is not
 // diagnostic data and must not reach a stream, span or structured log.
 const STEP_REFUSALS = new Set([
@@ -60,7 +60,7 @@ export class StepDispatcher {
     ) {}
 
     /** The cell's session; a read that fails is logged and answers as no session, so each caller refuses the feature or sends no evidence. */
-    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'login_session' | 'held_values' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'exec_service' | 'snapshots') {
+    private async sessionFor(cellId: string, purpose: 'evidence' | 'browser_explore' | 'login_session' | 'held_values' | 'workspace' | 'workload_exec' | 'exercised_lines' | 'claim_source' | 'exec_service' | 'snapshots') {
         if (!this.sessionOf) return null;
         try {
             return await this.sessionOf(cellId);
@@ -97,11 +97,15 @@ export class StepDispatcher {
             return { code: 'transport_lost', stepId };
         }
         const probeId = type === 'probe.run' ? (body as MessageBody<'probe.run'>).probe.id : undefined;
+        // claim.source is the planner reading code, up to a hundred a Run: on the Run page they would bury its checks. The log and the metrics keep them.
+        const record = async (event: Omit<RunStreamEvent, 'at'>, key: string) => {
+            if (type !== 'claim.source') await this.appendStepEvent(claim.orgId, claim.runId, event, key);
+        };
         const ids = { organizationId: claim.orgId, cellId: claim.cellId, claimId: claim.claimId, runId: claim.runId ?? undefined, stepId, kind: type };
         return inSpan<Envelope<'step.result'> | EnvError>('runtime.hub.step', { 'runtime.org.id': claim.orgId, ...(claim.runId ? { 'runtime.run.id': claim.runId } : {}), 'runtime.cell.id': claim.cellId, 'runtime.claim.id': claim.claimId, 'runtime.step.id': stepId, 'runtime.step.kind': type }, async (span) => {
             const startedAt = Date.now();
             this.log('info', 'step.sent', ids);
-            await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.started', data: { stepId, kind: type, side: claim.side, ...(probeId ? { probeId } : {}) } }, `step:${stepId}:started`);
+            await record({ type: 'step.started', data: { stepId, kind: type, side: claim.side, ...(probeId ? { probeId } : {}) } }, `step:${stepId}:started`);
             const result = expectedConnection && (!this.connections.isCurrent(conn) || conn.closed || !conn.helloDone)
                 ? {type:'lost'} as const
                 : await this.awaitResult(conn, claim.claimId, stepId, this.connections.envelope(claim.cellId, type, body, { claimId: claim.claimId }), waitMs);
@@ -111,14 +115,14 @@ export class StepDispatcher {
                 span.setAttributes({ 'runtime.step.outcome': 'timeout', 'runtime.step.reason': 'timeout' });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'timeout' });
                 this.log('warn', 'step.timeout', { ...ids, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'timeout', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'timeout', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
                 return { code: 'timeout', afterMs: waitMs };
             }
             if ('type' in result && result.type === 'compromised') {
                 span.setAttributes({ 'runtime.step.outcome': 'security_violation', 'runtime.step.reason': 'security_violation' });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'security_violation' });
                 this.log('warn', 'step.compromised', { ...ids, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'security_violation', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'security_violation', transport: 'ok', durationMs } }, `step:${stepId}:finished`);
                 return { code: 'security_violation', claimId: claim.claimId, signature: result.signature };
             }
             if ('type' in result && result.type === 'refused') {
@@ -128,7 +132,7 @@ export class StepDispatcher {
                 span.setAttributes({ 'runtime.step.outcome': 'refused', 'runtime.step.reason': code });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'refused' });
                 this.log('warn', 'step.refused', { ...ids, code, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'refused', transport: 'ok', code, durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'refused', transport: 'ok', code, durationMs } }, `step:${stepId}:finished`);
                 // A cell that cannot take files said so: the caller can tell it from a lost connection.
                 if (type === 'upload' && (result.code === 'not_implemented' || result.code === 'not_supported')) return { code: 'upload_unavailable' };
                 // A cell that keeps no snapshot of this claim said so: no round snapshot, never a lost connection.
@@ -148,7 +152,7 @@ export class StepDispatcher {
                 span.setAttributes({ 'runtime.step.outcome': 'transport_lost', 'runtime.step.reason': 'transport_lost' });
                 this.hubMetrics.step(durationMs, { kind: type, outcome: 'transport_lost' });
                 this.log('warn', 'step.lost', { ...ids, durationMs });
-                await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'transport_lost', transport: 'lost', durationMs } }, `step:${stepId}:finished`);
+                await record({ type: 'step.finished', data: { stepId, outcome: 'transport_lost', transport: 'lost', durationMs } }, `step:${stepId}:finished`);
                 return { code: 'transport_lost', stepId };
             }
             const env = result as Envelope<'step.result'>;
@@ -157,7 +161,7 @@ export class StepDispatcher {
             if (cellDurationMs !== undefined) span.setAttribute('runtime.cell.duration_ms', cellDurationMs);
             this.hubMetrics.step(durationMs, { kind: type, outcome: 'ok' });
             this.log('info', 'step.result', { ...ids, vmHealth: env.body.vmHealth, durationMs, ...(cellDurationMs !== undefined ? { cellDurationMs } : {}) });
-            await this.appendStepEvent(claim.orgId, claim.runId, {
+            await record({
                 type: 'step.finished',
                 data: {
                     stepId,
@@ -440,6 +444,28 @@ export class StepDispatcher {
         if ('code' in r) return r;
         if (r.body.executor !== 'vm') return undefined;
         const body = ExercisedResultSchema.safeParse(r.body.exercised);
+        return body.success ? body.data : undefined;
+    }
+
+    /**
+     * claim.source (feature claimSource): the base claim's checkout, listed, read or searched on its machine. Undefined, with
+     * no frame sent, when the claim is not the base side, the request does not parse or the cell does not name the feature;
+     * a result that does not parse, or a checkout the cell could not read, is undefined too: the worker reads the platform.
+     */
+    async source(ref: ClaimRef, stepId: string, request: ClaimSourceRequest): Promise<ClaimSourceResult | undefined | EnvError> {
+        const claim = await this.claims.findActiveClaim(ref);
+        if (!claim) return { code: 'lease_expired' };
+        const parsed = ClaimSourceRequestSchema.safeParse(request);
+        if (claim.side !== 'base' || !parsed.success) return undefined;
+        const connection = this.connections.get(claim.cellId);
+        if (!connection) return { code: 'cell_unavailable', cellId: claim.cellId };
+        const session = await this.sessionFor(claim.cellId, 'claim_source');
+        if (!this.connections.isCurrent(connection) || !connection.helloDone || connection.closed) return { code: 'cell_unavailable', cellId: claim.cellId };
+        if (session?.sessionEpoch !== connection.sessionEpoch || !session.features?.includes('claimSource')) return undefined;
+        const r = await this.sendStep(ref, 'claim.source', { stepId, source: parsed.data }, JSON.stringify({ kind: 'claim.source', request: parsed.data }), CLAIM_SOURCE_LIMITS.grepMs + 10_000, connection);
+        if ('code' in r) return r;
+        if (r.body.executor !== 'vm') return undefined;
+        const body = ClaimSourceResultSchema.safeParse(r.body.source);
         return body.success ? body.data : undefined;
     }
 

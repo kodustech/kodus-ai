@@ -3,6 +3,8 @@ import ts from 'typescript';
 
 import { controllerPrefix } from '@libs/runtime/entry-points/extract';
 
+import { isCut } from '../repo-reader';
+
 // The HTTP entry points that reach a changed function, found by parsers (never
 // a model). `reach.ts` says which route files import a changed file; this adds
 // what a file-level walk cannot: which of those routes calls the changed
@@ -646,7 +648,7 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
     const readLimit = input.readLimit ?? L.readBytes;
     // A file read up to the limit was cut (a multi-byte cut can fall a few bytes short of it).
     const cut = new Set<string>();
-    const wasCut = (t: string | null) => t != null && Buffer.byteLength(t) >= readLimit - 4;
+    const wasCut = (t: string | null) => t != null && (Buffer.byteLength(t) >= readLimit - 4 || isCut(t));
     const load = async (paths: Iterable<string>) => {
         const missing = [...new Set(paths)].filter((p) => !texts.has(p)).slice(0, Math.max(0, L.texts - texts.size));
         if (!missing.length || outOfTime()) return;

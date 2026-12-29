@@ -137,6 +137,22 @@ describe('product-scoped planner source', () => {
         ).rejects.toThrow();
     });
 
+    it('lists a repository of tens of thousands of files, page by page, and refuses one past the bound', async () => {
+        const h = await setup();
+        const all = Array.from({ length: 45_000 }, (_, i) => `packages/some-long-package-name/src/module-${i}/index.ts`);
+        h.git.listFilesAtCommit.mockResolvedValue(all);
+        const got: string[] = [];
+        for (let offset: number | undefined = 0; offset !== undefined; ) {
+            const page: any = await h.call({ op: 'tree', offset });
+            got.push(...page.paths);
+            offset = page.next;
+        }
+        expect(got).toEqual(all);
+        const large = await setup();
+        large.git.listFilesAtCommit.mockResolvedValue(Array.from({ length: 100_001 }, (_, i) => `f${i}.ts`));
+        await expect(large.call({ op: 'tree', offset: 0 })).rejects.toThrow();
+    });
+
     it('answers what fits of a batch, always at least one file', async () => {
         const h = await setup();
         h.git.readFileAtCommit.mockResolvedValue('x'.repeat(150_000));
