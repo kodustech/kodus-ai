@@ -2,6 +2,7 @@ import {
     type BrowserIntent,
     type BrowserIntentAssertion,
     browserIntentAssertionText,
+    clipped,
     evaluateBrowserIntentAssertion,
 } from '@libs/runtime/contracts/browser-intent';
 import { KODY_SUMMARY_SOURCE } from '@libs/runtime/contracts/probe-assertions';
@@ -156,14 +157,44 @@ export function onlyDescribed(text: string, sentence: string, files: readonly { 
     return rows.length > 0 && (!having.length || having.some((row) => row.startsWith('+') && !row.includes(text)));
 }
 
-function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[]): StatedIntentResult {
+/** What one text step read on each side. */
+export interface PageRead {
+    base: string[];
+    pr: string[];
+}
+
+/** Everything the planned browser probes that open this probe's page read on it, on both sides. */
+export function readsOfPage(probe: Probe, planned: readonly Probe[], steps: readonly GateStep[], pinnedImageId: string): PageRead[] {
+    const page = firstPage(probe);
+    if (page === undefined) return [];
+    return planned.flatMap((p) => {
+        if (p.spec.kind !== 'browser' || firstPage(p) !== page) return [];
+        const own = steps.filter((s) => s.probeId === p.id);
+        const base = healthyBase(own);
+        const pr = prRounds(own, pinnedImageId);
+        return p.spec.steps.flatMap((s, i) => {
+            if (!('expectText' in s)) return [];
+            const texts = (rounds: GateStep[]) => rounds.flatMap((r) => r.fields[`step.${i}.value`] ?? []);
+            return [{ base: texts(base), pr: texts(pr) }];
+        });
+    });
+}
+
+/**
+ * Whether the PR shows this text in some part of the page where main did not. The author picks the part a sentence is about
+ * from selectors alone, so a text it looks for in one part and the PR added to another is not a text the page lacks.
+ */
+const newOnPage = (text: string, reads: readonly PageRead[]) =>
+    reads.some((r) => r.base.length > 0 && r.pr.length > 0 && r.pr.every((t) => t.includes(text)) && !r.base.some((t) => t.includes(text) || clipped(t)));
+
+function evaluate(check: BrowserIntent, spec: BrowserSpec, rounds: GateStep[], files: readonly { patch?: string }[], reads: readonly PageRead[]): StatedIntentResult {
     const failures: StatedIntentResult['failures'] = [];
     let held = 0;
     let inconclusive = 0;
     for (const a of check.assertions) {
         const outcomes = rounds.map((r) => evaluateBrowserIntentAssertion(a, textOf(a, spec, r)));
         const failed = outcomes.find((o) => o.outcome === 'failed');
-        if (failed && a.kind === 'textIncludes' && (addedOnlyInAttributes(a.value, files) || onlyDescribed(a.value, check.intent.quote, files))) inconclusive++;
+        if (failed && a.kind === 'textIncludes' && (addedOnlyInAttributes(a.value, files) || onlyDescribed(a.value, check.intent.quote, files) || newOnPage(a.value, reads))) inconclusive++;
         else if (failed) failures.push({ assertion: cut(browserIntentAssertionText(a)), expected: cut(failed.expected), received: cut(failed.received) });
         else if (!outcomes.length || outcomes.some((o) => o.outcome === 'inconclusive')) inconclusive++;
         else held++;
@@ -188,19 +219,20 @@ function textOf(a: BrowserIntentAssertion, spec: BrowserSpec, round: GateStep): 
  * every check held on every PR round, no check is from Kody's summary, and
  * the checks cover every differing field. `files` is the PR's diff without its
  * tests: a label it adds only as an attribute, or words only the PR's text has, are not what the page fails to show.
+ * `reads` is what every planned probe of the page read (`readsOfPage`).
  */
 export function decideBrowserIntent<D extends VerdictLike>(
     decision: D,
     steps: GateStep[],
     probe: Probe,
     checks: readonly BrowserIntent[],
-    opts: { pinnedImageId: string; files?: readonly { patch?: string }[] },
+    opts: { pinnedImageId: string; files?: readonly { patch?: string }[]; reads?: readonly PageRead[] },
 ): { decision: D; statedIntents: StatedIntentResult[] } {
     if (probe.spec.kind !== 'browser' || !checks.length) return { decision, statedIntents: [] };
     const spec = probe.spec;
     const rounds = prRounds(steps, opts.pinnedImageId);
     if (!rounds.length) return { decision, statedIntents: [] };
-    const statedIntents = checks.map((c) => evaluate(c, spec, rounds, opts.files ?? []));
+    const statedIntents = checks.map((c) => evaluate(c, spec, rounds, opts.files ?? [], opts.reads ?? []));
     if (statedIntents.some((r) => r.failures.length || r.inconclusive)) return { decision, statedIntents };
     if (checks.some((c) => c.intent.source === KODY_SUMMARY_SOURCE)) return { decision, statedIntents };
     if (decision.verdict !== 'finding' || decision.findingKind !== 'behavior_change') return { decision, statedIntents };

@@ -2,7 +2,7 @@ import type { BrowserIntent } from '@libs/runtime/contracts/browser-intent';
 import type { Probe } from '@libs/runtime/probe/probe.schema';
 
 import { decideProbe, type GateStep } from './gate';
-import { browserIntentChecksFor, decideBrowserIntent } from './browser-intent';
+import { browserIntentChecksFor, decideBrowserIntent, readsOfPage } from './browser-intent';
 
 // kr-shop#50 (dev VM calibration, 2026-12-08): "The orders page shows each
 // order's status." The planner's browser probe on GET / read `#orders` in its
@@ -179,6 +179,33 @@ describe('browser intent checks', () => {
             const check: BrowserIntent = { ...label('orders by status'), intent: { quote, source: 'description' } };
             const [r] = decideBrowserIntent(decideProbe(steps, { pinnedImageId: IMAGE }), steps, ordersProbe, [check], { pinnedImageId: IMAGE, files: [{ patch }] }).statedIntents;
             expect({ failures: r.failures.length, inconclusive: r.inconclusive }).toEqual(expected);
+        });
+
+        // Seen live (2026-12-29): the new sentence was in the dialog's text, which another check read; the author looked for it in
+        // the analysis panel, and three checks counted as "not what the PR describes".
+        describe('may be in another part of the page', () => {
+            const dialog = { ...ordersProbe, id: 'dialog', spec: { kind: 'browser', steps: [{ goto: '/?tab=paid' }, { expectText: ['[role=dialog]', 'Total'] }], timeoutMs: 30_000 } } as Probe;
+            const both = (base: string, pr: string, probe = dialog) => {
+                const own = sides(page(PR_LIST));
+                const other = (side: 'base' | 'pr', round: number, text: string) => ({ ...step(side, round, { steps: 'ok,ok', 'step.1.value': text }), probeId: probe.id });
+                const all = [...own, other('base', 1, base), other('base', 2, base), other('pr', 1, pr), other('pr', 2, pr)];
+                const reads = readsOfPage(ordersProbe, [ordersProbe, probe], all, IMAGE);
+                const [r] = decideBrowserIntent(decideProbe(own, { pinnedImageId: IMAGE }), own, ordersProbe, [label('Paid with a card')], { pinnedImageId: IMAGE, reads }).statedIntents;
+                return { failures: r.failures.length, inconclusive: r.inconclusive };
+            };
+
+            it('that the PR added it to', () => expect(both('Total', 'Total\nPaid with a card')).toEqual({ failures: 0, inconclusive: 1 }));
+
+            it('but not when main already showed it there, may have, or no other part has it', () => {
+                expect(both('Total\nPaid with a card', 'Total\nPaid with a card')).toEqual({ failures: 1, inconclusive: 0 });
+                expect(both('x'.repeat(512), 'Total\nPaid with a card')).toEqual({ failures: 1, inconclusive: 0 });
+                expect(both('Total', 'Total')).toEqual({ failures: 1, inconclusive: 0 });
+            });
+
+            it('nor when it is on another page', () => {
+                const elsewhere = { ...dialog, spec: { ...dialog.spec, steps: [{ goto: '/help' }, { expectText: ['main', 'Total'] }] } } as Probe;
+                expect(both('Total', 'Total\nPaid with a card', elsewhere)).toEqual({ failures: 1, inconclusive: 0 });
+            });
         });
 
         it('may come after the point where the cell cut the text', () => {

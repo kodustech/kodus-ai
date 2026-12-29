@@ -14,6 +14,7 @@ import {
     browserIntentChecksFor,
     clearsServerError,
     decideBrowserIntent,
+    readsOfPage,
     decideStatedIntent,
     refusedForAnotherReason,
     leavesOfFinding,
@@ -538,7 +539,8 @@ function readBrowserIntents(run: RunScope, ready: ReadySides, t: TestedRun, inde
     if (!checks.length || !v) return;
     const ids = new Set([...(v.baseStepIds ?? []), ...(v.prStepIds ?? [])]);
     const steps = t.allSteps.filter((s) => ids.has(s.stepId));
-    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId, files: run.req.diff.filter((f) => !isTestFile(f.path)) });
+    const reads = readsOfPage(probe, t.plan.probes.map((p) => p.probe), t.allSteps, ready.pinnedImageId);
+    const { decision, statedIntents } = decideBrowserIntent(v, steps, probe, checks, { pinnedImageId: ready.pinnedImageId, files: run.req.diff.filter((f) => !isTestFile(f.path)), reads });
     if (!statedIntents.length) return;
     const explained = decision.verdict === 'described_change';
     const { intendedChange: _ic, findingKind: _fk, intent: _in, leafChanges: _lc, ...rest } = v;

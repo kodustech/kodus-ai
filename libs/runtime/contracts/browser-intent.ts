@@ -51,7 +51,7 @@ export function browserIntentAssertionText(a: BrowserIntentAssertion): string {
 }
 
 /** The cell cut this text: what it does not hold may come after the cut. The cell counts bytes and never splits a character. */
-const clipped = (text: string) => Buffer.byteLength(text) > BROWSER_INTENT_LIMITS.stepValueMax - 4;
+export const clipped = (text: string) => Buffer.byteLength(text) > BROWSER_INTENT_LIMITS.stepValueMax - 4;
 
 /** One assertion on the text its selector held; inconclusive when there is no text or what it lacks may have been clipped. */
 export function evaluateBrowserIntentAssertion(
