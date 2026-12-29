@@ -4,8 +4,11 @@ import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 
 type Issue = z.core.$ZodIssue;
 
-/** A key as the model wrote it, when it is only a word: anything else it wrote never goes into a reason. */
-const word = (key: string) => (/^[A-Za-z_][\w-]{0,39}$/.test(key) ? `"${key}"` : 'one that is no word');
+/** A key as the model wrote it, when it reads as the name of a field: anything else it wrote never goes into a reason. */
+const word = (key: string) => (key.length <= 24 && /^[a-z]+(?:[_A-Z][a-z]+)*$/.test(key) ? `"${key}"` : 'one that is no word');
+
+/** Where the issue is. A header's name is the model's own text, and may be a credential put on the wrong side: never named. */
+const placeOf = (path: readonly PropertyKey[]) => path.map((key, i) => (path[i - 1] === 'headers' ? '*' : String(key))).join('.') || 'probe';
 
 /**
  * The shape a value was meant to have among the ones allowed: the one that shares its kind, then the one with the least
@@ -21,7 +24,7 @@ function meantBranch(branches: readonly Issue[][]): Issue[] | undefined {
 
 function said(issue: Issue, at: readonly PropertyKey[]): string[] {
     const path = [...at, ...issue.path];
-    const where = path.map(String).join('.') || 'probe';
+    const where = placeOf(path);
     if (issue.code === 'invalid_union') {
         const meant = meantBranch(issue.errors);
         if (meant) return meant.flatMap((i) => said(i, path));

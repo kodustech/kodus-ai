@@ -21,5 +21,9 @@ describe('what a refused probe is told', () => {
     it('never repeats what the model wrote as a value or as a key that is no word', () => {
         const [reason] = refusal({ ...BROWSER, 'Bearer s3cr3t-value': true });
         expect(reason).toBe('probe home: spec: Unrecognized key: one that is no word');
+        expect(refusal({ ...BROWSER, ghp_a1B2c3D4e5F6: true })).toEqual(['probe home: spec: Unrecognized key: one that is no word']);
+        const http = { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/x', timeoutMs: 1_000 };
+        const [header] = refusal({ ...http, headers: { s3cr3tvalue: 7 } });
+        expect(header).toBe('probe home: spec.headers.*: Invalid input: expected string, received number');
     });
 });
