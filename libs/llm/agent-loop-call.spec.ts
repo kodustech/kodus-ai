@@ -221,6 +221,7 @@ describe('row1 request assembly — the exact generateText invocation', () => {
             maxSteps: 8,
             provider: 'anthropic',
             model: 'claude',
+            automaticCache: true,
         });
     });
 

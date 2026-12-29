@@ -100,8 +100,8 @@ export function anthropicBrandModule(spec: AnthropicBrandSpec): ProviderModule {
         reasoningTraits(cfg: ProviderBuildConfig) {
             return anthropicModule.reasoningTraits!(asCompatible(cfg));
         },
-        // NO inline cache marker. Unlike native Anthropic (which REQUIRES an
-        // explicit `cache_control: ephemeral` breakpoint), the Anthropic-protocol
+        // NO inline cache marker. Unlike native Anthropic (which caches
+        // only what a request marks with `cache_control`), the Anthropic-protocol
         // brands cache AUTOMATICALLY and IGNORE the marker — same as OpenAI/Gemini.
         // Per their docs (Kimi: "Context Caching is automatically enabled for all
         // model requests, no manual cache creation"; Z.ai: "implicit caching, no

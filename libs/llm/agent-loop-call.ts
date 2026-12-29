@@ -40,7 +40,9 @@ import type { LanguageModelV4CallOptions, LanguageModelV4Usage } from '@ai-sdk/p
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
 import { agentModelIdentity } from '@libs/llm/model-identity';
+import { mergeVendorOptions } from '@libs/llm/one-shot-cache';
 import { applyCacheBreakpoints } from '@libs/llm/prompt-cache';
+import { conversationCacheControl } from '@libs/llm/system-cache';
 import { repairInvalidToolInput } from '@libs/llm/repair-tool-call';
 import { getLlmObservability } from '@libs/llm/llm-observability';
 import {
@@ -467,15 +469,32 @@ export async function runAgentLoopCall(
         inv.callOptions.maxOutputTokens ?? params.maxOutputTokens;
     // Reasoning: a caller-supplied override wins (the finder's config-derived
     // providerOptions); otherwise the slot-derived ones.
-    const providerOptions = params.providerOptions ?? inv.providerOptions;
+    const baseOptions = params.providerOptions ?? inv.providerOptions;
+    // Automatic caching, where the provider has it, reads every earlier step
+    // from cache. The call's own options win, so a slot that sets its own
+    // `cacheControl` keeps it.
+    const automaticCache =
+        loop.maxSteps > 1 ? conversationCacheControl(slot) : undefined;
+    const providerOptions = automaticCache
+        ? mergeVendorOptions(automaticCache, baseOptions)
+        : baseOptions;
+    // Those options can also clear the setting (`{"anthropic": null}`), and
+    // then the loop still needs its per-block markers.
+    const sendsAutomaticCache = Object.entries(automaticCache ?? {}).some(
+        ([vendor, options]) =>
+            Object.keys(options).every(
+                (key) => providerOptions?.[vendor]?.[key],
+            ),
+    );
 
     // ── prompt-cache breakpoints (provider concern; only a real multi-step loop
     // pays back the write premium). The helper asks the model's provider whether
-    // it honors inline markers and stamps the three breakpoints when it does;
-    // otherwise (implicit-cache/unknown providers, or a single-step call) the
-    // inputs pass through untouched. Fall back to the built model for the no-slot
-    // (managed / env default) path so a self-hosted Anthropic env default still
-    // gets the hint (systemCacheControl keys its no-provider branch off the name).
+    // it honors inline markers and stamps the breakpoints when it does (only the
+    // system prompt beside automatic caching); otherwise (implicit-cache/unknown
+    // providers, or a single-step call) the inputs pass through untouched. Fall
+    // back to the built model for the no-slot (managed / env default) path
+    // so a self-hosted Anthropic env default still gets the hint (systemCacheControl
+    // keys its no-provider branch off the name).
     const { systemArg, callMessages, callTools } = applyCacheBreakpoints({
         system,
         messages,
@@ -483,6 +502,7 @@ export async function runAgentLoopCall(
         maxSteps: loop.maxSteps,
         provider: slot?.provider,
         model: slot?.model ?? inv.model,
+        automaticCache: sendsAutomaticCache,
     });
 
     // ── ONE usage identity for the span — billing keys from the resolved slot ──

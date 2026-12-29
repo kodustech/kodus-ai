@@ -48,6 +48,12 @@ function isClaudeId(model?: string): boolean {
     return resolveAnthropicModelTraits(model).generation !== 'unknown';
 }
 
+/** Without a base URL the SDK uses ANTHROPIC_BASE_URL, then Anthropic's own API. */
+function isAnthropicApi(baseURL?: string): boolean {
+    const url = baseURL || process.env.ANTHROPIC_BASE_URL;
+    return !url || URL.parse(url)?.hostname === 'api.anthropic.com';
+}
+
 /** Claude families that support the newer adaptive thinking (type:'adaptive'
  *  + effort); older families use enabled + budgetTokens. Delegates to the
  *  single model-generation source so 4.6/4.7+/5 and the `anthropic:` /
@@ -336,6 +342,16 @@ export const anthropicModule: ProviderModule = {
     // compatible upstream that doesn't honor it ignores the namespace (no-op).
     systemCacheControl(): Record<string, unknown> {
         return anthropicEphemeralCacheHint();
+    },
+
+    // Automatic caching: as a request option the same marker makes Anthropic
+    // cache up to the last block of every request. A compatible upstream or a
+    // proxy base URL may not support it, so those keep the per-block markers.
+    conversationCacheControl(cfg: ProviderBuildConfig) {
+        return (cfg.provider as string) === 'anthropic' &&
+            isAnthropicApi(cfg.baseURL)
+            ? anthropicEphemeralCacheHint()
+            : undefined;
     },
 
     // ── Phase 3: real usage extraction (D-01 / Q4) ──────────────────────────

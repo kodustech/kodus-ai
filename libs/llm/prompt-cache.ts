@@ -16,10 +16,15 @@
  * is a no-op).
  *
  * Placement mirrors what production tool-use harnesses converge on: last tool +
- * system part + latest user message (3 of Anthropic's 4 breakpoints, one to
- * spare; a system prompt carrying `CACHE_PREFIX_BOUNDARY` spends it on the
- * prefix it shares with other runs). `applyCacheBreakpoints` is the single entry point that decides the hint
- * and stamps all three; the individual stampers (`markLastToolForCache`,
+ * system part + latest user message. A system prompt carrying
+ * `CACHE_PREFIX_BOUNDARY` gets one more, on the prefix it shares with other runs.
+ * Those breakpoints never cover what the loop appends later. When the provider
+ * caches the growing conversation by itself (`conversationCacheControl`), only
+ * the system prompt is marked: the automatic breakpoint counts toward the same
+ * provider limit and already covers the tools and the task prompt.
+ *
+ * `applyCacheBreakpoints` is the single entry point that decides the hint and
+ * the placement; the individual stampers (`markLastToolForCache`,
  * `markLatestUserForCache`) stay exported for direct/unit use.
  *
  * Lives in `@libs/llm` (not the harness) because `LLM.run` owns the model call —
@@ -126,8 +131,8 @@ export function markLatestUserForCache(
 /**
  * Apply the whole prompt-cache decision to ONE model call: ask the model's
  * provider whether it honors inline cache markers (`systemCacheControl`), and if
- * so stamp all three breakpoints (system message + latest user message + last
- * tool). This is the single seam the agent-loop invocation uses — the future
+ * so mark the system prompt, plus the latest user message and the last tool
+ * unless `automaticCache` covers them. This is the single seam the agent-loop invocation uses — the future
  * per-provider cache strategy plugs in HERE, so the wiring is testable in one
  * place instead of inline in `LLM.run`.
  *
@@ -152,6 +157,9 @@ export function applyCacheBreakpoints<T extends Record<string, any>>(input: {
     /** Model id/name or built model (`.modelId`) — for the module lookup and the
      *  no-provider (managed/env default) name fallback. */
     model?: string | { modelId?: string };
+    /** The request carries the provider's automatic conversation cache, so only
+     *  the system prompt gets a marker. */
+    automaticCache?: boolean;
 }): { systemArg: unknown; callMessages: ModelMessage[]; callTools: T } {
     const cacheHint =
         input.maxSteps > 1
@@ -182,11 +190,12 @@ export function applyCacheBreakpoints<T extends Record<string, any>>(input: {
                 providerOptions: cacheHint,
             }
           : system;
-    const callMessages = cacheHint
-        ? markLatestUserForCache(input.messages, cacheHint)
+    const prefixHint = input.automaticCache ? undefined : cacheHint;
+    const callMessages = prefixHint
+        ? markLatestUserForCache(input.messages, prefixHint)
         : input.messages;
-    const callTools = cacheHint
-        ? markLastToolForCache(input.tools, cacheHint)
+    const callTools = prefixHint
+        ? markLastToolForCache(input.tools, prefixHint)
         : input.tools;
 
     return { systemArg, callMessages, callTools };

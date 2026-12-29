@@ -11,6 +11,7 @@ jest.mock('@libs/llm/model-invocation', () => ({
 }));
 jest.mock('@libs/llm/system-cache', () => ({
     systemCacheControl: jest.fn(),
+    conversationCacheControl: jest.fn(),
 }));
 
 import { MockLanguageModelV3 } from 'ai/test';

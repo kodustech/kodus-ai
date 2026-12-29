@@ -265,6 +265,13 @@ export interface ProviderModule {
     systemCacheControl?(
         cfg: ProviderBuildConfig,
     ): Record<string, unknown> | undefined;
+    /** Optional request options that make the provider cache a growing
+     *  conversation by itself, so each step of an agent loop reads every earlier
+     *  step from cache. Absent or undefined → the loop marks its fixed prefix
+     *  with `systemCacheControl` instead. */
+    conversationCacheControl?(
+        cfg: ProviderBuildConfig,
+    ): Record<string, Record<string, unknown>> | undefined;
     /** Optional marker for a prefix that several ONE-SHOT calls share (the
      *  rules head of every Kody Rules shard of a review). `part` goes on the
      *  last content block of the shared prefix; `request` merges into the

@@ -103,6 +103,8 @@ that means "no BYOK configured" returns `undefined`; don't reintroduce `null`.
   timeout for providers that ignore AbortSignal).
 - **`system-cache.ts`** — `systemCacheControl`: registry-driven provider options to
   cache the (large) system prompt on Anthropic models across an agent loop's steps.
+  `conversationCacheControl`: request options that make Anthropic's own API cache the
+  whole conversation, so each step of a loop reads every earlier step from cache.
 - **`one-shot-cache.ts`** — prompt cache for one-shot calls that share a prefix
   (the Kody Rules shards of a review). A caller declares `promptCache: { system?,
   userPrefixes? }` on `LLM.run`, each prefix extending the one before it and

@@ -8,7 +8,10 @@
  */
 import { detectModelFamily } from './model-family';
 
-export const anthropicEphemeralCacheHint = (): Record<string, unknown> => ({
+export const anthropicEphemeralCacheHint = (): Record<
+    string,
+    Record<string, unknown>
+> => ({
     anthropic: { cacheControl: { type: 'ephemeral' } },
 });
 
