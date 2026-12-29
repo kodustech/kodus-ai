@@ -551,8 +551,15 @@ describe('Runtime PR trigger (PR 2)', () => {
     });
 
     it('nobody is held to a daily count unless the deployment sets API_RUNTIME_ASKED_RUNS_PER_PR_DAY', async () => {
-        for (const none of [undefined, '', '0', 'x']) expect(askedRunsPerDayOf(none)).toBeUndefined();
-        expect(askedRunsPerDayOf('250')).toBe(250);
+        const errors: string[] = [];
+        const log = (message: string) => void errors.push(message);
+        for (const none of [undefined, '', ' ', '0']) expect(askedRunsPerDayOf(none, log)).toBeUndefined();
+        expect(askedRunsPerDayOf('250', log)).toBe(250);
+        expect(errors).toEqual([]);
+        // A typo meant a limit: the one in force before applies, and an error names the value.
+        for (const typo of ['250x', '-1', '1.5', '10001']) expect(askedRunsPerDayOf(typo, log)).toBe(100);
+        expect(errors).toHaveLength(4);
+        expect(errors[0]).toBe('API_RUNTIME_ASKED_RUNS_PER_PR_DAY is not a whole number from 0 to 10000 (got "250x"): 100 Runs a day apply. Set a whole number, or 0 or nothing for no limit.');
         const list = async () => { throw new Error('nothing to count'); };
         expect(await askedRunsReached({ list }, { organizationId: 'o', repositoryId: 'r', prNumber: 1 }, 'e', undefined)).toBe(false);
     });

@@ -545,7 +545,7 @@ describe('Run again', () => {
         const s = await setup(prev, ...asked);
         const refused = await s.uc.execute({ user: owner, runId: prev.runId }).catch((e: any) => e);
         expect(refused.getStatus()).toBe(429);
-        expect(refused.message).toContain(`${ASKED_RUNS_LIMIT} Runs asked by hand`);
+        expect(refused.message).toBe('This pull request already had 100 Runs asked by hand (@kody proof, Run again or Run on this PR) in the last 24 hours; ask again later.');
         expect(s.outbox.rows).toHaveLength(0);
     });
 

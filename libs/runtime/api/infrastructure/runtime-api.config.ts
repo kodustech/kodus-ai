@@ -87,7 +87,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env, logEr
     assertProductionSecret('API_RUNTIME_RUN_TOKEN_SECRET', env.API_RUNTIME_RUN_TOKEN_SECRET, production);
     assertProductionSecret('API_RUNTIME_EVIDENCE_SIGNING_SECRET', env.API_RUNTIME_EVIDENCE_SIGNING_SECRET, production);
     const evidenceStore = env.API_RUNTIME_EVIDENCE_STORE === 's3' ? 's3' : 'file';
-    const askedRunsPerPrDay = askedRunsPerDayOf(env.API_RUNTIME_ASKED_RUNS_PER_PR_DAY);
+    const askedRunsPerPrDay = askedRunsPerDayOf(env.API_RUNTIME_ASKED_RUNS_PER_PR_DAY, logError);
     const orgDayDefault = orgDayDefaultOf(env.API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY, logError);
     const perRun = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_RUN (or API_RUNTIME_MAX_TOKENS_PER_RUN)', env.API_RUNTIME_LLM_MAX_TOKENS_PER_RUN?.trim() || env.API_RUNTIME_MAX_TOKENS_PER_RUN, 400_000, logError);
     const perSetup = tokenLimitOf('API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP', env.API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP, 1_600_000, logError);

@@ -294,7 +294,7 @@ describe('POST /runtime/pull-request-runs/request', () => {
         const full = await setup({ runs: asked });
         const refused = await full.uc.execute({ user: owner, body }).catch((e: any) => e);
         expect(refused.getStatus()).toBe(429);
-        expect(refused.message).toContain(`${ASKED_RUNS_LIMIT} Runs asked by hand`);
+        expect(refused.message).toBe('This pull request already had 100 Runs asked by hand (@kody proof, Run again or Run on this PR) in the last 24 hours; ask again later.');
         expect(full.outbox.rows).toHaveLength(0);
 
         // Runs older than a day no longer count.
