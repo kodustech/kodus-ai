@@ -40,21 +40,15 @@ func TestDataKeysFollowTheRecipe(t *testing.T) {
 	}
 }
 
-// A claim on the bake skips data.seed, so a data-only recipe whose seed may
-// have written outside the named volumes keeps starting empty and seeding.
-func TestADataOnlySeedThatMayMissTheVolumesIsNotBaked(t *testing.T) {
-	const anonymousDB = "services:\n  db:\n    image: postgres:16\n  web:\n    image: web\n    volumes: [cache:/cache]\nvolumes:\n  cache: {}\n"
-	const seed = "seed: { service: db, sql: seed.sql }"
+// A claim on the bake skips data.seed, and the seed may be the PR's own: a
+// data-only recipe with one keeps starting empty and seeding.
+func TestADataOnlyRecipeWithASeedIsNotBaked(t *testing.T) {
 	for _, tc := range []struct{ name, file, data, want string }{
-		{"the database is in a named volume", dataCompose, seed, "pgdata"},
-		{"no seed", anonymousDB, "migrate: ./migrate", "cache"},
-		{"the database is in an anonymous volume", anonymousDB, seed, ""},
-		{"a named data service is in an anonymous volume", strings.Replace(anonymousDB, "postgres:16", "acme/db", 1), seed + ", services: [db]", ""},
+		{"no seed", dataCompose, "migrate: ./migrate", "pgdata"},
+		{"no seed and state of the app's own", dataCompose, "after_reset: ./clear", "pgdata"},
 		{"no named volume", "services:\n  db:\n    image: postgres:16\n", "migrate: ./migrate", ""},
-		{"the app seeds a database in a named volume", dataCompose, "seed: npm run seed", "pgdata"},
-		{"the app seeds itself, with no database", "services:\n  web:\n    image: web\n    volumes: [cache:/cache]\nvolumes:\n  cache: {}\n", "seed: npm run seed", ""},
-		{"the app holds state of its own", dataCompose, seed + ", after_reset: ./clear", ""},
-		{"emulators", dataCompose, seed + ", in_place: { firebase: { service: emu, import_dir: /fb } }", ""},
+		{"a SQL seed", dataCompose, "seed: { service: db, sql: seed.sql }", ""},
+		{"a seed command", dataCompose, "seed: npm run seed", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

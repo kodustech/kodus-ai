@@ -657,9 +657,8 @@ new keys are optional, and a cell that does not know them refuses the recipe as 
 
 **Where a first boot starts.** From the bake, as with `snapshot`: the setup's named volumes are baked and copied into
 each claim before its first `up`, and a reset that falls to `recreate` gets them again (`dataKeys`, `data.go`).
-`data.migrate` still runs, `data.seed` does not (the volumes hold it). A recipe whose seed may have written outside
-the named volumes bakes none, and starts empty and seeds (`seedOutsideVolumes`): it has a seed, and a data service
-without a named volume, `data.after_reset` or `data.in_place.firebase`. A bake that holds none of the project's
+`data.migrate` still runs. A data-only recipe with a `data.seed` bakes none: each claim starts empty and runs the seed
+of its own checkout, so what a PR adds to its seed reaches the PR's side. A bake that holds none of the project's
 volumes (made before data-only kept them) boots the same way, until the next bake; one that holds some but not all is
 refused, as with `snapshot`. A setup whose volumes are baked makes no golden database, which would double them.
 

@@ -59,8 +59,10 @@ const (
 // there.
 //
 // data-only says how a reset gives the data back, not where a first boot
-// starts: its volumes are baked like snapshot's, unless its seed would be
-// lost with them (seedOutsideVolumes).
+// starts: its volumes are baked like snapshot's, unless it has a data.seed. A
+// claim on the bake skips the seed, so the rows a PR adds to its own would
+// never reach it, and nothing would say why: such a recipe starts empty and
+// seeds from its checkout, as a data-only one always did.
 func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 	rec, err := recipe.Load(projectDir)
 	if err != nil {
@@ -69,15 +71,15 @@ func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 	if rec == nil || (rec.ResetStrategy() != recipe.ResetSnapshot && rec.ResetStrategy() != recipe.ResetDataOnly) {
 		return nil, nil
 	}
+	if rec.ResetStrategy() == recipe.ResetDataOnly && !rec.Data.Seed.IsZero() {
+		return nil, nil
+	}
 	var doc struct {
 		Services map[string]composeMounts `yaml:"services"`
 		Volumes  map[string]any           `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal(composeFile, &doc); err != nil {
 		return nil, err
-	}
-	if rec.ResetStrategy() == recipe.ResetDataOnly && seedOutsideVolumes(rec, doc.Services) {
-		return nil, nil
 	}
 	mounted := map[string]bool{}
 	// A mount whose source compose interpolates (`${PG_VOL:-pgdata}:/data`)
@@ -109,41 +111,8 @@ func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 
 // composeMounts is what dataKeys reads of a compose service.
 type composeMounts struct {
-	Image    string `yaml:"image"`
-	Profiles []any  `yaml:"profiles"`
-	Volumes  []any  `yaml:"volumes"`
-}
-
-// seedOutsideVolumes: the data-only recipe has a data.seed, and some of what
-// it wrote may be in no named volume: a data service without one (its data is
-// in the image's anonymous volume), or state the app holds itself (the
-// emulators of data.in_place.firebase, what data.after_reset clears), or, with
-// no data service at all, the filesystem the seed's command ran in. A claim
-// on the bake skips the seed, so it would boot without that part: such a
-// recipe starts empty and seeds, as a data-only one always did.
-func seedOutsideVolumes(rec *recipe.Recipe, services map[string]composeMounts) bool {
-	if rec.Data.Seed.IsZero() {
-		return false
-	}
-	if rec.Data.InPlace.Firebase != nil || rec.Data.AfterReset != "" {
-		return true
-	}
-	kept := false
-	for name, svc := range services {
-		data := slices.Contains(rec.Data.Services, name)
-		if len(rec.Data.Services) == 0 {
-			img := imageName(svc.Image)
-			data = len(svc.Profiles) == 0 && (postgresImages[img] || databaseImages[img])
-		}
-		if !data {
-			continue
-		}
-		if !slices.ContainsFunc(svc.Volumes, func(v any) bool { return namedVolumeOf(v) != "" || mountSourceInterpolated(v) }) {
-			return true
-		}
-		kept = true
-	}
-	return !kept
+	Profiles []any `yaml:"profiles"`
+	Volumes  []any `yaml:"volumes"`
 }
 
 // namedVolumeOf is the project volume a service mount names, "" for a bind

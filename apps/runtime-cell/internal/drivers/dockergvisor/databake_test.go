@@ -21,7 +21,11 @@ volumes:
 `
 
 func volumeRecipe(reset string) string {
-	return "version: 1\nservices: { compose: { files: [docker-compose.yml], public: app } }\ndata: { reset: " + reset + ", seed: { service: db, sql: db/seed.sql } }\n"
+	return unseededRecipe(reset + ", seed: { service: db, sql: db/seed.sql }")
+}
+
+func unseededRecipe(reset string) string {
+	return "version: 1\nservices: { compose: { files: [docker-compose.yml], public: app } }\ndata: { reset: " + reset + " }\n"
 }
 
 // bakeRig is a cell whose environment was set up with recipeText and baked,
@@ -72,20 +76,17 @@ func (r *goldenRig) goldenDatabases() int {
 }
 
 // data.reset says how a round gives the data back; a first boot of either
-// strategy starts from the setup's volumes, with their seed, and so does the
-// recreate a data-only reset falls back to.
+// strategy starts from the setup's volumes, and so does the recreate a
+// data-only reset falls back to.
 func TestADataOnlyClaimStartsFromTheBakedVolumes(t *testing.T) {
-	r, image := bakeRig(t, volumeRecipe("data-only"))
+	r, image := bakeRig(t, unseededRecipe("data-only"))
 	if n := r.goldenDatabases(); n != 0 {
 		t.Fatalf("the setup left %d golden databases in the volume it bakes", n)
 	}
 	r.ref = r.claim(t, "claim-pr", image, false)
 	r.up(t)
-	if _, data := r.dbData(t); data != "initdb+seed" || r.docker.inits != 1 {
+	if _, data := r.dbData(t); data != "initdb" || r.docker.inits != 1 {
 		t.Fatalf("the claim's database holds %q after %d initdb, want the setup's", data, r.docker.inits)
-	}
-	if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 {
-		t.Fatalf("the seed ran %d times, want the setup's only", n)
 	}
 	m := r.d.peek(r.ref.MachineID)
 	if m.dataCopy == nil || !m.inPlaceReady || r.goldenDatabases() != 1 {
@@ -93,11 +94,23 @@ func TestADataOnlyClaimStartsFromTheBakedVolumes(t *testing.T) {
 	}
 	r.write(t, "+round")
 	r.reset(t)
-	if _, data := r.dbData(t); data != "initdb+seed" || r.docker.inits != 1 {
+	if _, data := r.dbData(t); data != "initdb" || r.docker.inits != 1 {
 		t.Fatalf("after a recreate the database holds %q", data)
 	}
+}
+
+// The rows a PR adds to its own seed reach the PR's side: a claim of a recipe
+// with a data.seed never starts from the default branch's data.
+func TestADataOnlyClaimRunsTheSeedOfItsOwnCheckout(t *testing.T) {
+	r, image := bakeRig(t, volumeRecipe("data-only"))
+	writeFile(t, filepath.Join(r.dir, "db", "seed.sql"), "INSERT INTO coupons VALUES (1);\n")
+	r.ref = r.claim(t, "claim-pr", image, false)
+	r.up(t)
+	if n := len(r.docker.inputsWith("INSERT INTO coupons")); n != 1 {
+		t.Fatalf("the PR's seed ran %d times, want once", n)
+	}
 	if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 {
-		t.Fatalf("the seed ran again on the bake's data, %d times", n)
+		t.Fatalf("the default branch's seed ran %d times, want the setup's only", n)
 	}
 }
 
@@ -122,9 +135,9 @@ func TestADataOnlyClaimOnABakeWithNoDataSeedsAsBefore(t *testing.T) {
 // The pool copies the bake's volumes before a claim adopts the machine: they
 // hold the seed, which ran a second time over them.
 func TestAnAdoptedMachineDoesNotSeedTheBakesDataAgain(t *testing.T) {
-	for _, reset := range []string{"data-only", "snapshot"} {
+	for reset, seeds := range map[string]int{unseededRecipe("data-only"): 0, volumeRecipe("snapshot"): 1} {
 		t.Run(reset, func(t *testing.T) {
-			r, image := bakeRig(t, volumeRecipe(reset))
+			r, image := bakeRig(t, reset)
 			s := spec()
 			p, err := r.d.PoolCreate(t.Context(), driver.PoolSpec{
 				CellID: s.CellID, OrgID: s.OrgID, EnvironmentID: bakeEnv, ImageID: image, Size: s.Size, KMSKeyRef: s.KMSKeyRef,
@@ -144,8 +157,8 @@ func TestAnAdoptedMachineDoesNotSeedTheBakesDataAgain(t *testing.T) {
 			}
 			r.docker.upErr = nil
 			r.up(t)
-			if n := len(r.docker.inputsWith("INSERT INTO orders")); n != 1 {
-				t.Fatalf("the seed ran %d times, want the setup's only", n)
+			if n := len(r.docker.inputsWith("INSERT INTO orders")); n != seeds {
+				t.Fatalf("the seed ran %d times, want the setup's %d only", n, seeds)
 			}
 		})
 	}
