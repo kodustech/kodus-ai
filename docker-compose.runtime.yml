@@ -105,7 +105,6 @@ services:
             # so `runtime:down` and `runtime:logs` work from a new shell.
             RUNTIME_SECRET_SEAL_KEY: ${RUNTIME_SECRET_SEAL_KEY:-}
             RUNTIME_METRICS_PORT: '9465'
-            RUNTIME_ORG_CONCURRENCY: '2'
             # 1 (default): round snapshots on cells that keep them; the fake cell keeps none (compose resets).
             RUNTIME_ROUND_SNAPSHOTS: ${RUNTIME_ROUND_SNAPSHOTS:-1}
         ports:

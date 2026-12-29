@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { BLOCKER_KINDS, BROWSER_REFUSALS, BUDGET_CAUSES, TIMEOUT_CAUSES, FINDING_INTENTS, FINDING_KINDS, MAX_RECIPE_CHANGED_PATHS, PARTLY_TESTED_CHECKS, RECIPE_CHANGED_PATH, RUN_TRIGGERS, SECURITY_VIOLATION_SIGNATURE, VERDICTS } from '@libs/runtime/contracts/enums';
 import { CANNOT_PROVE_CAUSES, CHANGE_INTENT_MAX, type CannotProveCause, type DeclinedCause } from '@libs/runtime/contracts/run-plan';
 import { KEPT_CHECK_SOURCE, KeptCheckOutcomeSchema, MAX_KEPT_CHECKS_PER_REPOSITORY } from '@libs/runtime/contracts/kept-check';
+import { FILES_OF_OTHERS_SHOWN, OTHER_ENVIRONMENT_NAME_MAX } from '@libs/runtime/contracts/other-environments';
 import { RepositoryAliasSchema } from '@libs/runtime/contracts/workspace';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { BootPhasesSchema, EXERCISED_LANGUAGES, EXERCISED_LINES_LIMITS, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
@@ -408,6 +409,12 @@ export const RuntimeRunReportSchema = z.strictObject({
      * reading of the report agreeing. Absent: an older Runtime or another outcome.
      */
     unreachableOnly: z.literal(true).optional(),
+    /**
+     * The worker's decision that this partly tested Run left only changes a person confirms (run-state.ts onlyIntendedLeft),
+     * read with holds the report does not carry (a truncated diff, a drawn-identity mismatch). The comment says "Tested" only
+     * with it and its own reading of the report agreeing.
+     */
+    intendedOnly: z.literal(true).optional(),
     /** Probe and test commands the cells ran for this Run. */
     commands: z.number().int().min(0).max(100_000).optional(),
     machinesDestroyed: z.boolean().optional(),
@@ -499,6 +506,15 @@ export const RuntimeRunReportSchema = z.strictObject({
     intent: ReportIntentSchema.optional(),
     /** Test accounts the Run's machines could not receive (names only): asking for an account would be wrong. The product ships before the worker that sends it. */
     undeliveredAccounts: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/)).min(1).max(64).optional(),
+    /**
+     * Changed files no check of this Run covers, counted by the environment of the repository that tests them: they hold nothing
+     * back here. Only a request that names them makes the worker send it, so the product already knows the field.
+     */
+    filesOfOtherEnvironments: z
+        .array(z.strictObject({ environment: z.string().min(1).max(OTHER_ENVIRONMENT_NAME_MAX), files: z.number().int().min(1).max(501) }))
+        .min(1)
+        .max(FILES_OF_OTHERS_SHOWN)
+        .optional(),
     /** Why the Run ended as it did and how to fix it; absent on Runs before it. */
     diagnosis: ReportDiagnosisSchema.optional(),
     /** What the test planner understood the PR to change, in one sentence of its own (the plan's `intent`, one line, cut); absent on Runs before it or when the planner wrote none. Untrusted text: the product shows it in a code span. */

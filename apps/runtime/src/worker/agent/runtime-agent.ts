@@ -91,7 +91,7 @@ export interface AgentInput {
     diffSummary: string;
     /** What the PR's author wrote (never Kody's summary, never a linked task) and the recipe the app boots with. */
     pullRequest?: { title?: string; description?: string };
-    howItRuns?: { recipePath: string; recipe: string };
+    howItRuns?: { recipePath: string; recipe: string; notes?: string };
     /** The changed files after the change (bounded): the base machine runs the built app and may hold no source. */
     files?: { path: string; content: string }[];
     baseClaimId: string;
@@ -466,6 +466,7 @@ export class RuntimeAgent {
             ...(browser ? { rehearsesBrowser: true } : {}),
             ...(input.holdsAppSecret ? { holdsAppSecret: true } : {}),
             ...(knownAccess ? { knownAccess } : {}),
+            ...(input.howItRuns?.notes ? { recipeNotes: input.howItRuns.notes } : {}),
             closed: () => closed,
             exec: async (commands) => {
                 const from = nextExec;

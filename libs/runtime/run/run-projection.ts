@@ -1,5 +1,6 @@
 import type { BudgetCause, ErrorCause, TimeoutCause } from '@libs/runtime/contracts/enums';
 import type { KeptCheckOutcome } from '@libs/runtime/contracts/kept-check';
+import type { FileOfOtherEnvironment } from '@libs/runtime/contracts/other-environments';
 import type { SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
 import type {
     RecipeChangedPath,
@@ -217,6 +218,8 @@ export interface RuntimeRunProjection {
     coldBuild?: { side: 'base' | 'pr'; cause: 'build_state_evicted'; evictedAt: string };
     /** The environment's test accounts (names, never a value) this Run's machines could not receive: withheld on both sides. Shown only. */
     undeliveredAccounts?: string[];
+    /** Changed files no check of this Run covers that another environment of the repository tests: named, never counted as untested here. */
+    filesOfOtherEnvironments?: FileOfOtherEnvironment[];
     /** An errored Run stopped because an LLM budget was spent: which one. Shown as a specific line, never as the generic error. */
     budgetCause?: BudgetCause;
     /** An errored Run: why, as a closed cause chosen by the worker from code (ERROR_CAUSES). Absent on Runs written before it. */

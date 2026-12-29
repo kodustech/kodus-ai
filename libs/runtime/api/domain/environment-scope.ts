@@ -88,6 +88,31 @@ function* changedLines(patch: string): Generator<string> {
     }
 }
 
+type ScopedFile = { path: string; patch?: string; previousPath?: string };
+
+/** A scope's globs and words, compiled once for a whole diff. */
+function matcherOf(scope: EnvironmentScope) {
+    const ignore = (scope.ignore ?? []).map(compileGlob);
+    const paths = scope.paths.map(compileGlob);
+    const word = scope.diffMentions?.length ? new RegExp(`(?<![A-Za-z0-9_$])(${scope.diffMentions.map(escapeRegex).join('|')})(?![A-Za-z0-9_$])`) : undefined;
+    const counted = (p: string | undefined): p is string => !!p && !ignore.some((g) => g.test(p));
+    const holds = (p: string | undefined): p is string => counted(p) && paths.some((g) => g.test(p));
+    return {
+        holds,
+        /** The path of the file the globs name: the one it has, or the one it had before a rename. */
+        pathOf: (f: ScopedFile) => [f.path, f.previousPath].find(holds),
+        /** The word a changed line of the file names. */
+        mentionIn: (f: ScopedFile): string | undefined => {
+            if (!word || !(counted(f.path) || counted(f.previousPath))) return undefined;
+            for (const line of changedLines(f.patch ?? '')) {
+                const m = word.exec(line);
+                if (m) return m[1];
+            }
+            return undefined;
+        },
+    };
+}
+
 /**
  * Whether a PR needs this environment. Pure and cheap: globs walk the path once, mentions are one regular expression
  * of fixed words per patch. A diff the product had to cut says nothing of the files it left out, so a PR whose kept
@@ -95,30 +120,43 @@ function* changedLines(patch: string): Generator<string> {
  */
 export function decideScope(
     scope: EnvironmentScope | null | undefined,
-    diff: { files: ReadonlyArray<{ path: string; patch?: string; previousPath?: string }>; truncated: boolean; removedFiles?: readonly string[] },
+    diff: { files: readonly ScopedFile[]; truncated: boolean; removedFiles?: readonly string[] },
 ): ScopeDecision {
     if (!scope) return { inScope: true, reason: 'no_scope' };
-    const ignore = (scope.ignore ?? []).map(compileGlob);
-    const paths = scope.paths.map(compileGlob);
-    const counted = (p: string | undefined): p is string => !!p && !ignore.some((g) => g.test(p));
-    const files = diff.files.filter((f) => counted(f.path) || counted(f.previousPath));
-    for (const f of files) {
-        const hit = [f.path, f.previousPath].find((p) => counted(p) && paths.some((g) => g.test(p)));
+    const match = matcherOf(scope);
+    for (const f of diff.files) {
+        const hit = match.pathOf(f);
         if (hit) return { inScope: true, reason: 'path', detail: hit };
     }
-    const removed = (diff.removedFiles ?? []).find((p) => counted(p) && paths.some((g) => g.test(p)));
+    const removed = (diff.removedFiles ?? []).find(match.holds);
     if (removed) return { inScope: true, reason: 'path', detail: removed };
-    if (scope.diffMentions?.length) {
-        const word = new RegExp(`(?<![A-Za-z0-9_$])(${scope.diffMentions.map(escapeRegex).join('|')})(?![A-Za-z0-9_$])`);
-        for (const f of files) {
-            for (const line of changedLines(f.patch ?? '')) {
-                const m = word.exec(line);
-                if (m) return { inScope: true, reason: 'mention', detail: `${f.path}: ${m[1]}` };
-            }
-        }
+    for (const f of diff.files) {
+        const word = match.mentionIn(f);
+        if (word) return { inScope: true, reason: 'mention', detail: `${f.path}: ${word}` };
     }
     if (diff.truncated) return { inScope: true, reason: 'diff_cut' };
     return { inScope: false };
+}
+
+/**
+ * The changed files that are another environment's to test: outside this environment's scope (its paths and its
+ * mentions) and inside the paths of `others`, each with the name of the first that has it. An environment without a
+ * scope is for the whole repository, so it leaves nothing and holds everything. A file no environment names stays
+ * this one's: covering less than the PR changed is the error to avoid.
+ */
+export function filesOfOtherEnvironments(
+    scope: EnvironmentScope | null | undefined,
+    others: ReadonlyArray<{ name: string; scope?: EnvironmentScope | null }>,
+    files: readonly ScopedFile[],
+): Array<{ path: string; environment: string }> {
+    if (!scope || !others.length) return [];
+    const own = matcherOf(scope);
+    const holders = others.map((o) => ({ name: o.name, holds: o.scope ? matcherOf(o.scope).pathOf : () => true }));
+    return files.flatMap((f) => {
+        if (own.pathOf(f) || own.mentionIn(f)) return [];
+        const owner = holders.find((o) => o.holds(f));
+        return owner ? [{ path: f.path, environment: owner.name }] : [];
+    });
 }
 
 /**

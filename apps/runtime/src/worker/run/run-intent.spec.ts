@@ -581,7 +581,7 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
             const h = harness(env, [ordersPlan, statusOnly], { diff: ORDERS_DIFF, pullRequest: { ...shopRunRequest().pullRequest, description: `Orders default to one unit.\n\n- ${QUOTE}` } });
             await seed(h);
             const result = await runRuntimeRun(h.req, h.deps);
-            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 2 intended changes' });
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Tested · 2 changes to confirm' });
             const probes = (await h.projection.get(h.req.runId))!.probes!;
             expect(probes.map((p) => [p.probeId, p.verdict, p.intent, p.recovered])).toEqual([
                 ['post-order-omitted-quantity', 'finding', 'intended', true],

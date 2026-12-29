@@ -12,11 +12,11 @@ import type { PullRequestAuthorDescriptionStore, PullRequestKey } from '../domai
 import { RuntimeRunRequestBuilder } from '../application/run-request-builder.service';
 import { RuntimeRunEnqueuer } from '../application/runtime-run-enqueuer.service';
 import { RuntimePullRequestTriggerUseCase, UNREADABLE_REPOSITORY_WARNING_WINDOW_MS } from '../application/use-cases/pull-request-trigger.use-case';
-import { ASKED_RUNS_REACHED_REPLY } from '../application/asked-runs';
-import { askedRunsPerDayOf, COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY } from '../domain/trigger-rules';
+import { ASKED_RUNS_REACHED_REPLY, askedRunsReached } from '../application/asked-runs';
+import { askedRunsPerDayOf } from '../domain/trigger-rules';
 import type { PullRequestHead, RuntimeGitPort, RuntimeRepoTokenIssuer, RuntimeRepositorySettingsRecord, RuntimeReviewSettingsReader } from '../domain/ports';
 import { CodeManagementRepoTokenIssuer } from '../infrastructure/repo-token-issuer.adapter';
-import { BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
+import { ASKED_RUNS_LIMIT, BASE_SHA, clock, config, FakeOutbox, NOW, ORG, REPO, run, SECRET, SHA, runtimeReleaseGate, storeWith, TEAM } from './fixtures';
 import { InMemoryPublicationStore, InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
 
 const NEW_SHA = 'c'.repeat(40);
@@ -157,6 +157,7 @@ async function setup(opts: {
         opts.suiteCi as any,
         opts.descriptions,
         opts.reviewSettings,
+        { askedRunsPerPrDay: ASKED_RUNS_LIMIT },
     );
     const requested = () => outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.requested').map((r) => RuntimeRunRequestedSchema.parse(stripType(r.payload.payload)));
     const cancels = () => outbox.rows.filter((r) => r.payload.event_name === 'runtime.run.cancel_requested').map((r) => RuntimeRunCancelRequestedSchema.parse(stripType(r.payload.payload)));
@@ -528,11 +529,11 @@ describe('Runtime PR trigger (PR 2)', () => {
         const comment = event({ event: 'comment', commenter: { id: '42', login: 'maria' }, commentId: 'c-new' });
         const recent = new Date().toISOString();
         const sha = (i: number) => i.toString(16).padStart(40, 'd');
-        const asked = Array.from({ length: COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY }, (_, i) => run({ trigger: 'comment', headSha: sha(i), requestedAt: recent }));
+        const asked = Array.from({ length: ASKED_RUNS_LIMIT }, (_, i) => run({ trigger: 'comment', headSha: sha(i), requestedAt: recent }));
         const full = await setup({ canWrite: true, runs: asked });
         const outcome = await full.useCase.execute(comment);
         expect(outcome).toMatchObject({ action: 'skipped', reason: 'comment_runs_per_day_reached' });
-        expect((outcome as { detail?: string }).detail).toContain(`${COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY} Runs asked by hand`);
+        expect((outcome as { detail?: string }).detail).toContain(`${ASKED_RUNS_LIMIT} Runs asked by hand`);
         expect(full.requested()).toEqual([]);
 
         // Older comment Runs and Runs started another way do not count.
@@ -549,18 +550,25 @@ describe('Runtime PR trigger (PR 2)', () => {
         expect(await (await setup({ canWrite: true, runs: asked })).useCase.execute({ ...comment, flows: true })).toMatchObject({ action: 'enqueued', trigger: 'comment' });
     });
 
-    it('the daily count is API_RUNTIME_ASKED_RUNS_PER_PR_DAY, high by default', () => {
-        expect(askedRunsPerDayOf(undefined)).toBe(100);
-        expect(askedRunsPerDayOf('250')).toBe(250);
-        expect(askedRunsPerDayOf('0')).toBe(100);
-        expect(askedRunsPerDayOf('x')).toBe(100);
+    it('nobody is held to a daily count unless the deployment sets API_RUNTIME_ASKED_RUNS_PER_PR_DAY', async () => {
+        const errors: string[] = [];
+        const log = (message: string) => void errors.push(message);
+        for (const none of [undefined, '', ' ', '0']) expect(askedRunsPerDayOf(none, log)).toBeUndefined();
+        expect(askedRunsPerDayOf('250', log)).toBe(250);
+        expect(errors).toEqual([]);
+        // A typo meant a limit: the one in force before applies, and an error names the value.
+        for (const typo of ['250x', '-1', '1.5', '10001']) expect(askedRunsPerDayOf(typo, log)).toBe(100);
+        expect(errors).toHaveLength(4);
+        expect(errors[0]).toBe('API_RUNTIME_ASKED_RUNS_PER_PR_DAY is not a whole number from 0 to 10000 (got "250x"): 100 Runs a day apply. Set a whole number, or 0 or nothing for no limit.');
+        const list = async () => { throw new Error('nothing to count'); };
+        expect(await askedRunsReached({ list }, { organizationId: 'o', repositoryId: 'r', prNumber: 1 }, 'e', undefined)).toBe(false);
     });
 
     it('@kody runtime and the Runs asked from Kodus (Run again, Run on this PR) share one daily count on a pull request', async () => {
         const comment = event({ event: 'comment', commenter: { id: '42', login: 'maria' }, commentId: 'c-new' });
         const recent = new Date().toISOString();
         const sha = (i: number) => i.toString(16).padStart(40, 'd');
-        const asked = Array.from({ length: COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY }, (_, i) => run({ trigger: i % 2 ? 'comment' : 'run_again', headSha: sha(i), requestedAt: recent }));
+        const asked = Array.from({ length: ASKED_RUNS_LIMIT }, (_, i) => run({ trigger: i % 2 ? 'comment' : 'run_again', headSha: sha(i), requestedAt: recent }));
         const full = await setup({ canWrite: true, runs: asked });
         expect(await full.useCase.execute(comment)).toMatchObject({ action: 'skipped', reason: 'comment_runs_per_day_reached' });
         expect(full.requested()).toEqual([]);
@@ -769,7 +777,7 @@ describe('Runtime PR trigger (PR 2)', () => {
 
         it("a comment past the day's asked Runs answers with the limit every way of asking shares", async () => {
             const recent = new Date().toISOString();
-            const asked = Array.from({ length: COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY }, (_, i) => run({ trigger: 'comment', headSha: i.toString(16).padStart(40, 'd'), requestedAt: recent }));
+            const asked = Array.from({ length: ASKED_RUNS_LIMIT }, (_, i) => run({ trigger: 'comment', headSha: i.toString(16).padStart(40, 'd'), requestedAt: recent }));
             const s = await setup({ canWrite: true, runs: asked });
             await s.useCase.execute(comment());
             // The shared line, with its mention in code so it notifies no one.

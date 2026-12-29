@@ -1,4 +1,6 @@
-import { ANSWER_DIFFERS_PAST_THE_CUT, checkClaims, clearsServerError, EMPTY_ON_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { createHash } from 'crypto';
+
+import { ACKNOWLEDGED_ONLY, ANSWER_DIFFERS_PAST_THE_CUT, checkClaims, clearsServerError, EMPTY_ON_BOTH_SIDES, ERROR_EXPECTED_BOTH_SIDES, REFUSED_ON_BOTH_SIDES, SIGN_IN_WITHHELD, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -285,8 +287,15 @@ describe('decideProbe (ADR-050)', () => {
         expect((d as { reason: string }).reason.startsWith(REQUEST_FAILED_BOTH_SIDES)).toBe(true);
     });
 
-    it('a 500 the probe expected on both sides is not_reproduced', () => {
-        expect(decide([step('base', 1, { status: '500' }), step('base', 2, { status: '500' }), step('pr', 1, { status: '500' })])).toMatchObject({ verdict: 'not_reproduced' });
+    // A chat with no model answered 503 on both sides, the plan expected that 503, and it passed as tested.
+    it('a server error the plan expected on both sides compared nothing, unless the PR\'s own words name it', () => {
+        const steps = [step('base', 1, { status: '503' }), step('base', 2, { status: '503' }), step('pr', 1, { status: '503' })];
+        for (const opts of [{}, { namesAnswer: 'planner' as const }]) {
+            const d = decide(steps, opts);
+            expect(d).toMatchObject({ verdict: 'inconclusive' });
+            expect((d as { reason: string }).reason.startsWith(ERROR_EXPECTED_BOTH_SIDES)).toBe(true);
+        }
+        expect(decide(steps, { namesAnswer: 'author' })).toMatchObject({ verdict: 'not_reproduced' });
     });
 
     it('masks a field that varies between base rounds and still decides on the rest', () => {
@@ -614,6 +623,44 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
         expect(d.kind === 'verdict' && d.reason.startsWith(EMPTY_ON_BOTH_SIDES)).toBe(true);
     });
 
+    it.each([
+        ['an envelope around an empty list', { 'json.status': '"success"', 'json.data.items': '[]', 'json.data.total': '0' }],
+        ['an envelope around nothing', { 'json.success': 'true', 'json.data': 'null' }],
+        ['a page of nothing', { 'json.items': '[]', 'json.page': '1', 'json.limit': '20', 'json.hasMore': 'false' }],
+        ['a window of nothing', { 'json.status': '"success"', 'json.data.from': '"2026-12-01"', 'json.data.timezone': '"America/Sao_Paulo"', 'json.data.rows': '[]' }],
+        ['a null record', { json: 'null' }],
+    ])('%s on both sides is an empty result', (_what, fields) => {
+        const f = { status: '200', ...fields };
+        const d = decide([step('base', 1, f), step('base', 2, f), step('pr', 1, f)]);
+        expect(d).toMatchObject({ verdict: 'inconclusive' });
+        expect((d as { reason: string }).reason.startsWith(EMPTY_ON_BOTH_SIDES)).toBe(true);
+    });
+
+    // Six probes sent an order and compared a 204: the cost the PR changed was never read, and all six passed.
+    const NO_BODY = createHash('sha256').update('').digest('hex');
+    it.each([
+        ['a 204', { status: '204', json: 'not_json', 'body.sha256': NO_BODY }],
+        ['a 200 with no body', { status: '200', json: 'not_json', 'body.sha256': NO_BODY }],
+        ['the text OK', { status: '200', json: 'not_json', 'body.sha256': createHash('sha256').update('OK').digest('hex') }],
+        ['an envelope with a message', { status: '200', 'json.success': 'true', 'json.message': '"Order updated"' }],
+        ['an envelope whose data is a sentence', { status: '200', 'json.status': '"success"', 'json.data': '"Webhook processed successfully"' }],
+        ['a webhook receipt', { status: '200', 'json.received': 'true' }],
+    ])('%s on both sides acknowledges the request and compares nothing it did', (_what, f) => {
+        const d = decide([step('base', 1, f), step('base', 2, f), step('pr', 1, f)]);
+        expect(d).toMatchObject({ verdict: 'inconclusive' });
+        expect((d as { reason: string }).reason.startsWith(ACKNOWLEDGED_ONLY)).toBe(true);
+    });
+
+    it.each([
+        ['a created record', { status: '201', 'json.success': 'true', 'json.data.id': '7' }],
+        ['a count of zero', { status: '200', 'json.status': '"success"', 'json.data.total': '0' }],
+        ['a record with its own status', { status: '200', 'json.status': '"shipped"' }],
+        ['a message alone', { status: '200', 'json.message': '"Loja fechada"' }],
+        ['a text body', { status: '200', json: 'not_json', 'body.sha256': 'a'.repeat(64) }],
+    ])('%s on both sides is an answer that was compared', (_what, f) => {
+        expect(decide([step('base', 1, f), step('base', 2, f), step('pr', 1, f)])).toMatchObject({ verdict: 'not_reproduced' });
+    });
+
     // Behavior (2026-12-28): three tool calls were all told "I did not find this video", in a 200, on both sides, and passed as the same result.
     it.each([
         ['a tool result that failed', { 'json.jsonrpc': '"2.0"', 'json.result.structuredContent.status': '"failed"' }],
@@ -637,7 +684,7 @@ describe('decideProbe fails closed on what it cannot decide (review fixes)', () 
     it.each([
         ['a record that says failed', { 'json.id': '1', 'json.status': '"failed"' }],
         ['a record whose status is error', { 'json.id': '1', 'json.status': '"error"', 'json.name': '"sync"' }],
-        ['an envelope with no error', { 'json.success': 'true', 'json.error': 'null', 'json.errors': '[]' }],
+        ['an envelope with no error', { 'json.success': 'true', 'json.error': 'null', 'json.errors': '[]', 'json.data.id': '1' }],
         ['a tool result that worked', { 'json.result.isError': 'false', 'json.result.structuredContent.status': '"queued"' }],
         ['a list whose items carry an error', { 'json.items': '[{"error":"x"}]' }],
     ])('%s is an answer like any other', (_what, fields) => {

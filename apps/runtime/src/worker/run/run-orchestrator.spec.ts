@@ -1584,7 +1584,7 @@ describe("a difference the PR's diff spells out (demo-nextjs#2)", () => {
 
     it('is reported as the intended change with both values, the check needing action, and no classifier turn', async () => {
         const { result, projection, published, req, classify } = await run(() => http(400, '{"error":"your cart is empty"}'));
-        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · 1 intended change' });
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Tested · 1 change to confirm' });
         const probe = (await projection.get(req.runId))!.probes!.find((p) => p.probeId === 'orders-empty-cart')!;
         expect(probe).toMatchObject({
             verdict: 'finding',
@@ -1876,6 +1876,38 @@ describe('what the cell reported of the Run\'s workloads', () => {
         await seed(h.projection, h.req);
         await runRuntimeRun(h.req, h.deps);
         expect((await h.projection.get(h.req.runId))!.workloadStates).toBeUndefined();
+    });
+});
+
+describe('changed files another environment of the repository tests', () => {
+    const source = (path: string) => ({ path, patch: '@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;', content: 'export const a = 2;\n' });
+    const OTHERS = [{ path: 'apps/owner/src/menu.ts', environment: 'owner' }, { path: 'apps/owner/Dockerfile', environment: 'owner' }];
+    const run = async (extra: ReturnType<typeof source>[], filesOfOtherEnvironments?: typeof OTHERS) => {
+        const h = inMemoryRunDeps({ env: new FakeEnvironmentRuntime(SCENARIOS) });
+        const shop = shopRunRequest();
+        const req = { ...shop, diff: [...shop.diff, ...extra], environment: { ...shop.environment, ...(filesOfOtherEnvironments ? { filesOfOtherEnvironments } : {}) } };
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        const at = (await h.projection.get(req.runId))!;
+        return { result, at, report: finalOnly(h.published).find((p) => p.kind === 'comment')!.report! };
+    };
+    const owners = [source('apps/owner/src/menu.ts'), { path: 'apps/owner/Dockerfile', patch: '@@ -1,1 +1,1 @@\n-FROM node:22\n+FROM node:24', content: 'FROM node:24\n' }];
+
+    it('are named with their environment and hold nothing back', async () => {
+        const alone = await run([]);
+        const beside = await run(owners, OTHERS);
+        expect(beside.result).toMatchObject({ state: alone.result.state, conclusion: alone.result.conclusion, title: alone.result.title });
+        expect(beside.at.uncoveredEntryPoints).toEqual(alone.at.uncoveredEntryPoints);
+        expect(beside.at.filesOfOtherEnvironments).toEqual(OTHERS);
+        expect(beside.report).toMatchObject({ filesOfOtherEnvironments: [{ environment: 'owner', files: 2 }] });
+        expect(beside.report.dependencyChangeUntested).toBeUndefined();
+    });
+
+    it('count as untested where no environment has them', async () => {
+        const { at, report } = await run(owners);
+        expect(at.uncoveredEntryPoints).toContain('unmapped:apps/owner/src/menu.ts');
+        expect(report.dependencyChangeUntested).toBe(true);
+        expect(report.filesOfOtherEnvironments).toBeUndefined();
     });
 });
 

@@ -41,15 +41,17 @@ async function play(plans: unknown[], says: string | Error, over: { live?: boole
 }
 
 describe('the second reader of a live plan', () => {
-    it('sends its questions back once, and the plan submitted after them stands', async () => {
-        const r = await play([{ probes: [http('orders')] }, { probes: [http('orders'), http('cancelled', '/orders?status=cancelled')] }], JSON.stringify({ gaps: [GAP] }));
+    it('sends its questions back, twice at most, and the plan submitted after them stands', async () => {
+        const fixed = { probes: [http('orders'), http('cancelled', '/orders?status=cancelled')] };
+        const r = await play([{ probes: [http('orders')] }, fixed, fixed], JSON.stringify({ gaps: [GAP] }));
         expect(r.outputs[0]).toContain('create a cancelled order first');
-        expect(r.outputs[1]).toBe('Accepted.');
+        expect(r.outputs[1]).toContain('create a cancelled order first');
+        expect(r.outputs[2]).toBe('Accepted.');
         expect(r.ids).toEqual(['orders', 'cancelled']);
-        expect(r.asked).toHaveLength(1);
+        expect(r.asked).toHaveLength(2);
         expect(r.asked[0]).toContain('"bodyStart":"[]"');
         // Its turn is paid by the same Run, so it is counted with the planner's.
-        expect(r.answer.usage).toEqual({ inputTokens: 6_000, outputTokens: 600 });
+        expect(r.answer.usage).toEqual({ inputTokens: 7_000, outputTokens: 700 });
     });
 
     it('never costs the plan it questioned: a refused try after it leaves the one before standing', async () => {

@@ -34,6 +34,41 @@ const summaryOf = (
     );
 
 describe("runSummary", () => {
+    it("a Run with only changes to confirm says it tested everything and asks for no rerun", () => {
+        const run = partlyTestedRun({
+            uncovered: [],
+            uncoveredEntryPoints: [],
+            check: {
+                conclusion: "action_required",
+                title: "Tested · 1 change to confirm",
+            },
+        });
+        const summary = summaryOf(run);
+        expect(summary.headline).toMatch(/^Kody tested everything: confirm /);
+        expect(plainText(summary.todo!.text)).toBe(
+            "Confirm each change is the one you want: nothing needs to run again.",
+        );
+    });
+
+    it("names the environments that test the files this Run does not", () => {
+        const text = (files: Array<{ path: string; environment: string }>) =>
+            summaryOf(partlyTestedRun({ filesOfOtherEnvironments: files }))
+                .explanation.map(plainText)
+                .join(" ");
+        expect(text([{ path: "a.ts", environment: "owner" }])).toContain(
+            "1 changed file belongs to another environment, not tested here: owner.",
+        );
+        expect(
+            text([
+                { path: "a.ts", environment: "waiter" },
+                { path: "b.ts", environment: "owner" },
+                { path: "c.ts", environment: "owner" },
+            ]),
+        ).toContain(
+            "3 changed files belong to other environments, not tested here: owner and waiter.",
+        );
+    });
+
     it.each(["release/2026", undefined])(
         "names the environment recipe without inferring its source branch (%j)",
         (baseBranch) => {
