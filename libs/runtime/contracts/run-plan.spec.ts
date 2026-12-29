@@ -519,16 +519,21 @@ describe('what a plan declines (cannotProve)', () => {
         expect(declines(['apps/mobile/owner/: no route reaches it'], [], ['GET /orders'])).toEqual(['GET /orders: no probe tests it and it is not in cannotProve']);
     });
 
-    it('accepts more lines than a plan keeps, and keeps the reason of every file', () => {
+    // Behavior: a later Run reuses the plan only for files a line names, so no line may cover a file the planner never declared.
+    it('keeps each line as written: files of one folder that share a reason do not become the folder', () => {
         const out = checkPlanSubmission({ probes: [], cannotProve: files.map((f) => `${f}: only the owner app shows it`) }, { mapped: [], unmappedFiles: files });
         expect(planProblems(out)).toEqual([]);
-        expect(out.cannotProve).toEqual(['apps/mobile/owner/: only the owner app shows it']);
-        expect(files.every((f) => lineCovers(out.cannotProve[0], `unmapped:${f}`))).toBe(true);
+        expect(out.cannotProve).toHaveLength(files.length);
+        expect(out.cannotProve.some((line) => lineCovers(line, 'unmapped:apps/mobile/owner/undeclared.tsx'))).toBe(false);
     });
 
-    it('keeps the first 50 when no two of them share a folder and a reason', () => {
-        const lines = files.map((f, i) => `${f}: reason number ${i}`);
-        expect(checkPlanSubmission({ probes: [], cannotProve: lines }, { mapped: [], unmappedFiles: files }).cannotProve).toEqual(lines.slice(0, 50));
+    it('accepts more lines than a plan keeps, and the answer to the worker still fits its contract', () => {
+        const many = Array.from({ length: 250 }, (_, i) => `apps/mobile/owner/screen${i}.tsx`);
+        const out = checkPlanSubmission({ probes: [], cannotProve: many.map((f) => `${f}: only the owner app shows it`) }, { mapped: [], unmappedFiles: many });
+        expect(planProblems(out)).toEqual([]);
+        expect(out.cannotProve).toHaveLength(200);
+        const plan = { probes: [], tests: [], claims: [], cannotProve: out.cannotProve };
+        expect(RunPlanResponseSchema.safeParse({ status: 'planned', plan, rejected: [], usage: { inputTokens: 0, outputTokens: 0 }, steps: 1 }).error).toBeUndefined();
     });
 
     it('says a folder line is possible when many files are left out', () => {

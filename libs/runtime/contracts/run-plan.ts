@@ -186,23 +186,15 @@ export function unmappedFilesOf(entryPoints: Pick<EntryPoint, 'id' | 'kind'>[]):
     ];
 }
 
-/** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". A plan keeps 50. */
+/**
+ * The lines a plan keeps, each as the planner wrote it: a later Run reuses the plan only for files these lines name, so none may stand for a
+ * file the planner never declared.
+ */
+const MAX_CANNOT_PROVE = 200;
+
+/** What the agent says it cannot prove: strings, or {entryPoint|file, reason} items read as "x: reason". */
 export function cannotProveOf(raw: unknown): string[] {
-    return keptLines(cannotProveLines(raw));
-}
-
-const MAX_CANNOT_PROVE = 50;
-
-/** The lines a plan keeps: over the limit, the files of one folder that share a reason become the folder's one line. */
-function keptLines(lines: string[]): string[] {
-    if (lines.length <= MAX_CANNOT_PROVE) return lines;
-    const kept = new Map<string, string>();
-    for (const line of lines) {
-        const [, folder, why] = /^(?:unmapped:)?((?:[^\s:/]+\/){2,})[^\s:/]+:\s*(.+)$/s.exec(line) ?? [];
-        const key = folder ? `${folder}: ${why}` : line;
-        kept.set(key, folder && kept.has(key) ? key : line);
-    }
-    return [...kept.values()].slice(0, MAX_CANNOT_PROVE);
+    return cannotProveLines(raw).slice(0, MAX_CANNOT_PROVE);
 }
 
 /** Every line it gave: what a submission is checked by, so a pull request of more files than a plan keeps lines for can still be accepted. */
@@ -605,7 +597,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         .slice(0, 50)
         .map((c: any) => ({ text: c.text.slice(0, 2_000), probeId: typeof c.probeId === 'string' ? c.probeId : undefined }));
     const declined = cannotProveLines(out.cannotProve);
-    const cannotProve = keptLines(declined);
+    const cannotProve = declined.slice(0, MAX_CANNOT_PROVE);
     const missing = [
         ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !declined.some((c) => lineCovers(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !declined.some((c) => lineCovers(c, f))),
@@ -743,7 +735,7 @@ const ShownPlan = z.object({
     probes: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxProbes),
     tests: z.array(z.unknown()).max(RUN_PLAN_LIMITS.maxTests),
     claims: z.array(z.unknown()).max(50),
-    cannotProve: z.array(z.string().max(500)).max(50),
+    cannotProve: z.array(z.string().max(500)).max(MAX_CANNOT_PROVE),
     intent: z.string().max(CHANGE_INTENT_MAX).optional(),
     unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
     /**
