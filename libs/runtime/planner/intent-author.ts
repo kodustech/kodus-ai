@@ -1030,8 +1030,8 @@ function intentProbeOf(
     const hasType = Object.keys(request.headers ?? {}).some((k) => k.toLowerCase() === 'content-type');
     const written = new Set(Object.keys(request.headers ?? {}).map((k) => k.toLowerCase()));
     const quoted = intent.quote.toLowerCase();
-    // A header the check wrote, or its sentence names, is the check's own to send or to leave out.
-    const taken = ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
+    // A header the check wrote, or its sentence names, is the check's own to send or to leave out. None on a refusal: one may say who asks.
+    const taken = refusal || ABOUT_ABSENCE.test(quoted) ? undefined : headersThat(usual, (name) => !written.has(name.toLowerCase()) && !quoted.includes(name.toLowerCase()));
     const headers = { ...(request.headers ?? {}), ...(taken ?? {}), ...(body !== undefined && !hasType ? { 'Content-Type': 'application/json' } : {}), ...(as?.headers ?? {}) };
     const probe = ProbeSchema.safeParse({
         id,

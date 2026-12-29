@@ -880,9 +880,9 @@ describe('where a probe goes, and the status it asserts', () => {
         // showed the change; the check of the PR's text did not, read 500, and counted as "not what the PR describes".
         describe("the app's own headers", () => {
             const store = (id: string, more = {}) => request({ role: 'buyer', headers: { 'X-Store-Id': id, Accept: 'text/csv', 'X-Api-Key': 'k-1', ...more } });
-            const sent = (routes: PlannedProbe[], description = DESCRIPTION, headers?: Record<string, string>) =>
+            const sent = (routes: PlannedProbe[], description = DESCRIPTION, headers?: Record<string, string>, status = 400) =>
                 (checkIntentProbes(
-                    answer([{ quote: description, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 }, ...(headers ? { headers } : {}) }, assertions: [{ kind: 'status', status: 400 }] }]),
+                    answer([{ quote: description, source: 'description', request: { method: 'POST', path: '/v1/orders', body: { quantity: 0 }, ...(headers ? { headers } : {}) }, assertions: [{ kind: 'status', status }] }]),
                     input({ description, entryPoints: [{ id: 'POST /v1/orders' }], servedRoutes: servedRoutesOf(routes, DECLARED) }),
                 ).probes[0].probe.spec as { headers: Record<string, string> }).headers;
             const TYPE = { 'Content-Type': 'application/json' };
@@ -895,6 +895,10 @@ describe('where a probe goes, and the status it asserts', () => {
             it('do not when one planned request had none, or its value is captured', () => {
                 expect(sent([store('a'), request({})])).toEqual(TYPE);
                 expect(sent([store('{{store}}')])).toEqual(TYPE);
+            });
+
+            it('never come with a check that the route refuses the request', () => {
+                expect(sent([store('a')], DESCRIPTION, undefined, 403)).toEqual(TYPE);
             });
 
             it("are the check's own when it writes them or its sentence is about them", () => {
