@@ -655,6 +655,13 @@ new keys are optional, and a cell that does not know them refuses the recipe as 
 | First boot, after setup, migrate and seed (`RunRecipe`) | stop the data services, copy each mounted volume into a volume named and labelled as a golden copy (so `Destroy` and the reaper remove it), start them, wait for health, restart the app only if it is not healthy |
 | Each `machine.reset` | stop only the data services, copy the copies back over the live volumes in place, start them, wait for health (postgres: it answers over TCP), then a cheap app check; the agent re-applies egress and re-provisions the observer SQL account (`afterSwap`) |
 
+**Where a first boot starts.** From the bake, as with `snapshot`: the setup's named volumes are baked and copied into
+each claim before its first `up`, and a reset that falls to `recreate` gets them again (`dataKeys`, `data.go`).
+`data.migrate` still runs. A data-only recipe with a `data.seed` bakes none: each claim starts empty and runs the seed
+of its own checkout, so what a PR adds to its seed reaches the PR's side. A bake that holds none of the project's
+volumes (made before data-only kept them) boots the same way, until the next bake; one that holds some but not all is
+refused, as with `snapshot`. A setup whose volumes are baked makes no golden database, which would double them.
+
 The app check is Docker's own: every app container runs and none reports `unhealthy`. An app that lost its
 connections and says nothing is the case the rollout gate below measures; an app with a healthcheck that touches its
 database is the case that works best.
@@ -674,7 +681,8 @@ kind (`dockergvisor/datareset_inplace.go`):
 - Postgres, found by image (or by `data.in_place.postgres`): after the first seeded boot, and before the volume copy
   (so the copy holds it too), each database the app uses gets `CREATE DATABASE <db>_kodus_golden TEMPLATE <db>`, with
   new connections to `<db>` refused and the open ones ended first. A reset ends the app's connections the same way,
-  `DROP DATABASE <db> WITH (FORCE)` and `CREATE DATABASE <db> TEMPLATE <db>_kodus_golden`, keeping the owner. It
+  `DROP DATABASE <db> WITH (FORCE)` and `CREATE DATABASE <db> TEMPLATE <db>_kodus_golden`, keeping the owner. The
+  scripts connect to `postgres`, or to `template1` when `<db>` is `postgres` itself (`maintenanceDB`). It
   needs PostgreSQL 13 or later and fails before dropping anything when the golden copy is missing. The database is
   the hint's, else `data.seed.database`, else `POSTGRES_DB`, else the user.
 - Firebase emulators, only when the recipe declares them (`data.in_place.firebase: {service, import_dir, project}`):
@@ -691,10 +699,15 @@ mode can now be `data` for an environment whose swap failed.
 **What it does not keep.** The app's memory and the files of the app's own containers: a recipe whose app holds round
 state in its process, or on its own disk, keeps `recreate`, or names a command that clears that state:
 `data.after_reset` runs in the primary service after every reset that kept the app (`ResetData`, `datareset.go`), and
-a failure makes that round recreate. Measured on the dev stack (2026-12-02, on the previous provider, boat, removed 2026-12-04): an app with the Firestore emulator
+a failure makes that round recreate, and the environment's next ones on that cell for 6 hours (`dataModeTTL`), with no second wait for the command. Measured on the dev stack (2026-12-02, on the previous provider, boat, removed 2026-12-04): an app with the Firestore emulator
 inside it kept the last round's orders, and the next round's order tripped a 60 s duplicate-order guard, so the gate
 saw the base vary and went inconclusive. The copy is per machine, dies with it, and is never read
 by anything that trusts what the Run wrote (the cell restores it into the same machine only).
+
+**An app with no data service** (its state is all in the app, an emulator or a fake API in its process) has a plan
+only when the recipe sets `data.after_reset`: the first boot stops and copies nothing, a reset checks the app and runs
+the command (in-place), and any failure recreates, since there is no volume to fall back to. The command must clear
+everything a round can write; without one, or with `data.in_place.off: true`, the project recreates as before.
 
 **Code.** `dockergvisor/datareset.go` (plan, copy, ladder, per-environment memory), `agent/data_reset.go` (the
 reset asks first, then the spare, then recreate; a data-only claim boots no spare), `driver.DataResetter` in

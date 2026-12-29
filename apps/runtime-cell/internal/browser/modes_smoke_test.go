@@ -33,7 +33,7 @@ func (d modeSmokeRunner) Run(ctx context.Context, _ RunSpec, job []byte, out io.
 	name := fmt.Sprintf("kbr-modes-runner-%d", time.Now().UnixNano())
 	args := []string{
 		"run", "--rm", "-i", "--name", name, "--network", d.network,
-		"--add-host", AppHost + ":" + d.ip, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+		"--add-host", AppHost + ":" + d.ip, "--add-host", DialHost + ":" + d.ip, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
 		"--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
 		"--pids-limit", "512", "--memory", "1g", "--memory-swap", "1g", "--cpus", "1", "--log-driver", "none",
 	}

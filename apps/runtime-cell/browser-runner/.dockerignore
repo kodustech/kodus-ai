@@ -7,6 +7,7 @@
 !steps.mjs
 !download-agent-browser.mjs
 !network-guard.mjs
+!app-host.mjs
 !agent-browser-client.mjs
 !explore-job.mjs
 !login-job.mjs

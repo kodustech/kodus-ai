@@ -265,7 +265,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                             publisher: new AmqpPublishRequester(amqp),
                             llm: config.llmGatewayUrl
                                 ? new HttpLlmGateway(config.llmGatewayUrl, { secrets, metrics })
-                                : new RecordedLlmGateway(loadRecordedTurns(config.llmFixturePath), { maxTokensPerRun: config.maxTokensPerRun, metrics }),
+                                : new RecordedLlmGateway(loadRecordedTurns(config.llmFixturePath), { maxTokensPerRun: config.maxTokensPerRun ?? Infinity, metrics }),
                             // The test planner runs in the product on the agent harness (ADR-069), with the org's key.
                             ...(config.llmGatewayUrl ? { planner: config.plannerHost === 'worker' ? new WorkerRunPlanClient(config.llmGatewayUrl, { secrets, maxTokensPerRun: config.maxTokensPerRun, canaries: new HmacCanaryVault(canaryKeyFrom(config.secretSealKey)), log: { info: (fields) => logger.log(fields) } }) : new HttpRunPlanClient(config.llmGatewayUrl, { secrets, log: { warn: (fields) => logger.warn(fields) } }) } : {}),
                             metrics,

@@ -230,6 +230,22 @@ describe('RuntimeAgent on the product planner', () => {
         expect(plan.exploration?.[0]).toMatchObject({ index: 0, command: 'ls /usr/share/grafana' });
     });
 
+    it('sends one request once, whatever the number of changed files it was planned for', async () => {
+        const files = ['pkg/api/health.go', 'pkg/api/ping.go'];
+        const p = planner([
+            {
+                status: 'planned',
+                plan: { probes: files.map((via, i) => ({ entryPoint: 'GET /api/health', via, probe: { ...probe(), id: `health-${i}` } })), tests: [], claims: [], cannotProve: [] },
+                rejected: [],
+                usage,
+                steps: 2,
+            },
+        ]);
+        const plan = await new RuntimeAgent(noLlm, env(), p.client).plan({ ...input, entryPoints: files.map((f) => ({ ...input.entryPoints[0], id: `unmapped:${f}`, kind: 'unmapped' as const })) });
+        expect(plan.rejected).toEqual([]);
+        expect(plan.probes.map((x) => [x.probe.id, x.via, x.alsoVia])).toEqual([['health-0', files[0], [files[1]]]]);
+    });
+
     it('keeps the structured unreachable target of a file the diff changes, and drops one for a file it does not', async () => {
         const p = planner([
             {

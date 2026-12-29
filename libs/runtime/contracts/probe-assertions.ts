@@ -197,7 +197,15 @@ const JsonPathSchema = z
 
 /** The closed set, evaluated on the PR side's answer. Anything else is dropped before the Run tests. */
 export const IntentAssertionSchema = z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('status'), status: z.number().int().min(100).max(599) }),
+    z.strictObject({
+        kind: z.literal('status'),
+        status: z.number().int().min(100).max(599),
+        /**
+         * The text says how the request ends (served, refused) and never the number: any status of the same class holds.
+         * Set by the intent author's checks, never by the model (planner/intent-author.ts).
+         */
+        anyOfClass: z.literal(true).optional(),
+    }),
     z.strictObject({
         kind: z.literal('equals'),
         path: JsonPathSchema,
@@ -346,11 +354,25 @@ export function orderable(values: readonly unknown[]): number[] | undefined {
 const VALUE_SHOWN = 200;
 const cutShown = (s: string) => (s.length > VALUE_SHOWN ? `${s.slice(0, VALUE_SHOWN - 1)}…` : s);
 
+/** A 4xx that says the route, not the request, was refused: no evidence of a refusal the text states without its number. */
+const NOT_A_REFUSAL = new Set([401, 403, 404, 405, 429]);
+const statusClassText = (status: number) => `${Math.floor(status / 100)}xx`;
+
+function statusResult(a: Extract<IntentAssertion, { kind: 'status' }>, got: number | undefined): IntentAssertionResult {
+    const received = `status ${got ?? 'none'}`;
+    if (!a.anyOfClass) return { held: got === a.status, expected: `status ${a.status}`, received };
+    const expected = `status ${statusClassText(a.status)}`;
+    if (got === a.status) return { held: true, expected, received };
+    // A missing route or a login in front answered: whether the app refuses what the text names was not seen.
+    if (got !== undefined && a.status >= 400 && NOT_A_REFUSAL.has(got)) return { held: false, inconclusive: true, expected, received };
+    return { held: got !== undefined && Math.floor(got / 100) === Math.floor(a.status / 100), expected, received };
+}
+
 /** One assertion on one answer: whether it held, and what was expected and received, in the assertion's terms. */
 export function evaluateIntentAssertion(a: IntentAssertion, answer: IntentAnswer): IntentAssertionResult {
     switch (a.kind) {
         case 'status':
-            return { held: answer.status === a.status, expected: `status ${a.status}`, received: `status ${answer.status ?? 'none'}` };
+            return statusResult(a, answer.status);
         case 'equals': {
             const got = responsePath(answer, a.path);
             return { held: got.found && stable(got.value) === stable(a.value), expected: `${a.path} = ${stable(a.value)}`, received: shown(got) };
@@ -417,7 +439,7 @@ export function evaluateIntentAssertion(a: IntentAssertion, answer: IntentAnswer
 export function intentAssertionText(a: IntentAssertion): string {
     switch (a.kind) {
         case 'status':
-            return `status == ${a.status}`;
+            return a.anyOfClass ? `status is ${statusClassText(a.status)}` : `status == ${a.status}`;
         case 'equals':
             return `${a.path} == ${stable(a.value)}`;
         case 'sameAs':

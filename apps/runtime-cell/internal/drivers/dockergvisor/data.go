@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,8 +18,8 @@ import (
 )
 
 // A bake also keeps the setup's data when the recipe keeps it in named
-// volumes (data.reset: snapshot): each project volume is copied, with the
-// project down, into a bake volume of the environment. A later claim of the
+// volumes (data.reset: snapshot, or data-only): each project volume is copied,
+// with the project down, into a bake volume of the environment. A later claim of the
 // environment starts from copies of them instead of empty volumes, so it
 // boots on the default branch's migrated and seeded data. The copies run
 // under Runtime with no network: the data is the org's app's.
@@ -56,20 +57,26 @@ const (
 // service's volumes, a service behind a profile), so there is nothing of it
 // to bake, and asking for it would fail the bake on a volume that is not
 // there.
+//
+// data-only says how a reset gives the data back, not where a first boot
+// starts: its volumes are baked like snapshot's, unless it has a data.seed. A
+// claim on the bake skips the seed, so the rows a PR adds to its own would
+// never reach it, and nothing would say why: such a recipe starts empty and
+// seeds from its checkout, as a data-only one always did.
 func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 	rec, err := recipe.Load(projectDir)
 	if err != nil {
 		return nil, err
 	}
-	if rec == nil || rec.ResetStrategy() != recipe.ResetSnapshot {
+	if rec == nil || (rec.ResetStrategy() != recipe.ResetSnapshot && rec.ResetStrategy() != recipe.ResetDataOnly) {
+		return nil, nil
+	}
+	if rec.ResetStrategy() == recipe.ResetDataOnly && !rec.Data.Seed.IsZero() {
 		return nil, nil
 	}
 	var doc struct {
-		Services map[string]struct {
-			Profiles []any `yaml:"profiles"`
-			Volumes  []any `yaml:"volumes"`
-		} `yaml:"services"`
-		Volumes map[string]any `yaml:"volumes"`
+		Services map[string]composeMounts `yaml:"services"`
+		Volumes  map[string]any           `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal(composeFile, &doc); err != nil {
 		return nil, err
@@ -100,6 +107,12 @@ func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 	}
 	sort.Strings(keys)
 	return keys, nil
+}
+
+// composeMounts is what dataKeys reads of a compose service.
+type composeMounts struct {
+	Profiles []any `yaml:"profiles"`
+	Volumes  []any `yaml:"volumes"`
 }
 
 // namedVolumeOf is the project volume a service mount names, "" for a bind
@@ -157,6 +170,12 @@ func envLabels(cell, org, env string) map[string]string {
 // ErrBakeDataUnavailable prevents a claim from silently replacing its pinned
 // seed with another generation or with an empty database.
 var ErrBakeDataUnavailable = errors.New("dockergvisor: pinned bake data unavailable")
+
+// errBakeHoldsNoData is ErrBakeDataUnavailable for a bake that holds none of
+// the project's volumes. A data-only recipe boots without it: its bakes held
+// none before they kept data, and an existing template must go on booting
+// until its next bake (projectBoot.data).
+var errBakeHoldsNoData = fmt.Errorf("%w: the bake holds none of the project's volumes", ErrBakeDataUnavailable)
 
 // pinnedBakeSHA validates this scope's source identity. Concrete generation
 // membership and exact artifact identity additionally require the catalog.
@@ -287,6 +306,9 @@ func (d *Driver) restoreData(ctx context.Context, ref driver.MachineRef, project
 	baked, err := d.bakedVolumes(ctx, ref)
 	if err != nil {
 		return 0, err
+	}
+	if !slices.ContainsFunc(keys, func(k string) bool { return baked[k] != "" }) {
+		return 0, errBakeHoldsNoData
 	}
 	// Validate the complete selection before writing any project volume.
 	for _, k := range missing {

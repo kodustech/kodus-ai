@@ -4289,6 +4289,7 @@
                         "enum": [
                           "timeout",
                           "not_found",
+                          "covered",
                           "mismatch",
                           "navigation",
                           "refused",
@@ -4300,6 +4301,10 @@
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9
+                      },
+                      "page": {
+                        "type": "string",
+                        "maxLength": 2048
                       }
                     },
                     "required": [

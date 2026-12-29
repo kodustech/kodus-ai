@@ -8,11 +8,10 @@
 | --- | --- | --- |
 | Control plane | the existing dev stack (hub, worker, fleet, API, product worker) | [dev-agent37.md](dev-agent37.md) |
 | Customer code | agent37 cells only, never an AWS cell | pool file rendered from `scripts/runtime/dev-agent37/agent37-dev.yaml.tmpl` |
-| Per-PR LLM budget | 2,000,000 tokens | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (default 600,000, `libs/runtime/api/infrastructure/runtime-api.config.ts:80`) |
-| Per-Run / per-org-day LLM budget | unchanged: 200,000 / none unless the org or `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` sets one | same file `:73`, `:106` |
+| LLM budget | none per Run or per PR; the org's own day (Settings), or `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` | `libs/runtime/api/infrastructure/runtime-api.config.ts` |
 | Partly tested check | `neutral` for each pilot org | section 2.3 |
 
-Setting the per-PR budget: it is read by the API process (`runtime-api.config.ts:80`, `int(env.API_RUNTIME_LLM_MAX_TOKENS_PER_PR, 600_000)`). `docker-compose.dev.yml` does not pass it today: add `- API_RUNTIME_LLM_MAX_TOKENS_PER_PR=2000000` to the `kodus-api` environment block (`docker-compose.dev.yml:96`, next to `API_RUNTIME_RUN_TOKEN_SECRET` at `:182`) or to the rendered `~/fleet/compose.web-origin.yml`, then recreate that service. A restart is needed (the value is read at boot). Never restart `kodus_api`, `kodus_worker`, `kodus_runtime_hub`, `kodus_runtime_worker` or `kodus_runtime_fleet` while a Run is live or a template is building: check first (section 5, first query: no row with `state` not terminal; `runtime.runtime_env_templates` has no `state='building'`). `scripts/runtime/dev-up.sh` restarts all of them, so do not rerun it during the pilot either.
+The limits an operator may add (section 4) are read by the API process: add them to the `kodus-api` environment block of `docker-compose.dev.yml` and recreate that service. A restart is needed (the value is read at boot). Never restart `kodus_api`, `kodus_worker`, `kodus_runtime_hub`, `kodus_runtime_worker` or `kodus_runtime_fleet` while a Run is live or a template is building: check first (section 5, first query: no row with `state` not terminal; `runtime.runtime_env_templates` has no `state='building'`). `scripts/runtime/dev-up.sh` restarts all of them, so do not rerun it during the pilot either.
 
 ## 2. Enable an org
 
@@ -65,9 +64,9 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 
 | Limit | Default | Raise with | Process | Hits as |
 | --- | --- | --- | --- | --- |
-| LLM tokens per PR | 600,000 (pilot: 2,000,000) | `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (`runtime-api.config.ts:80`) | API | Run `errored`, `scope pull_request`; does not reset by itself (`run-path.md` terminal-state table) |
+| LLM tokens per PR | none | set by `API_RUNTIME_LLM_MAX_TOKENS_PER_PR` (`runtime-api.config.ts`) | API | Run `errored`, `scope pull_request`; does not reset by itself (`run-path.md` terminal-state table) |
 | LLM tokens per org per day | none | one org via its `tokenBudgetPerDay`, applied exactly; every org with an empty one via `API_RUNTIME_LLM_MAX_TOKENS_PER_ORG_DAY` (`:106`) | API | `scope org_day`; resets 00:00 UTC |
-| LLM tokens per Run | 200,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_RUN` or `API_RUNTIME_MAX_TOKENS_PER_RUN` on the API, `RUNTIME_MAX_TOKENS_PER_RUN` on the hub and worker (`:78`, `apps/runtime/src/shared/config.ts:350`) | API, hub, worker | `scope run` |
+| LLM tokens per Run | none | set by `API_RUNTIME_LLM_MAX_TOKENS_PER_RUN` or `API_RUNTIME_MAX_TOKENS_PER_RUN` on the API, `RUNTIME_MAX_TOKENS_PER_RUN` on the hub and worker (`:78`, `apps/runtime/src/shared/config.ts:350`) | API, hub, worker | `scope run` |
 | LLM tokens per setup | 1,600,000 | `API_RUNTIME_LLM_MAX_TOKENS_PER_SETUP` (`:83`) | API | recipe author stops |
 | Manual Runs per PR per 24 h (`@kody runtime`, Run again, Run on this PR) | 10 | none: constant `COMMENT_RUNS_PER_PULL_REQUEST_PER_DAY` (`libs/runtime/api/domain/trigger-rules.ts:173`), code change | product worker | skip `comment_runs_per_day_reached` |
 | Org concurrency | 2 | `RUNTIME_ORG_CONCURRENCY` (`config.ts:342`) | worker | Runs queue |
@@ -76,7 +75,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Machine minutes per org per UTC day | 10,000 | `RUNTIME_MACHINE_MINUTES_PER_ORG_DAY` (`:345`; 0 = unlimited, counted) | hub | claims refused `machine_minutes_exhausted`; org can lower via `PATCH /runtime/settings/machine-minutes` |
 | Queue wait | 30 min | `RUNTIME_QUEUE_TIMEOUT_MS` (5 min to 4 h, `:481`) | worker | Run state `timed_out` "N min in the queue"; the PR check is `neutral`, "No capacity to run in time" (nothing ran, not the PR's fault) |
 | Capacity wait | 30 min | `RUNTIME_CAPACITY_WAIT_MAX_MS` (0 to 30 min, `:523`; the upper bound is the default, so it cannot be raised) | worker | Run state `timed_out` with `no_capacity`; the PR check is `neutral`, "No capacity to run in time" |
-| Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min"; the PR check is `timed_out`, "Timed out" (a Run swept while still waiting for room reads as the capacity timeout above) |
+| Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min" when no probe was decided (tests stop 3 min before the limit, and a Run that decided some ends with that verdict); the PR check is `timed_out`, "Timed out" (a Run swept while still waiting for room reads as the capacity timeout above) |
 | Fork approval window | set when the fork Run is admitted | none | worker | Run state `timed_out` "fork approval expired"; the PR check is `neutral`, "Approval expired" (nothing ran) |
 | Boot wait | 15 / 30 / 74 min by consumer | none: constants `READY_TIMEOUT_MINUTES`, `PR_BUILD_READY_TIMEOUT_MINUTES` (`libs/runtime/environment/environment-runtime.ts:472,491`) | hub | `boot_timeout` |
 | Setups per environment per UTC day (push-triggered), one per 24 h / limit at most | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:33`) | API | templates go stale |

@@ -49,12 +49,44 @@ import {
 
 /** What a planning may take: a live one works on the machine, a round only reads. */
 const ROUND_TIMEOUT_MS = 4 * 60_000;
-const LIVE_TIMEOUT_MS = 10 * 60_000;
-/** Before a live planning's timeout, only the submission is left, so what it found stands. */
-const LIVE_SUBMIT_RESERVE_MS = 2 * 60_000;
+const LIVE_TIMEOUT_MS = 13 * 60_000;
+/**
+ * Before a live planning's timeout, only the submission is left, so what it found stands. It holds a turn cut at its output
+ * limit (95 s of thinking, measured) and the second ask, which may be twice as long. Never more than half of a short planning.
+ */
+const LIVE_SUBMIT_RESERVE_MS = 5 * 60_000;
 const TIMED_OUT = 'the planning ran out of time';
 /** Waits before asking a turn again when the model did not answer: a provider's short outage must not cost a Run that booted. */
 const MODEL_RETRY_WAITS_MS = [10_000, 30_000, 60_000];
+/** Output tokens of a turn asked again because the first was cut or called no tool: a model that thinks counts its thinking here. */
+const SECOND_ASK_OUTPUT_TOKENS = 32_000;
+export const SECOND_ASK = 'Your last turn ended before you called a tool, so nothing of it was done. Think less and call one of the tools now: the plan counts only when it is submitted.';
+/** Times a lost turn is asked again before the planning ends with what it has. */
+const SECOND_ASKS = 2;
+/** Characters of a lost turn's own thinking the next one starts from: its end, where the conclusions are. */
+const THOUGHT_KEPT = 12_000;
+export const THOUGHT_SO_FAR = 'The end of what you thought in that turn (go on from here, do not start over):';
+
+type Generation = Awaited<ReturnType<LanguageModelV4['doGenerate']>>;
+/** A turn the planning can go on from: whole, with a tool call. A text alone ends the loop with no plan. */
+const acts = (g: Generation) => g.finishReason.unified !== 'length' && g.content.some((part) => part.type === 'tool-call');
+/**
+ * What asks a lost turn again. A model that thought up to its output limit thinks as long the second time when it starts
+ * over (a real plan of 18 steps was lost so, both turns cut), so it is handed what it had.
+ */
+const askedAgain = (lost: Generation) => {
+    const thought = lost.content.flatMap((part) => (part.type === 'reasoning' || part.type === 'text' ? [part.text] : [])).join('\n').trim();
+    // The cut may fall inside a character of two units: half of one is no text a provider takes.
+    return thought ? `${SECOND_ASK}\n\n${THOUGHT_SO_FAR}\n${thought.slice(-THOUGHT_KEPT).replace(/^[\uDC00-\uDFFF]/, '')}` : SECOND_ASK;
+};
+/** Both turns were paid for: what the planning spent is their sum, and unknown stays unknown. */
+const bothUsages = (a: Generation['usage'], b: Generation['usage']): Generation['usage'] => {
+    const sum = (x?: number, y?: number) => (x === undefined || y === undefined ? undefined : x + y);
+    return {
+        inputTokens: { total: sum(a.inputTokens.total, b.inputTokens.total), noCache: sum(a.inputTokens.noCache, b.inputTokens.noCache), cacheRead: sum(a.inputTokens.cacheRead, b.inputTokens.cacheRead), cacheWrite: sum(a.inputTokens.cacheWrite, b.inputTokens.cacheWrite) },
+        outputTokens: { total: sum(a.outputTokens.total, b.outputTokens.total), text: sum(a.outputTokens.text, b.outputTokens.text), reasoning: sum(a.outputTokens.reasoning, b.outputTokens.reasoning) },
+    };
+};
 
 function frame(options: LanguageModelV4CallOptions) {
     // Reject tuning/media/provider extensions not in the agreed wire contract.
@@ -95,7 +127,7 @@ function frame(options: LanguageModelV4CallOptions) {
 export function workerPlannerInvoker(
     call: RunPlanCall,
     client: WorkerModelTurnClient,
-    retry: { waitsMs?: readonly number[]; onRetry?: (waitMs: number) => void } = {},
+    retry: { waitsMs?: readonly number[]; onRetry?: (waitMs: number) => void; onSecondAsk?: (cut: boolean) => void } = {},
 ): AgentLoopInvoker {
     return async (invocation) => {
         if (
@@ -131,23 +163,47 @@ export function workerPlannerInvoker(
                 }),
             ).generation;
         };
+        const answered = async (options: LanguageModelV4CallOptions) => {
+            // Each try is a turn of its own: the gateway never runs a turn id twice, and it keeps what a lost one may have cost.
+            for (const waitMs of retry.waitsMs ?? MODEL_RETRY_WAITS_MS) {
+                try {
+                    return await ask(options);
+                } catch (error) {
+                    if (!(error instanceof ModelTurnUnavailableError) || options.abortSignal?.aborted) throw error;
+                    retry.onRetry?.(waitMs);
+                    await sleep(waitMs, undefined, { signal: options.abortSignal });
+                }
+            }
+            return ask(options);
+        };
+        /** The last ask makes a tool call the only answer. Some models refuse that while they think: those are asked as before. */
+        const mustAct = async (options: LanguageModelV4CallOptions) => {
+            try {
+                return await ask({ ...options, toolChoice: { type: 'required' } });
+            } catch (error) {
+                if (!(error instanceof ModelTurnUnavailableError) || options.abortSignal?.aborted) throw error;
+                return answered(options);
+            }
+        };
         const model: LanguageModelV4 = {
             specificationVersion: 'v4',
             provider: 'kodus-runtime-gateway',
             modelId: 'runtime.plan',
             supportedUrls: {},
             doGenerate: async (options) => {
-                // Each try is a turn of its own: the gateway never runs a turn id twice, and it keeps what a lost one may have cost.
-                for (const waitMs of retry.waitsMs ?? MODEL_RETRY_WAITS_MS) {
-                    try {
-                        return await ask(options);
-                    } catch (error) {
-                        if (!(error instanceof ModelTurnUnavailableError) || options.abortSignal?.aborted) throw error;
-                        retry.onRetry?.(waitMs);
-                        await sleep(waitMs, undefined, { signal: options.abortSignal });
-                    }
+                let turn = await answered(options);
+                if (!options.tools?.length) return turn;
+                for (let asks = 0; asks < SECOND_ASKS && !acts(turn); asks++) {
+                    retry.onSecondAsk?.(turn.finishReason.unified === 'length');
+                    const again: LanguageModelV4CallOptions = {
+                        ...options,
+                        prompt: [...options.prompt, { role: 'user', content: [{ type: 'text', text: askedAgain(turn) }] }],
+                        maxOutputTokens: SECOND_ASK_OUTPUT_TOKENS,
+                    };
+                    const next = asks === SECOND_ASKS - 1 ? await mustAct(again) : await answered(again);
+                    turn = { ...next, usage: bothUsages(turn.usage, next.usage) };
                 }
-                return ask(options);
+                return turn;
             },
             doStream: async () => {
                 throw new LlmUnavailableError(
@@ -442,6 +498,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
                     incompleteUsage = true;
                     this.opts.log?.info({ msg: 'run.plan.model_retry', runId: call.runId, round: call.body.round, waitMs });
                 },
+                onSecondAsk: (cut) => this.opts.log?.info({ msg: 'run.plan.asked_again', runId: call.runId, round: call.body.round, cut }),
             }),
         );
         const planned = await planTests(
@@ -454,7 +511,7 @@ export class WorkerRunPlanClient implements RunPlanClient {
                 baseSha: context.baseSha,
                 request: call.body,
                 signal,
-                ...(live ? { finalizeAt: startedAt + timeoutMs - LIVE_SUBMIT_RESERVE_MS } : {}),
+                ...(live ? { finalizeAt: startedAt + timeoutMs - Math.min(LIVE_SUBMIT_RESERVE_MS, timeoutMs / 2) } : {}),
                 onTool: (e) => this.opts.log?.info({ msg: 'run.plan.step', runId: call.runId, round: call.body.round, ...e }),
             },
         ).catch((e: unknown) => {

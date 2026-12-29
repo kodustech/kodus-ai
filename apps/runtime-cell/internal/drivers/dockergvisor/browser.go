@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,9 +24,9 @@ import (
 // BrowserRunner starts the browser runner image (apps/runtime-cell/
 // browser-runner, ADR-071) for one probe round: under the driver's runtime
 // (runsc), on the claim's network only, as uid 10001 with a read-only root,
-// no capability and a memory, CPU and pid bound. The page reaches the app
-// by one name (browser.AppHost) mapped to the exposed service's fixed
-// address; DNS is the claim's resolver, and the cell's egress refuses this
+// no capability and a memory, CPU and pid bound. The page is opened at
+// browser.AppHost, dialed as browser.DialHost, both the exposed service's
+// fixed address; DNS is the claim's resolver, and the cell's egress refuses this
 // container as a source, so nothing outside the claim's services answers.
 // The job goes in on stdin, the artifacts come out as a tar on stdout: no
 // host path is mounted but the claim's resolv.conf.
@@ -33,7 +34,7 @@ type BrowserRunner struct {
 	Driver *Driver
 	// Image is the runner image, pinned by digest (repo@sha256:...).
 	Image string
-	// Memory and CPUs bound the container ("1g", "1" when empty).
+	// Memory and CPUs bound the container ("1g" and browserCPUs within the host's when empty).
 	Memory, CPUs string
 	// Exec runs the docker argv with stdin and stdout; nil: the docker
 	// binary with the minimal environment. Tests record.
@@ -61,6 +62,11 @@ func CheckBrowserImage(ref string) error {
 
 // browserUser is the runner image's own user (Dockerfile).
 const browserUser = "10001:10001"
+
+// browserCPUs is the most CPUs one browser container uses, never above the host's (Driver.grantedCPUs). Chromium and the
+// guard's fetches share them under gVisor: on one CPU a page of a few hundred scripts starves its own requests past the
+// guard's per-request bound and never finishes loading. It is a ceiling, not a reservation.
+const browserCPUs = 4
 
 // exitJobRefused is the runner's exit status for a job outside the closed list.
 const exitJobRefused = 2
@@ -125,7 +131,7 @@ func (r BrowserRunner) Run(ctx context.Context, spec browser.RunSpec, job []byte
 	name := "kodus-browser-" + strings.ToLower(spec.ClaimID) + "-" + fmt.Sprint(now().UnixNano())
 	args := browserArgs(browserOpts{
 		CgroupParent: parent, Name: name, Image: r.Image, Runtime: d.cfg.Runtime, Network: network, Resolv: resolv,
-		Host: browser.AppHost, IP: ip, Services: serviceHosts(state.services, spec.Service), Memory: orDefault(r.Memory, "1g"), CPUs: orDefault(r.CPUs, "1"),
+		Hosts: []string{browser.AppHost, browser.DialHost}, IP: ip, Services: serviceHosts(state.services, spec.Service), Memory: orDefault(r.Memory, "1g"), CPUs: orDefault(r.CPUs, strconv.Itoa(d.grantedCPUs(browserCPUs))),
 		Labels: toLabels(map[string]string{
 			driver.TagCell: d.cfg.CellID, driver.TagClaim: spec.ClaimID, driver.TagRole: "browser",
 			// The sweep removes it past this, whatever happened to the cell.
@@ -196,9 +202,11 @@ func orDefault(v, def string) string {
 }
 
 type browserOpts struct {
-	CgroupParent                                                  string
-	Name, Image, Runtime, Network, Resolv, Host, IP, Memory, CPUs string
-	Labels                                                        map[string]string
+	CgroupParent                                            string
+	Name, Image, Runtime, Network, Resolv, IP, Memory, CPUs string
+	// Hosts are the names of the probed service in the runner, all for IP.
+	Hosts  []string
+	Labels map[string]string
 	// Services are the claim's other service hosts to name in the runner (browser.ServiceHost), by name to address.
 	Services map[string]string
 }
@@ -219,7 +227,9 @@ func browserArgs(o browserOpts) []string {
 	args := []string{
 		"run", "--rm", "-i", "--name", o.Name,
 		"--network", o.Network,
-		"--add-host", o.Host + ":" + o.IP,
+	}
+	for _, host := range o.Hosts {
+		args = append(args, "--add-host", host+":"+o.IP)
 	}
 	for _, host := range slices.Sorted(maps.Keys(o.Services)) {
 		args = append(args, "--add-host", host+":"+o.Services[host])

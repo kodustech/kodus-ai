@@ -246,7 +246,8 @@ func (d *Driver) TakeSpare(ctx context.Context, ref driver.MachineRef) (sources 
 	m = d.machineLocked(ref.MachineID)
 	m.project, m.block = sp.project, sp.block
 	m.services, m.published, m.exec, m.targets, m.repoExec = sp.services, sp.published, sp.exec, sp.targets, sp.repoExec
-	m.restoredData, m.seedAtInit, m.seedInData = sp.restoredData, sp.seedAtInit, sp.seedInData
+	// The volumes a failed Up left filled were the used project's.
+	m.restoredData, m.poolData, m.seedAtInit, m.seedInData = sp.restoredData, nil, sp.seedAtInit, sp.seedInData
 	m.reset, m.draining = nil, drained
 	timing := driver.BootTiming{Kind: "reset", At: at, TotalMs: total, DownMs: killMs, Phases: []driver.BootPhase{{Name: "swap to the warm spare", Ms: total}}}
 	m.boot = &claimBoot{claim: ref.Tags[driver.TagClaim], timing: timing}

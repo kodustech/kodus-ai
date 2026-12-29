@@ -166,8 +166,8 @@ export const ProbeSchema = z.strictObject({
 const sinceT0 = z.number().int().min(0).max(3_600_000);
 const count = z.number().int().min(0).max(1_000_000_000);
 
-/** Why a browser step did not pass; `skipped`: an earlier step failed and the runner stopped there. */
-export const BROWSER_STEP_ERRORS = ['timeout', 'not_found', 'mismatch', 'navigation', 'refused', 'skipped', 'error'] as const;
+/** Why a browser step did not pass; `skipped`: an earlier step failed and the runner stopped there; `covered`: the element is there, under another (a dialog) that takes the click. */
+export const BROWSER_STEP_ERRORS = ['timeout', 'not_found', 'covered', 'mismatch', 'navigation', 'refused', 'skipped', 'error'] as const;
 export type BrowserStepError = (typeof BROWSER_STEP_ERRORS)[number];
 
 /**
@@ -175,7 +175,8 @@ export type BrowserStepError = (typeof BROWSER_STEP_ERRORS)[number];
  * round's clock. `value` is what an expectText selector held or what a
  * getAttribute read, as text the cell redacted and cut; `screenshot` is the
  * N of the screenshot-N artifact this step took (a screenshot step, or the
- * failing step's).
+ * failing step's). `page` is the route shape of the page the step left the
+ * browser on: an app that changes page without a request names it only here.
  */
 export const BrowserStepOutcomeSchema = z.strictObject({
     index: z.number().int().min(0).max(99),
@@ -186,6 +187,7 @@ export const BrowserStepOutcomeSchema = z.strictObject({
     value: z.string().max(512).optional(),
     error: z.enum(BROWSER_STEP_ERRORS).optional(),
     screenshot: z.number().int().min(0).max(9).optional(),
+    page: z.string().max(2_048).optional(),
 });
 export type BrowserStepOutcome = z.infer<typeof BrowserStepOutcomeSchema>;
 

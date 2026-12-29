@@ -15,7 +15,6 @@ import { planWithoutModel } from './plan-without-model';
 import { ENVIRONMENT_NOTES_LIMITS, readEnvironmentNotes } from './environment-notes';
 import { changedLinesByFile, windowedView } from './file-window';
 import type { AgentRunner } from '@libs/agent-harness/domain/contracts/agent.contract';
-import { DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { livePlanTokens, EXEC_ON_BASE_TOOL, BROWSER_EXPLORE_TOOL, plannerRoundTokens, planTests, plannerState, TEST_PLANNER_LIMITS, testPlannerTools, testPlannerPrompt, SUBMIT_PLAN_TOOL, testPlannerSystemPrompt, touchesUi, REACH_PROMPT_CHARS, BROWSER_PROBE_RULES, entriesForPrompt, reachOf, candidatesShown, observedOutputs, RESENT_OUTPUTS } from './test-planner.agent';
 
 const FAKE_SECRET = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
@@ -1034,14 +1033,10 @@ describe('the entry point that reaches a changed function (kr: a helper under a 
 });
 
 describe('the planner budget fits a large monorepo inside a Run', () => {
-    // Behavior: the three rounds of one plan stay inside what a Run may spend by default, and the round that reads gets the most.
-    it('keeps the three rounds under a Run\'s default tokens, the first round with the largest share', () => {
-        const total = [0, 1, 2].reduce((n, round) => n + plannerRoundTokens(round), 0);
-        expect(total).toBeLessThanOrEqual(DEFAULT_MAX_TOKENS_PER_RUN);
+    // Behavior: the round that reads gets the most.
+    it('gives the first round the largest share', () => {
         expect(plannerRoundTokens(0)).toBeGreaterThan(plannerRoundTokens(1));
         expect(plannerRoundTokens(1)).toBe(plannerRoundTokens(2));
-        // A PR (600k by default) holds at least three Runs of it.
-        expect(3 * total).toBeLessThanOrEqual(600_000);
     });
 
     // Behavior: the round that reads has the steps to trace a call chain; later rounds, that start from notes, have fewer.
@@ -1262,7 +1257,8 @@ describe('a live plan (the base machine answers in the same conversation)', () =
     const toolOf = (tools: any[], name: string) => tools.find((t) => t.name === name);
 
     it('uses what the Run may spend but the room the gateway reserves a turn from', () => {
-        expect(livePlanTokens()).toBe(240_000);
+        // No limit set by an operator: tokens never cut a plan.
+        expect(livePlanTokens()).toBe(Infinity);
         expect(livePlanTokens(1_000_000)).toBe(800_000);
         expect(livePlanTokens(60_000)).toBe(60_000);
         expect(livePlanTokens(200_000)).toBe(TEST_PLANNER_LIMITS.maxTokens);
@@ -1328,6 +1324,39 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         };
         const doubt = [{ probeId: 'orders', request: 'POST /orders', status: 404, doubts: ['base answered 404'] }];
 
+        it('with the tokens nearly spent too, that submission is the last one and stands', async () => {
+            let output = '';
+            const runner = { run: async (spec: any) => {
+                const steps = [{ usage: { inputTokens: 50_000, outputTokens: 0 } }];
+                for (const policy of spec.policies) policy.prepareStep?.({ stepNumber: spec.maxSteps - 7, maxSteps: spec.maxSteps, steps, messages: [] });
+                output = (await spec.tools.get('submit_plan').execute(plan)).output;
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => doubt) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request, maxTokens: 90_000 } as any);
+            expect(output).toBe('Accepted.');
+        });
+
+        // Regression: a live plan first submitted in its last two steps learned that no probe worked with no step left to fix one.
+        it('a live plan is asked for its first submission with steps left to fix it, every tool back after it', async () => {
+            const offered: Array<string[] | undefined> = [];
+            const runner = { run: async (spec: any) => {
+                const next = async (left: number) => {
+                    let tools: string[] | undefined;
+                    for (const policy of spec.policies) tools = policy.prepareStep?.({ stepNumber: spec.maxSteps - left, maxSteps: spec.maxSteps, steps: [], messages: [] })?.activeTools ?? tools;
+                    offered.push(tools);
+                };
+                await next(8);
+                await next(7);
+                const { output } = await spec.tools.get('submit_plan').execute(plan);
+                expect(output).toContain('exec_on_base');
+                await next(6);
+                await next(2);
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => doubt) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request } as any);
+            expect(offered).toEqual([undefined, ['submit_plan'], undefined, ['submit_plan']]);
+        });
+
         it('asks the second reader while a step is left to use its answer, never in the last one', async () => {
             expect((await submitted(5, [])).asked).toBe(1);
             expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 1 });
@@ -1363,7 +1392,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                 return ((state.accepted ?? state.sound).probes as any[]).map((p) => `${p.probe.id} ${p.probe.spec.path}`);
             };
             it('stands when the last try drops every probe', async () => {
-                expect(await ended([{ what: { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] } }])).toEqual(['orders /orders']);
+                expect(await ended([{ what: { probes: [], cannotProve: ['GET /orders: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] } }])).toEqual(['orders /orders']);
             });
             it('keeps the probe that worked when the last try made it worse, and what else that try adds', async () => {
                 expect(await ended([{ what: { probes: [other('orders', '/wrong'), other('twice')] }, answers: [doubtOf('orders')] }])).toEqual(['orders /orders', 'twice /orders']);
@@ -1389,7 +1418,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             });
             it('keeps its screen check too when the last try drops every probe', async () => {
                 const screen = { entryPoint: 'GET /orders', probe: { id: 'screen', purpose: 'p', expected: 'e', compare: ['dom'], spec: { kind: 'browser', steps: [{ goto: '/orders' }, { screenshot: 'a' }], viewport: { width: 800, height: 600 }, timeoutMs: 30000 } } };
-                const what = { probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
+                const what = { probes: [], cannotProve: ['GET /orders: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause: 'other' }] };
                 const state: any = { ...plannerState(), finalizing: true, roomToFix: true };
                 const submit = toolOf(testPlannerTools({ ...deps, live: live(), challenge: async () => [{ probeId: 'orders', risk: 'r', scenario: 's' }] as any }, request, state), 'submit_plan');
                 expect((await submit.execute({ probes: [orders, screen] })).output).toContain('Not final yet');
@@ -1455,7 +1484,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
                 });
                 it('drops a line on a route only a probe that comes back covers', async () => {
                     const elsewhere = { ...other('new', '/orders/1'), entryPoint: 'GET /orders/:id' };
-                    const plan = await after([{ what: { probes: [orders], cannotProve: ['GET /orders/:id: x'], cannotProveCauses: [{ entryPoint: 'GET /orders/:id', cause: 'other' }] } }, { what: { probes: [elsewhere], ...jobOnly } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, gaps, routes: ['GET /orders/:id'] });
+                    const plan = await after([{ what: { probes: [orders], cannotProve: ['GET /orders/:id: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders/:id', cause: 'other' }] } }, { what: { probes: [elsewhere], ...jobOnly } }], { plays: TEST_PLANNER_LIMITS.liveRehearsals - 1, gaps, routes: ['GET /orders/:id'] });
                     expect(plan.probes.map((p: any) => p.probe.id)).toEqual(['orders', 'new']);
                     expect(plan.cannotProve).toEqual([]);
                 });
@@ -1613,7 +1642,7 @@ describe('a live plan (the base machine answers in the same conversation)', () =
     });
 
     describe('what it is told to use', () => {
-        const none = (cause: string) => ({ probes: [], cannotProve: ['GET /orders: x'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause }] });
+        const none = (cause: string) => ({ probes: [], cannotProve: ['GET /orders: no route calls it'], cannotProveCauses: [{ entryPoint: 'GET /orders', cause }] });
         const sentBack = async (cause: string, over: any, machine?: any) => {
             const result = await toolOf(testPlannerTools({ ...deps, ...(machine ? { live: machine } : {}) }, { ...request, ...over }, plannerState()), 'submit_plan').execute(none(cause));
             expect(result.isError).toBe(true);
@@ -1672,6 +1701,18 @@ describe('a live plan (the base machine answers in the same conversation)', () =
             return { r, system: spec.systemPrompt as string, prompt, names: spec.tools.list().map((t: any) => t.name) };
         };
 
+        it('a plan of screens only stands whole when base doubted one and no corrected plan came', async () => {
+            const second = { ...page, probe: { ...page.probe, id: 'second' } };
+            const doubt = { probeId: 'page', request: 'browser', doubts: ['on base step 2 never came'] };
+            const runner = { run: async (s: any) => {
+                if (!s.id.endsWith('-challenger')) expect((await s.tools.get('submit_plan').execute({ probes: [page, second] })).isError).toBe(true);
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            const live = { ...machine(), rehearsesBrowser: true, rehearse: jest.fn(async () => [doubt]) };
+            const r: any = await planTests({ ...deps, runner, live } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request: ui } as any);
+            expect(live.rehearse).toHaveBeenCalledTimes(1);
+            expect(r.plan.probes.map((p: any) => p.probe.id)).toEqual(['page', 'second']);
+        });
         it('keeps its browser probes and its repository tests, with no false reason', async () => {
             const { r, system, prompt } = await planned(machine());
             expect(r.plan.probes.map((p: any) => p.probe.id)).toEqual(['page']);

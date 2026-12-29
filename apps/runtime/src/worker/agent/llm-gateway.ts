@@ -32,6 +32,13 @@ export interface LlmResponse {
     usage: { inputTokens: number; outputTokens: number; measurement?: 'partial' | 'unknown' };
 }
 
+/** The tokens of two turns; `partial` when one of them was not measured. */
+export const addUsage = (a: LlmResponse['usage'], b: LlmResponse['usage']): LlmResponse['usage'] => {
+    const inputTokens = a.inputTokens + b.inputTokens;
+    const outputTokens = a.outputTokens + b.outputTokens;
+    return { inputTokens, outputTokens, ...(a.measurement || b.measurement ? { measurement: inputTokens + outputTokens > 0 ? ('partial' as const) : ('unknown' as const) } : {}) };
+};
+
 export class LlmBudgetExceededError extends Error {
     readonly code = 'llm_budget_exceeded';
     /** Which budget refused (contracts/enums.ts BUDGET_CAUSES), when the refusal says. */

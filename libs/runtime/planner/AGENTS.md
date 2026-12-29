@@ -44,7 +44,7 @@ The shared core of a Run's test planner (ADR-069): an agent that reads the repos
 
 ## Module map
 
-Files (12, tests apart): `change-brief.ts`, `code-search.ts`, `environment-notes.ts`, `file-window.ts`, `index.ts`, `intent-author.ts`, `known-access.ts`, `plan-challenger.ts`, `plan-without-model.ts`, `repo-reader.ts`, `run-file-texts.ts`, `test-planner.agent.ts`
+Files (13, tests apart): `change-brief.ts`, `code-search.ts`, `environment-notes.ts`, `file-window.ts`, `index.ts`, `intent-author.ts`, `known-access.ts`, `near-quote.ts`, `plan-challenger.ts`, `plan-without-model.ts`, `repo-reader.ts`, `run-file-texts.ts`, `test-planner.agent.ts`
 
 Imports these Runtime modules:
 

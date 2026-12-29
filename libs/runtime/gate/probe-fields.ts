@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { httpExpectedHolds, type ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
+import { CUT_BODY_FIELD } from './gate';
 import { htmlFields, isHtmlResponse } from './html-fields';
 import { type StatedIntentCheck, statedIntentHolds } from './stated-intent';
 
@@ -72,7 +73,7 @@ function flatten(value: unknown, prefix: string, out: Record<string, string>, de
  * `pixels.N` for each screenshot step: whether it changed from main's
  * baseline round over PIXEL_CHANGE_THRESHOLD. The baseline round itself is
  * `same` by definition. A screenshot the cell did not measure has no field;
- * the gate then sets pixels aside (isMeasureField).
+ * the gate then never calls the screen the same (SCREENSHOT_NOT_COMPARED).
  */
 function browserFields(probe: Probe, result: ProbeResult, fields: Record<string, string>, pixels: boolean, baselineRound: boolean) {
     const steps = result.browser?.steps;
@@ -94,6 +95,19 @@ function browserFields(probe: Probe, result: ProbeResult, fields: Record<string,
     }
 }
 
+/** The cell keeps the start of a long answer and sets these: the whole length, and the digest of the whole body. */
+const BODY_TRUNCATED_HEADER = 'x-kodus-observer-body-truncated';
+const BODY_SHA256_HEADER = 'x-kodus-observer-body-sha256';
+
+/**
+ * The digest of the whole body when the cell cut one that is not an HTML page (a long JSON answer no longer parses):
+ * a change past the cut is a difference too. A page is compared by the part kept alone.
+ */
+function cutBodyField(headers: Record<string, string> | undefined, body: string): Record<string, string> {
+    const whole = headers?.[BODY_TRUNCATED_HEADER] ? headers[BODY_SHA256_HEADER] : undefined;
+    return whole && !isHtmlResponse(headers, body) ? { [CUT_BODY_FIELD]: whole } : {};
+}
+
 /**
  * How a body that is not JSON is compared. An HTML page by its visible text
  * and the digest of its tag skeleton (html-fields.ts), so a text change the
@@ -104,6 +118,15 @@ function browserFields(probe: Probe, result: ProbeResult, fields: Record<string,
 export function notJsonBodyFields(headers: Record<string, string> | undefined, body: string): Record<string, string> {
     if (isHtmlResponse(headers, body)) return htmlFields(body);
     return { 'body.sha256': createHash('sha256').update(body).digest('hex') };
+}
+
+/** Methods that change nothing: sending one again is a poll or a retry. */
+const READS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** The requests a page made and how each was answered, in one order: which came first and how often a poll repeated both race. A write sent twice is two writes. */
+function requestList(network: NonNullable<ProbeResult['browser']>['network']): string[] {
+    const lines = network.map((n) => ({ read: READS.has(n.method.toUpperCase()), line: `${n.method} ${n.url} ${n.status}` }));
+    return [...new Set(lines.filter((l) => l.read).map((l) => l.line)), ...lines.filter((l) => !l.read).map((l) => l.line)].sort();
 }
 
 export function normalizeFields(probe: Probe, result: ProbeResult, opts: { baselineRound?: boolean } = {}): Record<string, string> {
@@ -117,13 +140,13 @@ export function normalizeFields(probe: Probe, result: ProbeResult, opts: { basel
                 flatten(JSON.parse(result.http.body), 'json', fields);
             } catch {
                 fields.json = 'not_json';
-                Object.assign(fields, notJsonBodyFields(result.http.headers, result.http.body));
+                Object.assign(fields, notJsonBodyFields(result.http.headers, result.http.body), cutBodyField(result.http.headers, result.http.body));
             }
         }
         if (c === 'lines' && result.http) fields.lines = String(result.http.body.split('\n').length);
         if (c === 'db_count' && result.sql) fields.db_count = String(result.sql.rows.length);
         if (c === 'dom' && result.browser?.dom !== undefined) fields.dom = result.browser.dom;
-        if (c === 'network' && result.browser) fields.network = JSON.stringify(result.browser.network.map((n) => `${n.method} ${n.url} ${n.status}`));
+        if (c === 'network' && result.browser) fields.network = JSON.stringify(requestList(result.browser.network));
         if (c === 'console' && result.browser) fields.console = String(result.browser.console.filter((m) => m.level === 'error').length);
     }
     return fields;

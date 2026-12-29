@@ -6,10 +6,12 @@
 // A failure is a code, never the page's own message. The context follows a redirect to the app's own origin, through
 // the guard again; one anywhere else stops the sign-in at its step.
 
+import { appOrigin, disabledFeatures, resolverRules } from './app-host.mjs';
 import { installNetworkGuard, NetworkPolicyError } from './network-guard.mjs';
+import { sessionState } from './login.mjs';
 import { checkNetwork } from './service-routes.mjs';
 import { JobError } from './job-error.mjs';
-import { GOTO_TIMEOUT_MS } from './steps.mjs';
+import { GOTO_TIMEOUT_MS, SIGNED_IN_TIMEOUT_MS } from './steps.mjs';
 
 export const LOGIN_FAILURE_CODES = ['credential_unavailable', 'placeholder_refused', 'login_page', 'field_missing', 'not_a_password_field', 'step_failed', 'not_signed_in', 'timeout', 'runner_failed', 'unavailable'];
 const MAX_STEPS = 12;
@@ -27,9 +29,7 @@ export function checkLoginJob(raw) {
     const keys = Object.keys(raw ?? {}).sort().join(',');
     if (!['mode,network,origin,script,secretFills,timeoutMs,viewport', 'mode,origin,script,secretFills,timeoutMs,viewport'].includes(keys)) throw new JobError('invalid login job');
     const network = checkNetwork(raw.network);
-    let url;
-    try { url = new URL(raw.origin); } catch { throw new JobError('invalid login origin'); }
-    if (url.protocol !== 'http:' || url.hostname !== 'app.kody.internal' || url.username || url.password || url.origin !== raw.origin) throw new JobError('invalid login origin');
+    if (!appOrigin(raw.origin)) throw new JobError('invalid login origin');
     const { steps, signedIn } = raw.script ?? {};
     if (!Array.isArray(steps) || steps.length < 2 || steps.length > MAX_STEPS || typeof signedIn !== 'string' || !signedIn) throw new JobError('invalid login script');
     for (const s of steps) {
@@ -47,26 +47,6 @@ export function checkLoginJob(raw) {
     const v = raw.viewport;
     if (!Number.isInteger(v?.width) || !Number.isInteger(v?.height)) throw new JobError('invalid login viewport');
     return { mode: 'login', origin: raw.origin, network, script: { steps, signedIn }, secretFills: fills, viewport: v, timeoutMs: raw.timeoutMs };
-}
-
-/** The storage state's bound with IndexedDB, in UTF-8 bytes: the cell reads a session.json of at most 1 MiB (browser/login.go). */
-export const MAX_STATE_WITH_INDEXEDDB = 768 * 1024;
-
-/**
- * The context's storage state with IndexedDB (Firebase Auth keeps its signed-in user there). When an app's IndexedDB
- * would not fit what the cell reads, its largest databases (an offline cache) are left out one by one until it fits, so
- * the small database that holds the signed-in user stays beside the cookies and localStorage.
- */
-export async function sessionState(context) {
-    const state = await context.storageState({ indexedDB: true });
-    const bytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8');
-    const databases = (state.origins ?? []).flatMap((o) => (o.indexedDB ?? []).map((db) => ({ o, db, size: bytes(db) })));
-    databases.sort((a, b) => b.size - a.size);
-    for (const { o, db } of databases) {
-        if (bytes(state) <= MAX_STATE_WITH_INDEXEDDB) break;
-        o.indexedDB = o.indexedDB.filter((d) => d !== db);
-    }
-    return state;
 }
 
 /** A session credential the frontend sent: a scheme and a token (or a bare token), never Basic, never an empty one. */
@@ -99,11 +79,10 @@ export async function runLogin(job, { chromium, now = Date.now, install = instal
     const secret = new Map(job.secretFills.map((f) => [f.step, f.field]));
     let browser;
     try {
-        const host = new URL(job.origin).hostname;
         browser = await chromium.launch({
             chromiumSandbox: false,
             timeout: Math.max(1, remaining()),
-            args: ['--disable-dev-shm-usage', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`, '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run', '--disable-features=Translate,OptimizationHints,MediaRouter,LocalNetworkAccessChecks'],
+            args: ['--disable-dev-shm-usage', resolverRules, '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync', '--no-first-run', disabledFeatures('Translate', 'OptimizationHints', 'MediaRouter')],
         });
         const context = await browser.newContext({ viewport: job.viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', serviceWorkers: 'block', acceptDownloads: false });
         // A denial ends the step it happens in at once (a redirect off the claim), instead of at the step's timeout.
@@ -163,7 +142,7 @@ export async function runLogin(job, { chromium, now = Date.now, install = instal
             }
         }
         try {
-            await guarded(page.locator(job.script.signedIn).first().waitFor({ state: 'visible', timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, remaining())) }));
+            await guarded(page.locator(job.script.signedIn).first().waitFor({ state: 'visible', timeout: Math.max(1, Math.min(SIGNED_IN_TIMEOUT_MS, remaining())) }));
         } catch {
             try { net.check(); } catch (denial) {
                 // The last step navigated off the claim (a redirect elsewhere): the sign-in stops there.
@@ -175,7 +154,7 @@ export async function runLogin(job, { chromium, now = Date.now, install = instal
         // IndexedDB too: Firebase Auth keeps its signed-in user there, and a session without it would play signed out.
         taken = true;
         const storageState = await sessionState(context);
-        await net.finish();
+        net.retire();
         return { storageState, ...(authorization ? { authorization } : {}) };
     } finally {
         await browser?.close().catch(() => {});

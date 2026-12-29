@@ -153,6 +153,27 @@ describe('replay evidence (EVIDENCE-CAPTURE-DESIGN step 1)', () => {
         expect(responseDiff!.truncated).toBe(false);
     });
 
+    it.each([
+        ['JSON', (error: string) => JSON.stringify({ error }), [{ path: 'json.error', base: '"cart is empty"', pr: '"internal"' }]],
+        ['text', (error: string) => `page\n${error}`, [{ path: 'line 2', base: '"cart is empty"', pr: '"internal"' }]],
+        ['JSON while cold, text once warm', (error: string) => (error === 'still starting' ? '{"starting":true}' : `page\n${error}`), [{ path: 'line 2', base: '"cart is empty"', pr: '"internal"' }]],
+    ])('a cold first round the gate set aside is not what the finding shows: %s', async (_kind, bodyOf, fields) => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const resets = new Map<string, number>();
+        const [reset, inner] = [env.reset.bind(env), env.probe.bind(env)];
+        env.reset = async (claimId, ...rest) => (resets.set(claimId, (resets.get(claimId) ?? 0) + 1), reset(claimId, ...rest));
+        env.probe = async (claimId, p, stepId) => {
+            const r = (await inner(claimId, p, stepId)) as ProbeOutcome;
+            if ('code' in r || !r.http) return r;
+            const answer = claimId === claims.pr ? 'internal' : resets.get(claimId) === 1 ? 'still starting' : 'cart is empty';
+            return { ...r, http: { ...r.http, body: bodyOf(answer) } };
+        };
+        const { decision, responseDiff } = await replayProbe({ run: RUN, index: 0, probe, claims, pinnedImageId: 'img-shop-1', env, step });
+        expect(decision).toMatchObject({ verdict: 'finding', coldStart: [{ side: 'base', round: 1 }] });
+        expect(responseDiff?.fields).toEqual(fields);
+    });
+
     it('a body that is not JSON shows its first differing line, and its round keeps only a bounded sample', async () => {
         const env = new FakeEnvironmentRuntime(SCENARIOS);
         const claims = await shopClaims(env);
@@ -171,9 +192,9 @@ describe('replay evidence (EVIDENCE-CAPTURE-DESIGN step 1)', () => {
         }) as StepRunner;
         const { responseDiff } = await replayProbe({ run: RUN, index: 0, probe, claims, pinnedImageId: 'img-shop-1', env, step: recording });
         expect(responseDiff).toEqual({ fields: [{ path: 'line 4', base: '"Cart is empty"', pr: '"Internal error"' }], truncated: false });
-        // Only the first healthy round of each side keeps text, and at most 200 lines of it.
+        // Only the first two healthy rounds of each side keep text, and at most 200 lines of it.
         const kept = steps.filter((o) => o?.text);
-        expect(kept).toHaveLength(2);
+        expect(kept.map((o) => `${o.gate.side}:${o.gate.round}`).sort()).toEqual(['base:1', 'base:2', 'pr:1', 'pr:2']);
         expect(kept.every((o) => o.text.lines.length === 200 && o.text.truncated)).toBe(true);
     });
 

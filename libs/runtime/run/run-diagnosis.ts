@@ -236,6 +236,9 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             const notBooted = i.uncovered?.find((u) => u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService);
             if (notBooted?.notBootedService)
                 return { verdict: partly, cause: 'partly_tested', causeText: `files of the \`${notBooted.notBootedService}\` service changed, and this environment does not boot it`, fix: 'Turn it on in the setup file (the compose profile that switches it off) to test it.' };
+            // The Run's time ended with checks left: what was decided stands, and a rerun alone would end the same way.
+            if (i.timeoutCause === 'ran_too_long')
+                return { verdict: partly, cause: 'ran_too_long', causeText: 'the Run reached its time limit before every check played, so only the checks it finished are reported', fix: 'Open the phase bar to see which phase took the time; a slow boot or many browser checks are the usual cause.' };
             return { verdict: partly, cause: 'partly_tested', causeText: nothing ? 'no entry point of the pull request had a check that compared both versions' : 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }
         case 'nothing_to_test':

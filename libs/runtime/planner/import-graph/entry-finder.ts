@@ -100,10 +100,12 @@ export interface Facts {
     exports: Map<string, string>;
     reexports: ReexportFact[];
     imports: ImportFact[];
-    /** `.use(prefix?, ref)`: a router mounted under a prefix. */
-    uses: { prefix: string; ref: string }[];
+    /** `on.use(prefix?, ref)`: a router mounted under a prefix; `on` absent when the receiver is not a plain name. */
+    uses: { on?: string; prefix: string; ref: string }[];
     /** `METHOD /path` of each route call or decorated method to the names its handler mentions. */
     routes: Map<string, Set<string>>;
+    /** The same route calls apart by the router they are declared on (undefined: not a plain name): one file may hold several, each mounted elsewhere. */
+    routers: Map<string, Map<string | undefined, Set<string>>>;
     httpExports: { name: string; region?: string; refs: Set<string> }[];
     /** Objects and classes that hold named members (`const U = { a() {} }`, `class U { a() {} }`, `export default { a() {} }`): container to its member names. */
     containers: Map<string, Container>;
@@ -198,7 +200,7 @@ function regionOf(init: ts.Node, source: string): string | undefined {
 
 /** What the code of one file says about names, imports, routes and Firebase exports. Never throws. */
 export function parseFacts(path: string, text: string): Facts {
-    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), httpExports: [], containers: new Map(), injected: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
+    const facts: Facts = { fns: new Map(), exports: new Map(), reexports: [], imports: [], uses: [], routes: new Map(), routers: new Map(), httpExports: [], containers: new Map(), injected: new Map(), opaque: /\bmodule\.exports\b|(^|[^\w.])exports\.\w+\s*=/.test(text) };
     let sf: ts.SourceFile;
     try {
         sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kindOf(path));
@@ -282,14 +284,19 @@ export function parseFacts(path: string, text: string): Facts {
         if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
             const method = n.expression.name.text;
             const first = stringOf(n.arguments[0]);
+            const on = ts.isIdentifier(n.expression.expression) ? n.expression.expression.text : undefined;
             if (HTTP_METHODS.has(method) && first?.startsWith('/')) {
                 const key = `${method.toUpperCase()} ${first}`;
+                const byRouter = facts.routers.get(key) ?? new Map<string | undefined, Set<string>>();
+                const own = byRouter.get(on) ?? new Set<string>();
+                n.arguments.slice(1).forEach((a) => refsOf(a, own));
+                facts.routers.set(key, byRouter.set(on, own));
                 const refs = facts.routes.get(key) ?? new Set<string>();
-                n.arguments.slice(1).forEach((a) => refsOf(a, refs));
+                own.forEach((name) => refs.add(name));
                 facts.routes.set(key, refs);
             } else if (method === 'use' && n.arguments.length) {
                 const last = n.arguments[n.arguments.length - 1];
-                if (ts.isIdentifier(last)) facts.uses.push({ prefix: first ?? '', ref: last.text });
+                if (ts.isIdentifier(last)) facts.uses.push({ ...(on ? { on } : {}), prefix: first ?? '', ref: last.text });
             }
         }
         ts.forEachChild(n, visit);
@@ -681,8 +688,12 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
         const precise = seed ? paths.map((chain) => followNames(chain, chainFacts(chain), seed, input.resolve, input.bindings, true)) : undefined;
         const rf = factsOf(r);
         const serving = await servingOf(r, input, load, factsOf, outOfTime);
-        for (const declared of routes) {
-            const refs = rf?.routes.get(declared);
+        // A route declared on two routers of the file is two routes: each has its own handler and its own mount.
+        const placed = routes.flatMap((declared) => {
+            const byRouter = rf?.routers.get(declared);
+            return byRouter?.size ? [...byRouter].map(([router, refs]) => ({ declared, refs, router })) : [{ declared, refs: rf?.routes.get(declared), router: undefined }];
+        });
+        for (const { declared, refs, router } of placed) {
             // yes: any path carries a changed name to the handler. no: every path is dead or misses it and none is opaque. Else unknown.
             let live: string[] | undefined;
             let sure = true;
@@ -698,9 +709,10 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
             const calls: CallsChanged = !followed || !refs ? 'unknown' : live ? 'yes' : sure && !capped ? 'no' : 'unknown';
             if (calls === 'yes' && precise?.some((got) => got && [...refs!].some((n) => got.names.has(n)))) preciseYes.add(`${r} ${declared}`);
             const chain = live ?? paths[0];
-            const mount = serving?.mounts ?? '';
+            const own = rf && router ? withinFile(rf, router) : { root: undefined, prefix: '' };
+            const mount = serving?.mountOf(own.root);
             const [method, path] = [declared.slice(0, declared.indexOf(' ')), declared.slice(declared.indexOf(' ') + 1)];
-            const served = serving ? joinRoute(mount, path) : path;
+            const served = mount !== undefined || own.prefix ? joinRoute(mount ?? '', own.prefix, path) : path;
             out.push({
                 declared,
                 route: `${method} ${served}`,
@@ -708,7 +720,7 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
                 hops: live ? live.length - 1 : up.get(r)!.hops,
                 chain: serving ? [...chain, ...serving.chain.slice(1)] : chain,
                 calls,
-                ...(serving?.fn ? { function: serving.fn, urlPath: `/${input.project ?? '<project>'}/${serving.fn.region}/${serving.fn.exportName}${served === '/' ? '' : served}` } : {}),
+                ...(serving?.fn && mount !== undefined ? { function: serving.fn, urlPath: `/${input.project ?? '<project>'}/${serving.fn.region}/${serving.fn.exportName}${served === '/' ? '' : served}` } : {}),
             });
         }
     }
@@ -723,10 +735,40 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
 }
 
 interface Serving {
-    /** Mount prefixes between the route file and the app, outermost first, joined. */
-    mounts: string;
+    /**
+     * The mount prefixes between a router of the route file and the app, outermost first, joined. Undefined when the
+     * file above imports other routers of the file and not this one: it is mounted somewhere this walk did not go, and
+     * no prefix is better than another router's.
+     */
+    mountOf: (root: string | undefined) => string | undefined;
     chain: string[];
     fn?: { file: string; exportName: string; region: string };
+}
+
+/** The most routers of one file mounted inside each other that are followed. */
+const NESTED_ROUTERS = 5;
+
+/** A router followed up the `.use` calls of its own file: the router no other one there mounts, and the prefixes on the way. */
+function withinFile(facts: Facts, router: string): { root: string; prefix: string } {
+    let [root, prefix] = [router, ''];
+    for (let i = 0; i < NESTED_ROUTERS; i++) {
+        const use = facts.uses.find((u) => u.ref === root && u.on !== undefined && u.on !== root);
+        if (!use) break;
+        [root, prefix] = [use.on!, joinRoute(use.prefix, prefix)];
+    }
+    return { root, prefix };
+}
+
+const exportedNames = (facts: Facts | undefined, local: string) => new Set([...(facts?.exports ?? [])].filter(([, l]) => l === local).map(([name]) => name));
+
+/** The names a file gives, through its re-exports, to what another exports under `names`; undefined when it re-exports none of it by name. */
+function reexportedNames(facts: Facts, from: (spec: string) => boolean, names: Set<string>): Set<string> | undefined {
+    const out = new Set<string>();
+    for (const re of facts.reexports.filter((x) => from(x.spec))) {
+        if (re.kind === 'star') names.forEach((n) => out.add(n));
+        else re.names?.filter((n) => names.has(n.imported)).forEach((n) => out.add(n.exported));
+    }
+    return out.size ? out : undefined;
 }
 
 /** The Firebase function that serves a route file's router, through the mounts between them. */
@@ -739,19 +781,31 @@ async function servingOf(route: string, input: FindEntriesInput, load: (p: Itera
     if (!fnFile || outOfTime()) return undefined;
     const chain = chainTo(fnFile, up);
     await load(chain);
-    const mounts: string[] = [];
-    for (let i = 0; i + 1 < chain.length; i++) {
-        const parent = factsOf(chain[i + 1]);
-        const locals = new Set((parent?.imports ?? []).filter((imp) => input.resolve(imp.spec, chain[i + 1]) === chain[i]).map((imp) => imp.local));
-        mounts.unshift(parent?.uses.find((u) => locals.has(u.ref))?.prefix ?? '');
-    }
+    const mountOf = (router: string | undefined): string | undefined => {
+        const mounts: string[] = [];
+        // The names the file below exports the router under; empty when they are not known, and then any import of that file counts.
+        let names = router ? exportedNames(factsOf(chain[0]), router) : new Set<string>();
+        for (let i = 0; i + 1 < chain.length; i++) {
+            const parent = factsOf(chain[i + 1]);
+            const from = (spec: string) => input.resolve(spec, chain[i + 1]) === chain[i];
+            const imports = (parent?.imports ?? []).filter((imp) => from(imp.spec));
+            const own = imports.filter((imp) => !names.size || imp.imported === '*' || names.has(imp.imported));
+            if (imports.length && !own.length) return undefined;
+            const locals = new Set(own.map((imp) => imp.local));
+            const use = parent?.uses.find((u) => locals.has(u.ref));
+            const above = parent && use?.on ? withinFile(parent, use.on) : undefined;
+            mounts.unshift(joinRoute(above?.prefix ?? '', use?.prefix ?? ''));
+            names = parent && above ? exportedNames(parent, above.root) : ((parent && reexportedNames(parent, from, names)) ?? new Set());
+        }
+        return joinRoute(...mounts);
+    };
     const ff = factsOf(fnFile);
     if (!ff?.httpExports.length) return undefined;
     const prev = chain.length > 1 ? chain[chain.length - 2] : undefined;
     const locals = new Set((ff.imports ?? []).filter((imp) => prev && input.resolve(imp.spec, fnFile) === prev).map((imp) => imp.local));
     const exp = ff.httpExports.find((e) => [...e.refs].some((r) => locals.has(r))) ?? ff.httpExports[0];
     const exportName = await exportedAs(fnFile, exp.name, input, load, factsOf, outOfTime);
-    return { mounts: joinRoute(...mounts), chain, fn: { file: fnFile, exportName, region: exp.region ?? 'us-central1' } };
+    return { mountOf, chain, fn: { file: fnFile, exportName, region: exp.region ?? 'us-central1' } };
 }
 
 /**

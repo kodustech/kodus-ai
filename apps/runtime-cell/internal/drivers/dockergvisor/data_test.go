@@ -27,14 +27,37 @@ func recipeDir(t *testing.T, reset string) string {
 
 // Only a recipe that keeps its data in named volumes bakes them.
 func TestDataKeysFollowTheRecipe(t *testing.T) {
-	keys, err := dataKeys([]byte(dataCompose), recipeDir(t, "snapshot"))
-	if err != nil || strings.Join(keys, ",") != "pgdata" {
-		t.Fatalf("snapshot recipe: %v %v", keys, err)
+	for _, reset := range []string{"snapshot", "data-only"} {
+		keys, err := dataKeys([]byte(dataCompose), recipeDir(t, reset))
+		if err != nil || strings.Join(keys, ",") != "pgdata" {
+			t.Fatalf("%s recipe: %v %v", reset, keys, err)
+		}
 	}
 	for _, reset := range []string{"", "recreate", "reseed"} {
 		if keys, err := dataKeys([]byte(dataCompose), recipeDir(t, reset)); err != nil || len(keys) != 0 {
 			t.Errorf("reset %q baked data %v %v", reset, keys, err)
 		}
+	}
+}
+
+// A claim on the bake skips data.seed, and the seed may be the PR's own: a
+// data-only recipe with one keeps starting empty and seeding.
+func TestADataOnlyRecipeWithASeedIsNotBaked(t *testing.T) {
+	for _, tc := range []struct{ name, file, data, want string }{
+		{"no seed", dataCompose, "migrate: ./migrate", "pgdata"},
+		{"no seed and state of the app's own", dataCompose, "after_reset: ./clear", "pgdata"},
+		{"no named volume", "services:\n  db:\n    image: postgres:16\n", "migrate: ./migrate", ""},
+		{"a SQL seed", dataCompose, "seed: { service: db, sql: seed.sql }", ""},
+		{"a seed command", dataCompose, "seed: npm run seed", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, recipe.Path), "version: 1\ndata: { reset: data-only, "+tc.data+" }\n")
+			keys, err := dataKeys([]byte(tc.file), dir)
+			if err != nil || strings.Join(keys, ",") != tc.want {
+				t.Fatalf("keys %v %v, want %q", keys, err, tc.want)
+			}
+		})
 	}
 }
 

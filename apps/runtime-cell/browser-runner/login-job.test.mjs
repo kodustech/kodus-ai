@@ -8,7 +8,7 @@ import { JobError } from './job-error.mjs';
 
 const EMAIL = 'qa@example.test';
 const PASSWORD = 'synthetic-pass-0001';
-const ORIGIN = 'http://app.kody.internal:3000';
+const ORIGIN = 'http://app.localhost:3000';
 const base = (extra = {}) => ({
     mode: 'login', origin: ORIGIN, viewport: { width: 800, height: 600 }, timeoutMs: 30000, signedIn: undefined,
     script: { steps: [{ goto: '/login' }, { fill: ['#email', EMAIL] }, { fill: ['#password', PASSWORD] }, { click: 'button' }], signedIn: '#menu' },
@@ -31,10 +31,10 @@ function fakeChromium({ elements, signedIn = true, requests = [] }) {
             waitFor: async () => { if (sel === '#menu' && !signedIn) throw new Error('never'); },
         }) }),
     };
-    const context = { newPage: async () => page, storageState: async (opts) => { calls.storageOptions = opts; return { cookies: [{ name: 's', value: 'v', domain: 'app.kody.internal' }], origins: [] }; } };
+    const context = { newPage: async () => page, storageState: async (opts) => { calls.storageOptions = opts; return { cookies: [{ name: 's', value: 'v', domain: 'app.localhost' }], origins: [] }; } };
     return { calls, chromium: { launch: async () => ({ newContext: async (o) => { calls.contextOptions = o; return context; }, close: async () => { calls.closed = true; } }) } };
 }
-const install = async () => ({ check() {}, bindPage() {}, async finish() {} });
+const install = async () => ({ check() {}, bindPage() {}, retire() {} });
 const req = (url, authorization) => ({ url: () => url, headers: () => (authorization ? { authorization } : {}) });
 const inputs = { '#email': { tag: 'input', type: 'email' }, '#password': { tag: 'input', type: 'password' } };
 
@@ -103,7 +103,7 @@ test('the Authorization kept is the session\'s: never a guest token sent before 
 });
 
 test('an IndexedDB too large for the cell loses its largest database, and the signed-in user stays', async () => {
-    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login-job.mjs');
+    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login.mjs');
     const auth = { name: 'firebaseLocalStorageDb', stores: [{ name: 'firebaseLocalStorage', records: [{ value: { uid: 'synthetic-uid-0001' } }] }] };
     const big = { cookies: [{ name: 's', value: 'v' }], origins: [{ origin: ORIGIN, localStorage: [], indexedDB: [auth, { name: 'cache', stores: [{ name: 'x', records: [{ value: 'x'.repeat(MAX_STATE_WITH_INDEXEDDB) }] }] }] }] };
     const asked = [];
@@ -117,7 +117,7 @@ test('an IndexedDB too large for the cell loses its largest database, and the si
 // The cell reads session.json up to a size in bytes: a state under the bound in characters but over it in UTF-8 bytes
 // (non-ASCII IndexedDB content) is trimmed too.
 test('the IndexedDB bound counts UTF-8 bytes, not characters', async () => {
-    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login-job.mjs');
+    const { sessionState, MAX_STATE_WITH_INDEXEDDB } = await import('./login.mjs');
     const value = '\u4f1a\u8a71'.repeat(190000);
     const big = { cookies: [{ name: 's', value: 'v' }], origins: [{ origin: ORIGIN, localStorage: [], indexedDB: [{ name: 'cache', stores: [{ name: 'x', records: [{ value }] }] }] }] };
     assert.ok(JSON.stringify(big).length <= MAX_STATE_WITH_INDEXEDDB && Buffer.byteLength(JSON.stringify(big)) > MAX_STATE_WITH_INDEXEDDB);
@@ -129,7 +129,7 @@ test('the sign-in context follows redirects to the claim, and a redirect elsewhe
     const { NetworkPolicyError } = await import('./network-guard.mjs');
     let given;
     let denied = false;
-    const guard = async (_ctx, opts) => { given = opts; return { check() { if (denied) throw new NetworkPolicyError('redirect'); }, bindPage() {}, async finish() {} }; };
+    const guard = async (_ctx, opts) => { given = opts; return { check() { if (denied) throw new NetworkPolicyError('redirect'); }, bindPage() {}, retire() {} }; };
     const { chromium } = fakeChromium({ elements: inputs });
     await runLogin(checkLoginJob(job()), { chromium, install: guard });
     assert.equal(given.followRedirects, true);
