@@ -47,7 +47,7 @@ describe('a key only one side answers, inside a field whose values vary', () => 
     // Seen live: a list with new ids each round is one masked field, and the key a PR added to every item was "same result".
     const list = (side: 'base' | 'pr', round: number, items: string) => step(side, round, { status: '200', 'json.data': items });
     const base = (more = '') => [1, 2].map((r) => list('base', r, `[{"id":"b${r}","label":"x"${more}}]`));
-    const both = (items: string) => [1, 2].map((r) => list('pr', r, items.replace('$', `p${r}`)));
+    const both = (items: string) => [1, 2].map((r) => list('pr', r, items.replaceAll('$', `p${r}`)));
 
     it('is a difference once it repeats, added or dropped', () => {
         const added = both('[{"id":"$","label":"x","lastSend":null}]');
