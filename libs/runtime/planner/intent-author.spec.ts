@@ -1,6 +1,7 @@
 import type { PlannedProbe } from '@libs/runtime/contracts/run-plan';
 
 import {
+    authorQuoteOf,
     checkIntentProbes,
     hasStatedIntent,
     isAboutTests,
@@ -9,6 +10,7 @@ import {
     type IntentAuthorInput,
     intentRepairMessage,
     pageTemplatesOf,
+    quotesProblem,
     requestTemplatesOf,
     servedRoutesOf,
     withRepairedProbes,
@@ -638,6 +640,54 @@ describe('a sentence about the problem the PR fixes is never asserted', () => {
     it('tells the author so', () => {
         const [system] = intentAuthorMessages(input());
         expect(system.content).toMatch(/Never quote a sentence about the problem the pull request fixes/);
+    });
+});
+
+// Seen live: a PR writes its decision and the new flow under "Motivação" and "Contexto". The classifier quoted them for the
+// change it saw, every quote was refused as the problem, and five intended changes were published as regressions.
+describe('a quote that explains a measured difference', () => {
+    const text = [
+        '## Motivação',
+        '',
+        '- Cinco pedidos ficaram parados: a loja não confirmou.',
+        '- Decisão de produto (23/12): a regra que a loja pede vale sempre. O teste vira um aviso.',
+        '',
+        '## Contexto',
+        '',
+        'Hoje o pedido espera a loja confirmar.',
+        'A regra espera o teste.',
+        '```mermaid',
+        '  A[Loja pede a regra] --> B[Regra vale na hora, na mesma transação do pedido]',
+        '```',
+        '',
+        '| Resultado | Antes | Agora |',
+        '| --- | --- | --- |',
+        '| Melhor | Passava a valer depois do teste | Vale desde o pedido |',
+        '',
+        '## Summary',
+        '',
+        '| Case | Before | After |',
+        '|---|---|---|',
+        '| `store` missing | answers **500** to the store | answers 404 with the reason |',
+    ].join('\n');
+    const explains = (quote: string) => authorQuoteOf({ quote, source: 'description' }, [{ source: 'description', text }]) !== undefined;
+
+    it.each(['a regra que a loja pede vale sempre.', 'Regra vale na hora, na mesma transação do pedido', 'Vale desde o pedido', 'answers 404 with the reason'])('may be %j', (quote) => {
+        expect(explains(quote)).toBe(true);
+    });
+
+    it.each(['Cinco pedidos ficaram parados: a loja não confirmou.', 'Hoje o pedido espera a loja confirmar.', 'Passava a valer depois do teste', 'answers **500** to the store'])(
+        'is never the problem: %j',
+        (quote) => {
+            expect(explains(quote)).toBe(false);
+        },
+    );
+
+    it('asserts nothing from the context or the motivation, but the "after" column', () => {
+        expect(quotesProblem('Regra vale na hora, na mesma transação do pedido', text)).toBe(true);
+        expect(quotesProblem('a regra que a loja pede vale sempre.', text)).toBe(true);
+        expect(quotesProblem('Vale desde o pedido', text)).toBe(false);
+        expect(quotesProblem('answers **500** to the store', text)).toBe(true);
     });
 });
 

@@ -454,21 +454,47 @@ const sectionOf = (line: string) => {
 /** A line that opens with a bold label of its own ("**Problem:** the modal..."): the label of that line only. */
 const inlineLabelOf = (line: string) => /^\s*(?:[-*+]\s+|\d+[.)]\s+)?\*\*([^*]+?):?\*\*\s*:?\s*\S/.exec(line)?.[1].replace(/[:*_`]/g, '').trim();
 export const reportsObservedProblem = (sentence: string) => OBSERVED_BEFORE.test(sentence) || (CURRENTLY.test(sentence) && !STAYS.test(sentence));
-/** The quote reports what was observed before the PR, or sits in a section (or behind a label) of its source about the problem. */
-export function quotesProblem(quoted: string, raw: string | undefined): boolean {
+/** Headings that hold the design as often as the bug: what is under them is the problem only when it says so. */
+const CONTEXT_HEADING = /^(?:context(?:o)?|background)$/i;
+/** Under a context heading, words of how it is today or was. */
+const TODAY = /\b(?:today|nowadays|until now|previously|formerly|used to|hoje|at[eé] (?:agora|hoje)|anteriormente|antes)\b/i;
+/** Under a motivation or problem heading, a sentence that opens a decision ("Product decision (12/23): the rule always holds"). */
+const DECISION = /\b(?:decision|decided|decis[ãa]o|decidimos|decidiu-se)\b/i;
+const OLD_COLUMN = /^(?:before|old|today|current(?:ly)?|main|antes|hoje|atual(?:mente)?|como era)$/i;
+const NEW_COLUMN = /^(?:after|now|new|this pr|depois|agora|novo|nova|com este pr|como fica)$/i;
+const cellsOf = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => normalized(c.replace(/[*_`]/g, '')));
+
+/**
+ * The quote reports what was observed before the PR, or sits in a section (or behind a label) of its source about the
+ * problem, or in the "before" column of a table; the "after" column states what the PR does, whatever the section.
+ * `explains`: the quote is asked for to explain a difference that was measured, not to assert one. A context section then
+ * counts as the problem only where it speaks of today, and a decision under the motivation counts as asked for.
+ */
+export function quotesProblem(quoted: string, raw: string | undefined, opts: { explains?: boolean } = {}): boolean {
     if (reportsObservedProblem(quoted)) return true;
     let section: string | undefined;
+    let header: string[] | undefined;
+    let previous = '';
     for (const line of (raw ?? '').split('\n')) {
         const opened = sectionOf(line);
+        if (/^\s*\|?\s*:?-{3,}/.test(line) && previous.includes('|')) header = cellsOf(previous);
+        else if (!line.includes('|')) header = undefined;
+        previous = line;
         if (opened !== undefined) {
             section = opened;
             continue;
         }
         const text = normalized(line);
         if (!text.includes(quoted)) continue;
+        const column = header?.[cellsOf(line).findIndex((c) => c.includes(normalized(quoted.replace(/[*_`]/g, ''))))];
+        if (column !== undefined && OLD_COLUMN.test(column)) return true;
+        if (column !== undefined && NEW_COLUMN.test(column)) continue;
+        const sentences = text.split(/(?<=[.;!?])\s+/).filter((sentence) => sentence.includes(quoted));
+        if (sentences.some(reportsObservedProblem)) return true;
         const label = inlineLabelOf(line) ?? section;
-        if (label !== undefined && PROBLEM_HEADING.test(label)) return true;
-        if (text.split(/(?<=[.;!?])\s+/).some((sentence) => sentence.includes(quoted) && reportsObservedProblem(sentence))) return true;
+        if (label === undefined || !PROBLEM_HEADING.test(label)) continue;
+        if (!opts.explains) return true;
+        if (CONTEXT_HEADING.test(label) ? sentences.some((x) => TODAY.test(x)) || TODAY.test(quoted) : !sentences.length || !sentences.every((x) => DECISION.test(x))) return true;
     }
     return false;
 }
@@ -828,10 +854,15 @@ export function withRepairedProbes(text: string, checked: CheckedIntentProbes, r
 const CiteSchema = z.object({ quote: z.string(), source: z.string() });
 
 /** Why a quote found in its source still states nothing the PR makes the app do: it is about the PR's tests or how it was verified, or about the problem it fixes. */
-function quoteProblem(at: string, { quote, source }: { quote: string; source: string }, rawSources: ReadonlyMap<string, string>): string | undefined {
+function quoteProblem(
+    at: string,
+    { quote, source }: { quote: string; source: string },
+    rawSources: ReadonlyMap<string, string>,
+    opts: { explains?: boolean } = {},
+): string | undefined {
     const quoted = normalized(quote);
     if (quotesTests(quoted, rawSources.get(source))) return `${at}: the quote is about the pull request's tests or how it was verified, not what the app does`;
-    return quotesProblem(quoted, rawSources.get(source)) ? `${at}: the quote describes the problem the pull request fixes, not what it makes the app do` : undefined;
+    return quotesProblem(quoted, rawSources.get(source), opts) ? `${at}: the quote describes the problem the pull request fixes, not what it makes the app do` : undefined;
 }
 
 /** Why a probe's quote or source fails its guard: a source the PR does not give, or a quote not in it. */
@@ -860,7 +891,7 @@ export function authorQuoteProblem(cite: { quote: string; source: string }, sour
     const held = { ...cite, quote: heldQuoteOf(cite, sources) };
     const texts = new Map(sources.map((s) => [s.source, normalized(s.text)]));
     if (isDeniedBefore(held.quote, texts.get(cite.source) ?? '')) return `intent: the ${cite.source} denies the quote right before it`;
-    return citeProblem('intent', held, texts) ?? quoteProblem('intent', held, new Map(sources.map((s) => [s.source, s.text])));
+    return citeProblem('intent', held, texts) ?? quoteProblem('intent', held, new Map(sources.map((s) => [s.source, s.text])), { explains: true });
 }
 
 /**
