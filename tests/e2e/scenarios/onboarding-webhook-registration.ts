@@ -1,4 +1,54 @@
-import type { RunContext, Scenario, WebhookInfo } from "../lib/types.js";
+import { logger } from "../lib/log.js";
+import type {
+    Provider,
+    RunContext,
+    Scenario,
+    WebhookInfo,
+} from "../lib/types.js";
+
+const log = logger("webhook-registration");
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export interface WebhookProbeResult {
+    accepted: boolean;
+    attempts: number;
+    /** The provider's own answer to the last refused attempt. */
+    refusal?: string;
+}
+
+// Kodus stores why a provider refused a webhook in its database only, and the
+// VM dies with it. Creating the same hook directly gets the provider's answer
+// into the run log.
+//
+// Only a URL the provider cannot resolve is worth waiting for: the tunnel's
+// hostname is minutes old when it is first used. Any other refusal (token
+// scope, hook cap) is final and returns at once.
+export async function probeWebhookUrl(
+    provider: Pick<Provider, "createWebhook" | "deleteWebhook">,
+    url: string,
+    opts: { attempts?: number; intervalMs?: number } = {},
+): Promise<WebhookProbeResult> {
+    const maxAttempts = opts.attempts ?? 10;
+    let refusal: string | undefined;
+    for (let attempt = 1; ; attempt += 1) {
+        let hook: { id: string } | undefined;
+        try {
+            hook = await provider.createWebhook(url);
+        } catch (error) {
+            refusal = error instanceof Error ? error.message : String(error);
+            log.warn(`probe ${attempt}/${maxAttempts} refused: ${refusal}`);
+        }
+        if (hook) {
+            await provider.deleteWebhook(hook.id);
+            return { accepted: true, attempts: attempt, refusal };
+        }
+        if (!/resolution failed/i.test(refusal ?? "") || attempt >= maxAttempts) {
+            return { accepted: false, attempts: attempt, refusal };
+        }
+        await sleep(opts.intervalMs ?? 30_000);
+    }
+}
 
 // Validates the core onboarding wiring: after Kodus completes the
 // auth-integration + repositories + finish-onboarding flow for a given
@@ -42,7 +92,8 @@ export const onboardingWebhookRegistration: Scenario = {
         // adding free/trial here would just duplicate the gate.
         license: ["paid", "license-paid"],
     },
-    timeoutSec: 120,
+    // 120s for onboarding, plus the wait for the tunnel URL to resolve.
+    timeoutSec: 480,
     async run(ctx: RunContext) {
         ctx.assert(ctx.tenant, "scenario requires a tenant");
 
@@ -82,14 +133,42 @@ export const onboardingWebhookRegistration: Scenario = {
         });
         await ctx.kodus.finishOnboarding(session, repo);
 
-        const after = await ctx.provider.listWebhooks();
-        const kodusHooks = after.filter(matchesKodus);
+        let after = await ctx.provider.listWebhooks();
+        let kodusHooks = after.filter(matchesKodus);
+        let probeNote = "";
+
+        const tunnelUrl = ctx.target.tunnelUrl;
+        if (kodusHooks.length === 0 && tunnelUrl) {
+            const probe = await probeWebhookUrl(
+                ctx.provider,
+                `${tunnelUrl}${expectedPath}`,
+            );
+            if (!probe.accepted) {
+                probeNote = ` Creating the same webhook directly was refused too: ${probe.refusal}`;
+            } else if (probe.attempts === 1) {
+                probeNote =
+                    " Creating the same webhook directly worked at once, so the provider accepts it.";
+            } else {
+                // The refusal cleared while we waited. Kodus does not retry by
+                // itself, so save the selection again and assert on that.
+                log.warn(
+                    `provider accepted the tunnel URL after ${probe.attempts} attempts; registering the repo again`,
+                );
+                probeNote = ` The provider first refused the URL (${probe.refusal}), then accepted it; Kodus still registered none.`;
+                await ctx.kodus.registerRepo(session, { forceRecreate: true });
+                for (let i = 0; i < 12 && kodusHooks.length === 0; i += 1) {
+                    await sleep(5_000);
+                    after = await ctx.provider.listWebhooks();
+                    kodusHooks = after.filter(matchesKodus);
+                }
+            }
+        }
 
         ctx.assert(
             kodusHooks.length > 0,
             `Kodus did not register a webhook on ${ctx.provider.name} after onboarding. ` +
                 `Expected ≥1 hook with URL containing '${expectedPath}', found ${after.length} hooks total, ` +
-                `${kodusHooks.length} matching. URLs: ${JSON.stringify(after.map((h) => h.url))}`,
+                `${kodusHooks.length} matching. URLs: ${JSON.stringify(after.map((h) => h.url))}.${probeNote}`,
         );
 
         const active = kodusHooks.filter((h) => h.active);
