@@ -68,7 +68,7 @@ describe('a page text that varies with the clock it shows', () => {
     });
 
     it('is the same when the line comes and goes on the PR', () => {
-        expect(decide([...main('Plan'), page('pr', 1, 'Plan\nSyncing\nRenews Friday, 01/01, at 00:36'), page('pr', 2, 'Plan\nRenews Friday, 01/01, at 00:36')])).not.toMatchObject({ verdict: 'finding' });
+        expect(decide([...main('Plan'), page('pr', 1, 'Plan\nSyncing\nRenews Friday, 01/01, at 00:36'), page('pr', 2, 'Plan\nRenews Friday, 01/01, at 00:36')])).toMatchObject({ verdict: 'not_reproduced' });
     });
 });
 
