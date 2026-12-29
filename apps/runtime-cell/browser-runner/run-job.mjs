@@ -72,6 +72,17 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if (url.origin !== app.origin || files.has(key) || files.size >= MAX_FILES) return;
         files.set(key, { type: request.resourceType(), method: record.method, url: url.origin + url.pathname, status, at: record.at });
     };
+    // The page's main document was replaced: Chromium drops what the old page still had in flight and Playwright may never
+    // say how it ended, so an image asked for just before a "goto" lost the whole round.
+    const leave = (navigation) => {
+        for (const tracked of kept) {
+            if (tracked.settled || tracked.left || tracked.request === navigation) continue;
+            tracked.left = true; pending--;
+        }
+    };
+    const replacesPage = (request, status) => {
+        try { return status !== 204 && status !== 205 && request.isNavigationRequest() && request.frame().parentFrame() === null; } catch { return false; }
+    };
     const onRequest = (request) => {
         if (stopped) return;
         const method = request.method();
@@ -82,7 +93,7 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         if ((!file && measured >= MAX_NETWORK) || kept.size >= MAX_TRACKED || method.length > 16 || url.length > 2_048) { truncated = true; return; }
         const record = { method, url, at: now(), complete: false };
         activityAt = record.at; pending++;
-        const tracked = { record, file, settled: false, request };
+        const tracked = { record, file, settled: false, left: false, request };
         if (!file) measured++;
         kept.add(tracked); requests.set(request, tracked);
     };
@@ -92,12 +103,13 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         activityAt = now();
         const status = response.status();
         if (tracked && Number.isInteger(status) && status >= 100 && status <= 599) tracked.status = status;
+        if (replacesPage(response.request(), status)) leave(response.request());
     };
     const onFinished = (request) => {
         if (stopped) return;
         const tracked = requests.get(request);
         if (!tracked || tracked.settled) return;
-        tracked.settled = true; pending--; activityAt = now();
+        tracked.settled = true; if (!tracked.left) pending--; activityAt = now();
         if (tracked.status === undefined) return;
         if (tracked.file && tracked.status < 400) { kept.delete(tracked); served(tracked); return; }
         Object.assign(tracked.record, { complete: true, status: tracked.status, ms: Math.max(0, now() - tracked.record.at) });
@@ -106,11 +118,11 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
     const onFailed = (request) => {
         if (stopped) return;
         const tracked = requests.get(request);
-        if (tracked && !tracked.settled) { tracked.settled = true; pending--; activityAt = now(); }
+        if (tracked && !tracked.settled) { tracked.settled = true; if (!tracked.left) pending--; activityAt = now(); }
         if (!tracked) return;
         tracked.record.complete = false; delete tracked.record.status; delete tracked.record.ms;
         // The guard aborted it (and counts it), or the page gave it up while the guard still fetched it: not measured, so not held.
-        if (unmeasured(request)) kept.delete(tracked);
+        if (tracked.left || unmeasured(request)) kept.delete(tracked);
     };
     context.on('request', onRequest);
     context.on('response', onResponse);
@@ -122,10 +134,11 @@ function observeNetwork(context, now, origin, unmeasured = () => false) {
         context.off('requestfinished', onFinished); context.off('requestfailed', onFailed);
         // A subresource the guard aborted without a denial (failed, timed out, still in flight) is counted by the guard,
         // not measured here: the page never got it, and it must not make the round's network incomplete. Nor must one the
-        // page sent after its last step (a dashboard keeps calling its API) that had no time to be answered. One sent
-        // before that and never settled is the app's own silence: the round stays incomplete.
+        // page sent after its last step (a dashboard keeps calling its API) that had no time to be answered, nor one of a
+        // page a later navigation replaced (leave). One sent before the last step by the page still open, and never
+        // settled, is the app's own silence: the round stays incomplete.
         const late = ({ request, record, settled }) => !settled && record.at >= endingAt && !request.isNavigationRequest?.();
-        const over = (tracked) => { try { return late(tracked) || unmeasured(tracked.request); } catch { return false; } };
+        const over = (tracked) => { try { return late(tracked) || (tracked.left && !tracked.settled) || unmeasured(tracked.request); } catch { return false; } };
         const network = [...kept].filter((tracked) => !over(tracked)).map(({ record }) => record);
         if (network.length > MAX_NETWORK) { network.length = MAX_NETWORK; truncated = true; }
         const servedFiles = [...files.values()].sort((a, b) => fileRank(a) - fileRank(b)).slice(0, MAX_SERVED_FILES).map(({ type: _, ...file }) => file);
