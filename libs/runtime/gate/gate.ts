@@ -175,6 +175,8 @@ const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
 export const handlerNotReachedStatus = (reason: string): string | undefined =>
     reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
+/** Reason of a screen whose text is equal and whose pictures were never compared: what the picture alone shows may have changed. */
+export const SCREENSHOT_NOT_COMPARED = 'the text and steps are the same, but the screenshots of the two sides could not be compared, so a change only the picture shows would be missed';
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 /** The start of the reason of a browser probe every round stopped at the same step for an element that never came. */
 export const BROWSER_STOPPED_ON_THE_WAY = 'the browser could not go on, on either side: what a step needs was not on the page, or something was over it';
@@ -523,6 +525,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
     for (const s of [...base, ...pr]) Object.keys(s.fields).forEach((f) => fields.add(f));
     const rounds = [...base, ...pr];
     const stepsAgree = rounds.every((s) => s.fields.steps === base[0].fields.steps);
+    const notCompared = [...fields].some((f) => isMeasureField(f) && base.some((s) => f in s.fields) && pr.some((s) => !(f in s.fields)));
     for (const f of [...fields]) if (isMeasureField(f) && (!stepsAgree || rounds.some((s) => !(f in s.fields)))) fields.delete(f);
     const isBackground = isBackgroundOf(rounds);
     // A page that logs errors on every round of both sides logs another number of them each time: 95 and then 94 is no behavior.
@@ -691,6 +694,7 @@ function decideRounds(steps: GateStep[], opts: GateOptions, note: { coldStart: A
         if (rounds.every((s) => emptyJsonAnswer(s.fields))) {
             return verdict('inconclusive', `${EMPTY_ON_BOTH_SIDES}: give it data its request selects (given requests that create the items)`, { maskedFields: masked });
         }
+        if (notCompared) return verdict('inconclusive', SCREENSHOT_NOT_COMPARED, { maskedFields: masked });
         return verdict('not_reproduced', 'same result on base and PR', { maskedFields: masked });
     }
 

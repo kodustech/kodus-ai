@@ -73,7 +73,7 @@ function flatten(value: unknown, prefix: string, out: Record<string, string>, de
  * `pixels.N` for each screenshot step: whether it changed from main's
  * baseline round over PIXEL_CHANGE_THRESHOLD. The baseline round itself is
  * `same` by definition. A screenshot the cell did not measure has no field;
- * the gate then sets pixels aside (isMeasureField).
+ * the gate then never calls the screen the same (SCREENSHOT_NOT_COMPARED).
  */
 function browserFields(probe: Probe, result: ProbeResult, fields: Record<string, string>, pixels: boolean, baselineRound: boolean) {
     const steps = result.browser?.steps;

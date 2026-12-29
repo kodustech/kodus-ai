@@ -1,4 +1,4 @@
-import { BROWSER_NOT_REACHED, decideProbe, GateStep, isMeasureField } from './gate';
+import { BROWSER_NOT_REACHED, decideProbe, GateStep, isMeasureField, SCREENSHOT_NOT_COMPARED } from './gate';
 
 // Browser probes (ADR-017): pixels alone show a visual change, never a
 // behavioral regression. They are measured only when the step outcomes agree.
@@ -57,7 +57,7 @@ describe('decideProbe with browser pixel diffs', () => {
     it("asks for no third base round when only the baseline's screenshot measure is missing from the warm round", () => {
         const cold = (s: GateStep): GateStep => ({ ...s, warmup: true });
         const d = decide([cold(step('base', 1, { steps: OK, 'step.1.value': 'Orders', 'pixels.2': 'same' })), step('base', 2, { steps: OK, 'step.1.value': 'Orders' }), cold(step('pr', 1, { steps: OK, 'step.1.value': 'Orders' }))]);
-        expect(d).toMatchObject({ kind: 'verdict', verdict: 'not_reproduced' });
+        expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive', reason: SCREENSHOT_NOT_COMPARED });
         expect(d).not.toHaveProperty('coldStart');
     });
 
@@ -88,14 +88,30 @@ describe('decideProbe with browser pixel diffs', () => {
         expect(d).toMatchObject({ verdict: 'finding', differingFields: ['steps'] });
     });
 
-    it('a round the cell could not measure is "not measured", never a difference', () => {
+    // Behavior (seen on a real PR): a button only the picture showed was "same result", because no picture was ever compared.
+    it('a round the cell could not measure is "not compared": never a difference, never the same', () => {
         const d = decide([
             step('base', 1, { steps: OK, 'pixels.2': 'same' }),
             step('base', 2, { steps: OK, 'pixels.2': 'same' }),
             step('pr', 1, { steps: OK }),
             step('pr', 2, { steps: OK }),
         ]);
-        expect(d).toMatchObject({ verdict: 'not_reproduced' });
+        expect(d).toMatchObject({ verdict: 'inconclusive', reason: SCREENSHOT_NOT_COMPARED, differingFields: [] });
+        expect(decide([step('base', 1, { steps: OK, 'pixels.2': 'same' }), step('base', 2, { steps: OK }), step('pr', 1, { steps: OK })])).toMatchObject({ verdict: 'inconclusive', reason: SCREENSHOT_NOT_COMPARED });
+    });
+
+    it('a text that differs decides, whatever the picture', () => {
+        const d = decide([
+            step('base', 1, { steps: OK, 'step.1.value': 'Menu', 'pixels.2': 'same' }),
+            step('base', 2, { steps: OK, 'step.1.value': 'Menu' }),
+            step('pr', 1, { steps: OK, 'step.1.value': 'Menu A A' }),
+            step('pr', 2, { steps: OK, 'step.1.value': 'Menu A A' }),
+        ]);
+        expect(d).toMatchObject({ verdict: 'finding', differingFields: ['step.1.value'] });
+    });
+
+    it('a probe that asks for no picture keeps its verdict', () => {
+        expect(decide([step('base', 1, { steps: OK }), step('base', 2, { steps: OK }), step('pr', 1, { steps: OK })])).toMatchObject({ verdict: 'not_reproduced' });
     });
 
     it('a screen that varies between main\'s own rounds is masked, not a finding', () => {
