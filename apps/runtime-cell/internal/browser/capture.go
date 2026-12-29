@@ -265,7 +265,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	// The test user's values are known to this round's redactor: the console, the step values, the network URLs, the HAR
 	// and the trace are read through it, whatever the runner already masked.
 	if l := req.Probe.Login; l != nil {
-		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email, Fold: true}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
+		c.Redactor = loginMask(l, c.Redactor)
 	}
 	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState, req.PrivacyMask)
 	if err != nil {
@@ -331,6 +331,10 @@ type withLogin struct {
 	claim Redactor
 }
 
+func loginMask(l *protocol.BrowserProbeLogin, claim Redactor) Redactor {
+	return withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email, Fold: true}, redact.Known{Label: "login", Value: l.Password}), claim: claim}
+}
+
 func (w withLogin) String(s string) (string, int) {
 	out, n := w.login.String(s)
 	out, m := w.claim.String(out)
@@ -349,10 +353,13 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	if err := json.Unmarshal(f.result, &rr); err != nil {
 		return nil, fmt.Errorf("browser: result: %w", err)
 	}
-	if req.Probe.Role != nil && c.Rotated != nil {
-		// A token the app rotated during the round is a value the claim's redactor has never seen.
+	if (req.Probe.Role != nil || req.Probe.Login != nil) && c.Rotated != nil {
+		// A token the app rotated during the round, or gave the test user's sign-in, is a value the claim's redactor has never seen.
 		if values := append(RotatedValues(f.har, rr.SessionEnd), minSessionValues(rr.RotatedCookies)...); len(values) > 0 {
 			c.Redactor = c.Rotated(values)
+			if l := req.Probe.Login; l != nil {
+				c.Redactor = loginMask(l, c.Redactor)
+			}
 		}
 	}
 	if len(rr.Steps) != len(req.Probe.Steps) {

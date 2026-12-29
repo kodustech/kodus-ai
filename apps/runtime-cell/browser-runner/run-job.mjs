@@ -274,8 +274,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (finishNetwork) { network = finishNetwork(); finishNetwork = undefined; }
             for (const remove of listeners) remove();
             if (context && traceStarted) await stopTrace(context, join(work, 'trace.zip'), log);
-            // The storage the signed-in context ends with: the cell reads it only to mask what the app rotated.
-            if (context && job.storageState) { try { sessionEnd = await sessionState(context); } catch { sessionEnd = undefined; } }
+            // The storage the signed-in context ends with: the cell reads it only to mask what the app gave or rotated.
+            if (context && signed) { try { sessionEnd = await sessionState(context); } catch { sessionEnd = undefined; } }
             try { if (context) await context.close(); } catch (e) { closeFailure ??= e; }
             try { if (browser) await browser.close(); } catch (e) { closeFailure ??= e; }
         }
