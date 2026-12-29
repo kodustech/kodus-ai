@@ -1112,9 +1112,27 @@ describe('OutboxRelayService names the lost work', () => {
                 findStaleProcessing: jest
                     .fn()
                     .mockResolvedValue([
-                        review(1, 'org-a', 'acme/payments-api', 41, '2026-12-29T14:02:10Z'),
-                        review(2, 'org-a', 'acme/payments-api', 41, '2026-12-29T14:05:00Z'),
-                        review(3, 'org-b', 'acme/web', 7, '2026-12-29T14:07:30Z'),
+                        review(
+                            1,
+                            'org-a',
+                            'acme/payments-api',
+                            41,
+                            '2026-12-29T14:02:10Z',
+                        ),
+                        review(
+                            2,
+                            'org-a',
+                            'acme/payments-api',
+                            41,
+                            '2026-12-29T14:05:00Z',
+                        ),
+                        review(
+                            3,
+                            'org-b',
+                            'acme/web',
+                            7,
+                            '2026-12-29T14:07:30Z',
+                        ),
                         learning(4, '2026-12-29T11:20:00Z'),
                         learning(5, '2026-12-29T11:21:00Z'),
                     ]),

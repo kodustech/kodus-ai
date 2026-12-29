@@ -1346,7 +1346,9 @@ export class OutboxRelayService
         // A leased row reaches this alert only after its retries ran out, and
         // its worker stopped within one lease TTL of the lease expiring, not
         // `staleJobTimeoutMinutes` ago, so the two kinds are told apart.
-        const leased = reaped.filter((job) => job.leaseExpiresAt != null).length;
+        const leased = reaped.filter(
+            (job) => job.leaseExpiresAt != null,
+        ).length;
         const unleased = reapedCount - leased;
         const how = [
             leased > 0

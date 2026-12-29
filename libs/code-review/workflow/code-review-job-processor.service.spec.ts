@@ -657,10 +657,11 @@ describe('CodeReviewJobProcessorService', () => {
             runCodeReviewAutomationUseCase.execute.mockRejectedValue(
                 new Error('pipeline exploded'),
             );
-            jobRepository.update.mockImplementation((_id: string, data: any, _es?: any, _ea?: any, _opts?: any) =>
-                data?.status === JobStatus.FAILED
-                    ? Promise.resolve(false)
-                    : Promise.resolve(undefined),
+            jobRepository.update.mockImplementation(
+                (_id: string, data: any, _es?: any, _ea?: any, _opts?: any) =>
+                    data?.status === JobStatus.FAILED
+                        ? Promise.resolve(false)
+                        : Promise.resolve(undefined),
             );
 
             await expect(service.process('job-1')).resolves.toBeUndefined();
@@ -685,10 +686,11 @@ describe('CodeReviewJobProcessorService', () => {
         it('drops the success metric when another worker holds the row', async () => {
             const metrics = { recordHistogram: jest.fn() };
             const serviceWithMetrics = buildWithMetrics(metrics);
-            jobRepository.update.mockImplementation((_id: string, data: any, _es?: any, _ea?: any, _opts?: any) =>
-                data?.status === JobStatus.COMPLETED
-                    ? Promise.resolve(false)
-                    : Promise.resolve(true),
+            jobRepository.update.mockImplementation(
+                (_id: string, data: any, _es?: any, _ea?: any, _opts?: any) =>
+                    data?.status === JobStatus.COMPLETED
+                        ? Promise.resolve(false)
+                        : Promise.resolve(true),
             );
 
             await serviceWithMetrics.process('job-1');
@@ -758,7 +760,7 @@ describe('CodeReviewJobProcessorService', () => {
 
             const attemptOne = service.process('job-1');
             await flush();
-            const attemptTwo = service.process('job-1');
+            void service.process('job-1');
             await flush();
 
             expect(claimOwners).toHaveLength(2);
@@ -782,7 +784,13 @@ describe('CodeReviewJobProcessorService', () => {
                 // is the only proof the lease is gone: the reaper requeued the
                 // job and another worker may already own it.
                 jobRepository.update.mockImplementation(
-                    (_id: string, data: any, _es?: any, _ea?: any, _opts?: any) =>
+                    (
+                        _id: string,
+                        data: any,
+                        _es?: any,
+                        _ea?: any,
+                        _opts?: any,
+                    ) =>
                         data && data.status === undefined
                             ? Promise.resolve(false)
                             : Promise.resolve(undefined),
