@@ -453,9 +453,7 @@ function withSteadyFailures(base: GateStep[], pr: GateStep[], knownUnstable: boo
 export function decideProbe(steps: GateStep[], opts: GateOptions): GateDecision {
     const note: { coldStart: Array<{ side: ProbeSide; round: number }> } = { coldStart: [] };
     const { steps: compared, places, moved } = setAsideVaryingLeaves(steps, opts.maxMaskedFields ?? 5);
-    // Earlier Runs saw the whole list vary: what varied in it is now set aside, and the rest of it is compared.
-    const known = opts.knownUnstableFields?.filter((f) => !places.some((p) => p.startsWith(`${f}[]`)));
-    const decided = decideRounds(compared, known ? { ...opts, knownUnstableFields: known } : opts, note);
+    const decided = decideRounds(compared, opts, note);
     if (decided.kind !== 'verdict') return decided;
     const d = moved && decided.verdict === 'not_reproduced' ? { ...decided, verdict: 'inconclusive' as const, reason: LIST_ENTRY_MOVED } : decided;
     return { ...d, ...(places.length > 0 ? { maskedFields: [...d.maskedFields, ...places] } : {}), ...(note.coldStart.length > 0 ? { coldStart: note.coldStart } : {}) };

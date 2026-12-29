@@ -13,6 +13,7 @@ import type { Given } from '@libs/runtime/contracts/probe-given';
 import { redactPatterns } from '@libs/runtime/redaction/redaction';
 
 import { GateStep, healthyStep, isMeasureField } from './gate';
+import { setAsideVaryingLeaves } from './varying-leaves';
 
 /**
  * The version of the field extraction the gate compares (probe-fields.ts,
@@ -20,7 +21,7 @@ import { GateStep, healthyStep, isMeasureField } from './gate';
  * version. Bump it when a field is renamed, split or normalized differently;
  * history written under another version is then ignored, never reinterpreted.
  */
-export const NORMALIZER_VERSION = 'fields/2';
+export const NORMALIZER_VERSION = 'fields/3';
 
 /** The version of the policy below; part of its snapshot. */
 export const STABILITY_POLICY_VERSION = 1;
@@ -83,13 +84,15 @@ export function stabilityPolicyFor(history: StabilityRecord[]): StabilityPolicy 
 /**
  * The fields that varied between this Run's healthy observer base rounds: the
  * only thing a Run writes to the history. The PR side never writes it, so a PR
- * cannot poison the history to mask its own change (S-36).
+ * cannot poison the history to mask its own change (S-36). A list that varied only on its times and ids is not one of
+ * them: the gate sets those aside and compares the rest (varying-leaves.ts).
  */
 export function baseUnstableFields(steps: GateStep[]): string[] {
     const base = steps.filter((s) => s.side === 'base' && s.executor === 'observer' && healthyStep(s));
     if (base.length < 2) return [];
-    const fields = new Set(base.flatMap((s) => Object.keys(s.fields)));
-    return [...fields].filter((f) => !isMeasureField(f) && new Set(base.map((s) => s.fields[f])).size > 1).sort();
+    const compared = setAsideVaryingLeaves(base, DEFAULT_MAX_MASKED_FIELDS).steps;
+    const fields = new Set(compared.flatMap((s) => Object.keys(s.fields)));
+    return [...fields].filter((f) => !isMeasureField(f) && new Set(compared.map((s) => s.fields[f])).size > 1).sort();
 }
 
 /** Path without query or fragment, secrets redacted: the key is stored. */

@@ -1,4 +1,5 @@
 import { decideProbe, type GateStep, LIST_ENTRY_MOVED } from './gate';
+import { baseUnstableFields } from './stability';
 import { leavesOfFinding } from './stated-intent';
 import { withoutPlaces } from './varying-leaves';
 
@@ -60,11 +61,10 @@ describe('a list whose entries carry a time or a generated id', () => {
     });
 
     // Seen live: the first Run left `json` in the probe's history, and every later one ended undecided on it.
-    it('is compared also when earlier Runs saw the whole list vary', () => {
-        const withHistory = (pr: unknown, base = main) => decideProbe([...base.map((j, i) => step('base', i + 1, j)), step('pr', 1, pr), step('pr', 2, pr)], { pinnedImageId: IMAGE, knownUnstableFields: ['json'] });
-        expect(withHistory([call(T0 - 60_000), call(T0 - 59_970)])).toMatchObject({ verdict: 'not_reproduced' });
-        expect(withHistory([call(T0 - 60_000), call(T0 - 59_970, 'hello, Ana')])).toMatchObject({ verdict: 'finding' });
-        expect(withHistory(main[0], [main[0], main[0]])).toMatchObject({ verdict: 'inconclusive' });
+    it('leaves no mark in the history of the probe, and one with something else that varies does', () => {
+        const varied = (base: unknown[]) => baseUnstableFields(base.map((j, i) => step('base', i + 1, j)));
+        expect(varied(main)).toEqual([]);
+        expect(varied([[call(T0, 'hello')], [call(T0 + 9, 'hi')]])).toEqual(['json']);
     });
 
     it('does the same for a list inside an object, whose change beside the time was missed', () => {
