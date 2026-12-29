@@ -1283,8 +1283,11 @@ export class OutboxRelayService
      * and losses spread over many small passes (which a per-pass threshold
      * never saw) alert too. The window slides: an episode that keeps the count
      * hovering at the threshold as old reaps age out can cross it again and
-     * alert again. The jobs were lost ~3h ago: the stall that caused it was
-     * reported by the worker's StallWatchdog at the time.
+     * alert again. A job without a lease was lost about
+     * `staleJobTimeoutMinutes` ago; one with a lease was lost on its last
+     * retry, when its worker stopped renewing a lease that has since expired.
+     * Either way the stall that caused it was reported by the worker's
+     * StallWatchdog at the time.
      *
      * The heartbeat is not awaited: the reaper holds its lock for this pass,
      * and a slow BetterStack endpoint must not hold it.
@@ -1295,6 +1298,7 @@ export class OutboxRelayService
             organizationId: string | null;
             startedAt?: Date | null;
             payload?: Record<string, unknown> | null;
+            leaseExpiresAt?: Date | null;
         }>,
     ): Promise<void> {
         const reapedCount = reaped.length;
@@ -1339,7 +1343,22 @@ export class OutboxRelayService
         const lost = windowCounted
             ? `${lostInWindow} workflow jobs lost in the last ${LOSS_ALERT_WINDOW_MINUTES} min`
             : `${reapedCount} workflow jobs lost in this reaper pass (the ${LOSS_ALERT_WINDOW_MINUTES}-min window count is unavailable, so earlier passes are not included)`;
-        const message = `${lost} (this pass: ${typeSummary}; ${orgs} orgs). The worker running them stopped mid-job (froze or was killed) about ${this.staleJobTimeoutMinutes} min ago; they were marked FAILED and are not retried.${describeLostJobs(
+        // A leased row reaches this alert only after its retries ran out, and
+        // its worker stopped within one lease TTL of the lease expiring, not
+        // `staleJobTimeoutMinutes` ago, so the two kinds are told apart.
+        const leased = reaped.filter((job) => job.leaseExpiresAt != null).length;
+        const unleased = reapedCount - leased;
+        const how = [
+            leased > 0
+                ? `${leased} had used every retry: the worker running the last attempt stopped mid-job (froze or was killed) and its lease expired, so they were marked FAILED.`
+                : '',
+            unleased > 0
+                ? `${unleased} held no lease: the worker running them stopped mid-job (froze or was killed) about ${this.staleJobTimeoutMinutes} min ago; they were marked FAILED and are not retried.`
+                : '',
+        ]
+            .filter(Boolean)
+            .join(' ');
+        const message = `${lost} (this pass: ${typeSummary}; ${orgs} orgs). ${how}${describeLostJobs(
             reaped.map((job) => ({
                 startedAt: job.startedAt,
                 ...jobFields({ payload: job.payload }),

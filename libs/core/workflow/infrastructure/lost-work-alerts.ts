@@ -1,10 +1,11 @@
 import type { StaleInboxHolder } from '@libs/core/workflow/domain/contracts/inbox-message.repository.contract';
 
 /**
- * Text for work a dead worker left behind, found by the reapers long after
- * it happened (150 min for a code review lock, 180 min for a job): when
- * the work was taken, by whom, and which PRs lost their review, so it is
- * not read as a failure happening now on the host that ran the reaper.
+ * Text for work a dead worker left behind, found by the reapers after it
+ * happened (150 min for a code review lock, 180 min for a job without a
+ * lease, a lease TTL for one with a lease): when the work was taken, by
+ * whom, and which PRs lost their review, so it is not read as a failure
+ * happening now on the host that ran the reaper.
  */
 
 const MAX_LISTED = 5;

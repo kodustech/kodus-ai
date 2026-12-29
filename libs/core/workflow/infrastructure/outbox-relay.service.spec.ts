@@ -1063,6 +1063,86 @@ describe('OutboxRelayService names the lost work', () => {
         expect(text).toContain("this alert's host only ran the reaper");
     });
 
+    // #1902 review: a job that held a lease reaches the loss alert only after
+    // its retries ran out, and its worker stopped minutes ago, not
+    // WORKFLOW_STALE_JOB_TIMEOUT_MINUTES ago. Only the lease-less rows keep
+    // main's "about 180 min ago ... are not retried" wording.
+    it('tells jobs that used every retry apart from jobs that never held a lease', async () => {
+        delete process.env.WORKFLOW_STALE_JOB_TIMEOUT_MINUTES;
+        const review = (
+            i: number,
+            organizationId: string,
+            repository: string,
+            pr: number,
+            startedAt: string,
+        ) => ({
+            uuid: `job-${i}`,
+            workflowType: 'CODE_REVIEW',
+            organizationId,
+            startedAt: new Date(startedAt),
+            leaseExpiresAt: new Date('2026-12-29T14:31:40Z'),
+            retryCount: 1,
+            maxRetries: 1,
+            payload: {
+                platformType: 'GITHUB',
+                codeManagementPayload: {
+                    pull_request: { number: pr },
+                    repository: { full_name: repository },
+                },
+            },
+        });
+        const learning = (i: number, startedAt: string) => ({
+            uuid: `job-${i}`,
+            workflowType: 'CRON_KODY_LEARNING',
+            organizationId: 'org-c',
+            startedAt: new Date(startedAt),
+            leaseExpiresAt: null,
+            retryCount: 0,
+            maxRetries: 3,
+            payload: null,
+        });
+        const { service, incidentManager } = build({
+            jobRepository: {
+                failStaleJobs: jest
+                    .fn()
+                    .mockResolvedValueOnce(3)
+                    .mockResolvedValueOnce(2),
+                findStaleProcessing: jest
+                    .fn()
+                    .mockResolvedValue([
+                        review(1, 'org-a', 'acme/payments-api', 41, '2026-12-29T14:02:10Z'),
+                        review(2, 'org-a', 'acme/payments-api', 41, '2026-12-29T14:05:00Z'),
+                        review(3, 'org-b', 'acme/web', 7, '2026-12-29T14:07:30Z'),
+                        learning(4, '2026-12-29T11:20:00Z'),
+                        learning(5, '2026-12-29T11:21:00Z'),
+                    ]),
+                countReapedSince: jest.fn().mockResolvedValue(5),
+            },
+        });
+        const logger = (service as any).logger;
+        logger.error.mockClear();
+
+        await service.reapStaleProcessingJobs();
+
+        const expected =
+            '5 workflow jobs lost in the last 60 min (this pass: CODE_REVIEW: 3, CRON_KODY_LEARNING: 2; 3 orgs). ' +
+            '3 had used every retry: the worker running the last attempt stopped mid-job (froze or was killed) and its lease expired, so they were marked FAILED. ' +
+            '2 held no lease: the worker running them stopped mid-job (froze or was killed) about 180 min ago; they were marked FAILED and are not retried. ' +
+            'Started between 11:20:00Z and 14:07:30Z. Most affected: acme/payments-api#41 (2), acme/web#7. ' +
+            "The stuck code is in that worker's StallWatchdog report / worker_stall alert from then; this alert's host only ran the reaper.";
+        expect(
+            logger.error.mock.calls
+                .map(([entry]: [{ message: string }]) => entry.message)
+                .filter((message: string) => message.startsWith('JOB LOSS: ')),
+        ).toEqual([`JOB LOSS: ${expected}`]);
+        expect(incidentManager.failHeartbeat).toHaveBeenCalledTimes(1);
+        expect(
+            incidentManager.failHeartbeat.mock.calls[0][1].startsWith(
+                `${expected} `,
+            ),
+        ).toBe(true);
+    });
+
     it('logs the workers that held the reclaimed locks, read before the reclaim clears them, and raises no incident', async () => {
         const order: string[] = [];
         const consumer = 'workflow-job-consumer.code_review';
