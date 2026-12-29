@@ -1324,6 +1324,27 @@ describe('a live plan (the base machine answers in the same conversation)', () =
         };
         const doubt = [{ probeId: 'orders', request: 'POST /orders', status: 404, doubts: ['base answered 404'] }];
 
+        // Regression: a live plan first submitted in its last two steps learned that no probe worked with no step left to fix one.
+        it('a live plan is asked for its first submission with steps left to fix it, every tool back after it', async () => {
+            const offered: Array<string[] | undefined> = [];
+            const runner = { run: async (spec: any) => {
+                const next = async (left: number) => {
+                    let tools: string[] | undefined;
+                    for (const policy of spec.policies) tools = policy.prepareStep?.({ stepNumber: spec.maxSteps - left, maxSteps: spec.maxSteps, steps: [], messages: [] })?.activeTools ?? tools;
+                    offered.push(tools);
+                };
+                await next(8);
+                await next(7);
+                const { output } = await spec.tools.get('submit_plan').execute(plan);
+                expect(output).toContain('exec_on_base');
+                await next(6);
+                await next(2);
+                return { status: 'max_steps', steps: [], trace: [], usage: {} };
+            } } as any;
+            await planTests({ ...deps, runner, live: { ...live(), rehearse: jest.fn(async () => doubt) } } as any, { runId: 'r', organizationId: 'o', repositoryName: 'a/b', baseSha: 'a'.repeat(40), request } as any);
+            expect(offered).toEqual([undefined, ['submit_plan'], undefined, ['submit_plan']]);
+        });
+
         it('asks the second reader while a step is left to use its answer, never in the last one', async () => {
             expect((await submitted(5, [])).asked).toBe(1);
             expect(await submitted(2, [])).toEqual({ output: 'Accepted.', asked: 1 });
