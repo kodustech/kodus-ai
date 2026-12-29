@@ -125,11 +125,12 @@ interface CoverageStep {
  * The entry point a probe's rounds covered ({@link coveredEntryPoint}). A probe that writes to a route of the diff in its
  * given requests and reads what came of it (the log a job writes, the record a POST made) tests that route, though its own
  * request goes elsewhere: when its own requests reach no route of the diff, the route it was planned for counts if the
- * observer logged a write to it on both sides. A write to any other route, a sign-in among them, counts for none.
+ * observer logged a write to it on both sides and the two answers differ. An equal answer does not show that it reads the
+ * write's effect (a sign-in, then a health check), so it settles nothing; nor does a write to any other route.
  */
-export function coverageOf(label: string, entryPointIds: readonly string[], steps: readonly CoverageStep[], opts: { prCrashed?: boolean } = {}): string {
+export function coverageOf(label: string, entryPointIds: readonly string[], steps: readonly CoverageStep[], opts: { prCrashed?: boolean; /** The gate decided that main and the PR answer differently. */ differs?: boolean } = {}): string {
     const logged = (side: CoverageStep['side'], key: 'requests' | 'givenWrites') => steps.filter((s) => s.side === side).flatMap((s) => s[key] ?? []);
     const own = coveredEntryPoint(label, entryPointIds, { base: logged('base', 'requests'), pr: logged('pr', 'requests') }, opts);
-    if (own !== 'unmapped' || !entryPointIds.includes(label)) return own;
+    if (own !== 'unmapped' || !opts.differs || !entryPointIds.includes(label)) return own;
     return coveredEntryPoint(label, [label], { base: logged('base', 'givenWrites'), pr: logged('pr', 'givenWrites') });
 }

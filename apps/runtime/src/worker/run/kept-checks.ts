@@ -127,7 +127,7 @@ function verdictOf(input: KeptPhaseInput, check: KeptCheck, kept: Probe, replaye
     // A stale check settles nothing: never a finding, never not_reproduced, on no entry point of the diff.
     if (stale) return { ...common, entryPoint: 'unmapped', verdict: 'inconclusive', reason: `kept check is stale: ${stale}`, differingFields: [] };
     // Coverage of the diff comes from the observer's log on both sides, as for any probe.
-    const entryPoint = coverageOf(check.entryPoint, input.verdictEntryPoints, steps);
+    const entryPoint = coverageOf(check.entryPoint, input.verdictEntryPoints, steps, { differs: replayed.decision.verdict === 'finding' });
     const intended = decideIntendedChange(replayed.decision, steps, {
         diff: input.req.diff,
         reachableFiles: input.reachableFilesOf(entryPoint),

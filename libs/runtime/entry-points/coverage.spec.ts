@@ -99,17 +99,22 @@ describe('coverageOf: a probe that writes in its given requests and reads the ef
     const both = (writes: string[], own?: string) => [round('base', writes, own), round('pr', writes, own)];
 
     it('tests the route it was planned for', () => {
-        expect(coverageOf('POST /reconcile', ids, both(['/finance-api/reconcile']))).toBe('POST /reconcile');
+        expect(coverageOf('POST /reconcile', ids, both(['/finance-api/reconcile']), { differs: true })).toBe('POST /reconcile');
     });
 
     it('does not test a route it only passed through, nor one written to on one side', () => {
-        expect(coverageOf('unmapped:src/a.ts', ids, both(['/login']))).toBe('unmapped');
-        expect(coverageOf('POST /reconcile', ids, both(['/login']))).toBe('unmapped');
-        expect(coverageOf('POST /reconcile', ids, [round('base', ['/reconcile']), round('pr', [])])).toBe('unmapped');
-        expect(coverageOf('POST /other', ids, both(['/other']))).toBe('unmapped');
+        expect(coverageOf('unmapped:src/a.ts', ids, both(['/login']), { differs: true })).toBe('unmapped');
+        expect(coverageOf('POST /reconcile', ids, both(['/login']), { differs: true })).toBe('unmapped');
+        expect(coverageOf('POST /reconcile', ids, [round('base', ['/reconcile']), round('pr', [])], { differs: true })).toBe('unmapped');
+        expect(coverageOf('POST /other', ids, both(['/other']), { differs: true })).toBe('unmapped');
+    });
+
+    it('settles nothing when both answers are the same: it may not read the effect at all', () => {
+        expect(coverageOf('POST /login', ids, both(['/login'], '/health'))).toBe('unmapped');
+        expect(coverageOf('POST /login', ids, both(['/login'], '/health'), { differs: false })).toBe('unmapped');
     });
 
     it("takes the probe's own request first", () => {
-        expect(coverageOf('POST /reconcile', ['GET /logs', ...ids], both(['/reconcile']))).toBe('GET /logs');
+        expect(coverageOf('POST /reconcile', ['GET /logs', ...ids], both(['/reconcile']), { differs: true })).toBe('GET /logs');
     });
 });
