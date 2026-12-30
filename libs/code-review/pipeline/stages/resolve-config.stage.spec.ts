@@ -18,6 +18,7 @@ import {
 import { ConfigLevel } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
 import { PlatformType } from '@libs/core/domain/enums';
+import { SkipReason } from '@libs/code-review/pipeline/constants/skip-reason';
 
 /**
  * Input-contract spec for ResolveConfigStage — the stage that resolves the
@@ -109,6 +110,7 @@ describe('ResolveConfigStage — input contract', () => {
                 'Could not read the changes of PR#42: neither the diff since sha-prev nor the whole PR was readable',
             ),
         );
+        expect(result.statusInfo.reasonKey).toBe(SkipReason.CHANGES_UNREADABLE);
         expect(codeBaseConfig.getConfig).not.toHaveBeenCalled();
     });
 
@@ -129,6 +131,9 @@ describe('ResolveConfigStage — input contract', () => {
                 PipelineReasons.COMMITS.PROVIDER_RATE_LIMITED,
                 'Provider rate-limited the diff fetch (HTTP 429)',
             ),
+        );
+        expect(result.statusInfo.reasonKey).toBe(
+            SkipReason.PROVIDER_RATE_LIMITED,
         );
         expect(codeBaseConfig.getConfig).not.toHaveBeenCalled();
     });
@@ -254,6 +259,7 @@ describe('ResolveConfigStage — input contract', () => {
         expect(result.statusInfo).toEqual({
             status: AutomationStatus.SKIPPED,
             message: AutomationMessage.NO_FILES_IN_PR,
+            reasonKey: SkipReason.NO_CHANGED_FILES_IN_PR,
         });
         expect(codeBaseConfig.getConfig).not.toHaveBeenCalled();
     });

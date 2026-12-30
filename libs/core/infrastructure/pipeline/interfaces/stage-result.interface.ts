@@ -4,6 +4,8 @@ export interface IStageValidationResult {
     canProceed: boolean;
     details?: {
         reasonCode?: AutomationMessage;
+        /** Copied to `statusInfo.reasonKey` when the stage skips. */
+        reasonKey?: string;
         message: string;
         technicalReason?: string;
         metadata?: Record<string, any>;

@@ -1203,6 +1203,33 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             .getExists();
     }
 
+    async hasPullRequestExecutionWithDataValue(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        key: string;
+        value: string;
+    }): Promise<boolean> {
+        return this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where(
+                'automation_execution.team_automation_id = :teamAutomationId',
+                { teamAutomationId: params.teamAutomationId },
+            )
+            .andWhere('automation_execution.repositoryId = :repositoryId', {
+                repositoryId: params.repositoryId,
+            })
+            .andWhere(
+                'automation_execution.pullRequestNumber = :pullRequestNumber',
+                { pullRequestNumber: params.pullRequestNumber },
+            )
+            .andWhere(
+                `"automation_execution"."dataExecution"->>:key = :value`,
+                { key: params.key, value: params.value },
+            )
+            .getExists();
+    }
+
     async findByPeriodAndTeamAutomationId(
         startDate: Date,
         endDate: Date,

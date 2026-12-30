@@ -32,7 +32,18 @@ export interface ICodeBaseConfigService {
         parameter: CodeReviewParameter,
         defaultBranch: string,
         preliminaryFiles?: Pick<FileChange, 'filename'>[],
+        /** A provider failure on kodus-config.yml throws KodusConfigFileReadError instead of reading as "no file". */
+        options?: { throwOnReadError?: boolean },
     ): Promise<CodeReviewConfigWithoutLLMProvider>;
+
+    /** Whether a skip may be told on the PR, as the review would resolve it. Read-only. */
+    getSkipFeedbackSettings(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        preliminaryFiles: Pick<FileChange, 'filename'>[],
+    ): Promise<
+        Pick<CodeReviewConfig, 'showStatusFeedback' | 'automatedReviewActive'>
+    >;
 
     getApprovalLabelConfig(
         organizationAndTeamData: OrganizationAndTeamData,

@@ -4,6 +4,11 @@ export interface PipelineContext {
     statusInfo: {
         status: AutomationStatus;
         message?: string;
+        /**
+         * A stable key for the skip `message` records, set by the skips the
+         * PR is told about. Replaced with the message, never left behind.
+         */
+        reasonKey?: string;
         jumpToStage?: string;
         /**
          * Names of stages the executor should bypass when reached. Unlike

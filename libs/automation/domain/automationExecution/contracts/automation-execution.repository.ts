@@ -134,6 +134,13 @@ export interface IAutomationExecutionRepository {
         pullRequestNumber: number;
         key: string;
     }): Promise<boolean>;
+    hasPullRequestExecutionWithDataValue(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        key: string;
+        value: string;
+    }): Promise<boolean>;
     findStaleInProgress(
         cutoffDate: Date,
         limit?: number,

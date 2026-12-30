@@ -63,11 +63,13 @@ Kody はレビューのステータスを Git プロバイダー上のリアク�
 
 ### スキップとブロックのフィードバックをオフにする
 
-**Code review → General → Review feedback → Show status feedback** は、👀 と 👎 のリアクションとサブスクリプションのコメントを制御します。オフにしても、Kody は 🚀、🎉、😕 を表示します。**Automated code review** がオフの場合、Kody はスキップした PR にリアクションしません。
+**Code review → General → Review feedback → Show status feedback** は、👀 と 👎 のリアクション、スキップのコメント、サブスクリプションのコメントを制御します。オフにしても、Kody は 🚀、🎉、😕 を表示します。**Automated code review** がオフの場合、Kody はスキップした PR にリアクションもコメントもしません。
 
 ## Kody がスキップするタイミング
 
 ステータスフィードバックがオフでない限り、Kody はスキップしたレビューに 👀 を表示します。どちらの場合も理由は記録されます。理由は **Kody Code Review** チェックに表示されます（GitHub App と Forgejo）。設定によってブロックされた PR（ライセンス、manual または一時停止中の cadence、無視する作成者）は、**Pull Requests** ページの **Kody skipped** に一覧表示されます。
+
+対処できるスキップでは、Kody は理由と対処方法を PR にコメントします：Only Merge Commits、Rebase Without Changes、Rebase Only Removed Changes、Provider Rate Limited、Changes Unreadable、No Files Changed、No changed files in this pull request、All Files Ignored、Too Many Files、Draft PR Skipped、Title Ignored、Branch Mismatch、Manual mode requires @kody start-review。コメントは理由ごとに PR につき 1 回で、レビューコマンドがスキップされたときは毎回投稿されます。Azure DevOps と Bitbucket では、このコメントが 👀 の代わりになります。
 
 | 理由 | 内容 | 対処 |
 | --- | --- | --- |
@@ -78,7 +80,7 @@ Kody はレビューのステータスを Git プロバイダー上のリアク�
 | PR is Closed, PR is Locked | 自動レビューはクローズ済みやマージ済みの PR をスキップし、`@kody review --force` も同様です。通常の `@kody review` は、クローズ済みやマージ済みの PR をレビューします。ロックされた PR はレビューされません。 | PR を再オープンまたはロック解除するか、クローズ済みの PR には `@kody review` とコメントします。 |
 | No New Commits | 最新のコミットはすでにレビュー済みです。 | `@kody review --force` とコメントします。 |
 | Only Merge Commits | 新しいコミットは別のブランチをマージするだけです。 | コードの変更をプッシュするか、`@kody review --force` とコメントします。 |
-| Rebase Without Changes | リベースで、すでにレビュー済みのコードに変更はありませんでした。 | `@kody review --force` とコメントします。 |
+| Rebase Without Changes, Rebase Only Removed Changes | リベースで、すでにレビュー済みのコードに変更がなかったか、レビュー済みの変更が取り除かれただけでした。 | `@kody review --force` とコメントします。 |
 | No Files Changed, No changed files in this pull request, All Files Ignored | 今回の実行でレビューできる変更ファイルがありません。削除されたファイルは対象外です。無視されたファイルは、今回実行されるカスタムエージェントが明示的に含めた場合に対象になります。前回のレビュー以降にコミットがない PR でレビューコマンドを実行したときも、この状態になることがあります。 | **Ignored files** を確認するか、`@kody review --force` とコメントして PR 全体をレビューします。 |
 | Too Many Files | メインレビューとカスタムエージェントを合わせたレビュー対象が 2,000 ファイルを超えています。 | PR を分割します。 |
 | Changes Unreadable, Provider Rate Limited | Git プロバイダーが差分を完全には返さなかったか、リクエストを制限しました。 | しばらくしてからレビューを再実行します。 |

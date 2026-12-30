@@ -8,6 +8,7 @@ import { AutomationStatus } from '@libs/automation/domain/automation/enum/automa
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import { CodeHostCredentialAlertService } from '@libs/code-review/infrastructure/adapters/services/code-host-credential-alert.service';
+import { SkipReason } from '@libs/code-review/pipeline/constants/skip-reason';
 
 describe('ValidateNewCommitsStage', () => {
     let stage: ValidateNewCommitsStage;
@@ -80,6 +81,8 @@ describe('ValidateNewCommitsStage', () => {
         );
 
         expect(result.statusInfo.message).toBe(expectedMessage);
+        // No New Commits is not explained on the PR (#2089).
+        expect(result.statusInfo.reasonKey).toBeUndefined();
         expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
     });
 
@@ -104,6 +107,9 @@ describe('ValidateNewCommitsStage', () => {
             'Provider rate-limited the commit fetch (HTTP 429)',
         );
         expect(result.statusInfo.message).toBe(expectedMessage);
+        expect(result.statusInfo.reasonKey).toBe(
+            SkipReason.PROVIDER_RATE_LIMITED,
+        );
         // Must NOT be masked as an empty PR.
         expect(result.statusInfo.message).not.toContain('0 commits');
     });
@@ -327,6 +333,7 @@ describe('ValidateNewCommitsStage', () => {
         );
 
         expect(result.statusInfo.message).toBe(expectedMessage);
+        expect(result.statusInfo.reasonKey).toBeUndefined();
         expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
     });
 
@@ -352,6 +359,7 @@ describe('ValidateNewCommitsStage', () => {
 
         const expectedMessage = `${PipelineReasons.COMMITS.ONLY_MERGE.message}`;
         expect(result.statusInfo.message).toContain(expectedMessage);
+        expect(result.statusInfo.reasonKey).toBe(SkipReason.ONLY_MERGE_COMMITS);
     });
 
     it('should force full rerun for manual command when previous execution had partial/error analysis', async () => {
@@ -830,6 +838,9 @@ describe('ValidateNewCommitsStage', () => {
                         'The rebase took the reviewed changes to `src/pay.ts` out of the PR',
                     ),
                 );
+                expect(result.statusInfo?.reasonKey).toBe(
+                    SkipReason.REBASE_ONLY_REMOVALS,
+                );
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
                 expect(result.orphanedBaseCommit?.interdiff).toEqual({
                     filesToReview: 0,
@@ -960,6 +971,9 @@ describe('ValidateNewCommitsStage', () => {
                         PipelineReasons.COMMITS.REBASE_NO_CHANGES,
                         'The rebase changed nothing since the last review',
                     ),
+                );
+                expect(result.statusInfo?.reasonKey).toBe(
+                    SkipReason.REBASE_NO_CHANGES,
                 );
                 expect(result.pipelineMetadata?.forceFullRerun).toBe(false);
                 expect(result.orphanedBaseCommit?.interdiff).toEqual(
@@ -1148,6 +1162,9 @@ describe('ValidateNewCommitsStage', () => {
                         PipelineReasons.COMMITS.PROVIDER_RATE_LIMITED,
                         'Provider rate-limited the diff fetch (HTTP 429)',
                     ),
+                );
+                expect(result.statusInfo?.reasonKey).toBe(
+                    SkipReason.PROVIDER_RATE_LIMITED,
                 );
                 expect(result.pipelineMetadata?.forceFullRerun).not.toBe(true);
             });

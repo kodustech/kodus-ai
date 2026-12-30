@@ -91,6 +91,18 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    hasPullRequestExecutionWithDataValue(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        key: string;
+        value: string;
+    }): Promise<boolean> {
+        return this.automationExecutionRepository.hasPullRequestExecutionWithDataValue(
+            params,
+        );
+    }
+
     async findOneByOrganizationIdAndIssueId(
         organizationId: string,
         issueId: string,

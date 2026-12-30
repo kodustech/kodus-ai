@@ -28,6 +28,7 @@ const run = async (errors: unknown[], pipelineResult: object = {}) => {
         {} as any,
         {} as any,
         { consumeTrialReviewCreditOnSuccess: jest.fn() } as any,
+        { notify: jest.fn() } as any,
     );
 
     return handler.handlePullRequest(
