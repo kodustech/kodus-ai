@@ -10,9 +10,14 @@
  * too (an AI Studio key and a Vertex one look alike to the model name), so setting
  * one without the provider is reported, not ignored.
  *
- * Pure: reads the env it is given, never builds a client, never returns a secret
- * to anyone but the model builder.
+ * Reads the env it is given (and the file `API_LLM_API_KEY_FILE` names), never
+ * builds a client, never returns a secret to anyone but the model builder.
  */
+import {
+    API_KEY_FILE_VAR,
+    KEY_FILE_PLACEHOLDER,
+    readApiKeyFile,
+} from './api-key-file';
 import { repairBaseUrl } from './base-url-hygiene';
 import { BYOKProvider } from './model-providers';
 import { REGISTRY, type SelfHostedEnvVars } from './providers';
@@ -36,9 +41,17 @@ export type DeclaredEnvProvider = (typeof DECLARABLE_ENV_PROVIDERS)[number];
 
 const GENERIC_VARS = [
     'API_LLM_API_KEY',
+    API_KEY_FILE_VAR,
     'API_LLM_BASE_URL',
     'API_LLM_REASONING_EFFORT',
 ] as const;
+
+/** The providers that take the key as `Authorization: Bearer`, the one header
+ *  `keyFileFetch` sets. */
+const KEY_FILE_PROVIDERS: readonly DeclaredEnvProvider[] = [
+    BYOKProvider.OPENAI,
+    BYOKProvider.OPENAI_COMPATIBLE,
+];
 
 function envVarsOf(provider: DeclaredEnvProvider): SelfHostedEnvVars {
     const vars = REGISTRY.get(provider).selfHostedEnv?.(provider);
@@ -76,6 +89,13 @@ export function isForeignHostWarning(warning: string): boolean {
     return warning.includes(FOREIGN_HOST);
 }
 
+/** A key file set next to an explicit key: the key wins. */
+const KEY_FILE_IGNORED = `${API_KEY_FILE_VAR} is ignored: API_LLM_API_KEY is also set and is used.`;
+
+export function isKeyFileIgnoredWarning(warning: string): boolean {
+    return warning === KEY_FILE_IGNORED;
+}
+
 function hostOf(url: string): string | undefined {
     try {
         return new URL(url).hostname.toLowerCase();
@@ -91,8 +111,11 @@ const SHARED_KEY_VARS: readonly string[] = ['API_OPEN_AI_API_KEY'];
 export interface DeclaredEnvModel {
     provider: DeclaredEnvProvider;
     model: string;
-    /** Absent only for keyless Vertex, which authenticates through ADC. */
+    /** Absent only for keyless Vertex, which authenticates through ADC. A
+     *  placeholder when `apiKeyFile` is set. */
     apiKey?: string;
+    /** The file the key is read from on every request (api-key-file.ts). */
+    apiKeyFile?: string;
     /** Project for keyless Vertex (ADC); set only when `apiKey` is absent. */
     adcProject?: string;
     baseURL?: string;
@@ -209,8 +232,23 @@ export function resolveDeclaredEnvProvider(
         };
     }
 
+    const keyFile = read(env, API_KEY_FILE_VAR);
+    const takesKeyFile = KEY_FILE_PROVIDERS.includes(declared);
+    if (keyFile && !takesKeyFile) {
+        return {
+            kind: 'invalid',
+            reason: `${API_KEY_FILE_VAR} is not supported for API_LLM_PROVIDER=${declared}.`,
+        };
+    }
+
     const warnings: string[] = [];
-    const key = pick(env, 'API_LLM_API_KEY', vars.apiKeyVars, warnings);
+    // API_LLM_API_KEY, then the file, then the provider's own key vars. The file
+    // comes before those because API_OPEN_AI_API_KEY is also the embeddings key
+    // (SHARED_KEY_VARS): set for that alone, it must not reach this endpoint.
+    const usesKeyFile = !!keyFile && !read(env, 'API_LLM_API_KEY');
+    const key = usesKeyFile
+        ? {}
+        : pick(env, 'API_LLM_API_KEY', vars.apiKeyVars, warnings);
     const rawBase = vars.baseURL
         ? pick(
               env,
@@ -241,12 +279,28 @@ export function resolveDeclaredEnvProvider(
         ...(effortRaw ? { reasoningEffort: effortRaw as ReasoningEffort } : {}),
     };
 
-    if (key.value) {
+    if (usesKeyFile) {
+        // Unreadable is invalid, never a fallback to another key.
+        try {
+            readApiKeyFile(keyFile);
+        } catch (error) {
+            return { kind: 'invalid', reason: (error as Error).message };
+        }
+        config.apiKey = KEY_FILE_PLACEHOLDER;
+        config.apiKeyFile = keyFile;
+    } else if (key.value) {
         config.apiKey = key.value;
+        if (keyFile) {
+            warnings.push(KEY_FILE_IGNORED);
+        }
     } else if (declared === BYOKProvider.GOOGLE_VERTEX && vertexProject(env)) {
         config.adcProject = vertexProject(env);
     } else {
-        const accepted = ['API_LLM_API_KEY', ...vars.apiKeyVars];
+        const accepted = [
+            'API_LLM_API_KEY',
+            ...(takesKeyFile ? [API_KEY_FILE_VAR] : []),
+            ...vars.apiKeyVars,
+        ];
         return {
             kind: 'invalid',
             reason: `API_LLM_PROVIDER=${declared} has no API key. Set ${accepted.join(' or ')}${declared === BYOKProvider.GOOGLE_VERTEX ? ', or GOOGLE_CLOUD_PROJECT for keyless ADC' : ''}.`,

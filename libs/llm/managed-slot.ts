@@ -21,6 +21,7 @@ import {
     resolveDeclaredEnvProvider,
     type DeclaredEnvModel,
 } from './env-declared-provider';
+import { keyFileFetch } from './api-key-file';
 import { attachClassification, LlmErrorCategory } from './error-classifier';
 import type { ReasoningEffort } from './reasoning-options';
 
@@ -159,6 +160,8 @@ export type EnvProviderResolution = (
     /** The declared model id, trimmed. */
     model?: string;
     reasoningEffort?: ReasoningEffort;
+    /** `apiKey` is a placeholder; the key is read from this file per request. */
+    apiKeyFile?: string;
 };
 
 /** A declared env provider, as the same resolution the inference produces. */
@@ -169,6 +172,7 @@ function fromDeclared(config: DeclaredEnvModel): EnvProviderResolution {
         ...(config.reasoningEffort
             ? { reasoningEffort: config.reasoningEffort }
             : {}),
+        ...(config.apiKeyFile ? { apiKeyFile: config.apiKeyFile } : {}),
     };
     const isClaude = CLAUDE_MODEL_PATTERN.test(config.model);
     const apiKey = config.apiKey ?? '';
@@ -438,13 +442,15 @@ export function envManagedReasoningDescriptor(env = resolveEnvProvider()):
  *   - `kind: 'slot'` — a MANAGED `NormalizedModel` carrying a PLAINTEXT env
  *     apiKey (env keys are already plaintext — do NOT decrypt/encrypt them). The
  *     provider module reproduces the exact factory call the inline code made.
+ *     With `apiKeyFile`, the slot's apiKey is a placeholder and the caller must
+ *     build it with `keyFileFetch`.
  *   - `kind: 'inline'` — a LanguageModel that `resolveManagedSlot` built itself
  *     because the provider module CANNOT reproduce this managed case without
  *     changing its own BYOK behavior. There is exactly one such documented
  *     exception (see below): the self-hosted OpenAI-compatible default.
  */
 export type ManagedResolution =
-    | { kind: 'slot'; slot: NormalizedModel }
+    | { kind: 'slot'; slot: NormalizedModel; apiKeyFile?: string }
     | { kind: 'inline'; model: LanguageModel };
 
 function managedSlot(
@@ -530,12 +536,15 @@ export function resolveManagedSlot(
                 // The openai module's native build: the SDK's own
                 // api.openai.com/v1 default (or a declared baseURL), and
                 // /v1/responses.
-                return managedSlot(
-                    BYOKProvider.OPENAI,
-                    env.apiKey,
-                    envMode,
-                    env.baseURL ? { baseURL: env.baseURL } : undefined,
-                );
+                return {
+                    ...managedSlot(
+                        BYOKProvider.OPENAI,
+                        env.apiKey,
+                        envMode,
+                        env.baseURL ? { baseURL: env.baseURL } : undefined,
+                    ),
+                    ...(env.apiKeyFile ? { apiKeyFile: env.apiKeyFile } : {}),
+                };
             case 'openai_compat': {
                 // INLINE EXCEPTION (self-hosted OpenAI-compatible): name
                 // 'self-hosted', default baseURL api.openai.com, raw
@@ -555,6 +564,14 @@ export function resolveManagedSlot(
                         baseURL,
                         supportsStructuredOutputs:
                             options.structuredOutputs === true,
+                        ...(env.apiKeyFile
+                            ? {
+                                  fetch: keyFileFetch(
+                                      env.apiKeyFile,
+                                      options.fetch,
+                                  ),
+                              }
+                            : {}),
                         ...(isOpenCodeGoBaseUrl(baseURL)
                             ? {
                                   headers: {

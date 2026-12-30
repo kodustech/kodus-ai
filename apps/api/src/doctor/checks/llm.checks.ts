@@ -2,6 +2,7 @@ import { describeEnvLLMConfig } from '@libs/llm/env-llm-config';
 import {
     isEndpointSuffixWarning,
     isForeignHostWarning,
+    isKeyFileIgnoredWarning,
 } from '@libs/llm/env-declared-provider';
 import { LLM_TASK, type LlmTask } from '@libs/llm/llm-tasks';
 import { LLM } from '@libs/llm/llm';
@@ -115,7 +116,9 @@ function envModelResults(
                         status: 'warn',
                         title: warning,
                         impact: 'One of the two values is ignored, and it may be the one you meant.',
-                        fix: 'Keep only the API_LLM_* variable, or give both the same value.',
+                        fix: isKeyFileIgnoredWarning(warning)
+                            ? 'Clear API_LLM_API_KEY to read the key from the file, or clear API_LLM_API_KEY_FILE.'
+                            : 'Keep only the API_LLM_* variable, or give both the same value.',
                     },
         );
     }
@@ -388,7 +391,7 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
                                   scope,
                                   title: 'No language model is configured.',
                                   impact: 'Reviews cannot run.',
-                                  fix: 'Set API_LLM_PROVIDER, API_LLM_PROVIDER_MODEL and API_LLM_API_KEY in the server env, or configure a model in the BYOK page (user menu > BYOK).',
+                                  fix: 'Set API_LLM_PROVIDER, API_LLM_PROVIDER_MODEL and API_LLM_API_KEY (or API_LLM_API_KEY_FILE) in the server env, or configure a model in the BYOK page (user menu > BYOK).',
                               },
                     );
                     continue;
@@ -405,7 +408,7 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
                 const outcome = await probe(slot, organizationId);
                 const where = slot
                     ? 'Check the API key, model name and base URL in the BYOK page (user menu > BYOK).'
-                    : 'Check API_LLM_PROVIDER, API_LLM_PROVIDER_MODEL, API_LLM_API_KEY and API_LLM_BASE_URL.';
+                    : 'Check API_LLM_PROVIDER, API_LLM_PROVIDER_MODEL, API_LLM_API_KEY (or API_LLM_API_KEY_FILE) and API_LLM_BASE_URL.';
                 if (outcome.kind === 'ok') {
                     results.push({
                         check: 'llm.completion',
