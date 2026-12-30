@@ -19,6 +19,7 @@ describe('review result helpers', () => {
                 interactive: true,
                 output: undefined,
                 format: 'terminal',
+                tty: true,
             }),
         ).toBe(true);
         expect(
@@ -27,6 +28,7 @@ describe('review result helpers', () => {
                 interactive: false,
                 output: undefined,
                 format: 'terminal',
+                tty: true,
             }),
         ).toBe(true);
         expect(
@@ -35,6 +37,7 @@ describe('review result helpers', () => {
                 interactive: true,
                 output: undefined,
                 format: 'terminal',
+                tty: true,
             }),
         ).toBe(false);
         expect(
@@ -43,8 +46,18 @@ describe('review result helpers', () => {
                 interactive: false,
                 output: '/tmp/out.txt',
                 format: 'terminal',
+                tty: true,
             }),
         ).toBe(false);
+    });
+
+    it('opens the menu without a terminal only when asked to', () => {
+        const hook = { isAgent: false, format: 'terminal', tty: false };
+
+        expect(shouldUseInteractiveReview(hook)).toBe(false);
+        expect(shouldUseInteractiveReview({ ...hook, interactive: true })).toBe(
+            true,
+        );
     });
 
     it('detects blocking issues based on fail-on severity', () => {

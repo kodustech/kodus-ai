@@ -296,7 +296,7 @@ Eso revisa los commits que el remoto todavía no tiene. `--fast` se omite con `-
 
 - El push se bloquea (código de salida 1) cuando un hallazgo alcanza la severidad de `--fail-on`, y también cuando la revisión falla, por ejemplo cuando no se puede alcanzar la API.
 - En una terminal interactiva en macOS y Linux, los hallazgos se abren en el visor Hunk antes de que el push continúe, incluso cuando no hay ninguno. Cierra el visor para continuar.
-- Sin una terminal interactiva (un IDE, una GUI de Git), el visor no puede abrirse y cualquier hallazgo bloquea el push. Consulta [Solución de problemas](/es/how_to_use/cli/troubleshooting).
+- Sin una terminal interactiva (un IDE, una GUI de Git), el visor no puede abrirse. Si el push se bloquea, los hallazgos se imprimen en su lugar.
 - Revisa solo la rama que tienes activa, y omite las ramas nuevas, las eliminaciones de ramas y `git push origin HEAD`. Envía la rama por su nombre.
 - Con un inicio de sesión o una clave de equipo revisa como cualquier otro `kodus review`; sin uno, ejecuta una revisión de prueba. Se aplica el límite de la prueba (2 revisiones por hora), y cuando se alcanza el push continúa.
 - Si `kodus` no está instalado, imprime una advertencia y deja pasar el push.

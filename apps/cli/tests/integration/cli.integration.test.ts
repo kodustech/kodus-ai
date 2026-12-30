@@ -675,6 +675,78 @@ describe('hook integration', () => {
         expect(output).toContain('critical');
     });
 
+    // git gives the hook a pipe on stdin, so the review must not open its menu.
+    it.each([
+        { failOn: 'critical', blocked: false },
+        { failOn: 'error', blocked: true },
+    ])(
+        'the installed hook follows --fail-on $failOn on a real push',
+        async ({ failOn, blocked }) => {
+            const root = await fs.mkdtemp(
+                path.join(os.tmpdir(), 'kodus-test-push-'),
+            );
+            const repo = path.join(root, 'repo');
+            const env = {
+                PATH: `${root}${path.delimiter}${process.env.PATH}`,
+                HOME: tmpHome,
+                KODUS_API_URL: mockServer.url,
+                NO_COLOR: '1',
+                NODE_NO_WARNINGS: '1',
+            };
+            const git = (...args: string[]) =>
+                execFileAsync('git', args, { cwd: repo, env, timeout: 30_000 });
+
+            try {
+                await fs.writeFile(
+                    path.join(root, 'kodus'),
+                    `#!/bin/sh\nexec "${process.execPath}" "${CLI_PATH}" "$@"\n`,
+                    { mode: 0o755 },
+                );
+                await execFileAsync('git', ['init', '--bare', 'remote.git'], {
+                    cwd: root,
+                });
+                await execFileAsync('git', ['init', repo]);
+                await git('config', 'user.email', 'test@test.com');
+                await git('config', 'user.name', 'Test');
+                await git('remote', 'add', 'origin', '../remote.git');
+                await fs.writeFile(path.join(repo, 'test.ts'), 'let x = 1;\n');
+                await git('add', '.');
+                await git('commit', '-m', 'initial');
+                await git('push', '-u', 'origin', 'HEAD');
+                await runCli(['hook', 'install', '--fail-on', failOn], {
+                    cwd: repo,
+                });
+                await fs.appendFile(path.join(repo, 'test.ts'), 'let y = 2;\n');
+                await git('commit', '-am', 'change');
+
+                const push = await git('push').then(
+                    ({ stderr }) => ({ ok: true, stderr }),
+                    (error) => ({ ok: false, stderr: String(error.stderr) }),
+                );
+
+                expect(
+                    mockServer.requests.some((r) => r.url === '/cli/review'),
+                ).toBe(true);
+                expect(push.ok).toBe(!blocked);
+                if (blocked) {
+                    // The hook passes --quiet; the reason is still printed.
+                    const lines = push.stderr.split('\n').map((l) => l.trim());
+                    const finding = lines.indexOf('2. ❌ ERROR in test.ts:3');
+                    expect(lines.slice(finding, finding + 3)).toEqual([
+                        '2. ❌ ERROR in test.ts:3',
+                        '[code_quality]',
+                        'Unused variable',
+                    ]);
+                    expect(lines).toContain(
+                        'Exiting with code 1 because 1 issue meets or exceeds `--fail-on error`.',
+                    );
+                }
+            } finally {
+                await fs.rm(root, { recursive: true, force: true });
+            }
+        },
+    );
+
     it('kodus hook uninstall removes the hook', async () => {
         // Install first
         await runCli(['hook', 'install', '--force']);

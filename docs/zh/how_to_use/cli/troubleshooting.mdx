@@ -125,7 +125,7 @@ kodus review --verbose    # or any command with --verbose
   <Accordion title="推送被 pre-push 钩子阻止">
     当某个问题达到 `--fail-on` 严重级别（默认为 `critical`）时，钩子会阻止推送；审查本身失败时也会阻止，例如无法连接 API。请阅读 Git 的 "failed to push some refs" 那一行上方的消息。用 `kodus hook status` 查看严重级别，并用 `kodus hook install --fail-on error` 重装以更改它。
 
-    不在交互式终端中运行的推送，例如来自 IDE 或 Git GUI 的推送，无法打开 Hunk 查看器。此时钩子会显示交互式列表，而它需要终端，最终以 "User force closed the prompt" 结束。无论 `--fail-on` 严重级别如何，任何问题都会阻止该推送。请从终端推送，或用 `KODUS_SKIP_HOOK=1` 跳过该次推送的钩子。
+    不在交互式终端中运行的推送，例如来自 IDE 或 Git GUI 的推送，无法打开 Hunk 查看器。如果推送被阻止，发现的问题会打印在 Git 的消息上方。如果以 "User force closed the prompt" 结束，请更新 CLI：旧版本中，无论 `--fail-on` 严重级别如何，任何问题都会阻止此类推送。
   </Accordion>
 
   <Accordion title="设备限制已达上限">

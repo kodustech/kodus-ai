@@ -296,7 +296,7 @@ That reviews the commits the remote doesn't have yet. `--fast` is left out with 
 
 - The push is blocked (exit code 1) when a finding reaches the `--fail-on` severity, and also when the review fails, for example when the API can't be reached.
 - In an interactive terminal on macOS and Linux, the findings open in the Hunk viewer before the push continues, even when there are none. Quit the viewer to go on.
-- Without an interactive terminal (an IDE, a Git GUI), the viewer can't open and any finding blocks the push. See [Troubleshooting](/en/how_to_use/cli/troubleshooting).
+- Without an interactive terminal (an IDE, a Git GUI), the viewer can't open. If the push is blocked, the findings are printed instead.
 - It reviews only the branch you have checked out, and skips new branches, branch deletions, and `git push origin HEAD`. Push the branch by name.
 - With a login or team key it reviews like any other `kodus review`; without one, it runs a trial review. The trial limit (2 reviews per hour) applies, and when it is reached the push goes through.
 - If `kodus` is not installed, it prints a warning and lets the push through.

@@ -12,12 +12,7 @@ import {
     checkTrialStatus,
 } from '../../utils/rate-limit.js';
 import { exitWithCode } from '../../utils/cli-exit.js';
-import {
-    cliDebug,
-    cliError,
-    cliInfo,
-    cliWarn,
-} from '../../utils/logger.js';
+import { cliDebug, cliError, cliInfo, cliWarn } from '../../utils/logger.js';
 import { createCommandContext } from '../../utils/command-context.js';
 import {
     buildAgentErrorEnvelope,
@@ -389,6 +384,9 @@ async function reviewAction(
 
         const selectedResult = fields ? applyFieldMask(result, fields) : result;
         const ttyOut = Boolean(process.stdout.isTTY);
+        // git runs hooks with a pipe on stdin, even when stdout is a terminal.
+        // The hunk viewer still opens there, but the menu needs stdin.
+        const tty = Boolean(process.stdin.isTTY) && ttyOut;
         const platformSupported = isHunkPlatformSupported();
         const hunkScope = buildHunkViewerScope({
             files,
@@ -406,7 +404,7 @@ async function reviewAction(
             options.interactive !== true &&
             !globalOpts.output &&
             (!globalOpts.format || globalOpts.format === 'terminal') &&
-            ttyOut;
+            tty;
 
         if (interactiveHumanContext && !platformSupported) {
             cliInfo(
@@ -436,7 +434,7 @@ async function reviewAction(
         if (globalOpts.verbose) {
             cliDebug(
                 chalk.dim(
-                    `[verbose] hunk routing: useHunkViewer=${useHunkViewer} ttyOut=${ttyOut} platformSupported=${platformSupported} scopeSupported=${scopeSupported} format=${globalOpts.format} output=${globalOpts.output ?? '∅'} agent=${ctx.isAgent} interactive=${options.interactive ?? false} hunkOpt=${options.hunk}`,
+                    `[verbose] hunk routing: useHunkViewer=${useHunkViewer} ttyOut=${ttyOut} tty=${tty} platformSupported=${platformSupported} scopeSupported=${scopeSupported} format=${globalOpts.format} output=${globalOpts.output ?? '∅'} agent=${ctx.isAgent} interactive=${options.interactive ?? false} hunkOpt=${options.hunk}`,
                 ),
             );
         }
@@ -509,14 +507,15 @@ async function reviewAction(
             interactive: options.interactive,
             output: globalOpts.output,
             format: globalOpts.format,
+            tty,
         });
+        const failed = shouldFailReview(result, options.failOn);
+        // `--quiet` hides normal output, but a failed check has to say why.
+        const explainFailure = failed && globalOpts.format === 'terminal';
 
         if (shouldUseInteractive) {
             await interactiveUI.run(result);
-            return;
-        }
-
-        if (ctx.isAgent) {
+        } else if (ctx.isAgent) {
             await emitAgentEnvelope(
                 buildAgentSuccessEnvelope(
                     ctx.command,
@@ -534,15 +533,19 @@ async function reviewAction(
             if (globalOpts.output) {
                 await fs.writeFile(globalOpts.output, output, 'utf-8');
                 cliInfo(chalk.green(`\nOutput saved to ${globalOpts.output}`));
+            } else if (explainFailure && globalOpts.quiet) {
+                cliError(output);
             } else {
                 cliInfo(output);
             }
         }
 
-        if (shouldFailReview(result, options.failOn)) {
+        if (failed) {
             const failMessage = formatFailOnExitMessage(result, options.failOn);
             if (failMessage && !ctx.isAgent) {
-                cliWarn(chalk.yellow(failMessage));
+                (explainFailure ? cliError : cliWarn)(
+                    chalk.yellow(failMessage),
+                );
             }
             exitWithCode(1);
         }

@@ -1,14 +1,22 @@
 import type { TrialReviewResult, ReviewResult } from '../../types/review.js';
 
+/**
+ * The menu opens by itself only in a terminal. In a git hook or in CI there is
+ * nobody to answer it, so the findings are printed instead.
+ */
 export function shouldUseInteractiveReview(params: {
     isAgent: boolean;
     interactive?: boolean;
     output?: string;
     format?: string;
+    tty: boolean;
 }): boolean {
+    if (params.isAgent) {
+        return false;
+    }
     return (
-        (!params.isAgent && params.interactive === true) ||
-        (!params.isAgent && !params.output && params.format === 'terminal')
+        params.interactive === true ||
+        (params.tty && !params.output && params.format === 'terminal')
     );
 }
 
