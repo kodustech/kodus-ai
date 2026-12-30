@@ -168,7 +168,13 @@ describe('anthropicModule — a Claude id proxied over anthropic_compatible (#21
 });
 
 describe('anthropicModule.build — custom HTTP headers (issue #3266)', () => {
-    it('attaches resolved custom headers on anthropic_compatible and expands {{session_id}}', () => {
+    it('attaches resolved custom headers on anthropic_compatible and expands {{session_id}} to the exact derived id', () => {
+        const { deriveSlotSessionId } = require('@libs/llm/opencode-go');
+        const expectedSessionId = deriveSlotSessionId({
+            model: 'claude-sonnet-4-5',
+            baseURL: 'https://gateway.example.com',
+            byokModelId: 'model-abc',
+        });
         const model = anthropicModule.build({
             provider: 'anthropic_compatible',
             model: 'claude-sonnet-4-5',
@@ -182,7 +188,7 @@ describe('anthropicModule.build — custom HTTP headers (issue #3266)', () => {
         } as any) as any;
 
         const headers = model.config.headers();
-        expect(headers['commandcode-session-id']).toMatch(/^[0-9a-f]{32}$/);
+        expect(headers['commandcode-session-id']).toBe(expectedSessionId);
         expect(headers['x-tenant']).toBe('acme');
     });
 
@@ -202,7 +208,19 @@ describe('anthropicModule.build — custom HTTP headers (issue #3266)', () => {
         expect(headers['x-opencode-session']).toBe('user-override');
     });
 
-    it('attaches custom headers on native anthropic when baseURL is set, omits when unset', () => {
+    it('never sends custom headers to default api.anthropic.com even when explicitly configured', () => {
+        const withDefault = anthropicModule.build({
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-5',
+            apiKey: 'test-key',
+            baseURL: 'https://api.anthropic.com',
+            byokModelId: 'model-abc',
+            customHeaders: { 'X-Proxy': 'should-not-leak' },
+        } as any) as any;
+        expect(withDefault.config.headers()).not.toHaveProperty('x-proxy');
+    });
+
+    it('attaches custom headers on native anthropic when baseURL is custom, omits when unset', () => {
         const withBase = anthropicModule.build({
             provider: 'anthropic',
             model: 'claude-sonnet-4-5',

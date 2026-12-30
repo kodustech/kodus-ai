@@ -1,31 +1,25 @@
 import { z } from "zod";
 
+import {
+    BLOCKED_CUSTOM_HEADERS,
+    CONTROL_CHARS,
+    MAX_CUSTOM_HEADERS,
+    MAX_CUSTOM_HEADERS_BYTES,
+    MAX_HEADER_NAME_LENGTH,
+    MAX_HEADER_VALUE_LENGTH,
+    NON_PRINTABLE_ASCII,
+    RFC7230_TOKEN,
+} from "@libs/llm/custom-headers-policy";
 import { refineProviderCredentials } from "./credential-config";
 
-const RFC7230_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-// oxlint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\r\n\x00-\x1f\x7f]/;
-const NON_PRINTABLE_ASCII = /[^\x20-\x7e]/;
+export {
+    BLOCKED_CUSTOM_HEADERS,
+    MAX_CUSTOM_HEADERS,
+    MAX_CUSTOM_HEADERS_BYTES,
+};
 
-export const BLOCKED_CUSTOM_HEADERS = new Set([
-    "host",
-    "authorization",
-    "x-api-key",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "keep-alive",
-    "te",
-    "trailer",
-    "upgrade",
-    "proxy-authorization",
-    "proxy-connection",
-    "content-type",
-    "x-kodus-signature",
-    "x-kodus-timestamp",
-]);
-
-export const MAX_CUSTOM_HEADERS = 10;
+const utf8ByteLength = (value: string): number =>
+    new TextEncoder().encode(value).length;
 
 export const customHeaderRowSchema = z
     .object({
@@ -42,7 +36,10 @@ export const customHeaderRowSchema = z
             });
             return;
         }
-        if (row.name.length > 128 || !RFC7230_TOKEN.test(row.name)) {
+        if (
+            row.name.length > MAX_HEADER_NAME_LENGTH ||
+            !RFC7230_TOKEN.test(row.name)
+        ) {
             ctx.addIssue({
                 code: z.ZodIssueCode.custom,
                 path: ["name"],
@@ -77,11 +74,11 @@ export const customHeaderRowSchema = z
             }
             return;
         }
-        if (trimmed.length > 1024) {
+        if (trimmed.length > MAX_HEADER_VALUE_LENGTH) {
             ctx.addIssue({
                 code: z.ZodIssueCode.custom,
                 path: ["value"],
-                message: "Header value must be 1024 characters or fewer",
+                message: `Header value must be ${MAX_HEADER_VALUE_LENGTH} characters or fewer`,
             });
             return;
         }
@@ -102,19 +99,32 @@ export const customHeadersArraySchema = z
     )
     .superRefine((rows, ctx) => {
         const seen = new Map<string, number>();
+        let totalBytes = 0;
         rows.forEach((row, idx) => {
-            const lower = row.name.trim().toLowerCase();
+            const name = row.name.trim();
+            const lower = name.toLowerCase();
             if (!lower) return;
             if (seen.has(lower)) {
                 ctx.addIssue({
                     code: z.ZodIssueCode.custom,
                     path: [idx, "name"],
-                    message: `Duplicate header "${row.name.trim()}"`,
+                    message: `Duplicate header "${name}"`,
                 });
-            } else {
-                seen.set(lower, idx);
+                return;
+            }
+            seen.set(lower, idx);
+            totalBytes += utf8ByteLength(name);
+            const trimmedVal = row.value.trim();
+            if (trimmedVal) {
+                totalBytes += utf8ByteLength(trimmedVal);
             }
         });
+        if (totalBytes > MAX_CUSTOM_HEADERS_BYTES) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: `Custom headers exceed maximum combined size of ${MAX_CUSTOM_HEADERS_BYTES} bytes`,
+            });
+        }
     });
 
 export type CustomHeaderRow = z.infer<typeof customHeaderRowSchema>;

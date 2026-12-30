@@ -31,6 +31,11 @@ import {
 import { encrypt } from '@libs/common/utils/crypto';
 import { validateModelTuning } from '@libs/llm/validate-model-tuning';
 import {
+    IOrganizationParametersService,
+    ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
+} from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
+import { resolveByokSlot } from './byok-credentials.util';
+import {
     KODUS_PROVIDER_GATE_TOKEN,
     KODUS_PROVIDER_NOT_ENABLED_MESSAGE,
     KodusProviderGate,
@@ -267,6 +272,7 @@ type TestByokInput = {
     awsSessionToken?: string;
     customHeaders?: Record<string, string>;
     credentialId?: string;
+    byokModelId?: string;
 };
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -352,6 +358,9 @@ export class TestByokConnectionUseCase {
         @Optional()
         @Inject(KODUS_PROVIDER_GATE_TOKEN)
         private readonly kodusGate?: KodusProviderGate,
+        @Optional()
+        @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
+        private readonly organizationParametersService?: IOrganizationParametersService,
     ) {}
 
     /**
@@ -382,8 +391,12 @@ export class TestByokConnectionUseCase {
                     KODUS_PROVIDER_NOT_ENABLED_MESSAGE,
                 );
             }
-            const result = await this.runTest(input);
-            this.logTestOutcome(input, result, organizationId);
+            const resolvedInput = await this.mergeStoredCredentialForProbe(
+                input,
+                organizationId,
+            );
+            const result = await this.runTest(resolvedInput);
+            this.logTestOutcome(resolvedInput, result, organizationId);
             // Everything this use case does is a REAL call to the provider, so
             // a pass here is the strong claim. Stamping it once at the boundary
             // rather than on each of the six success returns keeps the next one
@@ -427,6 +440,94 @@ export class TestByokConnectionUseCase {
             context: TestByokConnectionUseCase.name,
             metadata: { organizationId },
         });
+    }
+
+    private async mergeStoredCredentialForProbe(
+        input: TestByokInput,
+        organizationId?: string,
+    ): Promise<TestByokInput> {
+        const needsApiKey = !input.apiKey?.trim();
+        const hasMaskedHeader =
+            input.customHeaders !== undefined &&
+            typeof input.customHeaders === 'object' &&
+            !Array.isArray(input.customHeaders) &&
+            Object.values(input.customHeaders).some(
+                (v) =>
+                    typeof v === 'string' &&
+                    (!v.trim() ||
+                        v.includes('•') ||
+                        /^.{2}\.{3}.{3}$/.test(v.trim())),
+            );
+
+        if (
+            !input.credentialId ||
+            !organizationId ||
+            !this.organizationParametersService ||
+            (!needsApiKey && !hasMaskedHeader)
+        ) {
+            return input;
+        }
+
+        const slot = await resolveByokSlot(
+            this.organizationParametersService,
+            input.provider,
+            { organizationId } as any,
+            input.credentialId,
+        );
+        if (!slot) {
+            return input;
+        }
+
+        // Never send a stored secret (apiKey or saved header value) to a
+        // different endpoint than the one it was saved for.
+        const norm = (u?: string) => (u ?? '').trim().replace(/\/+$/, '').toLowerCase();
+        if (
+            input.baseURL !== undefined &&
+            norm(input.baseURL) !== norm(slot.baseURL)
+        ) {
+            return input;
+        }
+
+        let mergedHeaders = input.customHeaders;
+        if (hasMaskedHeader && input.customHeaders) {
+            const storedByLower = new Map<string, string>();
+            for (const [k, v] of Object.entries(slot.customHeaders ?? {})) {
+                storedByLower.set(k.toLowerCase(), v);
+            }
+            const nextHeaders: Record<string, string> = {};
+            for (const [name, rawValue] of Object.entries(
+                input.customHeaders,
+            )) {
+                const trimmed =
+                    typeof rawValue === 'string' ? rawValue.trim() : '';
+                const isMask =
+                    !trimmed ||
+                    trimmed.includes('•') ||
+                    /^.{2}\.{3}.{3}$/.test(trimmed);
+                if (isMask) {
+                    const storedVal =
+                        slot.customHeaders?.[name] ??
+                        storedByLower.get(name.toLowerCase());
+                    if (!storedVal) {
+                        throw new BadRequestException(
+                            'Custom header value is required when no saved header exists.',
+                        );
+                    }
+                    nextHeaders[name] = storedVal;
+                } else {
+                    nextHeaders[name] = rawValue;
+                }
+            }
+            mergedHeaders = nextHeaders;
+        }
+
+        return {
+            ...input,
+            apiKey: needsApiKey ? slot.apiKey : input.apiKey,
+            baseURL: input.baseURL ?? slot.baseURL,
+            customHeaders: mergedHeaders,
+            byokModelId: input.byokModelId ?? slot.byokModelId,
+        };
     }
 
     private async runTest(input: TestByokInput): Promise<TestByokResult> {
@@ -751,6 +852,7 @@ export class TestByokConnectionUseCase {
             provider: input.provider as BYOKProvider,
             apiKey: encrypt(input.apiKey ?? ''),
             model: input.model?.trim() ?? '',
+            ...(input.byokModelId ? { byokModelId: input.byokModelId } : {}),
             ...(input.credentialId ? { credentialId: input.credentialId } : {}),
             baseURL: baseURL?.trim() || undefined,
             ...(encryptedHeaders ? { customHeaders: encryptedHeaders } : {}),

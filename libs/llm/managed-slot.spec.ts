@@ -310,9 +310,16 @@ describe('resolveManagedSlot — env → managed slot / inline exception', () =>
         });
 
         try {
+            const { deriveSlotSessionId } = require('./opencode-go');
+            const expectedSessionId = deriveSlotSessionId({
+                model: 'deepseek-v4-flash',
+                baseURL: 'https://opencode.ai/zen/go/v1',
+            });
             resolveManagedSlot('x', {});
             const call = (createOpenAICompatible as jest.Mock).mock.calls.at(-1)![0];
-            expect(call.headers['CommandCode-Session-Id']).toMatch(/^[0-9a-f]{32}$/);
+            expect(call.headers['CommandCode-Session-Id']).toBe(
+                expectedSessionId,
+            );
             expect(call.headers['X-OpenCode-Session']).toBe('user-win');
             expect(call.headers['x-opencode-session']).toBeUndefined();
         } finally {

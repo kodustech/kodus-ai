@@ -21,6 +21,7 @@ import {
 } from '@libs/llm/structured-output-gate';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
 import {
+    isCustomHeaderTargetUrl,
     mergeCustomHeaders,
     resolveCustomHeaders,
 } from '@libs/llm/custom-headers';
@@ -168,7 +169,9 @@ export const openaiModule: ProviderModule = {
                 isOpenCodeGoBaseUrl(baseURL)
                     ? { 'x-opencode-session': openCodeSessionId(cfg) }
                     : undefined,
-                resolveCustomHeaders(cfg.customHeaders, cfg),
+                isCustomHeaderTargetUrl('openai', baseURL)
+                    ? resolveCustomHeaders(cfg.customHeaders, cfg)
+                    : undefined,
             );
             return createOpenAICompatible({
                 name: 'openai-compatible',
@@ -230,7 +233,7 @@ export const openaiModule: ProviderModule = {
             isOpenCodeGoBaseUrl(baseURL)
                 ? { 'x-opencode-session': openCodeSessionId(cfg) }
                 : undefined,
-            baseURL
+            isCustomHeaderTargetUrl('openai', baseURL)
                 ? resolveCustomHeaders(cfg.customHeaders, cfg)
                 : undefined,
         );

@@ -1,6 +1,6 @@
 import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
 import { byokAuthKind } from '@libs/llm/slot-auth';
-import { encrypt } from '@libs/common/utils/crypto';
+import { decrypt, encrypt } from '@libs/common/utils/crypto';
 import {
     isByokConfig,
     BYOK_SECRET_SETTINGS,
@@ -973,8 +973,15 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                         );
                     }
                     keptCipherByName.set(name, existingCipher);
-                    // Validate name/blocked/dupes/count without tripping ASCII check on mask bullets.
-                    validationInput[name] = 'preserved';
+                    // Decrypt in-memory only so validateCustomHeaders enforces the
+                    // exact combined byte limit across preserved + new values.
+                    try {
+                        validationInput[name] = decrypt(existingCipher);
+                    } catch {
+                        throw new BadRequestException(
+                            `Custom header "${name}" could not be preserved; re-enter its value.`,
+                        );
+                    }
                     continue;
                 }
             }

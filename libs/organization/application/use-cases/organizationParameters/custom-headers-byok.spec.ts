@@ -183,5 +183,25 @@ describe('BYOK customHeaders — encryption, masking, partial edits, and decrypt
                 undefined,
             ),
         ).toThrow(BadRequestException);
+
+        // Enforce 4096-byte combined limit across preserved encrypted + new values
+        const bigExisting = encrypt('a'.repeat(1000));
+        expect(() =>
+            uc.encryptOrKeepCustomHeaders(
+                {
+                    'X-1': '••••',
+                    'X-2': '••••',
+                    'X-3': '••••',
+                    'X-4': '••••',
+                    'X-5': 'b'.repeat(200),
+                },
+                {
+                    'X-1': bigExisting,
+                    'X-2': bigExisting,
+                    'X-3': bigExisting,
+                    'X-4': bigExisting,
+                },
+            ),
+        ).toThrow(BadRequestException);
     });
 });

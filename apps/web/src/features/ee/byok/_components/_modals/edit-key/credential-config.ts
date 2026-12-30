@@ -145,10 +145,24 @@ export const seedFieldsForPick = (
     if (alreadySeeded) return fields as Partial<EditKeyForm>;
 
     // Secrets stay out: the browser holds only their mask, and a blank secret is
-    // what keeps the stored ciphertext.
+    // what keeps the stored ciphertext. Custom headers seed masked rows (blank
+    // editable value + `saved: true`) so selecting a connected provider does
+    // not erase its existing headers on save.
+    const savedCustomHeaders =
+        stored?.customHeaders &&
+        typeof stored.customHeaders === "object" &&
+        !Array.isArray(stored.customHeaders)
+            ? Object.entries(stored.customHeaders as Record<string, unknown>)
+                  .filter(
+                      ([, value]) =>
+                          typeof value === "string" && value.length > 0,
+                  )
+                  .map(([name]) => ({ name, value: "", saved: true }))
+            : [];
     return {
         ...fields,
         ...providerSettingDefaults(provider, stored),
+        customHeaders: savedCustomHeaders,
     } as Partial<EditKeyForm>;
 };
 

@@ -39,6 +39,7 @@ import {
 import { normalizeSdkResult, normalizeSdkUsage } from '../kernel/usage';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
 import {
+    isCustomHeaderTargetUrl,
     mergeCustomHeaders,
     resolveCustomHeaders,
 } from '@libs/llm/custom-headers';
@@ -135,7 +136,9 @@ export const anthropicModule: ProviderModule = {
                 isOpenCodeGoBaseUrl(cfg.baseURL)
                     ? { 'x-opencode-session': openCodeSessionId(cfg) }
                     : undefined,
-                resolveCustomHeaders(cfg.customHeaders, cfg),
+                isCustomHeaderTargetUrl('anthropic', cfg.baseURL)
+                    ? resolveCustomHeaders(cfg.customHeaders, cfg)
+                    : undefined,
             );
             return createAnthropic({
                 apiKey: cfg.apiKey,
@@ -162,7 +165,7 @@ export const anthropicModule: ProviderModule = {
             isOpenCodeGoBaseUrl(cfg.baseURL)
                 ? { 'x-opencode-session': openCodeSessionId(cfg) }
                 : undefined,
-            cfg.baseURL
+            isCustomHeaderTargetUrl('anthropic', cfg.baseURL)
                 ? resolveCustomHeaders(cfg.customHeaders, cfg)
                 : undefined,
         );

@@ -223,7 +223,13 @@ describe('openaiModule x-opencode-session header (issue #1880)', () => {
 });
 
 describe('openaiModule.build — custom HTTP headers (issue #3266)', () => {
-    it('attaches resolved custom headers on openai_compatible and expands {{session_id}}', () => {
+    it('attaches resolved custom headers on openai_compatible and expands {{session_id}} to the exact derived id', () => {
+        const { deriveSlotSessionId } = require('@libs/llm/opencode-go');
+        const expectedSessionId = deriveSlotSessionId({
+            model: 'gpt-4o-mini',
+            baseURL: 'https://gateway.example.com/v1',
+            byokModelId: 'model-abc',
+        });
         const model = openaiModule.build({
             provider: 'openai_compatible',
             model: 'gpt-4o-mini',
@@ -237,11 +243,17 @@ describe('openaiModule.build — custom HTTP headers (issue #3266)', () => {
         } as any) as any;
 
         const headers = model.config.headers();
-        expect(headers['commandcode-session-id']).toMatch(/^[0-9a-f]{32}$/);
+        expect(headers['commandcode-session-id']).toBe(expectedSessionId);
         expect(headers['x-tenant']).toBe('acme');
     });
 
     it('merges custom headers with x-opencode-session case-insensitively (user wins)', () => {
+        const { deriveSlotSessionId } = require('@libs/llm/opencode-go');
+        const expectedSessionId = deriveSlotSessionId({
+            model: 'deepseek-v4',
+            baseURL: 'https://opencode.ai/zen/go/v1',
+            byokModelId: 'model-abc',
+        });
         const model = openaiModule.build({
             provider: 'openai_compatible',
             model: 'deepseek-v4',
@@ -256,10 +268,34 @@ describe('openaiModule.build — custom HTTP headers (issue #3266)', () => {
 
         const headers = model.config.headers();
         expect(headers['x-opencode-session']).toBe('user-override');
-        expect(headers['commandcode-session-id']).toMatch(/^[0-9a-f]{32}$/);
+        expect(headers['commandcode-session-id']).toBe(expectedSessionId);
     });
 
-    it('attaches custom headers on native openai when baseURL is set, omits when unset', () => {
+    it('never sends custom headers to default api.openai.com even when explicitly configured', () => {
+        const compatDefault = openaiModule.build({
+            provider: 'openai_compatible',
+            model: 'gpt-4o-mini',
+            apiKey: 'test-key',
+            baseURL: 'https://api.openai.com/v1',
+            byokModelId: 'model-abc',
+            customHeaders: { 'X-Proxy': 'should-not-leak' },
+        } as any) as any;
+        expect(compatDefault.config.headers()).not.toHaveProperty('x-proxy');
+
+        const nativeExplicitDefault = openaiModule.build({
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            apiKey: 'test-key',
+            baseURL: 'https://api.openai.com/v1',
+            byokModelId: 'model-abc',
+            customHeaders: { 'X-Proxy': 'should-not-leak' },
+        } as any) as any;
+        expect(nativeExplicitDefault.config.headers()).not.toHaveProperty(
+            'x-proxy',
+        );
+    });
+
+    it('attaches custom headers on native openai when baseURL is custom, omits when unset', () => {
         const withBase = openaiModule.build({
             provider: 'openai',
             model: 'gpt-4o-mini',

@@ -199,7 +199,8 @@ export class TestByokModelUseCase {
                 awsRegion,
                 awsSessionToken: slot.awsSessionToken,
                 customHeaders: slot.customHeaders,
-                credentialId: input.credentialId,
+                credentialId: input.credentialId ?? slot.credentialId,
+                byokModelId: slot.byokModelId,
             },
             // The Kodus provider's alpha gate needs the org; without it every
             // saved-model probe on Kodus would be refused.

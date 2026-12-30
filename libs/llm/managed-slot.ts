@@ -17,6 +17,7 @@ import { vertexModelFromAdc } from './model-builders';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from './opencode-go';
 import {
     CustomHeaderValidationError,
+    isCustomHeaderTargetUrl,
     mergeCustomHeaders,
     parseEnvCustomHeaders,
     resolveCustomHeaders,
@@ -596,10 +597,12 @@ export function resolveManagedSlot(
                               }),
                           }
                         : undefined,
-                    resolveCustomHeaders(env.customHeaders, {
-                        model: envMode,
-                        baseURL,
-                    }),
+                    isCustomHeaderTargetUrl('openai', baseURL)
+                        ? resolveCustomHeaders(env.customHeaders, {
+                              model: envMode,
+                              baseURL,
+                          })
+                        : undefined,
                 );
                 return {
                     kind: 'inline',

@@ -95,6 +95,9 @@ describe('logger err serializer — AxiosError credential leaks', () => {
                     headers: {
                         'CommandCode-Session-Id': secretHeaderValue,
                         'X-Custom-Secret': secretHeaderValue,
+                        Accept: secretHeaderValue,
+                        'User-Agent': secretHeaderValue,
+                        ETag: secretHeaderValue,
                     },
                 },
             );
@@ -102,8 +105,10 @@ describe('logger err serializer — AxiosError credential leaks', () => {
             error = caught;
         }
 
-        const serialized = JSON.stringify(serializeLikeLogger(error));
+        const out = serializeLikeLogger(error);
+        const serialized = JSON.stringify(out);
         expect(serialized).not.toContain(secretHeaderValue);
+        expect(out.config.headers['Content-Type']).toBe('application/json');
     });
 
     it('does not leak secrets from the JSON-string request body', async () => {

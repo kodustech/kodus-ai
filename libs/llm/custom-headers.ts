@@ -4,51 +4,35 @@
  * Dependency-free leaf module (mirrors opencode-go.ts / base-url-hygiene.ts):
  * validates header names/values/bounds, blocks reserved & SDK-owned headers,
  * expands the `{{session_id}}` placeholder using the shared opaque hashed/HMAC
- * session id helper, parses `API_LLM_CUSTOM_HEADERS`, and merges custom headers
- * with provider defaults (case-insensitive dedupe, user header wins).
+ * session id helper, parses `API_LLM_CUSTOM_HEADERS`, gates default provider
+ * hosts, and merges custom headers with provider defaults (case-insensitive
+ * dedupe, user header wins).
  *
- * Never echoes header values in thrown error messages.
+ * Never echoes untrusted header names or values in thrown error messages.
  */
 import { deriveSlotSessionId, type OpenCodeSessionInput } from './opencode-go';
+import {
+    BLOCKED_CUSTOM_HEADERS,
+    CONTROL_CHARS,
+    ENV_CUSTOM_HEADERS_VAR,
+    MAX_CUSTOM_HEADERS,
+    MAX_CUSTOM_HEADERS_BYTES,
+    MAX_HEADER_NAME_LENGTH,
+    MAX_HEADER_VALUE_LENGTH,
+    NON_PRINTABLE_ASCII,
+    RFC7230_TOKEN,
+    SESSION_ID_PLACEHOLDER,
+} from './custom-headers-policy';
 
-export const MAX_CUSTOM_HEADERS = 10;
-export const MAX_HEADER_NAME_LENGTH = 128;
-export const MAX_HEADER_VALUE_LENGTH = 1024;
-export const MAX_CUSTOM_HEADERS_BYTES = 4096;
-export const SESSION_ID_PLACEHOLDER = '{{session_id}}';
-export const ENV_CUSTOM_HEADERS_VAR = 'API_LLM_CUSTOM_HEADERS';
-
-/** RFC 7230 token characters for HTTP header field names. */
-const RFC7230_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-
-/** CR, LF, NUL, and ASCII control characters (rejected anywhere in raw value). */
-// oxlint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\r\n\x00-\x1f\x7f]/;
-
-/** Printable ASCII field value (SP 0x20 through '~' 0x7e). */
-const NON_PRINTABLE_ASCII = /[^\x20-\x7e]/;
-
-/**
- * Reserved, hop-by-hop, auth, and SDK/platform-owned headers that custom
- * header configuration must never override (compared case-insensitively).
- */
-export const BLOCKED_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
-    'host',
-    'authorization',
-    'x-api-key',
-    'content-length',
-    'transfer-encoding',
-    'connection',
-    'keep-alive',
-    'te',
-    'trailer',
-    'upgrade',
-    'proxy-authorization',
-    'proxy-connection',
-    'content-type',
-    'x-kodus-signature',
-    'x-kodus-timestamp',
-]);
+export {
+    BLOCKED_CUSTOM_HEADERS,
+    ENV_CUSTOM_HEADERS_VAR,
+    MAX_CUSTOM_HEADERS,
+    MAX_CUSTOM_HEADERS_BYTES,
+    MAX_HEADER_NAME_LENGTH,
+    MAX_HEADER_VALUE_LENGTH,
+    SESSION_ID_PLACEHOLDER,
+};
 
 export class CustomHeaderValidationError extends Error {
     public readonly code = 'CONFIG_INVALID';
@@ -69,8 +53,33 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Validate a custom headers map without echoing any header value.
- * Returns a clean shallow copy with trimmed values and original name casing.
+ * Return true when `baseURL` points at a custom endpoint rather than the
+ * provider's own default host (`api.openai.com` / `api.anthropic.com`).
+ * Custom headers are never attached to default provider hosts, even when a
+ * user explicitly sets `baseURL` to `https://api.openai.com/v1` or
+ * `https://api.anthropic.com`.
+ */
+export function isCustomHeaderTargetUrl(
+    provider: 'openai' | 'anthropic',
+    baseURL?: string,
+): boolean {
+    if (!baseURL) return false;
+    let parsed: URL;
+    try {
+        parsed = new URL(baseURL);
+    } catch {
+        return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    const defaultHost =
+        provider === 'openai' ? 'api.openai.com' : 'api.anthropic.com';
+    return host !== defaultHost;
+}
+
+/**
+ * Validate a custom headers map without echoing any untrusted header name or
+ * value. Returns a clean shallow copy with trimmed values and original name
+ * casing.
  */
 export function validateCustomHeaders(raw: unknown): Record<string, string> {
     if (raw === undefined || raw === null) {
@@ -90,59 +99,60 @@ export function validateCustomHeaders(raw: unknown): Record<string, string> {
     }
 
     const result: Record<string, string> = {};
-    const seenLower = new Map<string, string>();
+    const seenLower = new Map<string, number>();
     let totalBytes = 0;
 
-    for (const [name, rawValue] of entries) {
+    for (let i = 0; i < entries.length; i++) {
+        const [name, rawValue] = entries[i];
+        const label = `Custom header #${i + 1}`;
+
         if (!name || name.length > MAX_HEADER_NAME_LENGTH) {
             throw new CustomHeaderValidationError(
-                `Invalid custom header name "${name}": must be 1–${MAX_HEADER_NAME_LENGTH} characters.`,
+                `${label} has an invalid name length: must be 1–${MAX_HEADER_NAME_LENGTH} characters.`,
             );
         }
         if (!RFC7230_TOKEN.test(name)) {
             throw new CustomHeaderValidationError(
-                `Invalid custom header name "${name}": must match RFC 7230 token syntax.`,
+                `${label} has an invalid name: must match RFC 7230 token syntax.`,
             );
         }
 
         const lower = name.toLowerCase();
         if (BLOCKED_CUSTOM_HEADERS.has(lower)) {
             throw new CustomHeaderValidationError(
-                `Custom header "${name}" is reserved or SDK-owned and cannot be overridden.`,
+                `${label} uses a reserved or SDK-owned header name and cannot be overridden.`,
             );
         }
         if (seenLower.has(lower)) {
             throw new CustomHeaderValidationError(
-                `Duplicate custom header "${name}" (matches "${seenLower.get(lower)}" case-insensitively).`,
+                `${label} duplicates custom header #${seenLower.get(lower)} (case-insensitive).`,
             );
         }
-        seenLower.set(lower, name);
+        seenLower.set(lower, i + 1);
 
         if (typeof rawValue !== 'string') {
             throw new CustomHeaderValidationError(
-                `Custom header "${name}" must have a string value.`,
+                `${label} must have a string value.`,
             );
         }
         if (CONTROL_CHARS.test(rawValue)) {
             throw new CustomHeaderValidationError(
-                `Custom header "${name}" contains forbidden control characters.`,
+                `${label} contains forbidden control characters.`,
             );
         }
 
         const value = rawValue.trim();
         if (!value) {
-            throw new CustomHeaderValidationError(
-                `Custom header "${name}" cannot be empty.`,
-            );
+            throw new CustomHeaderValidationError(`${label} cannot be empty.`);
         }
         if (value.length > MAX_HEADER_VALUE_LENGTH) {
             throw new CustomHeaderValidationError(
-                `Custom header "${name}" exceeds maximum value length of ${MAX_HEADER_VALUE_LENGTH} characters.`,
+                `${label} exceeds maximum value length of ${MAX_HEADER_VALUE_LENGTH} characters.`,
             );
         }
         if (NON_PRINTABLE_ASCII.test(value)) {
             throw new CustomHeaderValidationError(
-                `Custom header "${name}" contains non-printable ASCII characters.`,
+                `${label} contains non-printable ASCII characters.`,
             );
         }
 
@@ -229,7 +239,7 @@ export function mergeCustomHeaders(
  * Parse and validate `API_LLM_CUSTOM_HEADERS` (optional JSON object mapping
  * header names to string values). Returns `undefined` when unset/blank.
  * Fails closed with `CustomHeaderValidationError` (code `CONFIG_INVALID`) when
- * malformed or invalid, never echoing header values.
+ * malformed or invalid, never echoing untrusted names or values.
  */
 export function parseEnvCustomHeaders(
     raw: string | undefined = process.env[ENV_CUSTOM_HEADERS_VAR],

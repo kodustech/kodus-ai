@@ -55,6 +55,14 @@ describe("BYOK custom headers form schema & helpers", () => {
             (_, i) => ({ name: `X-H-${i}`, value: "ok" }),
         );
         expect(customHeadersArraySchema.safeParse(tooMany).success).toBe(false);
+
+        const tooLarge = Array.from({ length: 5 }, (_, i) => ({
+            name: `X-Big-${i}`,
+            value: "v".repeat(900),
+        }));
+        expect(customHeadersArraySchema.safeParse(tooLarge).success).toBe(
+            false,
+        );
     });
 
     it("converts between masked records, save records, and plain test records", () => {

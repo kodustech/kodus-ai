@@ -327,7 +327,8 @@ export class GetModelsByProviderUseCase {
                       {
                           model: '',
                           baseURL,
-                          credentialId,
+                          byokModelId: creds?.byokModelId,
+                          credentialId: credentialId ?? creds?.credentialId,
                       },
                   )
                 : undefined;

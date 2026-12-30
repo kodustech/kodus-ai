@@ -21,6 +21,10 @@ export interface DecryptedByokSlot {
     awsRegion?: string;
     awsSessionToken?: string;
     customHeaders?: Record<string, string>;
+    credentialId?: string;
+    /** First matching BYOK model id for this credential (used so catalog
+     *  listing and probes derive the same `{{session_id}}` as runtime). */
+    byokModelId?: string;
 }
 
 /** decrypt() but tolerant of already-plaintext / undecryptable values. */
@@ -113,6 +117,10 @@ export async function resolveByokSlot(
         const str = (v: unknown): string | undefined =>
             typeof v === 'string' && v ? v : undefined;
 
+        const matchingModel = (config.models ?? []).find(
+            (m) => m && m.credentialId === cred.id,
+        );
+
         return {
             provider: cred.provider,
             apiKey: safeDecrypt(cred.apiKey),
@@ -126,6 +134,8 @@ export async function resolveByokSlot(
             awsRegion: str(settings.awsRegion),
             awsSessionToken: safeDecrypt(str(settings.awsSessionToken)),
             customHeaders: decryptCustomHeaders(settings.customHeaders),
+            credentialId: cred.id,
+            byokModelId: matchingModel?.id,
         };
     }
 

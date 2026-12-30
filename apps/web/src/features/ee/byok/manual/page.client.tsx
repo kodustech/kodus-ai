@@ -530,6 +530,9 @@ export function ByokManualPageClient({
         const plainCustomHeaders = customHeadersRowsToPlainRecord(
             data.customHeaders,
         );
+        const testCustomHeaders = keyIsStored
+            ? customHeadersRowsToSaveRecord(data.customHeaders)
+            : plainCustomHeaders;
         const hasNewCustomHeaders = !!plainCustomHeaders;
 
         if (!hasNewCredentials && !urlChanged && !hasNewCustomHeaders) {
@@ -611,7 +614,7 @@ export function ByokManualPageClient({
                 awsSecretAccessKey: data.awsSecretAccessKey ?? undefined,
                 awsRegion: data.awsRegion ?? undefined,
                 awsSessionToken: data.awsSessionToken ?? undefined,
-                customHeaders: plainCustomHeaders,
+                customHeaders: testCustomHeaders,
                 credentialId: targetCred?.id,
             });
             if (result.ok) {

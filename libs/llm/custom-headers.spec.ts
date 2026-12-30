@@ -1,6 +1,7 @@
 import {
     BLOCKED_CUSTOM_HEADERS,
     CustomHeaderValidationError,
+    isCustomHeaderTargetUrl,
     MAX_CUSTOM_HEADERS,
     MAX_CUSTOM_HEADERS_BYTES,
     MAX_HEADER_NAME_LENGTH,
@@ -54,13 +55,28 @@ describe('custom-headers', () => {
             );
         });
 
-        it('rejects invalid RFC 7230 header names and overly long names', () => {
+        it('rejects invalid RFC 7230 header names and overly long names without echoing untrusted names', () => {
             expect(() =>
                 validateCustomHeaders({ 'Bad Header': 'secret-val' }),
-            ).toThrow(/Bad Header/);
+            ).toThrow(
+                expect.objectContaining({
+                    message: expect.stringMatching(/Custom header #1.*RFC 7230/),
+                }),
+            );
+            expect(() =>
+                validateCustomHeaders({ 'Bad Header': 'secret-val' }),
+            ).toThrow(
+                expect.objectContaining({
+                    message: expect.not.stringContaining('Bad Header'),
+                }),
+            );
             expect(() =>
                 validateCustomHeaders({ 'Bad:Header': 'secret-val' }),
-            ).toThrow(/Bad:Header/);
+            ).toThrow(
+                expect.objectContaining({
+                    message: expect.not.stringContaining('Bad:Header'),
+                }),
+            );
             expect(() => validateCustomHeaders({ '': 'secret-val' })).toThrow(
                 CustomHeaderValidationError,
             );
@@ -71,7 +87,7 @@ describe('custom-headers', () => {
             ).toThrow(CustomHeaderValidationError);
         });
 
-        it('rejects CRLF, NUL, control chars, and non-printable ASCII without echoing values', () => {
+        it('rejects CRLF, NUL, control chars, and non-printable ASCII without echoing names or values', () => {
             const secret = 'super-secret-value';
             expect(() =>
                 validateCustomHeaders({ 'X-Test': `${secret}\r\nInjected: 1` }),
@@ -82,13 +98,13 @@ describe('custom-headers', () => {
             );
             expect(() =>
                 validateCustomHeaders({ 'X-Test': `${secret}\n` }),
-            ).toThrow(/X-Test/);
+            ).toThrow(/Custom header #1.*control characters/);
             expect(() =>
                 validateCustomHeaders({ 'X-Test': `${secret}\x00` }),
-            ).toThrow(/X-Test/);
+            ).toThrow(/Custom header #1.*control characters/);
             expect(() =>
                 validateCustomHeaders({ 'X-Test': `${secret}\x7f` }),
-            ).toThrow(/X-Test/);
+            ).toThrow(/Custom header #1.*control characters/);
             expect(() =>
                 validateCustomHeaders({ 'X-Test': `${secret}™` }),
             ).toThrow(
@@ -100,38 +116,38 @@ describe('custom-headers', () => {
 
         it('rejects empty values and values exceeding max length', () => {
             expect(() => validateCustomHeaders({ 'X-Empty': '   ' })).toThrow(
-                /X-Empty/,
+                /Custom header #1 cannot be empty/,
             );
             expect(() =>
                 validateCustomHeaders({
                     'X-Long': 'a'.repeat(MAX_HEADER_VALUE_LENGTH + 1),
                 }),
-            ).toThrow(/X-Long/);
+            ).toThrow(/Custom header #1 exceeds maximum value length/);
         });
 
         it('rejects non-string header values', () => {
             expect(() =>
                 validateCustomHeaders({ 'X-Num': 42 as unknown as string }),
-            ).toThrow(/X-Num/);
+            ).toThrow(/Custom header #1 must have a string value/);
         });
 
-        it('rejects case-insensitive duplicate header names', () => {
+        it('rejects case-insensitive duplicate header names without echoing them', () => {
             expect(() =>
                 validateCustomHeaders({
                     'X-Tenant': 'one',
                     'x-tenant': 'two',
                 }),
-            ).toThrow(/x-tenant/i);
+            ).toThrow(/Custom header #2 duplicates custom header #1/);
         });
 
-        it('blocks all reserved, hop-by-hop, auth, and SDK-owned headers case-insensitively', () => {
+        it('blocks all reserved, hop-by-hop, auth, and SDK-owned headers case-insensitively without echoing name or value', () => {
             for (const blocked of BLOCKED_CUSTOM_HEADERS) {
                 const mixed = blocked.toUpperCase();
                 expect(() =>
                     validateCustomHeaders({ [mixed]: 'should-not-echo' }),
                 ).toThrow(
                     expect.objectContaining({
-                        message: expect.stringContaining(mixed),
+                        message: expect.stringMatching(/reserved or SDK-owned/),
                     }),
                 );
                 expect(() =>
@@ -246,6 +262,38 @@ describe('custom-headers', () => {
         it('returns undefined when both inputs are empty', () => {
             expect(mergeCustomHeaders(undefined, undefined)).toBeUndefined();
             expect(mergeCustomHeaders({}, {})).toBeUndefined();
+        });
+    });
+
+    describe('isCustomHeaderTargetUrl', () => {
+        it('rejects unset, malformed, and default provider hosts', () => {
+            expect(isCustomHeaderTargetUrl('openai', undefined)).toBe(false);
+            expect(
+                isCustomHeaderTargetUrl('openai', 'https://api.openai.com/v1'),
+            ).toBe(false);
+            expect(
+                isCustomHeaderTargetUrl('openai', 'https://API.OPENAI.COM/v1'),
+            ).toBe(false);
+            expect(
+                isCustomHeaderTargetUrl(
+                    'openai',
+                    'https://gateway.example.com/v1',
+                ),
+            ).toBe(true);
+
+            expect(isCustomHeaderTargetUrl('anthropic', undefined)).toBe(false);
+            expect(
+                isCustomHeaderTargetUrl(
+                    'anthropic',
+                    'https://api.anthropic.com',
+                ),
+            ).toBe(false);
+            expect(
+                isCustomHeaderTargetUrl(
+                    'anthropic',
+                    'https://gateway.example.com',
+                ),
+            ).toBe(true);
         });
     });
 
