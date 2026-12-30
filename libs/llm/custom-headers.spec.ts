@@ -122,41 +122,55 @@ describe('custom-headers', () => {
         });
 
         it('rejects empty values and values exceeding max length without echoing names', () => {
-            const emptyErr = () => validateCustomHeaders({ 'X-Empty': '   ' });
-            expect(emptyErr).toThrow('Custom header #1 cannot be empty.');
-            expect(emptyErr).toThrow(
-                expect.objectContaining({
-                    message: expect.not.stringContaining('X-Empty'),
-                }),
-            );
+            const assertExactError = (
+                input: Record<string, string>,
+                expected: string,
+            ) => {
+                let thrown: unknown;
+                try {
+                    validateCustomHeaders(input);
+                } catch (err) {
+                    thrown = err;
+                }
+                expect(thrown).toBeInstanceOf(CustomHeaderValidationError);
+                expect((thrown as Error).message).toBe(expected);
+            };
 
-            const longErr = () =>
-                validateCustomHeaders({
-                    'X-Long': 'a'.repeat(MAX_HEADER_VALUE_LENGTH + 1),
-                });
-            expect(longErr).toThrow(
-                `Custom header #1 exceeds maximum value length of ${MAX_HEADER_VALUE_LENGTH} characters.`,
+            assertExactError(
+                { 'X-Empty': '   ' },
+                'Custom header #1 cannot be empty.',
             );
-            expect(longErr).toThrow(
-                expect.objectContaining({
-                    message: expect.not.stringContaining('X-Long'),
-                }),
+            assertExactError(
+                { 'X-Long': 'a'.repeat(MAX_HEADER_VALUE_LENGTH + 1) },
+                `Custom header #1 exceeds maximum value length of ${MAX_HEADER_VALUE_LENGTH} characters.`,
             );
         });
 
         it('rejects non-string header values without echoing names', () => {
-            expect(() =>
-                validateCustomHeaders({ 'X-Num': 42 as unknown as string }),
-            ).toThrow('Custom header #1 must have a string value.');
+            let thrown: unknown;
+            try {
+                validateCustomHeaders({ 'X-Num': 42 as unknown as string });
+            } catch (err) {
+                thrown = err;
+            }
+            expect(thrown).toBeInstanceOf(CustomHeaderValidationError);
+            expect((thrown as Error).message).toBe(
+                'Custom header #1 must have a string value.',
+            );
         });
 
         it('rejects case-insensitive duplicate header names without echoing them', () => {
-            expect(() =>
+            let thrown: unknown;
+            try {
                 validateCustomHeaders({
                     'X-Tenant': 'one',
                     'x-tenant': 'two',
-                }),
-            ).toThrow(
+                });
+            } catch (err) {
+                thrown = err;
+            }
+            expect(thrown).toBeInstanceOf(CustomHeaderValidationError);
+            expect((thrown as Error).message).toBe(
                 'Custom header #2 duplicates custom header #1 (case-insensitive).',
             );
         });
