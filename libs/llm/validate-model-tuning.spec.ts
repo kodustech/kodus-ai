@@ -15,7 +15,10 @@
  *   4. A free model (Kimi k2.6, a plain upstream) with any tuning → NO issue.
  *   5. Unknown/absent provider, or no tuning set → NO issue (never throws).
  */
-import { validateModelTuning } from './validate-model-tuning';
+import {
+    reasoningOffUnavailable,
+    validateModelTuning,
+} from './validate-model-tuning';
 
 describe('validateModelTuning — always-thinking temperature pin (every transport)', () => {
     // The same always-thinking Kimi obeys the same rule wherever it is hosted.
@@ -131,6 +134,35 @@ describe('validateModelTuning — reasoning off on an always-thinking model', ()
             }),
         ).toEqual([]);
     });
+
+    it('claude-opus-5-5 refuses Off in the Test and in the capability hint', () => {
+        expect(
+            reasoningOffUnavailable({
+                provider: 'anthropic',
+                model: 'claude-opus-5-5',
+            }),
+        ).toBe(true);
+        const issues = validateModelTuning({
+            provider: 'anthropic',
+            model: 'claude-opus-5-5',
+            reasoningEffort: 'none',
+        });
+        expect(issues).toHaveLength(1);
+        expect(issues[0].field).toBe('reasoning');
+    });
+
+    it('reports Off available for a model that can stop reasoning', () => {
+        expect(
+            reasoningOffUnavailable({ provider: 'openai', model: 'gpt-5.4' }),
+        ).toBe(false);
+        expect(
+            validateModelTuning({
+                provider: 'openai',
+                model: 'gpt-5.4',
+                reasoningEffort: 'none',
+            }),
+        ).toEqual([]);
+    });
 });
 
 describe('validateModelTuning — native Anthropic that rejects temperature', () => {
@@ -229,7 +261,10 @@ describe('validateModelTuning — free models and safe fallbacks', () => {
     it('no provider / no tuning → no issue', () => {
         expect(validateModelTuning({})).toEqual([]);
         expect(
-            validateModelTuning({ provider: 'novita', model: 'kimi-k2.7-code' }),
+            validateModelTuning({
+                provider: 'novita',
+                model: 'kimi-k2.7-code',
+            }),
         ).toEqual([]);
     });
 });

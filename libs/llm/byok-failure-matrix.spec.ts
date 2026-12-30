@@ -215,9 +215,9 @@ const openAiError = (
     param: string | null = null,
 ) => ({ error: { message, type, param, code } });
 
-const anthropicError = (type: string, message: string) => ({
+const anthropicError = (type: string, message: string, details?: object) => ({
     type: 'error',
-    error: { type, message },
+    error: { type, message, ...(details ? { details } : {}) },
 });
 
 const googleError = (
@@ -530,6 +530,17 @@ const ANTHROPIC_FAILURES: HttpFailure[] = [
             'This request would exceed the rate limit for your organization (8a0e6c2b-2b7a-4c6a-9d0e-3f1f4c6b9a11) of 30,000 input tokens per minute. For details, refer to: https://docs.claude.com/en/api/rate-limits. You can see the response headers for current usage. Please reduce the prompt length or the maximum tokens requested, or try again later. You may also contact sales at https://www.anthropic.com/contact-sales to discuss your options for a rate limit increase.',
         ),
         expect: { category: C.RATE_LIMIT, failover: true },
+    },
+    {
+        mode: 'monthly spend cap (429 with details.error_code)',
+        status: 429,
+        source: 'modeled',
+        body: anthropicError(
+            'rate_limit_error',
+            "You have reached your organization's monthly limit.",
+            { error_code: 'enforced_spend_limit_reached' },
+        ),
+        expect: { category: C.QUOTA_EXCEEDED, failover: true },
     },
     {
         // Anthropic has no daily window; its long window is the spend cap,

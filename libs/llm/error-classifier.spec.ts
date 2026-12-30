@@ -287,6 +287,69 @@ describe('classifyLLMError', () => {
                 LlmErrorCategory.QUOTA_EXCEEDED,
             );
         });
+
+        function retry(attempts: APICallError[]) {
+            const lastError = attempts[attempts.length - 1];
+            return new RetryError({
+                message: `Failed after ${attempts.length} attempts. Last error: ${lastError.message}`,
+                reason: 'maxRetriesExceeded',
+                errors: attempts,
+            });
+        }
+
+        it('ignores an earlier attempt spend-cap code when the last attempt is a 429 rate limit', () => {
+            const spendCap = apiError(
+                429,
+                'Too Many Requests',
+                JSON.stringify({
+                    type: 'error',
+                    error: {
+                        type: 'rate_limit_error',
+                        message:
+                            "You have reached your organization's monthly limit.",
+                        details: {
+                            error_code: 'enforced_spend_limit_reached',
+                        },
+                    },
+                }),
+            );
+            const err = retry([
+                spendCap,
+                spendCap,
+                spendCap,
+                apiError(429, 'Too Many Requests: rate limit reached'),
+            ]);
+            expect(classifyLLMError(err).category).toBe(
+                LlmErrorCategory.RATE_LIMIT,
+            );
+        });
+
+        it('ignores an earlier attempt spend-cap code when the last attempt is a 503', () => {
+            const spendCap = apiError(
+                429,
+                'Too Many Requests',
+                JSON.stringify({
+                    type: 'error',
+                    error: {
+                        type: 'rate_limit_error',
+                        message:
+                            "You have reached your organization's monthly limit.",
+                        details: {
+                            error_code: 'enforced_spend_limit_reached',
+                        },
+                    },
+                }),
+            );
+            const err = retry([
+                spendCap,
+                spendCap,
+                spendCap,
+                apiError(503, 'Service Unavailable'),
+            ]);
+            expect(classifyLLMError(err).category).toBe(
+                LlmErrorCategory.TRANSIENT,
+            );
+        });
     });
 
     describe('error chains: cause and lastError', () => {
@@ -1584,6 +1647,45 @@ describe('transport codes and links inside a provider body', () => {
         );
         expect(classifyLLMError(err).category).toBe(
             LlmErrorCategory.QUOTA_EXCEEDED,
+        );
+    });
+
+    it("reads Anthropic's spend-cap code from error.details.error_code on a 429", () => {
+        const err = apiError(
+            'Too Many Requests',
+            429,
+            JSON.stringify({
+                type: 'error',
+                error: {
+                    type: 'rate_limit_error',
+                    message:
+                        "You have reached your organization's monthly limit.",
+                    details: {
+                        error_code: 'enforced_spend_limit_reached',
+                    },
+                },
+            }),
+        );
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.QUOTA_EXCEEDED,
+        );
+    });
+
+    it('leaves a ramp limit with details.error_code as RATE_LIMIT', () => {
+        const err = apiError(
+            'Too Many Requests',
+            429,
+            JSON.stringify({
+                type: 'error',
+                error: {
+                    type: 'rate_limit_error',
+                    message: 'Rate limit reached, please retry.',
+                    details: { error_code: 'ramp_limit_exceeded' },
+                },
+            }),
+        );
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.RATE_LIMIT,
         );
     });
 });

@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import "@testing-library/jest-dom";
+
 import { fireEvent, render, screen } from "@testing-library/react";
 import { FormProvider, useForm } from "react-hook-form";
 
@@ -18,13 +19,19 @@ jest.mock("@services/organizationParameters/hooks", () => ({
     useModelCapabilities: () => ({ data: mockCaps.current }),
 }));
 
-function Harness({ onValues }: { onValues: (v: any) => void }) {
+function Harness({
+    onValues,
+    reasoningEffort = "medium",
+}: {
+    onValues: (v: any) => void;
+    reasoningEffort?: string | null;
+}) {
     const form = useForm({
         defaultValues: {
             provider: "moonshot",
             model: "kimi-k2.6",
             // Starts at 'medium' — the catalog default the bug fell back to.
-            reasoningEffort: "medium",
+            reasoningEffort,
             reasoningConfigOverride: null,
         } as any,
     });
@@ -54,6 +61,51 @@ describe("ByokAdvancedSettings — reasoning toggle persistence (regression)", (
         // 'none' so it persists and actually turns thinking off.
         expect(getValues().reasoningEffort).toBe("none");
         expect(getValues().reasoningEffort).not.toBeNull();
+    });
+});
+
+describe("ByokAdvancedSettings — a model that refuses Off", () => {
+    const caps = {
+        temperature: { kind: "unsupported" },
+        supportsReasoning: true,
+        reasoningOptions: ["low", "medium", "high"],
+        reasoningOffUnavailable: true,
+    };
+
+    it("disables Off, clears a stored Off, and says why", () => {
+        mockCaps.current = caps;
+        let getValues: () => any = () => ({});
+        render(
+            <Harness
+                reasoningEffort="none"
+                onValues={(g) => (getValues = g)}
+            />,
+        );
+        fireEvent.click(screen.getByText("Advanced settings"));
+
+        const off = screen.getByText("Off", { selector: "button" });
+        expect(off).toBeDisabled();
+        expect(off).toHaveAttribute("data-state", "off");
+        expect(getValues().reasoningEffort).toBeNull();
+        expect(
+            screen.getByText(/always reasons, so it can.t be turned off/),
+        ).toBeInTheDocument();
+    });
+
+    it("shows nothing picked when no level is stored, not Off", () => {
+        mockCaps.current = caps;
+        render(<Harness reasoningEffort={null} onValues={() => undefined} />);
+        fireEvent.click(screen.getByText("Advanced settings"));
+
+        expect(screen.getByText("Off", { selector: "button" })).toHaveAttribute(
+            "data-state",
+            "off",
+        );
+        for (const level of ["Low", "Medium", "High"]) {
+            expect(
+                screen.getByText(level, { selector: "button" }),
+            ).toHaveAttribute("data-state", "off");
+        }
     });
 });
 
