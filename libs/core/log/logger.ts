@@ -719,6 +719,25 @@ function redactUrlUserinfo(value: string): string {
  * does NOT bound depth — so a non-cyclic but deeply-nested object would
  * still overflow.
  */
+const SAFE_LOGGED_HEADERS = new Set([
+    'accept',
+    'accept-encoding',
+    'accept-language',
+    'cache-control',
+    'connection',
+    'content-encoding',
+    'content-length',
+    'content-type',
+    'date',
+    'etag',
+    'host',
+    'keep-alive',
+    'server',
+    'transfer-encoding',
+    'user-agent',
+    'vary',
+]);
+
 const DEEP_SANITIZE_MAX_DEPTH = 24;
 
 /**
@@ -1101,6 +1120,30 @@ function deepSanitize(
             out[key] = marker;
             budget.used += byteLen(marker);
             changed = true;
+        } else if (
+            key.toLowerCase() === 'headers' &&
+            raw !== null &&
+            typeof raw === 'object' &&
+            !Array.isArray(raw)
+        ) {
+            const safeHeaders: Record<string, any> = {};
+            let headerChanged = false;
+            for (const hKey of Object.keys(raw)) {
+                if (SAFE_LOGGED_HEADERS.has(hKey.toLowerCase())) {
+                    safeHeaders[hKey] = deepSanitize(
+                        raw[hKey],
+                        refs,
+                        depth + 1,
+                        budget,
+                    );
+                } else {
+                    safeHeaders[hKey] = '[REDACTED]';
+                    budget.used += 12;
+                    headerChanged = true;
+                }
+            }
+            out[key] = headerChanged ? safeHeaders : raw;
+            if (headerChanged) changed = true;
         } else {
             const val = deepSanitize(raw, refs, depth + 1, budget);
             out[key] = val;

@@ -38,6 +38,10 @@ import {
 } from '../kernel/reasoning-traits';
 import { normalizeSdkResult, normalizeSdkUsage } from '../kernel/usage';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
+import {
+    mergeCustomHeaders,
+    resolveCustomHeaders,
+} from '@libs/llm/custom-headers';
 import { effortFromOutputConfig } from '../kernel/override-wire-spelling';
 
 /** A real Claude id proxied over `anthropic_compatible` is still a Claude, so
@@ -73,7 +77,10 @@ export const anthropicModule: ProviderModule = {
     label: 'Anthropic',
     doc: 'https://docs.anthropic.com/en/docs/about-claude/models',
 
-    settingsSchema: z.object({ baseURL: z.string().optional() }),
+    settingsSchema: z.object({
+        baseURL: z.string().optional(),
+        customHeaders: z.record(z.string(), z.string()).optional(),
+    }),
 
     capabilities(model: string): ModelCapabilities {
         const compatible = resolveCompatibleReasoningTraits(model);
@@ -124,6 +131,12 @@ export const anthropicModule: ProviderModule = {
             // Compatible upstreams (Kimi/Z.ai/DeepSeek) emit `thinking` blocks with
             // no `signature`, which @ai-sdk/anthropic@4's schema rejects → repair the
             // response before it parses. No-op for native Anthropic (always signed).
+            const compatibleHeaders = mergeCustomHeaders(
+                isOpenCodeGoBaseUrl(cfg.baseURL)
+                    ? { 'x-opencode-session': openCodeSessionId(cfg) }
+                    : undefined,
+                resolveCustomHeaders(cfg.customHeaders, cfg),
+            );
             return createAnthropic({
                 apiKey: cfg.apiKey,
                 baseURL: `${anthropicCompatibleRootURL(cfg.baseURL || '')}/v1`,
@@ -142,22 +155,22 @@ export const anthropicModule: ProviderModule = {
                 // that module for the full rationale/history). Preemptive:
                 // not yet confirmed the 400 fires on this transport too, but
                 // the fix is free and shares the one exported helper pair.
-                ...(isOpenCodeGoBaseUrl(cfg.baseURL)
-                    ? {
-                          headers: {
-                              'x-opencode-session': openCodeSessionId(cfg),
-                          },
-                      }
-                    : {}),
+                ...(compatibleHeaders ? { headers: compatibleHeaders } : {}),
             })(cfg.model);
         }
+        const nativeHeaders = mergeCustomHeaders(
+            isOpenCodeGoBaseUrl(cfg.baseURL)
+                ? { 'x-opencode-session': openCodeSessionId(cfg) }
+                : undefined,
+            cfg.baseURL
+                ? resolveCustomHeaders(cfg.customHeaders, cfg)
+                : undefined,
+        );
         return createAnthropic({
             apiKey: cfg.apiKey,
             ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
             ...(opts?.fetch ? { fetch: opts.fetch } : {}),
-            ...(isOpenCodeGoBaseUrl(cfg.baseURL)
-                ? { headers: { 'x-opencode-session': openCodeSessionId(cfg) } }
-                : {}),
+            ...(nativeHeaders ? { headers: nativeHeaders } : {}),
         })(cfg.model);
     },
 

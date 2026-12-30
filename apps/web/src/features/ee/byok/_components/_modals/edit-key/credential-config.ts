@@ -158,6 +158,7 @@ export const seedFieldsForPick = (
  */
 const FORM_OWNED_SETTING_KEYS: ReadonlySet<string> = new Set<string>([
     "baseURL",
+    "customHeaders",
     ...Object.values(
         PROVIDER_SETTING_KEYS as Record<string, readonly string[]>,
     ).flat(),

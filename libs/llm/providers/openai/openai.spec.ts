@@ -222,3 +222,62 @@ describe('openaiModule x-opencode-session header (issue #1880)', () => {
     });
 });
 
+describe('openaiModule.build — custom HTTP headers (issue #3266)', () => {
+    it('attaches resolved custom headers on openai_compatible and expands {{session_id}}', () => {
+        const model = openaiModule.build({
+            provider: 'openai_compatible',
+            model: 'gpt-4o-mini',
+            apiKey: 'test-key',
+            baseURL: 'https://gateway.example.com/v1',
+            byokModelId: 'model-abc',
+            customHeaders: {
+                'CommandCode-Session-Id': '{{session_id}}',
+                'X-Tenant': 'acme',
+            },
+        } as any) as any;
+
+        const headers = model.config.headers();
+        expect(headers['commandcode-session-id']).toMatch(/^[0-9a-f]{32}$/);
+        expect(headers['x-tenant']).toBe('acme');
+    });
+
+    it('merges custom headers with x-opencode-session case-insensitively (user wins)', () => {
+        const model = openaiModule.build({
+            provider: 'openai_compatible',
+            model: 'deepseek-v4',
+            apiKey: 'test-key',
+            baseURL: 'https://opencode.ai/zen/go/v1',
+            byokModelId: 'model-abc',
+            customHeaders: {
+                'X-OpenCode-Session': 'user-override',
+                'CommandCode-Session-Id': '{{session_id}}',
+            },
+        } as any) as any;
+
+        const headers = model.config.headers();
+        expect(headers['x-opencode-session']).toBe('user-override');
+        expect(headers['commandcode-session-id']).toMatch(/^[0-9a-f]{32}$/);
+    });
+
+    it('attaches custom headers on native openai when baseURL is set, omits when unset', () => {
+        const withBase = openaiModule.build({
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            apiKey: 'test-key',
+            baseURL: 'https://proxy.example.com/v1',
+            byokModelId: 'model-abc',
+            customHeaders: { 'X-Proxy': 'yes' },
+        } as any) as any;
+        expect(withBase.config.headers()['x-proxy']).toBe('yes');
+
+        const withoutBase = openaiModule.build({
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            apiKey: 'test-key',
+            byokModelId: 'model-abc',
+            customHeaders: { 'X-Proxy': 'should-not-leak' },
+        } as any) as any;
+        expect(withoutBase.config.headers()).not.toHaveProperty('x-proxy');
+    });
+});
+

@@ -148,6 +148,10 @@ export interface NormalizedModel {
      *  every other provider. */
     openrouterProviderOrder?: string[];
     openrouterAllowFallbacks?: boolean;
+    /** Custom HTTP headers for this credential's endpoint (issue #3266).
+     *  Values are encrypted ciphertext on persisted/normalized slots and
+     *  decrypted once in `buildModelFromSlot` before provider dispatch. */
+    customHeaders?: Record<string, string>;
     /** Routing PROVENANCE (not a credential/tuning field), stamped by
      *  `resolveTaskSlot` so it rides ALONG the slot to whichever span records the
      *  call — no per-agent threading. Absent on the env/managed-default path (no

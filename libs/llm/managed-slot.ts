@@ -15,6 +15,12 @@ import type { NormalizedModel } from '@libs/llm/byok-config';
 import { DEFAULT_MODEL } from './byok-defaults';
 import { vertexModelFromAdc } from './model-builders';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from './opencode-go';
+import {
+    CustomHeaderValidationError,
+    mergeCustomHeaders,
+    parseEnvCustomHeaders,
+    resolveCustomHeaders,
+} from './custom-headers';
 import { repairBaseUrl } from './base-url-hygiene';
 import { servedByOpenAi } from './providers/openai/endpoint';
 import {
@@ -159,6 +165,7 @@ export type EnvProviderResolution = (
     /** The declared model id, trimmed. */
     model?: string;
     reasoningEffort?: ReasoningEffort;
+    customHeaders?: Record<string, string>;
 };
 
 /** A declared env provider, as the same resolution the inference produces. */
@@ -168,6 +175,9 @@ function fromDeclared(config: DeclaredEnvModel): EnvProviderResolution {
         model: config.model,
         ...(config.reasoningEffort
             ? { reasoningEffort: config.reasoningEffort }
+            : {}),
+        ...(config.customHeaders
+            ? { customHeaders: config.customHeaders }
             : {}),
     };
     const isClaude = CLAUDE_MODEL_PATTERN.test(config.model);
@@ -285,6 +295,18 @@ export function resolveEnvProvider(): EnvProviderResolution | null {
     const envMode = process.env.API_LLM_PROVIDER_MODEL ?? 'auto';
     if (envMode === 'auto') return null;
 
+    let customHeaders: Record<string, string> | undefined;
+    try {
+        customHeaders = parseEnvCustomHeaders(
+            process.env.API_LLM_CUSTOM_HEADERS,
+        );
+    } catch (err) {
+        if (err instanceof CustomHeaderValidationError) {
+            return { kind: 'invalid', name: 'invalid', reason: err.message };
+        }
+        throw err;
+    }
+
     const isGemini = GEMINI_MODEL_PATTERN.test(envMode);
     const isClaude = CLAUDE_MODEL_PATTERN.test(envMode);
     const openaiKey = process.env.API_OPEN_AI_API_KEY;
@@ -331,11 +353,13 @@ export function resolveEnvProvider(): EnvProviderResolution | null {
     }
     // Native Anthropic key takes precedence over Claude-on-Vertex.
     if (isClaude && openaiKey && !viaProxy) {
+        const baseURL = repairBaseUrl(openaiBaseURL || undefined);
         return {
             kind: 'claude_anthropic',
             name: 'anthropic',
             apiKey: openaiKey,
-            baseURL: repairBaseUrl(openaiBaseURL || undefined),
+            baseURL,
+            ...(baseURL && customHeaders ? { customHeaders } : {}),
         };
     }
     if (isClaude && vertexKey && !viaProxy) {
@@ -379,6 +403,7 @@ export function resolveEnvProvider(): EnvProviderResolution | null {
             baseURL: repairBaseUrl(
                 openaiBaseURL || 'https://api.openai.com/v1',
             )!,
+            ...(customHeaders ? { customHeaders } : {}),
         };
     }
     return null;
@@ -515,7 +540,12 @@ export function resolveManagedSlot(
                     BYOKProvider.ANTHROPIC,
                     env.apiKey,
                     envMode,
-                    { baseURL: env.baseURL },
+                    {
+                        baseURL: env.baseURL,
+                        ...(env.baseURL && env.customHeaders
+                            ? { customHeaders: env.customHeaders }
+                            : {}),
+                    },
                 );
             case 'anthropic_compat':
                 // The anthropic module's compatible build: /v1 normalization,
@@ -524,7 +554,12 @@ export function resolveManagedSlot(
                     BYOKProvider.ANTHROPIC_COMPATIBLE,
                     env.apiKey,
                     envMode,
-                    { baseURL: env.baseURL },
+                    {
+                        baseURL: env.baseURL,
+                        ...(env.customHeaders
+                            ? { customHeaders: env.customHeaders }
+                            : {}),
+                    },
                 );
             case 'openai_native':
                 // The openai module's native build: the SDK's own
@@ -534,7 +569,12 @@ export function resolveManagedSlot(
                     BYOKProvider.OPENAI,
                     env.apiKey,
                     envMode,
-                    env.baseURL ? { baseURL: env.baseURL } : undefined,
+                    {
+                        ...(env.baseURL ? { baseURL: env.baseURL } : {}),
+                        ...(env.baseURL && env.customHeaders
+                            ? { customHeaders: env.customHeaders }
+                            : {}),
+                    },
                 );
             case 'openai_compat': {
                 // INLINE EXCEPTION (self-hosted OpenAI-compatible): name
@@ -547,6 +587,20 @@ export function resolveManagedSlot(
                 // x-opencode-session header attached here — the provider
                 // module's build() never runs on this inline path.
                 const baseURL = env.baseURL;
+                const headers = mergeCustomHeaders(
+                    isOpenCodeGoBaseUrl(baseURL)
+                        ? {
+                              'x-opencode-session': openCodeSessionId({
+                                  model: envMode,
+                                  baseURL,
+                              }),
+                          }
+                        : undefined,
+                    resolveCustomHeaders(env.customHeaders, {
+                        model: envMode,
+                        baseURL,
+                    }),
+                );
                 return {
                     kind: 'inline',
                     model: createOpenAICompatible({
@@ -555,16 +609,7 @@ export function resolveManagedSlot(
                         baseURL,
                         supportsStructuredOutputs:
                             options.structuredOutputs === true,
-                        ...(isOpenCodeGoBaseUrl(baseURL)
-                            ? {
-                                  headers: {
-                                      'x-opencode-session': openCodeSessionId({
-                                          model: envMode,
-                                          baseURL,
-                                      }),
-                                  },
-                              }
-                            : {}),
+                        ...(headers ? { headers } : {}),
                     })(envMode),
                 };
             }

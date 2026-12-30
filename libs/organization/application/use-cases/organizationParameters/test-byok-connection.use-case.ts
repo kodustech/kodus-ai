@@ -24,6 +24,10 @@ import {
 } from '@libs/llm/gateway-address-guard';
 import { environment } from '@libs/ee/configs/environment';
 import type { NormalizedModel } from '@libs/llm/byok-config';
+import {
+    CustomHeaderValidationError,
+    validateCustomHeaders,
+} from '@libs/llm/custom-headers';
 import { encrypt } from '@libs/common/utils/crypto';
 import { validateModelTuning } from '@libs/llm/validate-model-tuning';
 import {
@@ -261,6 +265,8 @@ type TestByokInput = {
     awsSecretAccessKey?: string;
     awsRegion?: string;
     awsSessionToken?: string;
+    customHeaders?: Record<string, string>;
+    credentialId?: string;
 };
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -451,6 +457,17 @@ export class TestByokConnectionUseCase {
                 latencyMs: 0,
                 message: tuningIssues.map((i) => i.message).join(' '),
             };
+        }
+
+        if (input.customHeaders !== undefined) {
+            try {
+                validateCustomHeaders(input.customHeaders);
+            } catch (err) {
+                if (err instanceof CustomHeaderValidationError) {
+                    throw new BadRequestException(err.message);
+                }
+                throw err;
+            }
         }
 
         // Vertex: SA JSON (apiKey) + optional location. Validate auth via
@@ -716,12 +733,27 @@ export class TestByokConnectionUseCase {
         // method exists to prevent.
         const encryptIfPresent = (v?: string): string | undefined =>
             v !== undefined ? encrypt(v) : undefined;
+        const validatedHeaders =
+            input.customHeaders !== undefined
+                ? validateCustomHeaders(input.customHeaders)
+                : undefined;
+        const encryptedHeaders =
+            validatedHeaders && Object.keys(validatedHeaders).length > 0
+                ? Object.fromEntries(
+                      Object.entries(validatedHeaders).map(([name, value]) => [
+                          name,
+                          encrypt(value),
+                      ]),
+                  )
+                : undefined;
 
         return {
             provider: input.provider as BYOKProvider,
             apiKey: encrypt(input.apiKey ?? ''),
             model: input.model?.trim() ?? '',
+            ...(input.credentialId ? { credentialId: input.credentialId } : {}),
             baseURL: baseURL?.trim() || undefined,
+            ...(encryptedHeaders ? { customHeaders: encryptedHeaders } : {}),
             temperature: input.temperature,
             reasoningEffort: input.reasoningEffort,
             reasoningConfigOverride: input.reasoningConfigOverride,

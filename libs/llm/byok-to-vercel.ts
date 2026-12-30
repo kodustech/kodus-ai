@@ -111,6 +111,14 @@ export function buildModelFromSlot(
     // resolved to then. Wraps a caller's transport (the probe's) instead of
     // replacing it.
     const apiKey = decrypt(slot.apiKey);
+    const customHeaders = slot.customHeaders
+        ? Object.fromEntries(
+              Object.entries(slot.customHeaders).map(([name, value]) => [
+                  name,
+                  decrypt(value),
+              ]),
+          )
+        : undefined;
     // An org's Vertex key reaches google-auth-library, which follows the
     // credential's own URLs for anything but a service account.
     if (slot.provider === 'google_vertex')
@@ -121,6 +129,7 @@ export function buildModelFromSlot(
             ...slot,
             apiKey,
             baseURL,
+            customHeaders,
             model: canonicalUpstreamModelId(slot.model),
         },
         baseURL

@@ -41,6 +41,20 @@ const STR_ARRAY = (v: unknown): string[] | undefined => {
     return arr.length > 0 ? arr : undefined;
 };
 
+/** A non-empty plain map of non-empty strings (encrypted customHeaders). */
+const STR_RECORD = (v: unknown): Record<string, string> | undefined => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+        return undefined;
+    }
+    const out: Record<string, string> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        if (typeof val === 'string' && val.length > 0) {
+            out[k] = val;
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+};
+
 /** Build a NormalizedModel from a model + its resolved credential, or
  *  `undefined` to skip (managed, missing credential, or no provider — all
  *  degrade to absent). Module-private: the routing resolver materializes slots
@@ -99,6 +113,7 @@ function slotFromModel(
             typeof s.openrouterAllowFallbacks === 'boolean'
                 ? s.openrouterAllowFallbacks
                 : undefined,
+        customHeaders: STR_RECORD(s.customHeaders),
         reasoningEffort: model.reasoningEffort,
         reasoningConfigOverride: STR(model.reasoningConfigOverride),
         temperature: model.temperature,

@@ -365,6 +365,7 @@ export class OrganizationParametersController {
             awsBearerToken?: string;
             awsRegion?: string;
             credentialId?: string;
+            customHeaders?: Record<string, string>;
         },
     ): Promise<ModelResponse> {
         const organizationId = this.request?.user?.organization?.uuid;
@@ -376,6 +377,7 @@ export class OrganizationParametersController {
                 baseURL: body.baseURL,
                 awsBearerToken: body.awsBearerToken,
                 awsRegion: body.awsRegion,
+                customHeaders: body.customHeaders,
             },
             body.credentialId,
         );
@@ -472,6 +474,11 @@ export class OrganizationParametersController {
                 awsSecretAccessKey: { type: 'string' },
                 awsRegion: { type: 'string' },
                 awsSessionToken: { type: 'string' },
+                customHeaders: {
+                    type: 'object',
+                    additionalProperties: { type: 'string' },
+                },
+                credentialId: { type: 'string' },
             },
         },
     })
@@ -499,6 +506,8 @@ export class OrganizationParametersController {
             awsSecretAccessKey?: string;
             awsRegion?: string;
             awsSessionToken?: string;
+            customHeaders?: Record<string, string>;
+            credentialId?: string;
         },
     ): Promise<TestByokResult> {
         return await this.testByokConnectionUseCase.execute(

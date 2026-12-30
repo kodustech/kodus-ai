@@ -20,6 +20,7 @@ export interface DecryptedByokSlot {
     awsSecretAccessKey?: string;
     awsRegion?: string;
     awsSessionToken?: string;
+    customHeaders?: Record<string, string>;
 }
 
 /** decrypt() but tolerant of already-plaintext / undecryptable values. */
@@ -32,6 +33,24 @@ function safeDecrypt(value?: string): string | undefined {
         // will still fail downstream (auth error) rather than being dropped.
         return value;
     }
+}
+
+function decryptCustomHeaders(
+    raw: unknown,
+): Record<string, string> | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return undefined;
+    }
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === 'string' && v) {
+            const decrypted = safeDecrypt(v);
+            if (decrypted) {
+                out[k] = decrypted;
+            }
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -106,6 +125,7 @@ export async function resolveByokSlot(
             awsSecretAccessKey: safeDecrypt(str(settings.awsSecretAccessKey)),
             awsRegion: str(settings.awsRegion),
             awsSessionToken: safeDecrypt(str(settings.awsSessionToken)),
+            customHeaders: decryptCustomHeaders(settings.customHeaders),
         };
     }
 
