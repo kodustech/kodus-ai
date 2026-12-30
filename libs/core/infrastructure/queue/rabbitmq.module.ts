@@ -199,7 +199,10 @@ export class RabbitMQWrapperModule {
                             default: false,
                         },
                         'channel-ast-graph-build': {
-                            prefetchCount: 5,
+                            prefetchCount:
+                                configService.get<number>(
+                                    'workflowQueue.WORKFLOW_QUEUE_AST_GRAPH_BUILD_PREFETCH',
+                                ) ?? 5,
                             default: false,
                         },
                         'channel-ast-graph-incremental': {

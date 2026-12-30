@@ -42,6 +42,16 @@ export const WorkflowQueueLoader = registerAs(
             );
             return Number.isSafeInteger(count) && count > 0 ? count : 1;
         })(),
+        // Full builds one worker runs at once. Each clones and indexes a whole
+        // repository inside the worker's container, so their memory adds up.
+        // Zero means unlimited in AMQP, so only a positive whole number
+        // replaces 5.
+        WORKFLOW_QUEUE_AST_GRAPH_BUILD_PREFETCH: (() => {
+            const count = Number(
+                process.env.WORKFLOW_QUEUE_AST_GRAPH_BUILD_PREFETCH,
+            );
+            return Number.isSafeInteger(count) && count > 0 ? count : 5;
+        })(),
         WORKFLOW_QUEUE_WORKER_MAX_RETRIES: parseIntOrDefault(
             process.env.WORKFLOW_QUEUE_WORKER_MAX_RETRIES,
             5,
