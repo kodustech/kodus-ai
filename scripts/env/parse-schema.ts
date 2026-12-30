@@ -54,7 +54,7 @@ const KODUS_META_RE = /^\s*kodus:\s*(.*)$/;
 
 export function parseSchema(path: string): SchemaSection[] {
     const text = readFileSync(path, 'utf-8');
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
 
     const sections: SchemaSection[] = [];
     let currentSection: SchemaSection | null = null;
