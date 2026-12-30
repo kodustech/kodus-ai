@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CronExpression } from '@nestjs/schedule';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
 
 import {
     IOutboxMessageRepository,
@@ -33,6 +35,7 @@ import {
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 import { OutboxMessageModel } from './repositories/schemas/outbox-message.model';
+import { OutboxMessage } from '@libs/core/workflow/domain/interfaces/outbox-message.interface';
 import {
     DistributedLock,
     DistributedLockService,
@@ -88,18 +91,27 @@ const DEFAULT_STALE_JOB_TIMEOUT_MINUTES = 180;
 // Every reaped job's lastError starts with this; the loss alert counts them.
 const REAPED_LAST_ERROR_PREFIX = 'Orphaned:';
 
+// BetterStack heartbeats. The stale-job and inbox-reclaim alerts each take a
+// variable of their own so they can be routed or silenced independently; when
+// it is unset they keep failing the shared outbox heartbeat.
+const OUTBOX_HEARTBEAT_ENV = 'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL';
+const STALE_JOB_HEARTBEAT_ENV = 'API_BETTERSTACK_HEARTBEAT_STALE_JOB_URL';
+const INBOX_RECLAIM_HEARTBEAT_ENV =
+    'API_BETTERSTACK_HEARTBEAT_INBOX_RECLAIM_URL';
+
 // Loss alert: jobs reaped within the window, alerted when the count crosses
 // the threshold (edge-triggered across passes, so a burst alerts once, and
 // losses spread over many small passes still alert).
 const LOSS_ALERT_WINDOW_MINUTES = 60;
 const LOSS_ALERT_THRESHOLD = 5;
 
-// Cadence of the stale-job reaper. Overridable for ops/testing; the
-// threshold (WORKFLOW_STALE_JOB_TIMEOUT_MINUTES) still bounds eligibility,
-// so a faster cadence only means quicker detection, never earlier reaping.
+// Cadence of the stale-job reaper. It matches the job lease TTL (90 s), so a
+// dead worker is replaced within about a minute of its lease expiring instead
+// of waiting for the next slow pass. Overridable for ops/testing; the
+// threshold (WORKFLOW_STALE_JOB_TIMEOUT_MINUTES) still bounds eligibility for
+// rows without a lease, so a faster cadence only means quicker detection.
 const STALE_JOB_REAPER_CRON =
-    process.env.WORKFLOW_STALE_JOB_REAPER_CRON ||
-    CronExpression.EVERY_10_MINUTES;
+    process.env.WORKFLOW_STALE_JOB_REAPER_CRON || CronExpression.EVERY_MINUTE;
 
 export const INBOX_REAPER_CONSUMER_TIMEOUTS = {
     'workflow-job-consumer.webhook': 20 * 60 * 1000,
@@ -195,6 +207,8 @@ export class OutboxRelayService
         private readonly observability: ObservabilityService,
         private readonly configService: ConfigService,
         private readonly distributedLockService: DistributedLockService,
+        @InjectDataSource()
+        private readonly dataSource: DataSource,
         @Inject(SANDBOX_LEASE_MANAGER_TOKEN)
         private readonly sandboxLeaseManager: ISandboxLeaseManager,
         @Optional()
@@ -366,7 +380,7 @@ export class OutboxRelayService
 
             // Ping heartbeat to signal outbox relay is alive
             this.incidentManager
-                ?.pingHeartbeat('API_BETTERSTACK_HEARTBEAT_OUTBOX_URL')
+                ?.pingHeartbeat(OUTBOX_HEARTBEAT_ENV)
                 .catch((err) => {
                     this.logger.error({
                         message: 'Failed to ping outbox heartbeat',
@@ -585,33 +599,280 @@ export class OutboxRelayService
         }
 
         try {
+            const now = new Date();
             const olderThan = new Date(
                 Date.now() - this.staleJobTimeoutMinutes * 60 * 1000,
             );
 
-            const reaped =
-                (await this.jobRepository.failStaleProcessing?.({
+            // Reclaim by job-ownership LEASE (issue #1830): PROCESSING jobs
+            // whose lease has EXPIRED (a worker that died can no longer renew)
+            // or, for legacy rows that pre-date the lease, jobs older than the
+            // age cutoff. A renewed lease means the worker is alive — leave it
+            // alone. This detects a dead worker in ~90s instead of waiting out
+            // the 180-min in-process timeout.
+            const stale =
+                (await this.jobRepository.findStaleProcessing?.({
+                    now,
                     olderThan,
-                    lastError: `${REAPED_LAST_ERROR_PREFIX} the worker running this job stopped (froze or was killed) without a terminal update within ${this.staleJobTimeoutMinutes}min. Reaped by stale-job watchdog; not retried.`,
-                    errorClassification: ErrorClassification.PERMANENT,
                 })) ?? [];
+            if (stale.length === 0) {
+                return;
+            }
 
-            const reapedCount = reaped.length;
+            // Retry budget still available? `retryCount` is the number of
+            // retries ALREADY consumed, so a job is requeueable while
+            // `retryCount < maxRetries`. The previous `+ 1 < maxRetries` was
+            // always false for `maxRetries: 1` (code_review /
+            // check_implementation): a first-ever stale job (retryCount 0)
+            // went straight to FAILED instead of being retried.
+            // Only rows that actually carried a lease are reclaimed and retried
+            // (#1830 review). A PROCESSING row with no lease predates the lease
+            // (every workflow type other than code review), and on `main` those
+            // were failed as PERMANENT. Requeueing them would republish a job
+            // that may be what killed its worker (an OOM on a huge repo) up to
+            // `maxRetries` times, taking several more workers down with it. They
+            // keep the legacy fail-only path below instead.
+            const requeueable = stale.filter(
+                (job) =>
+                    job.leaseExpiresAt != null &&
+                    (job.retryCount ?? 0) < (job.maxRetries ?? 3),
+            );
+            // Set membership keeps the dead partition O(n) instead of the
+            // O(n²) `requeueable.includes(job)` scan over the whole batch.
+            const requeueableSet = new Set(requeueable);
+            const dead = stale.filter((job) => !requeueableSet.has(job));
+            const requeueUuids = requeueable.map((job) => job.uuid);
+            // Two kinds of dead row, and they must not share a message: one had
+            // a lease and spent its retry budget, the other never had a lease at
+            // all (every workflow type except code review). Telling both that
+            // "the lease expired" was the misleading diagnosis that made #1830
+            // harder to read (#1902 review).
+            const retryExhausted = dead.filter(
+                (job) => job.leaseExpiresAt != null,
+            );
+            const neverLeased = dead.filter(
+                (job) => job.leaseExpiresAt == null,
+            );
+            const leaseExpiredReason = `${REAPED_LAST_ERROR_PREFIX} Worker died while job was PROCESSING (job lease expired) — reclaimed by stale-job watchdog.`;
+            const unleasedReason = `${REAPED_LAST_ERROR_PREFIX} Job left PROCESSING without a lease (this workflow type does not take one) — reclaimed by stale-job watchdog, never retried.`;
+
+            // Fire both writes concurrently and settle BOTH before counting:
+            // sequenced awaits meant a rejection on the first write skipped the
+            // second entirely, leaving half the stale batch unreclaimed.
+            //
+            // The requeue and its resume message are ONE unit of work (#1902
+            // review). `requeueStaleJobs` only flips PROCESSING to PENDING, and
+            // the reaper only ever looks at PROCESSING rows, so a requeued row
+            // whose outbox insert never landed stayed PENDING with no message
+            // and nothing to re-drive it. Both writes now share a transaction:
+            // if a message write rejects, the requeue rolls back, the row is
+            // still PROCESSING with its expired lease, and the next cycle picks
+            // it up again. The retry counter rolls back too, so a transient
+            // outbox failure does not spend the job's retry budget.
+            const requeueTask = (async (): Promise<string[]> => {
+                if (
+                    requeueUuids.length === 0 ||
+                    !this.jobRepository.requeueStaleJobs
+                ) {
+                    return [];
+                }
+                // Keep the call on the repository: reading the method into a
+                // local drops its receiver, and the implementation reads
+                // `this.repository` (#1902 review).
+                const repository = this.jobRepository;
+                const typeByUuid = new Map(
+                    requeueable.map((job) => [job.uuid, job.workflowType]),
+                );
+
+                return this.dataSource.transaction(
+                    async (transactionManager) => {
+                        const requeuedUuids =
+                            await repository.requeueStaleJobs!(
+                                {
+                                    uuids: requeueUuids,
+                                    lastError: leaseExpiredReason,
+                                    requeuedBy: this.constructor.name,
+                                    // Tenant traceability: the uuid list alone
+                                    // cannot be correlated to an organization
+                                    // in the log system.
+                                    organizationIds: [
+                                        ...new Set(
+                                            requeueable.map(
+                                                (job) => job.organizationId,
+                                            ),
+                                        ),
+                                    ],
+                                },
+                                transactionManager,
+                            );
+
+                        // Only the rows the guarded UPDATE actually flipped get
+                        // a message: a job that finished between the SELECT and
+                        // the write must not be re-driven (#1902).
+                        const resumeMessages = requeuedUuids.map((uuid) => {
+                            const workflowType = typeByUuid.get(uuid);
+                            if (workflowType === undefined) {
+                                // Committing here would leave the row PENDING
+                                // with no resume message, the exact state this
+                                // transaction exists to prevent. Throwing rolls
+                                // the requeue back, so the row stays PROCESSING
+                                // and the next cycle reports it again instead of
+                                // stranding it silently (#1902 review).
+                                throw new Error(
+                                    `Reclaimed workflow job ${uuid} has no workflow type; refusing to requeue it without a resume message`,
+                                );
+                            }
+                            return this.reclaimedJobMessage(
+                                uuid,
+                                workflowType,
+                                now,
+                            );
+                        });
+
+                        // One insert for the whole batch, on the requeue
+                        // transaction: per-job writes held this transaction
+                        // open for two round trips per backlog item (#1902
+                        // review). A cycle that flipped nothing writes nothing.
+                        if (resumeMessages.length > 0) {
+                            await this.outboxRepository.createMany(
+                                resumeMessages,
+                                transactionManager,
+                            );
+                        }
+
+                        return requeuedUuids;
+                    },
+                );
+            })();
+            const failTask = (async (): Promise<number> => {
+                // Keep the call on the repository: reading the method into a
+                // local drops its receiver, and the implementation reads
+                // `this.repository` (#1902 review).
+                const repository = this.jobRepository;
+                if (!repository.failStaleJobs) {
+                    return 0;
+                }
+                const groups = [
+                    {
+                        jobs: retryExhausted,
+                        lastError: `${leaseExpiredReason} Retry budget exhausted (${retryExhausted.length} job(s)).`,
+                    },
+                    { jobs: neverLeased, lastError: unleasedReason },
+                ].filter((group) => group.jobs.length > 0);
+
+                // Settle both writes: with Promise.all a rejected one hid the
+                // other group's outcome, so a batch that half landed was
+                // reported as wholly failed, and the group that succeeded was
+                // never counted in the reap report (#1902 review).
+                const results = await Promise.allSettled(
+                    groups.map((group) =>
+                        repository.failStaleJobs({
+                            uuids: group.jobs.map((job) => job.uuid),
+                            lastError: group.lastError,
+                            errorClassification: ErrorClassification.PERMANENT,
+                        }),
+                    ),
+                );
+
+                let failed = 0;
+                results.forEach((result, index) => {
+                    if (result.status === 'fulfilled') {
+                        failed += result.value ?? 0;
+                        return;
+                    }
+                    this.logger.error({
+                        message:
+                            'Failed to permanently fail stale workflow jobs',
+                        context: OutboxRelayService.name,
+                        error:
+                            result.reason instanceof Error
+                                ? result.reason
+                                : new Error(String(result.reason)),
+                        metadata: {
+                            uuids: groups[index].jobs.map((job) => job.uuid),
+                            organizationIds: [
+                                ...new Set(
+                                    groups[index].jobs.map(
+                                        (job) => job.organizationId,
+                                    ),
+                                ),
+                            ],
+                        },
+                    });
+                });
+                return failed;
+            })();
+
+            const [requeueResult, failResult] = await Promise.allSettled([
+                requeueTask,
+                failTask,
+            ]);
+
+            if (requeueResult.status === 'rejected') {
+                this.logger.error({
+                    message:
+                        'Failed to requeue stale PROCESSING workflow jobs and queue their resume messages',
+                    context: OutboxRelayService.name,
+                    error:
+                        requeueResult.reason instanceof Error
+                            ? requeueResult.reason
+                            : new Error(String(requeueResult.reason)),
+                    metadata: {
+                        uuids: requeueUuids,
+                        organizationIds: [
+                            ...new Set(
+                                requeueable.map((job) => job.organizationId),
+                            ),
+                        ],
+                        // The requeue and its resume messages are one
+                        // transaction, so a failure here means nothing landed:
+                        // the rows are still PROCESSING with an expired lease
+                        // and the next cycle retries them.
+                        rolledBack: true,
+                    },
+                });
+            }
+            if (failResult.status === 'rejected') {
+                this.logger.error({
+                    message: 'Failed to permanently fail stale workflow jobs',
+                    context: OutboxRelayService.name,
+                    error:
+                        failResult.reason instanceof Error
+                            ? failResult.reason
+                            : new Error(String(failResult.reason)),
+                    metadata: {
+                        uuids: dead.map((job) => job.uuid),
+                        // Tenant-scoped rows: without the organization ids a
+                        // batch failure cannot be correlated to a customer in
+                        // the log system (#1902 review).
+                        organizationIds: [
+                            ...new Set(dead.map((job) => job.organizationId)),
+                        ],
+                    },
+                });
+            }
+
+            const requeued =
+                requeueResult.status === 'fulfilled'
+                    ? requeueResult.value.length
+                    : 0;
+            const permanentlyFailed =
+                failResult.status === 'fulfilled' ? (failResult.value ?? 0) : 0;
+
+            const reapedCount = requeued + permanentlyFailed;
             if (reapedCount === 0) {
                 return;
             }
 
-            const byType = countBy(reaped.map((job) => job.workflowType));
             this.logger.warn({
-                message: `Reaped ${reapedCount} stale PROCESSING workflow jobs`,
+                message: `Reclaimed ${requeued} stale PROCESSING workflow job(s) for retry; permanently failed ${permanentlyFailed}`,
                 context: OutboxRelayService.name,
                 metadata: {
-                    reapedCount,
-                    byType,
+                    requeued,
+                    permanentlyFailed,
                     staleTimeoutMinutes: this.staleJobTimeoutMinutes,
-                    olderThan: olderThan.toISOString(),
-                    jobs: reaped.map((job) => {
-                        // Which PR lost its run: the review never finished.
+                    now: now.toISOString(),
+                    stale: stale.map((job) => {
                         const { repository, prNumber, platform } = jobFields({
                             payload: job.payload,
                         });
@@ -619,16 +880,23 @@ export class OutboxRelayService
                             jobId: job.uuid,
                             workflowType: job.workflowType,
                             organizationId: job.organizationId,
+                            startedAt: job.startedAt,
+                            leaseExpiresAt: job.leaseExpiresAt,
+                            retryCount: job.retryCount,
+                            maxRetries: job.maxRetries,
                             repository,
                             prNumber,
                             platform,
-                            startedAt: job.startedAt,
                         };
                     }),
                 },
             });
 
-            await this.alertOnJobLoss(reaped);
+            // Requeued rows were not lost: only permanently failed rows can
+            // raise the job-loss alert, so a retry-only pass never pages.
+            if (dead.length > 0) {
+                await this.alertOnJobLoss(dead);
+            }
         } catch (error) {
             this.logger.error({
                 message: 'Failed to reap stale PROCESSING workflow jobs',
@@ -709,6 +977,30 @@ export class OutboxRelayService
         } finally {
             this.isCleaning = false;
         }
+    }
+
+    private reclaimedJobMessage(
+        uuid: string,
+        workflowType: string,
+        at: Date,
+    ): OutboxMessage {
+        return {
+            jobId: uuid,
+            exchange: 'workflow.exchange',
+            routingKey: `workflow.jobs.resumed.${workflowType}`,
+            payload: {
+                event_name: 'workflow.jobs.resumed',
+                event_version: 1,
+                occurred_on: at,
+                // The relay reads the envelope's `payload` for the job id and
+                // the workflow type it puts in the AMQP headers, and the
+                // consumer reads `jobId` to re-drive the turn. `messageId` is
+                // set at insert time to the row uuid, which is what the
+                // envelope carries once written.
+                payload: { jobId: uuid, workflowType },
+            },
+            nextAttemptAt: at,
+        };
     }
 
     private async processMessage(message: OutboxMessageModel): Promise<void> {
@@ -976,14 +1268,26 @@ export class OutboxRelayService
     }
 
     /**
+     * Picks the alert's own heartbeat variable when it is configured, and the
+     * shared outbox one otherwise, so an install that never sets the new
+     * variable keeps the exact heartbeat URL it always used.
+     */
+    private heartbeatEnvKey(own: string): string {
+        return this.configService.get<string>(own) ? own : OUTBOX_HEARTBEAT_ENV;
+    }
+
+    /**
      * Alerts on job loss. Counts every job reaped in the last
      * LOSS_ALERT_WINDOW_MINUTES (this pass included) and fires only when the
      * count crosses LOSS_ALERT_THRESHOLD in this pass, so a burst alerts once
      * and losses spread over many small passes (which a per-pass threshold
      * never saw) alert too. The window slides: an episode that keeps the count
      * hovering at the threshold as old reaps age out can cross it again and
-     * alert again. The jobs were lost ~3h ago: the stall that caused it was
-     * reported by the worker's StallWatchdog at the time.
+     * alert again. A job without a lease was lost about
+     * `staleJobTimeoutMinutes` ago; one with a lease was lost on its last
+     * retry, when its worker stopped renewing a lease that has since expired.
+     * Either way the stall that caused it was reported by the worker's
+     * StallWatchdog at the time.
      *
      * The heartbeat is not awaited: the reaper holds its lock for this pass,
      * and a slow BetterStack endpoint must not hold it.
@@ -994,6 +1298,7 @@ export class OutboxRelayService
             organizationId: string | null;
             startedAt?: Date | null;
             payload?: Record<string, unknown> | null;
+            leaseExpiresAt?: Date | null;
         }>,
     ): Promise<void> {
         const reapedCount = reaped.length;
@@ -1038,7 +1343,24 @@ export class OutboxRelayService
         const lost = windowCounted
             ? `${lostInWindow} workflow jobs lost in the last ${LOSS_ALERT_WINDOW_MINUTES} min`
             : `${reapedCount} workflow jobs lost in this reaper pass (the ${LOSS_ALERT_WINDOW_MINUTES}-min window count is unavailable, so earlier passes are not included)`;
-        const message = `${lost} (this pass: ${typeSummary}; ${orgs} orgs). The worker running them stopped mid-job (froze or was killed) about ${this.staleJobTimeoutMinutes} min ago; they were marked FAILED and are not retried.${describeLostJobs(
+        // A leased row reaches this alert only after its retries ran out, and
+        // its worker stopped within one lease TTL of the lease expiring, not
+        // `staleJobTimeoutMinutes` ago, so the two kinds are told apart.
+        const leased = reaped.filter(
+            (job) => job.leaseExpiresAt != null,
+        ).length;
+        const unleased = reapedCount - leased;
+        const how = [
+            leased > 0
+                ? `${leased} had used every retry: the worker running the last attempt stopped mid-job (froze or was killed) and its lease expired, so they were marked FAILED.`
+                : '',
+            unleased > 0
+                ? `${unleased} held no lease: the worker running them stopped mid-job (froze or was killed) about ${this.staleJobTimeoutMinutes} min ago; they were marked FAILED and are not retried.`
+                : '',
+        ]
+            .filter(Boolean)
+            .join(' ');
+        const message = `${lost} (this pass: ${typeSummary}; ${orgs} orgs). ${how}${describeLostJobs(
             reaped.map((job) => ({
                 startedAt: job.startedAt,
                 ...jobFields({ payload: job.payload }),
@@ -1059,7 +1381,7 @@ export class OutboxRelayService
 
         void this.incidentManager
             ?.failHeartbeat(
-                'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL',
+                this.heartbeatEnvKey(STALE_JOB_HEARTBEAT_ENV),
                 `${message} ${this.formatContext({
                     monitor: 'workflow_job_loss',
                     ...(windowCounted ? { lostInWindow } : {}),
@@ -1097,7 +1419,7 @@ export class OutboxRelayService
         this.reclaimAlertedAt.set(consumerId, now);
         void this.incidentManager
             .failHeartbeat(
-                'API_BETTERSTACK_HEARTBEAT_OUTBOX_URL',
+                this.heartbeatEnvKey(INBOX_RECLAIM_HEARTBEAT_ENV),
                 `High inbox reclaim rate for ${consumerId}: ${reclaimed} messages held by a worker that stopped mid-job${holders.length ? ` (${describeStaleHolders(holders)})` : ''}. No job reaper reports this loss. ${this.formatContext(
                     {
                         monitor: 'inbox_reclaim_rate',

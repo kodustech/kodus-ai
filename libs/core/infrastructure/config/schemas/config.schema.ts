@@ -18,6 +18,14 @@ export const configSchema = Joi.object({
         .optional()
         .allow('')
         .default(''),
+    API_BETTERSTACK_HEARTBEAT_STALE_JOB_URL: Joi.string()
+        .optional()
+        .allow('')
+        .default(''),
+    API_BETTERSTACK_HEARTBEAT_INBOX_RECLAIM_URL: Joi.string()
+        .optional()
+        .allow('')
+        .default(''),
     API_BETTERSTACK_HEARTBEAT_WEBHOOK_URL: Joi.string()
         .optional()
         .allow('')
