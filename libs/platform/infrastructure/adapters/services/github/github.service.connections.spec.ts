@@ -1,5 +1,6 @@
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { BadRequestException } from '@nestjs/common';
+import { encrypt } from '@libs/common/utils/crypto';
 
 import { GithubService } from './github.service';
 import { sealInstallationState } from './installation-authorization';
@@ -426,6 +427,71 @@ describe('GitHub connections in one workspace', () => {
         });
         await expect(reconnect(svc)).rejects.toThrow(BadRequestException);
         expect(svc.updateAuthIntegration).not.toHaveBeenCalled();
+    });
+
+    it('refuses a token another connection of the workspace already holds, while its own connection can reconnect with it', async () => {
+        const svc = tokenService([]);
+        const heldToken = 'ghp_held';
+        svc.integrationService.find = jest.fn().mockResolvedValue([
+            {
+                uuid: 'existing-gh',
+                authIntegration: {
+                    uuid: 'auth-1',
+                    authDetails: {
+                        authToken: encrypt(heldToken),
+                        authMode: AuthMode.TOKEN,
+                        org: 'first',
+                        accountType: 'organization',
+                        host: undefined,
+                    },
+                },
+            },
+        ]);
+
+        await expect(
+            svc.authenticateWithToken({
+                token: heldToken,
+                newConnection: true,
+                organizationAndTeamData: team,
+            }),
+        ).rejects.toThrow(BadRequestException);
+        expect(svc.addAccessToken).not.toHaveBeenCalled();
+
+        const reconnected = await svc.authenticateWithToken({
+            token: heldToken,
+            organizationAndTeamData: { ...team, integrationId: 'existing-gh' },
+        });
+
+        expect(svc.updateAuthIntegration).toHaveBeenCalled();
+        expect(reconnected.integrationId).toBe('existing-gh');
+    });
+
+    it('refuses a new token when a stored token of the workspace cannot be read', async () => {
+        const svc = tokenService([]);
+        svc.integrationService.find = jest.fn().mockResolvedValue([
+            {
+                uuid: 'corrupted-gh',
+                authIntegration: {
+                    uuid: 'auth-1',
+                    authDetails: {
+                        authToken: 'not-a-valid-cipher',
+                        authMode: AuthMode.TOKEN,
+                        org: 'first',
+                        accountType: 'organization',
+                        host: undefined,
+                    },
+                },
+            },
+        ]);
+
+        await expect(
+            svc.authenticateWithToken({
+                token: 'ghp_new',
+                newConnection: true,
+                organizationAndTeamData: team,
+            }),
+        ).rejects.toThrow(BadRequestException);
+        expect(svc.addAccessToken).not.toHaveBeenCalled();
     });
 });
 

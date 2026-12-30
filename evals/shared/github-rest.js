@@ -167,6 +167,8 @@ function startGithubRest({ pr, owner, repository, author = { login: 'dev', id: 1
         const q = (k) => url.searchParams.get(k) || undefined;
         const base = `/repos/${owner}/${repository.name}`;
         if (p === `/orgs/${owner}/repos`) return [repo()];
+        // A token connection lists with listForAuthenticatedUser (#2912).
+        if (p === '/user/repos') return [repo()];
         if (p === base) return repo();
         if (p === `${base}/languages`) return { TypeScript: tree(refOf(pr.head)).tree.reduce((n, f) => n + (f.size || 0), 0) };
         if (p === `${base}/pulls`) return ['open', 'all', undefined].includes(q('state')) ? [pull()] : [];
