@@ -237,9 +237,47 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         });
 
         expect(grep).toHaveBeenCalledWith('legacyDialect');
-        expect(result.noSymbolToSearch).toBeFalsy();
+        expect(result.noSymbolToSearch).toBeUndefined();
         expect(result.slices.map((slice) => slice.label)).toEqual([
             'repository occurrences of `legacyDialect`',
+        ]);
+    });
+
+    it('keeps a slot for a removed name when three touched definitions fill the cap', async () => {
+        const grep = jest.fn(async () => '');
+
+        await retrieveForShard({
+            file: {
+                ...file(),
+                filename: 'src/pricing.ts',
+                patch: [
+                    '@@ -1,30 +1,29 @@',
+                    '-export function calculateTotal(order: Order): number {',
+                    '+export function computeOrderTotal(order: Order): number {',
+                    '   return order.total;',
+                    ' }',
+                    ' ',
+                    '+export function sumDiscounts(order: Order): number {',
+                    '+  return order.discounts.length;',
+                    '+}',
+                    ' ',
+                    '+function vatOf(order: Order): number {',
+                    '+  return order.vat;',
+                    '+}',
+                    ' ',
+                    '+function netOf(order: Order): number {',
+                    '+  return order.net;',
+                    '+}',
+                ].join('\n'),
+            },
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep.mock.calls.map(([name]) => name)).toEqual([
+            'computeOrderTotal',
+            'sumDiscounts',
+            'calculateTotal',
         ]);
     });
 
