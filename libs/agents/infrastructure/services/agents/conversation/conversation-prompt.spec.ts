@@ -1,3 +1,4 @@
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 
 import {
@@ -42,6 +43,33 @@ const userPrompt = (
         hasSandbox: false,
         ...over,
     });
+
+describe('the conversation source', () => {
+    // It names the developer and links the thread for whoever approves what
+    // Kody writes; the model has no use for it and must not be steered by it.
+    it('changes nothing the model reads', () => {
+        const withSource = userPrompt({
+            prepareContext: {
+                ...THREAD,
+                conversationSource: {
+                    platformType: PlatformType.GITHUB,
+                    repository: { id: 'repo-1', name: 'acme/billing-api' },
+                    pullRequest: {
+                        number: 812,
+                        url: 'https://github.com/acme/billing-api/pull/812',
+                    },
+                    comment: {
+                        id: '9001',
+                        url: 'https://github.com/acme/billing-api/pull/812#discussion_r9001',
+                    },
+                    requestedBy: { login: 'dev-one', id: '7' },
+                },
+            },
+        });
+
+        expect(withSource).toBe(userPrompt());
+    });
+});
 
 describe('buildSystemPrompt', () => {
     it('pins the reply to the team language', () => {

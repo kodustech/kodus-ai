@@ -4,6 +4,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { LLM_TASK } from '@libs/llm/byok-config';
 import type { NormalizedModel } from '@libs/llm/byok-config';
+import type { IKodyRuleConversationSource } from '@libs/kodyRules/domain/interfaces/kody-rule-conversation-source';
 
 import {
     classifyReplyAddressedToKody,
@@ -463,6 +464,7 @@ export function prepareContext({
         baseRef,
         defaultBranch,
         customInstructions,
+        conversationSource,
     }: {
         comment?: Comment;
         originalKodyComment?: Comment;
@@ -477,6 +479,8 @@ export function prepareContext({
         baseRef?: string;
         defaultBranch?: string;
         customInstructions?: string;
+        /** Recorded on what Kody writes from this thread; never prompted. */
+        conversationSource?: IKodyRuleConversationSource;
     }): any {
         const userQuestion =
             comment.body.trim() === '@kody'
@@ -493,6 +497,7 @@ export function prepareContext({
             pullRequestDescription,
             platformType,
             customInstructions,
+            ...(conversationSource ? { conversationSource } : {}),
             pullRequest: {
                 pullRequestNumber,
                 headRef: headRef,

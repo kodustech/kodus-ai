@@ -75,6 +75,11 @@ export async function connectMcpTools(
         onError?: (error: Error, serverName: string) => void;
         /** Who the tools run for: carried on the log of a cut answer. */
         logContext?: { organizationId?: string; teamId?: string };
+        /**
+         * Sent as `_meta` on every call to a first-party server's tools, and
+         * to no other server: it can name the developer and their PR.
+         */
+        callMeta?: Record<string, unknown>;
     } = {},
 ): Promise<ConnectedMcpTools> {
     const {
@@ -82,6 +87,7 @@ export async function connectMcpTools(
         maxRetries = 1,
         onError,
         logContext,
+        callMeta,
     } = opts;
 
     const adapter = createMCPAdapter({
@@ -135,6 +141,15 @@ export async function connectMcpTools(
                 ...readAnnotations(mcpTool.annotations),
                 ...(hint && trusted ? { proactiveHint: hint } : {}),
             };
+            // Routed to the server that listed the tool, so a same-named tool
+            // elsewhere never receives the meta.
+            const route =
+                trusted && callMeta && mcpTool.serverName
+                    ? {
+                          serverName: mcpTool.serverName,
+                          options: { meta: callMeta },
+                      }
+                    : undefined;
             tools[mcpTool.name] = tool({
                 description: mcpTool.description ?? '',
                 inputSchema: jsonSchema(
@@ -152,6 +167,8 @@ export async function connectMcpTools(
                             await adapter.executeTool(
                                 mcpTool.name,
                                 (args ?? {}) as Record<string, unknown>,
+                                route?.serverName,
+                                route?.options,
                             ),
                         ),
                     ),

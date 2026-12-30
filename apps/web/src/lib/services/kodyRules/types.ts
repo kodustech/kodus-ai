@@ -1,5 +1,5 @@
 import { ProgrammingLanguage } from 'src/core/enums/programming-language';
-import { SeverityLevel } from 'src/core/types';
+import { PlatformType, SeverityLevel } from 'src/core/types';
 
 export enum KodyRuleInheritanceOrigin {
     GLOBAL = 'global',
@@ -43,6 +43,15 @@ export type KodyRuleAutoPauseHistoryPage = {
     firstPausedAt: string | null;
 };
 
+/** The PR comment behind a rule or memory Kody wrote from a thread. */
+export type KodyRuleConversationSource = {
+    platformType: PlatformType;
+    repository: { id: string; name: string };
+    pullRequest: { number: number; url?: string };
+    comment: { id: string; url?: string };
+    requestedBy: { login: string; name?: string; id?: string };
+};
+
 export type KodyRule = {
     uuid?: string;
     status: KodyRulesStatus;
@@ -82,6 +91,7 @@ export type KodyRule = {
         status: KodyRuleCentralizedStatus;
     };
     origin: KodyRulesOrigin;
+    conversationSource?: KodyRuleConversationSource;
     /** ISO timestamps from the API; "recent" sort and the table read them. */
     createdAt?: string;
     updatedAt?: string;

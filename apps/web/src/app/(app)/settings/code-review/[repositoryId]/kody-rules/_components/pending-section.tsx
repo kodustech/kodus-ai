@@ -31,6 +31,10 @@ import { ArrowRightIcon, ChevronDownIcon } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
 import { getCentralizedPrToastPayload } from "../../../_utils/centralized-pr-feedback";
+import {
+    ConversationSourceLine,
+    ConversationSourceShort,
+} from "./conversation-source";
 import { OriginBadge } from "./origin-badge";
 
 // @pierre/diffs is ~450 KB raw; only expanded pending rows draw a diff.
@@ -112,6 +116,14 @@ const PendingRow = ({
 
                     <span className="text-text-secondary hidden shrink-0 items-center gap-1.5 text-xs sm:flex">
                         <OriginBadge rule={rule} variant="text" />
+                        {rule.conversationSource && (
+                            <>
+                                <span aria-hidden>·</span>
+                                <ConversationSourceShort
+                                    source={rule.conversationSource}
+                                />
+                            </>
+                        )}
                         {!isMemory(rule) && rule.severity && (
                             <>
                                 <span aria-hidden>·</span>
@@ -129,6 +141,9 @@ const PendingRow = ({
 
         <CollapsibleContent className="pb-0">
             <div className="border-card-lv3/60 flex flex-col gap-4 border-t px-4 py-4">
+                {rule.conversationSource && (
+                    <ConversationSourceLine source={rule.conversationSource} />
+                )}
                 {children}
             </div>
         </CollapsibleContent>

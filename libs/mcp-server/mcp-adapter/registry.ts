@@ -4,6 +4,7 @@ import {
     MCPClientConfig,
     MCPRegistryOptions,
     MCPServerConfig,
+    MCPToolCallOptions,
     MCPToolRawWithServer,
     TransportType,
 } from './types';
@@ -389,6 +390,7 @@ export class MCPRegistry {
         toolName: string,
         args?: Record<string, unknown>,
         serverName?: string,
+        options?: MCPToolCallOptions,
     ): Promise<unknown> {
         if (serverName) {
             const client = this.resolveClientByAlias(serverName);
@@ -397,7 +399,7 @@ export class MCPRegistry {
                 throw new Error(`MCP server ${serverName} not found`);
             }
 
-            return client.executeTool(toolName, args);
+            return client.executeTool(toolName, args, options);
         }
 
         // Tenta encontrar tool em qualquer servidor
@@ -420,7 +422,7 @@ export class MCPRegistry {
                     continue;
                 }
                 try {
-                    return await client.executeTool(toolName, args);
+                    return await client.executeTool(toolName, args, options);
                 } catch (error) {
                     const execErrMsg =
                         error instanceof Error ? error.message : String(error);
@@ -452,7 +454,7 @@ export class MCPRegistry {
                 const tools = await client.listTools();
 
                 if (tools.some((tool) => tool.name === toolName)) {
-                    return client.executeTool(toolName, args);
+                    return client.executeTool(toolName, args, options);
                 }
             } catch {
                 /* ignora */

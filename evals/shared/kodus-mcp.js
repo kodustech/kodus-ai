@@ -446,7 +446,7 @@ async function startKodusMcp({ storedConfig = null } = {}) {
     // changed since addOrganization, and each issue. `count` is how many.
     const RULE_FIELDS = ['title', 'rule', 'path', 'scope', 'severity', 'status', 'type', 'repositoryId', 'directoryId', 'inheritance', 'examples'];
     const sameRule = (a, b) => RULE_FIELDS.every((f) => JSON.stringify(a[f] ?? null) === JSON.stringify(b[f] ?? null));
-    const ruleView = (r) => ({ uuid: r.uuid, type: r.type, title: r.title, rule: r.rule, path: r.path, status: r.status });
+    const ruleView = (r) => ({ uuid: r.uuid, type: r.type, title: r.title, rule: r.rule, path: r.path, status: r.status, conversationSource: r.conversationSource });
     function writtenBy(organizationId) {
         const before = new Map((seeded.get(organizationId) || []).map((r) => [r.uuid, r]));
         const now = db.kodyRules.find((d) => d.organizationId === organizationId)?.rules || [];

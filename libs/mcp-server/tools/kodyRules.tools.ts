@@ -1,3 +1,4 @@
+import { createLogger } from '@libs/core/log/logger';
 import {
     ForbiddenException,
     Inject,
@@ -38,6 +39,7 @@ import {
     McpToolDefinition,
     PROACTIVE_HINT_META_KEY,
 } from '../types/mcp-tool.interface';
+import { readConversationSource } from '../utils/conversation-source';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
 import { repositoryReach } from '../auth/mcp-repository-reach';
 import type { McpRepositoryReach } from '../auth/mcp-repository-scope';
@@ -64,7 +66,7 @@ type KodyRuleInput = Required<
     >
 > & {
     severity: KodyRuleSeverity;
-};
+} & Pick<IKodyRule, 'conversationSource'>;
 
 type KodyRuleMemoryInput = Required<
     Pick<
@@ -78,7 +80,8 @@ type KodyRuleMemoryInput = Required<
         | 'directoryId'
         | 'path'
     >
->;
+> &
+    Pick<IKodyRuleMemory, 'conversationSource'>;
 
 type SerializedKodyRule = Omit<
     Partial<IKodyRule>,
@@ -160,6 +163,8 @@ interface FindMemoriesResponse extends BaseResponse {
 
 @Injectable()
 export class KodyRulesTools {
+    private readonly logger = createLogger(KodyRulesTools.name);
+
     /**
      * The repository a rule or memory is written for. A credential signed for
      * some repositories writes only for those: with none named it writes for
@@ -190,6 +195,35 @@ export class KodyRulesTools {
         private readonly deleteRuleInOrganizationByIdKodyRulesUseCase: DeleteRuleInOrganizationByIdKodyRulesUseCase,
         private readonly createOrUpdateKodyRulesUseCase: CreateOrUpdateKodyRulesUseCase,
     ) {}
+
+    /** The source this call may store; one it must ignore is logged here. */
+    private conversationSourceOf(
+        extra: unknown,
+        tool: string,
+        context: {
+            organizationId: string;
+            teamId?: string;
+            repositoryId: string;
+        },
+    ): IKodyRule['conversationSource'] {
+        const { source, ignored } = readConversationSource(extra);
+        if (ignored) {
+            this.logger.warn({
+                message:
+                    ignored.reason === 'not_sent_by_kody'
+                        ? 'Ignored a conversation source not sent by Kody'
+                        : 'Ignored a conversation source that does not parse',
+                context: KodyRulesTools.name,
+                metadata: {
+                    tool,
+                    ...context,
+                    principalKind: ignored.principalKind,
+                    ...(ignored.issues ? { issues: ignored.issues } : {}),
+                },
+            });
+        }
+        return source;
+    }
 
     getKodyRules(): McpToolDefinition {
         const inputSchema = z.object({
@@ -514,6 +548,15 @@ export class KodyRulesTools {
                         writeReach,
                         args.kodyRule.repositoryId,
                     );
+                    const conversationSource = this.conversationSourceOf(
+                        extra,
+                        'KODUS_CREATE_KODY_RULE',
+                        {
+                            organizationId: args.organizationId,
+                            teamId: args.kodyRule.teamId,
+                            repositoryId: createRepositoryId,
+                        },
+                    );
                     const params: {
                         organizationAndTeamData: OrganizationAndTeamData;
                         kodyRule: KodyRuleInput;
@@ -552,8 +595,23 @@ export class KodyRulesTools {
                                 include:
                                     args.kodyRule.inheritance?.include || [],
                             },
+                            ...(conversationSource
+                                ? { conversationSource }
+                                : {}),
                         },
                     };
+
+                    this.logger.log({
+                        message: 'Creating Kody Rule from MCP',
+                        context: KodyRulesTools.name,
+                        metadata: {
+                            organizationId: args.organizationId,
+                            teamId: args.kodyRule.teamId,
+                            repositoryId: params.kodyRule.repositoryId,
+                            conversationSourceStored:
+                                Boolean(conversationSource),
+                        },
+                    });
 
                     const createGroupFolderName =
                         await this.centralizedConfigPrService.resolveDirectoryGroupFolderName(
@@ -1112,6 +1170,16 @@ export class KodyRulesTools {
                     args: InputType,
                     extra?: unknown,
                 ): Promise<CreateMemoryRuleResponse> => {
+                    const conversationSource = this.conversationSourceOf(
+                        extra,
+                        'KODUS_CREATE_MEMORY',
+                        {
+                            organizationId: args.organizationId,
+                            teamId: args.teamId,
+                            repositoryId:
+                                args.kodyRule.repositoryId || 'global',
+                        },
+                    );
                     const params: {
                         organizationAndTeamData: OrganizationAndTeamData;
                         kodyRule: KodyRuleMemoryInput;
@@ -1132,6 +1200,9 @@ export class KodyRulesTools {
                             ),
                             directoryId: args.kodyRule.directoryId || null,
                             path: args.kodyRule.path || null,
+                            ...(conversationSource
+                                ? { conversationSource }
+                                : {}),
                         },
                     };
 
@@ -1156,6 +1227,21 @@ export class KodyRulesTools {
                             },
                             ...comparable,
                         );
+
+                    this.logger.log({
+                        message: 'Memory written from MCP',
+                        context: KodyRulesTools.name,
+                        metadata: {
+                            organizationId: args.organizationId,
+                            teamId: args.teamId,
+                            repositoryId: params.kodyRule.repositoryId,
+                            memoryId: result?.rule?.uuid,
+                            action: result?.action,
+                            status: result?.rule?.status,
+                            conversationSourceStored:
+                                Boolean(conversationSource),
+                        },
+                    });
 
                     const resultStatus = result?.rule?.status;
                     const awaitingApproval =

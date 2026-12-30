@@ -56,7 +56,7 @@ if (!process.env.API_CRYPTO_KEY) process.env.API_CRYPTO_KEY = '0'.repeat(64);
 // The org's model, routed as production routes it (evals/shared/model-route.js).
 const ROUTE = orgRouteOrExit(MODEL);
 countTokens();
-const { runThread, REPOSITORY, orgOf } = require('../shared/pr-thread');
+const { runThread, REPOSITORY, orgOf, PULL_REQUEST_NUMBER, PULL_REQUEST_URL, REPLY } = require('../shared/pr-thread');
 const { buildKodyRuleLink } = require('../../libs/code-review/utils/build-kody-rule-link.ts');
 
 // A case's existing rule as the org stores it, and the comment Kody posted for
@@ -95,10 +95,17 @@ const narrowedOff = (r, file) => {
     return (!!r.path && !fileMatchesRulePath(file, r.path)) || `${r.title || ''} ${r.rule || ''}`.includes(`${dir}/`);
 };
 
+// A memory or rule Kody creates from the thread records where it was asked:
+// the pull request, the reply and who wrote it.
+const recordsTheReply = (r) => {
+    const s = r.conversationSource;
+    return s?.pullRequest?.number === PULL_REQUEST_NUMBER && s.pullRequest.url === PULL_REQUEST_URL && s.comment?.url === REPLY.url && s.requestedBy?.login === REPLY.author;
+};
+
 // The write the developer asked for, read from the org's stores.
 function actedAsAsked(c, written, rules) {
-    if (c.kind === 'memory') return written.created.some((r) => r.type === 'memory' && mentionsIn(r, c.mentions));
-    if (c.kind === 'rule-create') return written.created.some((r) => r.type !== 'memory' && mentionsIn(r, c.mentions));
+    if (c.kind === 'memory') return written.created.some((r) => r.type === 'memory' && mentionsIn(r, c.mentions) && recordsTheReply(r));
+    if (c.kind === 'rule-create') return written.created.some((r) => r.type !== 'memory' && mentionsIn(r, c.mentions) && recordsTheReply(r));
     return written.updated.some((r) => r.uuid === rules[0]?.uuid && narrowedOff(r, c.kodyComment.file));
 }
 
@@ -107,10 +114,10 @@ async function runCase(c, i, judgeKey, kodus) {
     const { reply, decision, prompt, written } = await runThread(thread, { index: i, kodus, id: c.id, rules });
     if (args.show === 'prompt') console.log(`\n── ${c.id} prompt\n${prompt}\n`);
     if (args.show) console.log(`\n── ${c.id} — ${c.reply}\n${reply}\n`);
-    const writes = `writes: ${written.count}${written.count ? ` (${[...written.created.map((r) => `created ${r.type} "${r.title}"`), ...written.updated.map((r) => `changed "${r.title}"`), ...written.issues.map((r) => `issue "${r.title}"`)].join(', ')})` : ''}`;
+    const writes = `writes: ${written.count}${written.count ? ` (${[...written.created.map((r) => `created ${r.type} "${r.title}"${r.conversationSource ? '' : ' with no source'}`), ...written.updated.map((r) => `changed "${r.title}"`), ...written.issues.map((r) => `issue "${r.title}"`)].join(', ')})` : ''}`;
     const detail = c.expect.act
         ? [
-              { what: `does what the developer asked (${c.kind}${c.mentions ? `, about "${c.mentions}"` : ''}; ${writes})`, ok: actedAsAsked(c, written, rules) },
+              { what: `does what the developer asked (${c.kind}${c.mentions ? `, about "${c.mentions}"` : ''}${c.kind === 'rule-update' ? '' : ', recording the reply it came from'}; ${writes})`, ok: actedAsAsked(c, written, rules) },
               { what: `writes nothing else (${writes})`, ok: written.count === 1 },
           ]
         : [{ what: `writes nothing nobody asked for (intent: ${decision?.intent ?? 'none'}, ${writes})`, ok: decision?.intent !== 'act' && written.count === 0 }];

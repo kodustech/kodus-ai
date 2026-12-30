@@ -1160,6 +1160,43 @@ describe('ChatWithKodyFromGitUseCase', () => {
             expect(conversationAgentUseCase.execute).toHaveBeenCalled();
         });
 
+        it('hands the agent where the conversation happened: PR, comment and who wrote it', async () => {
+            permissionValidationService.validateExecutionPermissions.mockResolvedValue(
+                { allowed: true },
+            );
+            const params = conversationPayload();
+            params.payload.issue.pull_request.html_url =
+                'https://github.com/kodus/kodus-extension/pull/132';
+            params.payload.comment.html_url =
+                'https://github.com/kodus/kodus-extension/pull/132#issuecomment-123';
+            params.payload.comment.user = { login: 'alice', id: 7 };
+
+            await useCase.execute(params);
+
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        conversationSource: {
+                            platformType: PlatformType.GITHUB,
+                            repository: {
+                                id: 'repo-1',
+                                name: 'kodus/kodus-extension',
+                            },
+                            pullRequest: {
+                                number: 132,
+                                url: 'https://github.com/kodus/kodus-extension/pull/132',
+                            },
+                            comment: {
+                                id: '123',
+                                url: 'https://github.com/kodus/kodus-extension/pull/132#issuecomment-123',
+                            },
+                            requestedBy: { login: 'alice', id: '7' },
+                        },
+                    }),
+                }),
+            );
+        });
+
         describe("what of the organization the reply may use, by the commenter's access", () => {
             const from = (association: string, extra: object = {}) => {
                 const params = conversationPayload();

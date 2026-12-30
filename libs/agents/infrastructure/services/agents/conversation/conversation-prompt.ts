@@ -7,6 +7,7 @@
  */
 import { truncateMiddle } from '@libs/agent-harness/infrastructure/compression/context-compressor';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import type { IKodyRuleConversationSource } from '@libs/kodyRules/domain/interfaces/kody-rule-conversation-source';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 
 import type { McpToolMetadata } from '../../ai-sdk/mcp-tools';
@@ -49,6 +50,8 @@ export interface ConversationThreadContext {
         };
         othersReplies?: Array<{ historyConversationText?: string }>;
     };
+    /** Sent with the MCP calls, never put in the prompt. */
+    conversationSource?: IKodyRuleConversationSource;
 }
 
 export interface ConversationTurn {

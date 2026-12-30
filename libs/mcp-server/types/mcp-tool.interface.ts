@@ -22,6 +22,13 @@ export type McpToolMeta = {
     [PROACTIVE_HINT_META_KEY]?: string;
 };
 
+/**
+ * Where the conversation that asked for a write happened, in a `tools/call`
+ * request's `_meta`. Kody's own conversation agent sends it; the model never
+ * sees it, and the server takes it only from Kody's service credential.
+ */
+export const CONVERSATION_SOURCE_META_KEY = 'io.kodus/conversationSource';
+
 export interface McpToolDefinition<
     I extends ZodShape = ZodShape,
     O extends ZodShape = ZodShape,
