@@ -1,5 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 
+import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
 import { UpdateConnectionUseCase } from '../update-connection.use-case';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -9,18 +11,34 @@ jest.mock('@libs/core/log/logger', () => ({
 const ORG = 'org-1';
 const TEAM = 'team-1';
 
-const build = (exists = true) => {
+const build = (
+    exists = true,
+    connection: Record<string, any> = {
+        uuid: 'conn-1',
+        platform: 'GITHUB',
+        integrationCategory: 'CODE_MANAGEMENT',
+        name: 'Support',
+        reviewEnabled: true,
+        authIntegration: { authDetails: { org: 'acme' } },
+    },
+) => {
     const integrationService = {
-        findOne: jest
-            .fn()
-            .mockResolvedValue(exists ? { uuid: 'conn-1' } : undefined),
+        findOne: jest.fn().mockResolvedValue(exists ? connection : undefined),
         update: jest.fn().mockResolvedValue(undefined),
     };
+    const eventEmitter = { emit: jest.fn() };
     const useCase = new UpdateConnectionUseCase(
         integrationService as any,
-        { user: { uuid: 'user-1', organization: { uuid: ORG } } } as any,
+        eventEmitter as any,
+        {
+            user: {
+                uuid: 'user-1',
+                email: 'owner@example.test',
+                organization: { uuid: ORG },
+            },
+        } as any,
     );
-    return { useCase, integrationService };
+    return { useCase, integrationService, eventEmitter };
 };
 
 describe('UpdateConnectionUseCase', () => {
@@ -78,5 +96,75 @@ describe('UpdateConnectionUseCase', () => {
         await expect(
             useCase.execute({ teamId: TEAM, connectionId: 'conn-1' }),
         ).rejects.toThrow(BadRequestException);
+    });
+
+    it('logs a rename against the connection it changed', async () => {
+        const { useCase, eventEmitter } = build();
+
+        await useCase.execute({
+            teamId: TEAM,
+            connectionId: 'conn-1',
+            name: 'Clients',
+        });
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith(
+            AuditLogEvents.INTEGRATION,
+            {
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
+                userInfo: {
+                    userId: 'user-1',
+                    userEmail: 'owner@example.test',
+                },
+                integration: {
+                    platform: 'GITHUB',
+                    integrationCategory: 'CODE_MANAGEMENT',
+                    name: 'Clients',
+                    reviewEnabled: true,
+                    authIntegration: { authDetails: { org: 'acme' } },
+                },
+                changes: {
+                    name: { previous: 'Support', current: 'Clients' },
+                },
+                actionType: ActionType.EDIT,
+            },
+        );
+    });
+
+    it('logs a review toggle on the connection', async () => {
+        const { useCase, eventEmitter } = build();
+
+        await useCase.execute({
+            teamId: TEAM,
+            connectionId: 'conn-1',
+            reviewEnabled: false,
+        });
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith(
+            AuditLogEvents.INTEGRATION,
+            {
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
+                userInfo: {
+                    userId: 'user-1',
+                    userEmail: 'owner@example.test',
+                },
+                integration: {
+                    platform: 'GITHUB',
+                    integrationCategory: 'CODE_MANAGEMENT',
+                    name: 'Support',
+                    reviewEnabled: false,
+                    authIntegration: { authDetails: { org: 'acme' } },
+                },
+                changes: {
+                    reviewEnabled: { previous: true, current: false },
+                },
+                actionType: ActionType.EDIT,
+            },
+        );
     });
 });

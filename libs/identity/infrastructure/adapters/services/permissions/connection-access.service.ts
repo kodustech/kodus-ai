@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import {
+    ConnectionAuditInfo,
     ConnectionRepositoryList,
     UserConnectionAccessRepository,
 } from '@libs/identity/infrastructure/adapters/repositories/userConnectionAccess.repository';
@@ -256,6 +257,18 @@ export class ConnectionAccessService {
         integrationId: string,
     ): Promise<boolean> {
         return this.access.connectionInWorkspace(
+            organizationId,
+            teamId,
+            integrationId,
+        );
+    }
+
+    connectionAuditInfo(
+        organizationId: string,
+        teamId: string,
+        integrationId: string,
+    ): Promise<ConnectionAuditInfo | null> {
+        return this.access.connectionAuditInfo(
             organizationId,
             teamId,
             integrationId,
