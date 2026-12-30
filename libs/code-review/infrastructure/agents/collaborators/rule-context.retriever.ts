@@ -24,7 +24,11 @@ import {
 
 import { grepIsEmpty } from './repo-lookup';
 import type { RepoLookup, RepoLookupCause } from './repo-lookup';
-import { extractModifiedFunctionNames, getModifiedRanges } from './repo-slices';
+import {
+    extractModifiedFunctionNames,
+    extractRemovedFunctionNames,
+    getModifiedRanges,
+} from './repo-slices';
 
 /** One retrieved slice, as the shard prompt will render it. */
 export interface RetrievedSlice {
@@ -282,10 +286,24 @@ async function retrieveSymbolReferences(
     searched: string[];
     named: number;
 }> {
+    const patch = diffOf(file);
     const named = extractModifiedFunctionNames([
-        { filename: file.filename, patch: diffOf(file) },
+        { filename: file.filename, patch },
     ]).map((symbol) => symbol.name);
-    const symbols = named.slice(0, MAX_SYMBOLS_PER_FILE);
+    // A rename leaves callers of the old name behind: the definitions the
+    // patch removes come after the ones it touches, with one slot kept for
+    // them so touching three definitions cannot hide the removed name.
+    const removed = extractRemovedFunctionNames(patch).filter(
+        (name) => !named.includes(name),
+    );
+    const touched = named.slice(
+        0,
+        removed.length > 0 ? MAX_SYMBOLS_PER_FILE - 1 : MAX_SYMBOLS_PER_FILE,
+    );
+    const symbols = [
+        ...touched,
+        ...removed.slice(0, MAX_SYMBOLS_PER_FILE - touched.length),
+    ];
 
     if (symbols.length === 0) {
         return { slices: [], noSymbolToSearch: true, searched: [], named: 0 };

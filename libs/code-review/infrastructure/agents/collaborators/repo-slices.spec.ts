@@ -3,6 +3,7 @@ import { RemoteCommands } from '@libs/code-review/infrastructure/adapters/servic
 import {
     extractContentWindow,
     extractModifiedFunctionNames,
+    extractRemovedFunctionNames,
     generateCallGraphGrep,
     readSnippetWindow,
 } from './repo-slices';
@@ -1024,5 +1025,59 @@ describe('generateCallGraphGrep', () => {
         expect(
             await generateCallGraphGrep(commands({ exec }), changedFiles),
         ).toBe('');
+    });
+});
+
+describe('extractRemovedFunctionNames', () => {
+    const removedOf = (patch: string[]) =>
+        extractRemovedFunctionNames(patch.join('\n'));
+
+    it('names the old definition of a rename, and not the new one', () => {
+        expect(
+            removedOf([
+                '@@ -1,5 +1,5 @@',
+                " import { Order } from './order';",
+                ' ',
+                '-export function calculateTotal(order: Order): number {',
+                '+export function computeOrderTotal(order: Order): number {',
+                '   return order.total;',
+                ' }',
+            ]),
+        ).toEqual(['calculateTotal']);
+    });
+
+    it('names a deleted function when the hunk adds nothing', () => {
+        expect(
+            removedOf([
+                '@@ -1,4 +0,0 @@',
+                '-export function legacyDialect(name: string): string {',
+                '-  return name;',
+                '-}',
+            ]),
+        ).toEqual(['legacyDialect']);
+    });
+
+    it('names a re-signed definition once, in hunk order', () => {
+        expect(
+            removedOf([
+                '@@ -1,20 +1,20 @@',
+                '-  async chargeCard(amount: number): Promise<void> {',
+                '+  async chargeCard(amount: number, currency: string): Promise<void> {',
+                '-class InvoiceStore {',
+                '+class InvoiceStore {',
+            ]),
+        ).toEqual(['chargeCard', 'InvoiceStore']);
+    });
+
+    it('leaves out a removed line that names nothing searchable', () => {
+        expect(
+            removedOf([
+                '@@ -1,4 +1,4 @@',
+                '-function ab() {',
+                '-  return 1;',
+                '+function cd() {',
+                '+  return 2;',
+            ]),
+        ).toEqual([]);
     });
 });

@@ -187,6 +187,100 @@ describe('retrieveForShard — symbol-references (KRC-14)', () => {
         },
     );
 
+    it('searches the old name a rename removes, after the name it adds', async () => {
+        const grep = jest.fn(async () => '');
+
+        const result = await retrieveForShard({
+            file: {
+                ...file(),
+                patch: [
+                    '@@ -1,5 +1,5 @@',
+                    " import { Order } from './order';",
+                    ' ',
+                    '-export function calculateTotal(order: Order): number {',
+                    '+export function computeOrderTotal(order: Order): number {',
+                    '   return order.total;',
+                    ' }',
+                ].join('\n'),
+            },
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep.mock.calls.map(([name]) => name)).toEqual([
+            'computeOrderTotal',
+            'calculateTotal',
+        ]);
+        expect(result.slices.map((slice) => slice.label)).toEqual([
+            'repository occurrences of `computeOrderTotal`',
+            'repository occurrences of `calculateTotal`',
+        ]);
+        expect(result.unmet).toEqual([]);
+    });
+
+    it('searches the name of a deleted function when the patch adds no definition', async () => {
+        const grep = jest.fn(async () => 'src/loader.py:3: legacyDialect(x)');
+
+        const result = await retrieveForShard({
+            file: {
+                ...file(),
+                filename: 'src/loader.py',
+                patch: [
+                    '@@ -1,4 +0,0 @@',
+                    '-export function legacyDialect(name: string): string {',
+                    '-  return name;',
+                    '-}',
+                ].join('\n'),
+            },
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep).toHaveBeenCalledWith('legacyDialect');
+        expect(result.noSymbolToSearch).toBeUndefined();
+        expect(result.slices.map((slice) => slice.label)).toEqual([
+            'repository occurrences of `legacyDialect`',
+        ]);
+    });
+
+    it('keeps a slot for a removed name when three touched definitions fill the cap', async () => {
+        const grep = jest.fn(async () => '');
+
+        await retrieveForShard({
+            file: {
+                ...file(),
+                filename: 'src/pricing.ts',
+                patch: [
+                    '@@ -1,30 +1,29 @@',
+                    '-export function calculateTotal(order: Order): number {',
+                    '+export function computeOrderTotal(order: Order): number {',
+                    '   return order.total;',
+                    ' }',
+                    ' ',
+                    '+export function sumDiscounts(order: Order): number {',
+                    '+  return order.discounts.length;',
+                    '+}',
+                    ' ',
+                    '+function vatOf(order: Order): number {',
+                    '+  return order.vat;',
+                    '+}',
+                    ' ',
+                    '+function netOf(order: Order): number {',
+                    '+  return order.net;',
+                    '+}',
+                ].join('\n'),
+            },
+            rules: [rule('symbol-references')],
+            lookup: lookup({ grep }),
+        });
+
+        expect(grep.mock.calls.map(([name]) => name)).toEqual([
+            'computeOrderTotal',
+            'sumDiscounts',
+            'calculateTotal',
+        ]);
+    });
+
     it('records an empty grep as a real absence, not as a failure', async () => {
         const result = await retrieveForShard({
             file: symbolFile,
