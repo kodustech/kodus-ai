@@ -311,6 +311,45 @@ const indentOf = (text: string): number =>
 
 const BLANK_OR_OPENING_BRACKET = /^\s*(?:[{([;,][\s{}()[\];,]*)?$/;
 const COMMENT_OR_DIRECTIVE = /^\s*(?:\/\/|\/\*|\*|#|--|<!--)/;
+
+/**
+ * One line of source, advancing block-comment state carried from the line
+ * above. `commentLine` is true when the line defines nothing: wholly inside
+ * a block comment, or only opens or closes one.
+ */
+function advanceBlockComment(
+    text: string,
+    inBlock: boolean,
+): { inBlock: boolean; commentLine: boolean } {
+    if (inBlock) {
+        const close = text.indexOf('*/');
+        if (close === -1) {
+            return { inBlock: true, commentLine: true };
+        }
+        const rest = text.slice(close + 2);
+        if (rest.trim() === '') {
+            return { inBlock: false, commentLine: true };
+        }
+        return advanceBlockComment(rest, false);
+    }
+    const open = text.indexOf('/*');
+    if (open === -1) {
+        return { inBlock: false, commentLine: false };
+    }
+    if (text.slice(0, open).trim() !== '') {
+        return { inBlock: false, commentLine: false };
+    }
+    const afterOpen = text.slice(open + 2);
+    const close = afterOpen.indexOf('*/');
+    if (close === -1) {
+        return { inBlock: true, commentLine: true };
+    }
+    const rest = afterOpen.slice(close + 2);
+    if (rest.trim() === '') {
+        return { inBlock: false, commentLine: true };
+    }
+    return advanceBlockComment(rest, false);
+}
 /**
  * Goes on with the statement above instead of closing it: the rest of a
  * parameter list or array (`)`, `]`), a further clause (`else`, `rescue`,
@@ -335,9 +374,10 @@ const ANNOTATION_ONLY = new RegExp(
     String.raw`^(?:${DECORATOR}(?:\s*${DECORATOR})*|${DECORATOR_GOING_ON}|${RUST_OR_PHP_ATTRIBUTE}|${CSHARP_ATTRIBUTES})$`,
 );
 
-const isBare = (text: string, name: string): boolean =>
+const isBare = (text: string, name: string, commentLine = false): boolean =>
     !name &&
-    (BLANK_OR_OPENING_BRACKET.test(text) ||
+    (commentLine ||
+        BLANK_OR_OPENING_BRACKET.test(text) ||
         COMMENT_OR_DIRECTIVE.test(text) ||
         CONTINUES_ABOVE.test(text));
 
@@ -367,16 +407,18 @@ function toHunkLine(
     text: string,
     definedName: string,
     line: number,
+    commentLine = false,
 ): HunkLine {
+    const name = commentLine ? '' : definedName;
     return {
         kind,
         indent: indentOf(text),
         depth: depthOf(text),
-        bare: isBare(text, definedName),
+        bare: isBare(text, name, commentLine),
         annotation: !definedName && ANNOTATION_ONLY.test(text.trim()),
         closes: CLOSING_BRACKET_FIRST.test(text),
         line,
-        name: isSearchable(definedName) ? definedName : '',
+        name: isSearchable(name) ? name : '',
     };
 }
 
@@ -478,6 +520,7 @@ function readHunks(
     const hunks: Hunk[] = [];
     let hunk: Hunk | null = null;
     let currentLine = 0;
+    let inBlockComment = false;
 
     for (const rawLine of patch.split('\n')) {
         const hunkMatch = rawLine.match(
@@ -485,6 +528,7 @@ function readHunks(
         );
         if (hunkMatch) {
             currentLine = parseInt(hunkMatch[1], 10) - 1;
+            inBlockComment = false;
             const hunkContext = hunkMatch[3] || '';
             const headerName = hunkContext.trim()
                 ? definedNameOf(hunkContext, false)
@@ -503,6 +547,8 @@ function readHunks(
         if (!hunk || rawLine.startsWith('\\')) continue;
 
         const text = rawLine.substring(1);
+        const block = advanceBlockComment(text, inBlockComment);
+        inBlockComment = block.inBlock;
         if (rawLine.startsWith('-')) {
             hunk.lines.push(
                 toHunkLine(
@@ -510,6 +556,7 @@ function readHunks(
                     text,
                     definedNameOf(text, true),
                     currentLine + 1,
+                    block.commentLine,
                 ),
             );
             continue;
@@ -520,10 +567,19 @@ function readHunks(
         // A context line is named with its leading marker space, as it always
         // was: the set of names found must not move with the ranking.
         const content = added ? rawLine.substring(1) : rawLine;
-        const name = isInModifiedRange(currentLine, modifiedRanges)
-            ? definedNameOf(content, true)
-            : '';
-        hunk.lines.push(toHunkLine(added ? '+' : ' ', text, name, currentLine));
+        const name =
+            block.commentLine || !isInModifiedRange(currentLine, modifiedRanges)
+                ? ''
+                : definedNameOf(content, true);
+        hunk.lines.push(
+            toHunkLine(
+                added ? '+' : ' ',
+                text,
+                name,
+                currentLine,
+                block.commentLine,
+            ),
+        );
     }
 
     return hunks;

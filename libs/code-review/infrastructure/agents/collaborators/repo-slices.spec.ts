@@ -335,6 +335,37 @@ describe('extractModifiedFunctionNames', () => {
         expect(result.map((r) => r.name)).toEqual(['BillingCard']);
     });
 
+    it('does not name Go tests commented out inside a block comment', () => {
+        const patch = [
+            '@@ -85,18 +84,18 @@ func TestBadTrustedCIDRs(t *testing.T) {',
+            ' ',
+            ' /* legacy tests',
+            ' func TestBadTrustedCIDRsForRun(t *testing.T) {',
+            '-\tos.Setenv("PORT", "")',
+            '+\tt.Setenv("PORT", "")',
+            ' }',
+            ' ',
+            ' func TestBadTrustedCIDRsForRunUnix(t *testing.T) {',
+            ' }',
+            ' func TestBadTrustedCIDRsForRunTLS(t *testing.T) {',
+            ' }',
+            ' */',
+            ' ',
+            ' func TestRunTLS(t *testing.T) {',
+            '-\tos.Setenv("PORT", "443")',
+            '+\tt.Setenv("PORT", "443")',
+            ' }',
+        ].join('\n');
+        const names = extractModifiedFunctionNames([
+            { filename: 'gin_integration_test.go', patch },
+        ]).map((r) => r.name);
+
+        expect(names).not.toContain('TestBadTrustedCIDRsForRun');
+        expect(names).not.toContain('TestBadTrustedCIDRsForRunUnix');
+        expect(names).not.toContain('TestBadTrustedCIDRsForRunTLS');
+        expect(names.slice(0, 3)).toContain('TestRunTLS');
+    });
+
     it('returns nothing when the patch carries no hunk header', () => {
         expect(
             extractModifiedFunctionNames([
