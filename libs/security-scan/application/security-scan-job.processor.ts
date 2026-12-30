@@ -40,6 +40,8 @@ import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { isSlicePreemptedError } from '@libs/core/workflow/domain/errors/slice-preempted.error';
 import { extractProviderMessage } from '@libs/llm/review-error-diagnostics';
+import { ByokConcurrencyGateService } from '@libs/code-review/workflow/byok-concurrency-gate.service';
+import type { DistributedLock } from '@libs/core/workflow/infrastructure/distributed-lock.service';
 
 import { ScanBudgetMeter, validateBudget } from '../domain/budget-meter';
 import {
@@ -140,6 +142,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly issuesService: IIssuesService,
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
+        private readonly byokConcurrencyGateService: ByokConcurrencyGateService,
         private readonly linkedContracts?: LinkedRabbitContracts,
     ) {}
 
@@ -165,6 +168,68 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         }
 
         const active = [SecurityScanStatus.QUEUED, SecurityScanStatus.RUNNING];
+
+        // #2234/F1: scan slices run LLM calls on the org BYOK model; they
+        // used to bypass the concurrency gate entirely, so reviews and scans
+        // could pile onto the same endpoint past maxConcurrentRequests.
+        const admission =
+            await this.byokConcurrencyGateService.tryEnter(job);
+
+        if (admission.kind === 'deferred') {
+            // The scan stays QUEUED and the job republishes itself through
+            // the outbox relay: it admits when a slot frees.
+            await this.byokConcurrencyGateService.deferJob(job, admission);
+            return;
+        }
+
+        if (admission.kind === 'exhausted') {
+            // No BYOK slot ever came free: end the scan visibly instead of
+            // leaving it QUEUED with no job that will ever run it. Only a
+            // scan this job holds — a redelivery that claimed it before, or
+            // one no job holds any more — is ended: a slice another job runs
+            // keeps its record. QUEUED and RUNNING both: a RUNNING scan whose
+            // owning job gave up here would otherwise stay RUNNING with no
+            // job left to continue it. `ownedBy` is what makes `orUnowned`
+            // apply (the guard reads it only inside the ownership branch),
+            // so the guard is not just QUEUED.
+            const error = new Error(
+                `No BYOK concurrency slot became available after ${admission.deferredCount} attempts. ` +
+                    `The security scan never ran.`,
+            );
+            error.name = 'ByokConcurrencySlotExhausted';
+            await this.scans
+                .update(
+                    scan.uuid,
+                    {
+                        status: SecurityScanStatus.FAILED,
+                        error: error.message,
+                        finishedAt: new Date().toISOString(),
+                    },
+                    undefined,
+                    {
+                        statuses: [
+                            SecurityScanStatus.QUEUED,
+                            SecurityScanStatus.RUNNING,
+                        ],
+                        ownedBy: jobId,
+                        orUnowned: true,
+                    },
+                )
+                .catch((updateError) =>
+                    logger.warn({
+                        message: `Security scan ${scan.uuid} exhausted the BYOK concurrency gate but its record could not be updated`,
+                        error: updateError instanceof Error ? updateError : undefined,
+                        context: SecurityScanJobProcessor.name,
+                        metadata: { jobId, scanId: scan.uuid },
+                    }),
+                );
+            await this.markFailed(jobId, error);
+            return;
+        }
+
+        const acquiredLock: DistributedLock | undefined =
+            admission.kind === 'acquired' ? admission.lock : undefined;
+
         let releaseLease: (() => Promise<void>) | undefined;
         // What the slice spent, so a failure records it too: units write
         // spend as they land, and what was spent since the last one would
@@ -272,6 +337,19 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 await releaseLease?.();
             } catch {
                 // The reaper kills a sandbox whose cleanup failed.
+            }
+            if (acquiredLock && !acquiredLock.isReleased()) {
+                try {
+                    await acquiredLock.release();
+                } catch (releaseError) {
+                    logger.error({
+                        message:
+                            'Failed to release distributed BYOK concurrency slot',
+                        error: releaseError,
+                        context: SecurityScanJobProcessor.name,
+                        metadata: { jobId, scanId: scan.uuid },
+                    });
+                }
             }
         }
         // The slice is done (completed, or its continuation queued): a failure
