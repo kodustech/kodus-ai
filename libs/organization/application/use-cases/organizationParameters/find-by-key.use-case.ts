@@ -165,6 +165,7 @@ export class FindByKeyOrganizationParametersUseCase implements IUseCase {
                 for (const field of BYOK_SECRET_SETTINGS) {
                     delete settings[field];
                 }
+                delete settings.customHeaders;
                 masked.settings = settings;
             }
             return masked;
@@ -181,6 +182,22 @@ export class FindByKeyOrganizationParametersUseCase implements IUseCase {
                 if (typeof value === 'string' && value) {
                     settings[field] = this.safeMaskSecret(value);
                 }
+            }
+            if (
+                settings.customHeaders &&
+                typeof settings.customHeaders === 'object' &&
+                !Array.isArray(settings.customHeaders)
+            ) {
+                const maskedHeaders: Record<string, string> = {};
+                for (const [headerName, headerValue] of Object.entries(
+                    settings.customHeaders as Record<string, unknown>,
+                )) {
+                    if (typeof headerValue === 'string' && headerValue) {
+                        maskedHeaders[headerName] =
+                            this.safeMaskSecret(headerValue);
+                    }
+                }
+                settings.customHeaders = maskedHeaders;
             }
             masked.settings = settings;
         }

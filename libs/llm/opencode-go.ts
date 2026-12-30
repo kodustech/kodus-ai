@@ -113,19 +113,24 @@ export interface OpenCodeSessionInput {
  * opaque value that stays constant call-to-call, not our internal id, so
  * there is no reason to hand a third party a stable handle onto it.
  */
-export function openCodeSessionId(cfg: OpenCodeSessionInput): string {
+export function deriveSlotSessionId(
+    cfg: OpenCodeSessionInput,
+    purpose = 'session id',
+): string {
     const id = cfg.byokModelId || cfg.credentialId;
     if (id) {
         return createHash('sha256').update(id).digest('hex').slice(0, 32);
     }
     const hmacKey = process.env.API_CRYPTO_KEY;
     if (!hmacKey) {
-        throw new Error(
-            'API_CRYPTO_KEY is required to derive the OpenCode Go session id',
-        );
+        throw new Error(`API_CRYPTO_KEY is required to derive the ${purpose}`);
     }
     return createHmac('sha256', hmacKey)
         .update(`${cfg.model}:${cfg.baseURL ?? ''}`)
         .digest('hex')
         .slice(0, 32);
+}
+
+export function openCodeSessionId(cfg: OpenCodeSessionInput): string {
+    return deriveSlotSessionId(cfg, 'OpenCode Go session id');
 }

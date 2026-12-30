@@ -113,4 +113,7 @@ export type BYOKConnectInput = {
      *  order is unavailable. Defaults to OpenRouter's default (true) when
      *  undefined; set to false to hard-fail if pinned providers are down. */
     openrouterAllowFallbacks?: boolean;
+    /** Optional custom HTTP headers sent to custom endpoints (values encrypted
+     *  at rest server-side; `••••` preserves an existing saved header). */
+    customHeaders?: Record<string, string>;
 };

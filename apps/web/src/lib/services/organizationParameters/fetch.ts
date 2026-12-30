@@ -140,6 +140,8 @@ export const testBYOK = async (params: {
     awsSecretAccessKey?: string;
     awsRegion?: string;
     awsSessionToken?: string;
+    customHeaders?: Record<string, string>;
+    credentialId?: string;
 }): Promise<TestBYOKResult> => {
     const envelope = await axiosAuthorized.post<{ data: TestBYOKResult }>(
         ORGANIZATION_PARAMETERS_PATHS.TEST_BYOK,

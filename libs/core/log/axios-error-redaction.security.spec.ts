@@ -84,6 +84,33 @@ describe('logger err serializer — AxiosError credential leaks', () => {
         expect(serialized).not.toContain(FAKE_PAT);
     });
 
+    it('does not leak a secret custom header value on provider 4xx errors', async () => {
+        const secretHeaderValue = 'cmdcode-secret-header-token-999999';
+        let error: unknown;
+        try {
+            await axios.post(
+                `${baseURL}/v1/chat/completions`,
+                { model: 'test' },
+                {
+                    headers: {
+                        'CommandCode-Session-Id': secretHeaderValue,
+                        'X-Custom-Secret': secretHeaderValue,
+                        Accept: secretHeaderValue,
+                        'User-Agent': secretHeaderValue,
+                        ETag: secretHeaderValue,
+                    },
+                },
+            );
+        } catch (caught) {
+            error = caught;
+        }
+
+        const out = serializeLikeLogger(error);
+        const serialized = JSON.stringify(out);
+        expect(serialized).not.toContain(secretHeaderValue);
+        expect(out.config.headers['Content-Type']).toBe('application/json');
+    });
+
     it('does not leak secrets from the JSON-string request body', async () => {
         const error = await captureAxiosError();
 

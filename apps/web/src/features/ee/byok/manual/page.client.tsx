@@ -41,6 +41,7 @@ import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side"
 
 import { ByokAdvancedSettings } from "../_components/_modals/edit-key/_components/advanced-settings";
 import { ByokBaseURLInput } from "../_components/_modals/edit-key/_components/baseurl-input";
+import { ByokCustomHeadersInput } from "../_components/_modals/edit-key/_components/custom-headers-input";
 import { ByokCredentialsInput } from "../_components/_modals/edit-key/_components/credentials-input";
 import {
     ByokManualModelInput,
@@ -50,6 +51,9 @@ import { ByokProviderSelect } from "../_components/_modals/edit-key/_components/
 import { ProviderDocLink } from "../_components/_modals/edit-key/_components/provider-doc-link";
 import {
     createKeySchema,
+    customHeadersRecordToRows,
+    customHeadersRowsToPlainRecord,
+    customHeadersRowsToSaveRecord,
     editKeySchema,
     type EditKeyForm,
 } from "../_components/_modals/edit-key/_types";
@@ -334,6 +338,9 @@ export function ByokManualPageClient({
             awsSecretAccessKey: null,
             awsRegion: (currentSettings.awsRegion as string) ?? null,
             awsSessionToken: null,
+            customHeaders: customHeadersRecordToRows(
+                editSettings.customHeaders ?? storedSettings.customHeaders,
+            ),
         },
     });
 
@@ -520,7 +527,15 @@ export function ByokManualPageClient({
             // stored key; one that lands on no credential needs a typed key.
             (isEditing || !targetCred);
 
-        if (!hasNewCredentials && !urlChanged) {
+        const plainCustomHeaders = customHeadersRowsToPlainRecord(
+            data.customHeaders,
+        );
+        const testCustomHeaders = keyIsStored
+            ? customHeadersRowsToSaveRecord(data.customHeaders)
+            : plainCustomHeaders;
+        const hasNewCustomHeaders = !!plainCustomHeaders;
+
+        if (!hasNewCredentials && !urlChanged && !hasNewCustomHeaders) {
             // No NEW key typed. If a key is already stored (edit, or adding a
             // model to a connected provider), run a REAL probe with it — the
             // server resolves the stored credential — instead of faking an "ok".
@@ -599,6 +614,8 @@ export function ByokManualPageClient({
                 awsSecretAccessKey: data.awsSecretAccessKey ?? undefined,
                 awsRegion: data.awsRegion ?? undefined,
                 awsSessionToken: data.awsSessionToken ?? undefined,
+                customHeaders: testCustomHeaders,
+                credentialId: targetCred?.id,
             });
             if (result.ok) {
                 setTestState({
@@ -698,6 +715,7 @@ export function ByokManualPageClient({
                 data.awsSessionToken?.trim()
                     ? data.awsSessionToken.trim()
                     : undefined,
+            customHeaders: customHeadersRowsToSaveRecord(data.customHeaders),
         };
 
         // Build the complete v2 blob (the ONLY accepted stored shape) by merging
@@ -725,6 +743,12 @@ export function ByokManualPageClient({
             ...unownedStoredSettings(targetSettings),
             ...(credentialSettingsFromConfig(newConfig) ?? {}),
         };
+        if (
+            targetSettings.customHeaders &&
+            nextCredentialSettings.customHeaders === undefined
+        ) {
+            nextCredentialSettings.customHeaders = null;
+        }
         const credentialSettings = credentialSettingsOverride({
             // Authoritative exactly when the fields were filled from the
             // credential: at mount for a known provider, or by
@@ -1030,6 +1054,7 @@ export function ByokManualPageClient({
                                             fallbackRender={() => null}>
                                             <Suspense fallback={null}>
                                                 <ByokBaseURLInput />
+                                                <ByokCustomHeadersInput />
                                             </Suspense>
                                         </ErrorBoundary>
                                     )}

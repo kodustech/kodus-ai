@@ -707,6 +707,15 @@ function redactUrlUserinfo(value: string): string {
     return result;
 }
 
+const SAFE_LOGGED_HEADERS = new Set([
+    'connection',
+    'content-length',
+    'content-type',
+    'host',
+    'keep-alive',
+    'transfer-encoding',
+]);
+
 /**
  * Hard cap on recursion depth for `deepSanitize`. The default V8 stack
  * holds ~10k frames before throwing RangeError; we trim well below that
@@ -1101,6 +1110,69 @@ function deepSanitize(
             out[key] = marker;
             budget.used += byteLen(marker);
             changed = true;
+        } else if (
+            key.toLowerCase() === 'headers' &&
+            raw !== null &&
+            typeof raw === 'object' &&
+            !Array.isArray(raw)
+        ) {
+            let hKeys: string[];
+            try {
+                hKeys = Object.keys(raw);
+            } catch {
+                out[key] = '[unreadable]';
+                changed = true;
+                continue;
+            }
+            const safeHeaders: Record<string, any> = {};
+            let headerChanged = false;
+            let headerTailEmitted = 0;
+            for (let hk = 0; hk < hKeys.length; hk++) {
+                const hKey = hKeys[hk];
+                const hCost = byteLen(hKey) + 4;
+                if (budget.used >= DEEP_SANITIZE_MAX_TOTAL) {
+                    if (headerTailEmitted >= KEY_TAIL_ALLOWANCE) {
+                        safeHeaders['…'] =
+                            `[+${hKeys.length - hk} more keys omitted]`;
+                        headerChanged = true;
+                        break;
+                    }
+                    headerTailEmitted++;
+                    headerChanged = true;
+                    safeHeaders[hKey] = SAFE_LOGGED_HEADERS.has(
+                        hKey.toLowerCase(),
+                    )
+                        ? BUDGET_SPENT_MARKER
+                        : '[REDACTED]';
+                    budget.used += hCost + 12;
+                    continue;
+                }
+                budget.used += hCost;
+                if (SAFE_LOGGED_HEADERS.has(hKey.toLowerCase())) {
+                    let hVal: any;
+                    try {
+                        hVal = raw[hKey];
+                    } catch {
+                        safeHeaders[hKey] = '[unreadable]';
+                        headerChanged = true;
+                        continue;
+                    }
+                    const sanitizedVal = deepSanitize(
+                        hVal,
+                        refs,
+                        depth + 1,
+                        budget,
+                    );
+                    safeHeaders[hKey] = sanitizedVal;
+                    if (sanitizedVal !== hVal) headerChanged = true;
+                } else {
+                    safeHeaders[hKey] = '[REDACTED]';
+                    budget.used += 12;
+                    headerChanged = true;
+                }
+            }
+            out[key] = headerChanged ? safeHeaders : raw;
+            if (headerChanged) changed = true;
         } else {
             const val = deepSanitize(raw, refs, depth + 1, budget);
             out[key] = val;

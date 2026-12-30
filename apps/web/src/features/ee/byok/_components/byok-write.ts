@@ -167,6 +167,7 @@ export const credentialSettingsFromConfig = (
         settings.openrouterProviderOrder = cfg.openrouterProviderOrder;
     if (typeof cfg.openrouterAllowFallbacks === "boolean")
         settings.openrouterAllowFallbacks = cfg.openrouterAllowFallbacks;
+    if (cfg.customHeaders) settings.customHeaders = cfg.customHeaders;
     return Object.keys(settings).length > 0 ? settings : undefined;
 };
 

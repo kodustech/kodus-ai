@@ -1,4 +1,10 @@
 import { BYOKProvider } from '@libs/llm/model-providers';
+import {
+    CustomHeaderValidationError,
+    mergeCustomHeaders,
+    resolveCustomHeaders,
+    validateCustomHeaders,
+} from '@libs/llm/custom-headers';
 import { REGISTRY } from '@libs/llm/providers';
 import type { CatalogModel } from '@libs/llm/providers/kernel/types';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -100,6 +106,7 @@ export class GetModelsByProviderUseCase {
             baseURL?: string;
             awsBearerToken?: string;
             awsRegion?: string;
+            customHeaders?: Record<string, string>;
         },
         // The saved credential to list with when the provider has several (two
         // OpenAI-compatible gateways). Omitted → the provider's only one.
@@ -154,6 +161,22 @@ export class GetModelsByProviderUseCase {
         // other saved-credential path does.
         const hasCandidateCredential =
             !!candidateKey || !!candidateAwsBearerToken;
+
+        let candidateCustomHeaders: Record<string, string> | undefined;
+        if (candidate?.customHeaders !== undefined) {
+            try {
+                const validated = validateCustomHeaders(
+                    candidate.customHeaders,
+                );
+                candidateCustomHeaders =
+                    Object.keys(validated).length > 0 ? validated : undefined;
+            } catch (err) {
+                if (err instanceof CustomHeaderValidationError) {
+                    throw new BadRequestException(err.message);
+                }
+                throw err;
+            }
+        }
 
         const providerModule = REGISTRY.has(provider)
             ? REGISTRY.get(provider)
@@ -294,13 +317,34 @@ export class GetModelsByProviderUseCase {
                 awsBearerToken,
                 awsRegion,
             });
+            const effectiveCustomHeaders = targetsUserEndpoint
+                ? resolveCustomHeaders(
+                      candidateCustomHeaders ??
+                          (creds?.customHeaders &&
+                          goesToOwnHost(creds.baseURL ?? listing.defaultBaseURL)
+                              ? creds.customHeaders
+                              : undefined),
+                      {
+                          model: '',
+                          baseURL,
+                          byokModelId: creds?.byokModelId,
+                          credentialId: credentialId ?? creds?.credentialId,
+                      },
+                  )
+                : undefined;
+            const headers =
+                mergeCustomHeaders(
+                    listing.headers({
+                        apiKey,
+                        baseURL,
+                        awsBearerToken,
+                        awsRegion,
+                        customHeaders: effectiveCustomHeaders,
+                    }),
+                    effectiveCustomHeaders,
+                ) ?? {};
             const response = await axios.get(listingUrl, {
-                headers: listing.headers({
-                    apiKey,
-                    baseURL,
-                    awsBearerToken,
-                    awsRegion,
-                }),
+                headers,
                 // A user-supplied endpoint: never follow redirects (a public URL
                 // could 302 onto a private IP / metadata endpoint past the guard),
                 // and judge the address again when the socket resolves it, since

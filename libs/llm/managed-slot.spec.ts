@@ -299,6 +299,49 @@ describe('resolveManagedSlot — env → managed slot / inline exception', () =>
         expect(call).not.toHaveProperty('headers');
     });
 
+    it('env openai_compat forwards API_LLM_CUSTOM_HEADERS with {{session_id}} expanded and user winning over x-opencode-session', () => {
+        process.env.API_CRYPTO_KEY = 'b'.repeat(64);
+        process.env.API_LLM_PROVIDER_MODEL = 'deepseek-v4-flash';
+        process.env.API_OPEN_AI_API_KEY = 'sk-x';
+        process.env.API_OPENAI_FORCE_BASE_URL = 'https://opencode.ai/zen/go/v1';
+        process.env.API_LLM_CUSTOM_HEADERS = JSON.stringify({
+            'CommandCode-Session-Id': '{{session_id}}',
+            'X-OpenCode-Session': 'user-win',
+        });
+
+        try {
+            const { deriveSlotSessionId } = require('./opencode-go');
+            const expectedSessionId = deriveSlotSessionId({
+                model: 'deepseek-v4-flash',
+                baseURL: 'https://opencode.ai/zen/go/v1',
+            });
+            resolveManagedSlot('x', {});
+            const call = (createOpenAICompatible as jest.Mock).mock.calls.at(-1)![0];
+            expect(call.headers['CommandCode-Session-Id']).toBe(
+                expectedSessionId,
+            );
+            expect(call.headers['X-OpenCode-Session']).toBe('user-win');
+            expect(call.headers['x-opencode-session']).toBeUndefined();
+        } finally {
+            delete process.env.API_LLM_CUSTOM_HEADERS;
+        }
+    });
+
+    it('malformed API_LLM_CUSTOM_HEADERS fails closed with CONFIG_INVALID', () => {
+        process.env.API_LLM_PROVIDER_MODEL = 'llama-3.3-70b';
+        process.env.API_OPEN_AI_API_KEY = 'sk-x';
+        process.env.API_LLM_CUSTOM_HEADERS = '{bad-json';
+
+        try {
+            expect(resolveEnvProvider()).toMatchObject({ kind: 'invalid' });
+            expect(() => resolveManagedSlot('x', {})).toThrow(
+                /API_LLM_CUSTOM_HEADERS/,
+            );
+        } finally {
+            delete process.env.API_LLM_CUSTOM_HEADERS;
+        }
+    });
+
     it('cloud + fireworks default model → INLINE fireworks (the managed default)', () => {
         process.env.API_FIREWORKS_API_KEY = 'fw-key';
         const r = resolveManagedSlot(

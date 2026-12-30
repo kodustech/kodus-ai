@@ -1,6 +1,6 @@
 import { hasEmailProof } from '@libs/identity/domain/user/email-proof';
 import { byokAuthKind } from '@libs/llm/slot-auth';
-import { encrypt } from '@libs/common/utils/crypto';
+import { decrypt, encrypt } from '@libs/common/utils/crypto';
 import {
     isByokConfig,
     BYOK_SECRET_SETTINGS,
@@ -21,6 +21,10 @@ import { bedrockRegion } from '@libs/llm/providers/bedrock/region';
 import { assertVertexServiceAccountKey } from '@libs/llm/providers/vertex/credential-type';
 import { vertexLocation } from '@libs/llm/providers/vertex/location';
 import { describeProtocolMismatch } from '@libs/llm/base-url-hygiene';
+import {
+    CustomHeaderValidationError,
+    validateCustomHeaders,
+} from '@libs/llm/custom-headers';
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -722,6 +726,7 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                     for (const field of BYOK_SECRET_SETTINGS) {
                         delete cleaned[field];
                     }
+                    delete cleaned.customHeaders;
                     managed.settings = cleaned;
                 }
                 return managed;
@@ -810,6 +815,15 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                     delete settings[field];
                 }
             }
+            const customHeaders = this.encryptOrKeepCustomHeaders(
+                nextSettings?.customHeaders,
+                existingSettings?.customHeaders,
+            );
+            if (customHeaders !== undefined) {
+                settings.customHeaders = customHeaders;
+            } else {
+                delete settings.customHeaders;
+            }
             result.settings = settings;
         }
 
@@ -889,6 +903,115 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
             return { provider, slot: 'main' };
         }
         return { provider: undefined, slot: 'main' };
+    }
+
+    private encryptOrKeepCustomHeaders(
+        incoming: unknown,
+        existing: unknown,
+    ): Record<string, string> | undefined {
+        const existingMap =
+            existing && typeof existing === 'object' && !Array.isArray(existing)
+                ? (existing as Record<string, unknown>)
+                : undefined;
+
+        const existingByLower = new Map<string, string>();
+        if (existingMap) {
+            for (const [k, v] of Object.entries(existingMap)) {
+                if (typeof v === 'string' && v) {
+                    existingByLower.set(k.toLowerCase(), v);
+                }
+            }
+        }
+
+        // Absent field: preserve existing ciphertext map unchanged (partial edit).
+        if (incoming === undefined) {
+            if (!existingMap) return undefined;
+            const preserved: Record<string, string> = {};
+            for (const [k, v] of Object.entries(existingMap)) {
+                if (typeof v === 'string' && v) preserved[k] = v;
+            }
+            return Object.keys(preserved).length > 0 ? preserved : undefined;
+        }
+
+        // Explicit null: clear all custom headers.
+        if (incoming === null) {
+            return undefined;
+        }
+
+        if (
+            typeof incoming !== 'object' ||
+            Array.isArray(incoming) ||
+            Object.getPrototypeOf(incoming) !== Object.prototype
+        ) {
+            throw new BadRequestException(
+                'customHeaders must be a plain JSON object mapping header names to string values.',
+            );
+        }
+
+        const entries = Object.entries(incoming as Record<string, unknown>);
+        if (entries.length === 0) {
+            return undefined;
+        }
+
+        const validationInput: Record<string, unknown> = {};
+        const keptCipherByName = new Map<string, string>();
+        const newPlainByName = new Map<string, string>();
+
+        for (const [name, rawValue] of entries) {
+            if (typeof rawValue === 'string') {
+                const trimmed = rawValue.trim();
+                const isKeep = !trimmed || this.isMaskedSecret(trimmed);
+                if (isKeep) {
+                    const existingCipher =
+                        typeof existingMap?.[name] === 'string' &&
+                        (existingMap[name] as string)
+                            ? (existingMap[name] as string)
+                            : existingByLower.get(name.toLowerCase());
+                    if (!existingCipher) {
+                        throw new BadRequestException(
+                            `Custom header "${name}" cannot be empty.`,
+                        );
+                    }
+                    keptCipherByName.set(name, existingCipher);
+                    // Decrypt in-memory only so validateCustomHeaders enforces the
+                    // exact combined byte limit across preserved + new values.
+                    try {
+                        validationInput[name] = decrypt(existingCipher);
+                    } catch {
+                        throw new BadRequestException(
+                            `Custom header "${name}" could not be preserved; re-enter its value.`,
+                        );
+                    }
+                    continue;
+                }
+            }
+            validationInput[name] = rawValue;
+            if (typeof rawValue === 'string') {
+                newPlainByName.set(name, rawValue.trim());
+            }
+        }
+
+        let validated: Record<string, string>;
+        try {
+            validated = validateCustomHeaders(validationInput);
+        } catch (err) {
+            if (err instanceof CustomHeaderValidationError) {
+                throw new BadRequestException(err.message);
+            }
+            throw err;
+        }
+
+        const out: Record<string, string> = {};
+        for (const name of Object.keys(validated)) {
+            const keptCipher = keptCipherByName.get(name);
+            if (keptCipher) {
+                out[name] = keptCipher;
+            } else {
+                const plain = newPlainByName.get(name) ?? validated[name];
+                out[name] = encrypt(plain);
+            }
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
     }
 
     private encryptOrKeep(

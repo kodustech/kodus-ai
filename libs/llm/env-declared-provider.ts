@@ -14,6 +14,10 @@
  * to anyone but the model builder.
  */
 import { repairBaseUrl } from './base-url-hygiene';
+import {
+    CustomHeaderValidationError,
+    parseEnvCustomHeaders,
+} from './custom-headers';
 import { BYOKProvider } from './model-providers';
 import { REGISTRY, type SelfHostedEnvVars } from './providers';
 import {
@@ -98,6 +102,7 @@ export interface DeclaredEnvModel {
     baseURL?: string;
     vertexLocation?: string;
     reasoningEffort?: ReasoningEffort;
+    customHeaders?: Record<string, string>;
 }
 
 export type DeclaredEnvResolution =
@@ -235,10 +240,21 @@ export function resolveDeclaredEnvProvider(
     }
     const vertexLocation = read(env, 'API_VERTEX_AI_LOCATION');
 
+    let customHeaders: Record<string, string> | undefined;
+    try {
+        customHeaders = parseEnvCustomHeaders(env.API_LLM_CUSTOM_HEADERS);
+    } catch (err) {
+        if (err instanceof CustomHeaderValidationError) {
+            return { kind: 'invalid', reason: err.message };
+        }
+        throw err;
+    }
+
     const config: DeclaredEnvModel = {
         provider: declared,
         model,
         ...(effortRaw ? { reasoningEffort: effortRaw as ReasoningEffort } : {}),
+        ...(customHeaders ? { customHeaders } : {}),
     };
 
     if (key.value) {

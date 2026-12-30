@@ -20,6 +20,11 @@ import {
     isNeverDowngradeModel,
 } from '@libs/llm/structured-output-gate';
 import { isOpenCodeGoBaseUrl, openCodeSessionId } from '@libs/llm/opencode-go';
+import {
+    isCustomHeaderTargetUrl,
+    mergeCustomHeaders,
+    resolveCustomHeaders,
+} from '@libs/llm/custom-headers';
 import { registerProvider } from '../kernel/registry';
 import { isOpenAiReasoner, openaiReasoningConfig } from './reasoning';
 import { OPENAI_API_BASE_URL, isAzureOpenAiHost } from './endpoint';
@@ -71,6 +76,7 @@ export const openaiModule: ProviderModule = {
 
     settingsSchema: z.object({
         baseURL: z.string().optional(),
+        customHeaders: z.record(z.string(), z.string()).optional(),
     }),
 
     capabilities(model: string): ModelCapabilities {
@@ -159,18 +165,20 @@ export const openaiModule: ProviderModule = {
                     'openai_compatible provider requires a baseURL (none configured on the slot).',
                 );
             }
+            const headers = mergeCustomHeaders(
+                isOpenCodeGoBaseUrl(baseURL)
+                    ? { 'x-opencode-session': openCodeSessionId(cfg) }
+                    : undefined,
+                isCustomHeaderTargetUrl('openai', baseURL)
+                    ? resolveCustomHeaders(cfg.customHeaders, cfg)
+                    : undefined,
+            );
             return createOpenAICompatible({
                 name: 'openai-compatible',
                 apiKey,
                 baseURL,
                 ...(opts?.fetch ? { fetch: opts.fetch } : {}),
-                ...(isOpenCodeGoBaseUrl(baseURL)
-                    ? {
-                          headers: {
-                              'x-opencode-session': openCodeSessionId(cfg),
-                          },
-                      }
-                    : {}),
+                ...(headers ? { headers } : {}),
                 // OpenAI's own API REJECTS `max_tokens` on a reasoning model:
                 //
                 //   Unsupported parameter: 'max_tokens' is not supported with
@@ -221,13 +229,19 @@ export const openaiModule: ProviderModule = {
         // proxies), so a slot pointed at opencode.ai/zen through THIS provider
         // id needs the header too, or it 400s exactly like the compatible one
         // did before #1880.
+        const nativeHeaders = mergeCustomHeaders(
+            isOpenCodeGoBaseUrl(baseURL)
+                ? { 'x-opencode-session': openCodeSessionId(cfg) }
+                : undefined,
+            isCustomHeaderTargetUrl('openai', baseURL)
+                ? resolveCustomHeaders(cfg.customHeaders, cfg)
+                : undefined,
+        );
         const native = createOpenAI({
             apiKey,
             ...(baseURL ? { baseURL } : {}),
             ...(opts?.fetch ? { fetch: opts.fetch } : {}),
-            ...(isOpenCodeGoBaseUrl(baseURL)
-                ? { headers: { 'x-opencode-session': openCodeSessionId(cfg) } }
-                : {}),
+            ...(nativeHeaders ? { headers: nativeHeaders } : {}),
         })(cfg.model);
         // Nothing is stored, on OpenAI's API or behind the org's own gateway
         // (not-stored.ts). Azure OpenAI reached through this id keeps the SDK

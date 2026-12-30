@@ -153,6 +153,8 @@ export interface ResolvedListingCreds {
      *  are decrypted by the org-layer fetcher; the descriptor stays pure. */
     awsBearerToken?: string;
     awsRegion?: string;
+    /** Optional resolved custom HTTP headers (only forwarded to custom endpoints). */
+    customHeaders?: Record<string, string>;
 }
 
 /**
