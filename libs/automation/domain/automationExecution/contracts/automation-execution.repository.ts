@@ -18,6 +18,19 @@ export type LatestExecutionOptions = {
     repositoryInstance?: { platform: string; host: string };
 };
 
+/**
+ * A PR whose last review finished (success or partial error) with none in
+ * progress. `mayAllowNoComments`: a review saved an approval decision, so the
+ * PR is checked even with no delivered finding.
+ */
+export interface EligibleApprovalRef {
+    repositoryId: string;
+    pullRequestNumber: number;
+    mayAllowNoComments: boolean;
+    /** A run recorded an approval of Kody's own (#3101). */
+    kodyApproved: boolean;
+}
+
 export interface IAutomationExecutionRepository {
     create(
         automationExecution: Omit<IAutomationExecution, 'uuid'>,
@@ -167,13 +180,11 @@ export interface IAutomationExecutionRepository {
         startDate: Date,
         endDate: Date,
         teamAutomationId: string,
-    ): Promise<
-        Array<{
-            repositoryId: string;
-            pullRequestNumber: number;
-            mayAllowNoComments: boolean;
-            /** A run in the window recorded an approval of Kody's own (#3101). */
-            kodyApproved: boolean;
-        }>
-    >;
+    ): Promise<EligibleApprovalRef[]>;
+    /** One PR's eligibility, whenever its last review ran; null when it has none. */
+    findEligiblePullRequestRefForApproval(
+        teamAutomationId: string,
+        repositoryId: string,
+        pullRequestNumber: number,
+    ): Promise<EligibleApprovalRef | null>;
 }

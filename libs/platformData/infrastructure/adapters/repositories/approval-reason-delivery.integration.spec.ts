@@ -1,5 +1,5 @@
 import { CommentManagerService } from '@libs/code-review/infrastructure/adapters/services/commentManager.service';
-import { CheckIfPRCanBeApprovedCronProvider } from '../../../../../apps/api/src/cron/CheckIfPRCanBeApproved.cron';
+import { PullRequestApprovalCheckService } from '@libs/code-review/infrastructure/approval/pull-request-approval-check.service';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestsService } from '../services/pullRequests.service';
 import { randomUUID } from 'node:crypto';
@@ -49,7 +49,10 @@ describeMongo('approval reason delivery ordering on real Mongo', () => {
                 serverSelectionTimeoutMS: 5000,
             })
             .asPromise();
-        model = connection.model(PullRequestsModel.name, PullRequestsSchema);
+        model = connection.model<PullRequestsModel>(
+            PullRequestsModel.name,
+            PullRequestsSchema,
+        );
         repository = new PullRequestsRepository(model);
     });
     beforeEach(async () => {
@@ -183,7 +186,7 @@ describeMongo('approval reason delivery ordering on real Mongo', () => {
                 { pullRequestsRepository: repository },
             );
             const cron = Object.assign(
-                Object.create(CheckIfPRCanBeApprovedCronProvider.prototype),
+                Object.create(PullRequestApprovalCheckService.prototype),
                 {
                     pullRequestService: service,
                     logger: { warn: jest.fn(), error: jest.fn() },

@@ -26,6 +26,7 @@ With the GitHub App there is no per-repository webhook: events come from the App
    - Check these boxes:
      - Issue comments
      - Pull request review comments
+     - Pull request review threads
      - Pull requests
 
 6. Click "Add webhook"
@@ -33,5 +34,5 @@ With the GitHub App there is no per-repository webhook: events come from the App
 You've successfully set up a webhook for code reviews in your GitHub repository.
 
 <Note>
-  These are the only events a token integration uses. Kodus ignores the others, such as pushes, pull request reviews and review threads, so selecting them only adds traffic.
+  These are the only events a token integration uses. A resolved review thread or a label change makes Kody check [auto-approve](/en/how_to_use/code_review/configs/auto_approve#when-kody-checks-again) again right away. Kodus ignores the others, such as pushes and pull request reviews, so selecting them only adds traffic.
 </Note>

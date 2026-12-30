@@ -248,6 +248,103 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
     });
 });
 
+describe('AutomationExecutionRepository.findEligiblePullRequestRefForApproval', () => {
+    it('reads one PR with no period, under the same review and in-progress rules', async () => {
+        const { repository, queryBuilder, subQuery } = makeRepository();
+        queryBuilder.getRawMany.mockResolvedValue([
+            {
+                repositoryId: 'repo-1',
+                pullRequestNumber: '7',
+                mayAllowNoComments: true,
+                kodyApproved: true,
+            },
+        ]);
+
+        await expect(
+            repository.findEligiblePullRequestRefForApproval(
+                'team-automation-1',
+                'repo-1',
+                7,
+            ),
+        ).resolves.toEqual({
+            repositoryId: 'repo-1',
+            pullRequestNumber: 7,
+            mayAllowNoComments: true,
+            kodyApproved: true,
+        });
+
+        expect(queryBuilder.select.mock.calls).toEqual([
+            ['"success"."repositoryId"', 'repositoryId'],
+        ]);
+        expect(queryBuilder.addSelect.mock.calls).toEqual([
+            ['"success"."pullRequestNumber"', 'pullRequestNumber'],
+            [
+                `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
+                'mayAllowNoComments',
+            ],
+            [
+                `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
+                'kodyApproved',
+            ],
+        ]);
+
+        expect(queryBuilder.where.mock.calls).toEqual([
+            ['success.team_automation_id = :teamAutomationId'],
+        ]);
+        expect(queryBuilder.andWhere.mock.calls).toEqual([
+            ['success.status IN (:...reviewStatuses)'],
+            ['"success"."repositoryId" IS NOT NULL'],
+            ['"success"."pullRequestNumber" IS NOT NULL'],
+            ['"success"."repositoryId" = :repositoryId'],
+            ['"success"."pullRequestNumber" = :pullRequestNumber'],
+            ['NOT EXISTS ((SELECT 1))'],
+        ]);
+        expect(subQuery.select).toHaveBeenCalledWith('1');
+        expect(subQuery.where.mock.calls).toEqual([
+            ['in_progress.team_automation_id = :teamAutomationId'],
+        ]);
+        expect(subQuery.andWhere.mock.calls).toEqual([
+            ['in_progress.status = :inProgressStatus'],
+            ['"in_progress"."repositoryId" IS NOT NULL'],
+            ['"in_progress"."pullRequestNumber" IS NOT NULL'],
+            ['"in_progress"."repositoryId" = "success"."repositoryId"'],
+            [
+                '"in_progress"."pullRequestNumber" = "success"."pullRequestNumber"',
+            ],
+        ]);
+        expect(queryBuilder.groupBy).toHaveBeenCalledWith(
+            '"success"."repositoryId"',
+        );
+        expect(queryBuilder.addGroupBy).toHaveBeenCalledWith(
+            '"success"."pullRequestNumber"',
+        );
+        expect(queryBuilder.setParameters).toHaveBeenCalledTimes(1);
+        expect(queryBuilder.setParameters).toHaveBeenCalledWith({
+            repositoryId: 'repo-1',
+            pullRequestNumber: 7,
+            teamAutomationId: 'team-automation-1',
+            reviewStatuses: [
+                AutomationStatus.SUCCESS,
+                AutomationStatus.PARTIAL_ERROR,
+            ],
+            inProgressStatus: AutomationStatus.IN_PROGRESS,
+            allowNoCommentKinds: ['approve', 'hold', 'out-of-scope'],
+        });
+    });
+
+    it('answers null when the query finds no eligible PR', async () => {
+        const { repository } = makeRepository();
+
+        await expect(
+            repository.findEligiblePullRequestRefForApproval(
+                'team-automation-1',
+                'repo-1',
+                7,
+            ),
+        ).resolves.toBeNull();
+    });
+});
+
 describe('AutomationExecutionRepository.hasPullRequestExecutionWithDataKey', () => {
     const params = {
         teamAutomationId: 'ta-1',

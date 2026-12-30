@@ -84,7 +84,22 @@ A policy whose eligibility instruction Kody cannot confirm does not approve. Ano
 
 When risk assessment is off, the clean-review and policy requirements still apply. There is no per-policy risk bypass.
 
-Kody can reconsider a reviewed PR when a label changes or delivered line comments are resolved. A clean review held only by earlier open findings is reconsidered at the next approval check after they close. PR-level findings require a new clean review. A custom-agent-only run never approves the whole PR.
+### When Kody checks again
+
+Kody checks a reviewed PR again when its line findings are resolved or its labels change, so a clean review held only by earlier open findings can approve once they close. PR-level findings require a new clean review. A custom-agent-only run never approves the whole PR.
+
+These events start the check within seconds:
+
+| Provider | Event |
+| --- | --- |
+| GitHub | A review thread is resolved, or a label is added or removed |
+| GitLab | The last open thread is resolved, or the labels change |
+| Bitbucket Cloud | A comment is resolved |
+| Forgejo | The labels change |
+
+Anything else, including every change on Azure Repos and Bitbucket Data Center, waits for the periodic approval check: about every 6 minutes on Kodus Cloud, and on the `API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED` schedule when self-hosted (every 2 minutes by default). The periodic check only looks at PRs reviewed in the last 7 days; an event checks its PR whatever the review's age.
+
+A repository webhook set up before Kodus subscribed to these events gets them at the repository's next review. A self-hosted GitHub App must subscribe to **Pull request review thread**; see [Creating a GitHub App](/en/how_to_deploy/platforms/github/github_app).
 
 ## Decision comment
 

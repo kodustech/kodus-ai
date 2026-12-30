@@ -16,6 +16,7 @@ import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import type { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import {
+    type EligibleApprovalRef,
     type LatestExecutionOptions,
     IAutomationExecutionRepository,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
@@ -1258,93 +1259,11 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         startDate: Date,
         endDate: Date,
         teamAutomationId: string,
-    ): Promise<
-        Array<{
-            repositoryId: string;
-            pullRequestNumber: number;
-            mayAllowNoComments: boolean;
-            /** A run in the window recorded an approval of Kody's own (#3101). */
-            kodyApproved: boolean;
-        }>
-    > {
+    ): Promise<EligibleApprovalRef[]> {
         try {
-            const queryBuilder =
-                this.automationExecutionRepository.createQueryBuilder(
-                    'success',
-                );
-
-            const successRepositoryExpr = '"success"."repositoryId"';
-            const successPullRequestExpr = '"success"."pullRequestNumber"';
-
-            const inProgressRepositoryExpr = '"in_progress"."repositoryId"';
-            const inProgressPullRequestExpr =
-                '"in_progress"."pullRequestNumber"';
-
-            const inProgressSubquery = queryBuilder
-                .subQuery()
-                .select('1')
-                .from(AutomationExecutionModel, 'in_progress')
-                .where('in_progress.team_automation_id = :teamAutomationId')
-                .andWhere('in_progress.status = :inProgressStatus')
-                .andWhere(`${inProgressRepositoryExpr} IS NOT NULL`)
-                .andWhere(`${inProgressPullRequestExpr} IS NOT NULL`)
-                .andWhere(
-                    `${inProgressRepositoryExpr} = ${successRepositoryExpr}`,
-                )
-                .andWhere(
-                    `${inProgressPullRequestExpr} = ${successPullRequestExpr}`,
-                )
-                .getQuery();
-
-            const result = await queryBuilder
-                .select(successRepositoryExpr, 'repositoryId')
-                .addSelect(successPullRequestExpr, 'pullRequestNumber')
-                .addSelect(
-                    `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
-                    'mayAllowNoComments',
-                )
-                .addSelect(
-                    `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
-                    'kodyApproved',
-                )
-                .where('success.createdAt BETWEEN :startDate AND :endDate')
-                .andWhere('success.team_automation_id = :teamAutomationId')
-                .andWhere('success.status IN (:...reviewStatuses)')
-                .andWhere(`${successRepositoryExpr} IS NOT NULL`)
-                .andWhere(`${successPullRequestExpr} IS NOT NULL`)
-                .andWhere(`NOT EXISTS (${inProgressSubquery})`)
-                .groupBy(successRepositoryExpr)
-                .addGroupBy(successPullRequestExpr)
-                .setParameters({
-                    startDate,
-                    endDate,
-                    teamAutomationId,
-                    reviewStatuses: [
-                        AutomationStatus.SUCCESS,
-                        AutomationStatus.PARTIAL_ERROR,
-                    ],
-                    inProgressStatus: AutomationStatus.IN_PROGRESS,
-                    allowNoCommentKinds: ['approve', 'hold', 'out-of-scope'],
-                })
-                .getRawMany<{
-                    repositoryId: string;
-                    pullRequestNumber: number | string;
-                    mayAllowNoComments: boolean | null;
-                    kodyApproved: boolean | null;
-                }>();
-
-            return (result ?? [])
-                .map((item) => ({
-                    repositoryId: item.repositoryId,
-                    pullRequestNumber: Number(item.pullRequestNumber),
-                    mayAllowNoComments: item.mayAllowNoComments === true,
-                    kodyApproved: item.kodyApproved === true,
-                }))
-                .filter(
-                    (item) =>
-                        !!item.repositoryId &&
-                        Number.isInteger(item.pullRequestNumber),
-                );
+            return await this.eligibleApprovalRefs(teamAutomationId, {
+                period: { startDate, endDate },
+            });
         } catch (error) {
             this.logger.error({
                 message:
@@ -1355,6 +1274,123 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             });
             return [];
         }
+    }
+
+    /**
+     * The same rules for one PR, whenever its last review ran: an event on
+     * the PR names it, so no period bounds the read.
+     */
+    async findEligiblePullRequestRefForApproval(
+        teamAutomationId: string,
+        repositoryId: string,
+        pullRequestNumber: number,
+    ): Promise<EligibleApprovalRef | null> {
+        const [ref] = await this.eligibleApprovalRefs(teamAutomationId, {
+            pullRequest: { repositoryId, pullRequestNumber },
+        });
+        return ref ?? null;
+    }
+
+    /**
+     * The (repository, PR) pairs with a finished review (success or partial
+     * error) and none in progress, of any age.
+     */
+    private async eligibleApprovalRefs(
+        teamAutomationId: string,
+        scope: {
+            period?: { startDate: Date; endDate: Date };
+            pullRequest?: { repositoryId: string; pullRequestNumber: number };
+        },
+    ): Promise<EligibleApprovalRef[]> {
+        const queryBuilder =
+            this.automationExecutionRepository.createQueryBuilder('success');
+
+        const successRepositoryExpr = '"success"."repositoryId"';
+        const successPullRequestExpr = '"success"."pullRequestNumber"';
+
+        const inProgressRepositoryExpr = '"in_progress"."repositoryId"';
+        const inProgressPullRequestExpr = '"in_progress"."pullRequestNumber"';
+
+        const inProgressSubquery = queryBuilder
+            .subQuery()
+            .select('1')
+            .from(AutomationExecutionModel, 'in_progress')
+            .where('in_progress.team_automation_id = :teamAutomationId')
+            .andWhere('in_progress.status = :inProgressStatus')
+            .andWhere(`${inProgressRepositoryExpr} IS NOT NULL`)
+            .andWhere(`${inProgressPullRequestExpr} IS NOT NULL`)
+            .andWhere(`${inProgressRepositoryExpr} = ${successRepositoryExpr}`)
+            .andWhere(
+                `${inProgressPullRequestExpr} = ${successPullRequestExpr}`,
+            )
+            .getQuery();
+
+        const conditions = [
+            ...(scope.period
+                ? ['success.createdAt BETWEEN :startDate AND :endDate']
+                : []),
+            'success.team_automation_id = :teamAutomationId',
+            'success.status IN (:...reviewStatuses)',
+            `${successRepositoryExpr} IS NOT NULL`,
+            `${successPullRequestExpr} IS NOT NULL`,
+            ...(scope.pullRequest
+                ? [
+                      `${successRepositoryExpr} = :repositoryId`,
+                      `${successPullRequestExpr} = :pullRequestNumber`,
+                  ]
+                : []),
+            `NOT EXISTS (${inProgressSubquery})`,
+        ];
+
+        const query = queryBuilder
+            .select(successRepositoryExpr, 'repositoryId')
+            .addSelect(successPullRequestExpr, 'pullRequestNumber')
+            .addSelect(
+                `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
+                'mayAllowNoComments',
+            )
+            .addSelect(
+                `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
+                'kodyApproved',
+            )
+            .where(conditions[0]);
+        for (const condition of conditions.slice(1)) {
+            query.andWhere(condition);
+        }
+
+        const result = await query
+            .groupBy(successRepositoryExpr)
+            .addGroupBy(successPullRequestExpr)
+            .setParameters({
+                ...(scope.period ?? {}),
+                ...(scope.pullRequest ?? {}),
+                teamAutomationId,
+                reviewStatuses: [
+                    AutomationStatus.SUCCESS,
+                    AutomationStatus.PARTIAL_ERROR,
+                ],
+                inProgressStatus: AutomationStatus.IN_PROGRESS,
+                allowNoCommentKinds: ['approve', 'hold', 'out-of-scope'],
+            })
+            .getRawMany<{
+                repositoryId: string;
+                pullRequestNumber: number | string;
+                mayAllowNoComments: boolean | null;
+                kodyApproved: boolean | null;
+            }>();
+
+        return (result ?? [])
+            .map((item) => ({
+                repositoryId: item.repositoryId,
+                pullRequestNumber: Number(item.pullRequestNumber),
+                mayAllowNoComments: item.mayAllowNoComments === true,
+                kodyApproved: item.kodyApproved === true,
+            }))
+            .filter(
+                (item) =>
+                    !!item.repositoryId &&
+                    Number.isInteger(item.pullRequestNumber),
+            );
     }
 
     /**

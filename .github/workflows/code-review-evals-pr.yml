@@ -35,8 +35,7 @@ on:
         types: [opened, synchronize, reopened, labeled]
         paths:
             - 'libs/**'
-            - 'apps/api/src/cron/CheckIfPRCanBeApproved*'
-            - 'apps/api/src/cron/__tests__/CheckIfPRCanBeApproved*'
+            - 'apps/api/src/cron/approval-check.cron*'
             - 'apps/worker/src/cron/refresh-code-area-risk-map*'
             - 'evals/**'
             - 'test/fixtures/**'
@@ -151,8 +150,7 @@ jobs:
                     'libs/code-review/pipeline/services/*risk*' \
                     'libs/code-review/pipeline/services/*approval*' \
                     'libs/code-review/pipeline/stages/finish-process-review*' \
-                    'apps/api/src/cron/CheckIfPRCanBeApproved*' \
-                    'apps/api/src/cron/__tests__/CheckIfPRCanBeApproved*' \
+                    'apps/api/src/cron/approval-check.cron*' \
                     'libs/automation/infrastructure/adapters/repositories/automationExecution.repository*' \
                     libs/platformData/domain/code-area-risk/ \
                     'libs/platformData/infrastructure/adapters/services/refresh-code-area-risk-map*' \
@@ -187,7 +185,7 @@ jobs:
                     libs/code-review/pipeline/stages/assess-pr-risk.stage.spec.ts \
                     libs/code-review/domain/review-mode.spec.ts \
                     libs/code-review/pipeline/stages/decide-pr-approval.stage.spec.ts \
-                    apps/api/src/cron/__tests__/CheckIfPRCanBeApproved.cron.spec.ts
+                    libs/code-review/infrastructure/approval/__tests__/pull-request-approval-check.run.spec.ts
                   node evals/area-risk-map/run.js --set=holdout-2026 --output=eval-results/area-risk-holdout.json
 
             - name: Upload approval and history evidence

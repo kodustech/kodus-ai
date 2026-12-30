@@ -542,6 +542,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
 
     async findOpenPullRequestsWithKodyChangeRequest(
         organizationId: string,
+        pullRequest?: { repositoryId: string; number: number },
     ): Promise<IPullRequestWithKodyChangeRequest[]> {
         return this.withIndexHint(KODY_CHANGE_REQUEST_INDEX, () =>
             this.pullRequestsModel
@@ -550,6 +551,12 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                         organizationId,
                         'kodyChangeRequest.requestedAt': { $exists: true },
                         'status': PullRequestState.OPENED,
+                        ...(pullRequest
+                            ? {
+                                  'repository.id': pullRequest.repositoryId,
+                                  'number': pullRequest.number,
+                              }
+                            : {}),
                     },
                     {
                         '_id': 0,

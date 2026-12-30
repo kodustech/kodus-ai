@@ -246,6 +246,7 @@ describe('webhook secret installation', () => {
                     'issue_comment',
                     'pull_request_review_comment',
                     'pull_request_review',
+                    'pull_request_review_thread',
                 ],
                 active: true,
             };
@@ -472,6 +473,7 @@ describe('webhook secret installation', () => {
                 'pullrequest:rejected',
                 'pullrequest:fulfilled',
                 'pullrequest:comment_created',
+                'pullrequest:comment_resolved',
                 'repo:push',
             ]);
             expect(_body.secret).toBe(secret);
@@ -499,6 +501,7 @@ describe('webhook secret installation', () => {
                         'pullrequest:rejected',
                         'pullrequest:fulfilled',
                         'pullrequest:comment_created',
+                        'pullrequest:comment_resolved',
                         'repo:push',
                     ],
                     secret,
@@ -570,6 +573,7 @@ describe('webhook secret installation', () => {
                         'pullrequest:rejected',
                         'pullrequest:fulfilled',
                         'pullrequest:comment_created',
+                        'pullrequest:comment_resolved',
                         'repo:push',
                     ],
                     secret,
@@ -599,7 +603,19 @@ describe('webhook secret installation', () => {
                 'findOneByOrganizationAndTeamDataAndConfigKey',
             ).mockResolvedValue([{ id: 'r1', workspaceId: 'w1' }]);
             jest.spyOn(service, 'getPaginatedResults').mockResolvedValue([
-                { uuid: '{hook}', url: URL },
+                {
+                    uuid: '{hook}',
+                    url: URL,
+                    events: [
+                        'pullrequest:created',
+                        'pullrequest:updated',
+                        'pullrequest:rejected',
+                        'pullrequest:fulfilled',
+                        'pullrequest:comment_created',
+                        'pullrequest:comment_resolved',
+                        'repo:push',
+                    ],
+                },
             ]);
 
             await service.createWebhook(orgTeam);

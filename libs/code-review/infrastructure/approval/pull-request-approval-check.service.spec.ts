@@ -2,7 +2,7 @@ import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/asses
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
-import { CheckIfPRCanBeApprovedCronProvider } from './CheckIfPRCanBeApproved.cron';
+import { PullRequestApprovalCheckService } from './pull-request-approval-check.service';
 
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: jest.fn().mockReturnValue({
@@ -60,8 +60,8 @@ function buildProvider(
     deps: Deps,
     conditionalApprovalEnabled = true,
     approvalPolicies?: { evaluate: jest.Mock },
-): CheckIfPRCanBeApprovedCronProvider {
-    return new CheckIfPRCanBeApprovedCronProvider(
+): PullRequestApprovalCheckService {
+    return new PullRequestApprovalCheckService(
         {} as any, // teamService
         {} as any, // parametersService
         {} as any, // pullRequestService
@@ -107,13 +107,13 @@ function basePr(overrides: Record<string, any> = {}) {
     };
 }
 
-describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
+describe('PullRequestApprovalCheckService (deterministic logic)', () => {
     afterEach(() => {
         jest.clearAllMocks();
     });
 
     describe('getLastAnalyzedCommitSha', () => {
-        let provider: CheckIfPRCanBeApprovedCronProvider;
+        let provider: PullRequestApprovalCheckService;
 
         beforeEach(() => {
             provider = buildProvider(buildDeps());

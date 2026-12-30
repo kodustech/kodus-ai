@@ -3684,6 +3684,18 @@ export class BitbucketCloudService implements Omit<
             return failWebhookSetupForAll(repositories, error, labels);
         }
 
+        const events = [
+            'pullrequest:created',
+            'pullrequest:updated',
+            'pullrequest:rejected',
+            'pullrequest:fulfilled',
+            'pullrequest:comment_created',
+            // A resolved comment re-checks the PR's approval.
+            'pullrequest:comment_resolved',
+            // Kody Runtime: default-branch pushes.
+            'repo:push',
+        ];
+
         let unsigned = 0;
         const setup = await runWebhookSetup(
             repositories,
@@ -3704,15 +3716,7 @@ export class BitbucketCloudService implements Omit<
                     description: 'Kodus Webhook',
                     url: webhookUrl,
                     active: true,
-                    events: [
-                        'pullrequest:created',
-                        'pullrequest:updated',
-                        'pullrequest:rejected',
-                        'pullrequest:fulfilled',
-                        'pullrequest:comment_created',
-                        // Kody Runtime: default-branch pushes.
-                        'repo:push',
-                    ],
+                    events,
                     secret: deriveWebhookSecret({
                         platformType: PlatformType.BITBUCKET,
                         host,
@@ -3720,24 +3724,43 @@ export class BitbucketCloudService implements Omit<
                     }),
                 };
 
-                if (existing && !signExisting) {
-                    // Only the secret upgrade, or an integration already
-                    // signed, rewrites a hook that exists.
-                    unsigned += 1;
-                    return;
-                }
-
                 if (existing) {
+                    let missingEvents: string[] | undefined;
+                    if (!signExisting) {
+                        // Only the secret upgrade, or an integration already
+                        // signed, puts the secret on a hook that exists; it
+                        // still gets the events it lacks.
+                        unsigned += 1;
+                        // Left as it is, and reported: a hook Kodus cannot
+                        // read is not known to be set up.
+                        if (!Array.isArray(existing.events)) {
+                            throw new Error('its events could not be read');
+                        }
+                        const subscribed = new Set<string>(existing.events);
+                        missingEvents = events.filter(
+                            (e) => !subscribed.has(e),
+                        );
+                        if (!missingEvents.length) {
+                            return;
+                        }
+                    }
+                    if (!existing.uuid) {
+                        throw new Error('it has no id to update');
+                    }
+
                     // Bitbucket never returns a hook's secret, so a hook that
-                    // may predate it is updated rather than compared first.
+                    // may predate it is updated rather than compared first;
+                    // one sent without a secret keeps what it has.
                     // A hook someone paused stays paused, and events added to
                     // it stay, as does its certificate setting.
+                    const { secret, ...unsignedBody } = body;
                     await bitbucketAPI.webhooks.update({
                         repo_slug: `{${repo.id}}`,
                         workspace: `{${repo.workspaceId}}`,
                         uid: existing.uuid,
                         _body: {
-                            ...body,
+                            ...unsignedBody,
+                            ...(signExisting ? { secret } : {}),
                             active: existing.active ?? true,
                             ...(existing.skip_cert_verification !== undefined
                                 ? {
@@ -3747,12 +3770,23 @@ export class BitbucketCloudService implements Omit<
                                 : {}),
                             events: [
                                 ...new Set([
-                                    ...body.events,
+                                    ...events,
                                     ...(existing.events ?? []),
                                 ]),
                             ],
                         },
                     } as any);
+                    if (missingEvents) {
+                        this.logger.log({
+                            message: 'Bitbucket webhook updated',
+                            context: BitbucketCloudService.name,
+                            metadata: {
+                                organizationAndTeamData,
+                                repositoryId: repo.id,
+                                missingEvents,
+                            },
+                        });
+                    }
                     return;
                 }
 

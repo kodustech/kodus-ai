@@ -8109,6 +8109,8 @@ This is an experimental feature that generates committable changes. Review the d
             'issue_comment',
             'pull_request_review_comment',
             'pull_request_review',
+            // A resolved thread re-checks the PR's approval.
+            'pull_request_review_thread',
         ];
 
         let unsigned = 0;
