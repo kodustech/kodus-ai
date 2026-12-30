@@ -181,8 +181,14 @@ const NOT_A_DEFINED_NAME = new Set([
     'until',
 ]);
 
-/** A statement that starts like a typed declaration but is not one. */
-const STATEMENT_START = /^\s*(?:new|return|throw|else|case|await|yield)\b/;
+/**
+ * A statement that starts like a typed declaration but is not one. `if`, `for`,
+ * `while`, `match` and `switch` cover Go and Rust control flow written without
+ * parentheses: `if is_valid(token) {` has the shape of a typed method, with
+ * the keyword standing in for a return type.
+ */
+const STATEMENT_START =
+    /^\s*(?:new|return|throw|else|case|await|yield|if|for|while|match|switch|foreach|until|unless|when)\b/;
 
 /**
  * The name `line` defines, or '' when it defines nothing nameable. The shapes
