@@ -26,6 +26,7 @@ import { PolicyGuard } from '@libs/identity/infrastructure/adapters/services/per
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { INTEGRATION_CONFIG_SERVICE_TOKEN } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { FindTeamKeyPullRequestUseCase } from '@libs/code-review/application/use-cases/pullRequests/find-team-key-pull-request.use-case';
+import { StartPullRequestReviewUseCase } from '@libs/code-review/application/use-cases/pullRequests/start-pull-request-review.use-case';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { TenantScopeGuard } from '../../../apps/api/src/guards/tenant-scope.guard';
@@ -205,6 +206,10 @@ function buildProviders(eventEmitter: any) {
         { provide: EventEmitter2, useValue: eventEmitter },
         // The real team-key lookup, over the mocked services.
         FindTeamKeyPullRequestUseCase,
+        {
+            provide: StartPullRequestReviewUseCase,
+            useValue: { execute: jest.fn() },
+        },
         // The team key's workspace lists the pull requests' repository.
         {
             provide: INTEGRATION_CONFIG_SERVICE_TOKEN,

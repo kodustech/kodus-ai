@@ -2,7 +2,18 @@ import { createThreadId } from '@libs/common/utils/thread-id';
 import { ConversationAgentUseCase } from '@libs/agents/application/use-cases/conversation-agent.use-case';
 import { OrganizationAndTeamDataDto } from '@libs/core/domain/dtos/organizationAndTeamData.dto';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
-import { Body, Controller, Inject, Post, UseGuards } from '@nestjs/common';
+import { AnswerPendingActionUseCase } from '@libs/agents/application/use-cases/answer-pending-action.use-case';
+import { ChatWithMemberUseCase } from '@libs/agents/application/use-cases/chat-with-member.use-case';
+import {
+    Body,
+    Controller,
+    HttpCode,
+    HttpStatus,
+    Inject,
+    Param,
+    Post,
+    UseGuards,
+} from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import {
     ApiTags,
@@ -10,6 +21,12 @@ import {
     ApiOkResponse,
     ApiOperation,
 } from '@nestjs/swagger';
+import {
+    AgentChatDto,
+    AgentChatResponseDto,
+    AnswerAgentActionDto,
+    AnswerAgentActionResponseDto,
+} from '../dtos/agent-chat.dto';
 import { ApiStandardResponses } from '../docs/api-standard-responses.decorator';
 import { TenantScopeGuard } from '../guards/tenant-scope.guard';
 import { FullConnectionAccessGuard } from '@libs/identity/infrastructure/adapters/services/permissions/full-connection-access.guard';
@@ -31,6 +48,8 @@ import { checkWorkspacePermissions } from '@libs/identity/infrastructure/adapter
 export class AgentController {
     constructor(
         private readonly conversationAgentUseCase: ConversationAgentUseCase,
+        private readonly chatWithMemberUseCase: ChatWithMemberUseCase,
+        private readonly answerPendingActionUseCase: AnswerPendingActionUseCase,
 
         @Inject(REQUEST)
         private readonly request: UserRequest,
@@ -116,5 +135,65 @@ export class AgentController {
             thread,
             organizationAccess: {},
         });
+    }
+
+    // Open to every member: Kody reads and changes only through the API, with
+    // this member's session, so each route's own policies decide.
+    @Post('/chat')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({
+        summary: 'Talk to Kody',
+        description:
+            'Kody answers with what this person can read, and proposes the changes they ask for. A proposed change comes in `actions` and runs only when they confirm it.',
+    })
+    @ApiOkResponse({ type: AgentChatResponseDto })
+    public async chat(@Body() body: AgentChatDto) {
+        const { uuid: userId, organization } = this.request.user;
+        const organizationId = organization.uuid;
+
+        return this.chatWithMemberUseCase.execute({
+            message: body.message,
+            userId,
+            organizationAndTeamData: { organizationId, teamId: body.teamId },
+            threadId: createThreadId(
+                {
+                    organizationId,
+                    teamId: body.teamId,
+                    userId,
+                    conversationId: body.conversationId,
+                },
+                { prefix: 'MBR' },
+            ).id,
+            channel: 'web',
+            session: this.session(),
+        });
+    }
+
+    @Post('/actions/:actionId')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({
+        summary: 'Confirm or cancel a change Kody proposed',
+        description:
+            'Only the person it was proposed to can answer, once, within 15 minutes.',
+    })
+    @ApiOkResponse({ type: AnswerAgentActionResponseDto })
+    public async answerAction(
+        @Param('actionId') actionId: string,
+        @Body() body: AnswerAgentActionDto,
+    ) {
+        const { uuid: userId, organization } = this.request.user;
+        return this.answerPendingActionUseCase.execute({
+            id: actionId,
+            answer: body.answer,
+            owner: { organizationId: organization.uuid, userId },
+            session: this.session(),
+        });
+    }
+
+    private session() {
+        return {
+            authorization: this.request.headers.authorization,
+            ip: this.request.ip,
+        };
     }
 }

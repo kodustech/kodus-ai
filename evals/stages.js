@@ -1150,6 +1150,46 @@ const STAGES = [
         },
     },
     {
+        id: 'member-chat',
+        name: 'Chat with a member',
+        short: 'Reads and proposes changes in Kodus',
+        group: 'Conversation with Kody',
+        does: "Answers a member of the workspace who writes to Kody in a chat, outside any pull request: finds the operation of the Kodus API the message needs, reads with that person's session, and proposes a change for them to confirm.",
+        pipeline: null,
+        tests: [
+            {
+                kind: 'unit',
+                name: 'The operations, the two tools and the confirmation',
+                specs: [
+                    'libs/agents/infrastructure/services/agents/operations/operation-policy.spec.ts',
+                    'libs/agents/infrastructure/services/agents/operations/operation-catalog.spec.ts',
+                    'libs/agents/infrastructure/services/agents/operations/operation-request.spec.ts',
+                    'libs/agents/infrastructure/services/agents/operations/operation-tools.spec.ts',
+                    'libs/agents/infrastructure/services/agents/operations/member-api.client.spec.ts',
+                    'libs/agents/infrastructure/persistence/pending-action.repository.spec.ts',
+                    'libs/agents/application/use-cases/chat-with-member.use-case.spec.ts',
+                    'libs/agents/application/use-cases/answer-pending-action.use-case.spec.ts',
+                    'apps/api/src/docs/operation-catalog.spec.ts',
+                ],
+            },
+            {
+                kind: 'contract',
+                name: "Each message runs end to end over the real API's operations",
+                wiring: ['member-chat'],
+            },
+        ],
+        eval: {
+            path: 'evals/member-chat',
+            metric: 'of chat checks right',
+            sets: {
+                controlled: 'invented messages in pairs, one asking for a change and one only asking about it, in English and Portuguese',
+                full: null,
+            },
+            nightly: 'shared',
+            caveat: "Whether each route enforces the member's role is covered by the API's tests, not here.",
+        },
+    },
+    {
         id: 'security-scan',
         name: 'Security scan',
         short: 'Audits a whole repository',

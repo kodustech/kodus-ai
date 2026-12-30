@@ -614,7 +614,8 @@ export class KodyRulesController {
     )
     @ApiOperation({
         summary: 'Change rule status',
-        description: 'Update status for one or more rules.',
+        description:
+            'Pause, reactivate or reject one or more rules, leaving the rest of each rule as it is.',
     })
     @ApiCreatedResponse({ type: KodyRulesArrayResponseDto })
     public async changeStatusKodyRules(@Body() body: ChangeStatusKodyRulesDTO) {

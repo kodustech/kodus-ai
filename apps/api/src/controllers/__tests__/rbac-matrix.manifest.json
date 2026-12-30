@@ -1958,6 +1958,17 @@
     }
   },
   {
+    "key": "pullRequest.controller.ts#startPullRequestReview",
+    "httpMethod": "POST",
+    "urlPath": "/pull-requests/review",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "pullRequestMessages.controller.ts#createOrUpdatePullRequestMessages",
     "httpMethod": "POST",
     "urlPath": "/pull-request-messages",

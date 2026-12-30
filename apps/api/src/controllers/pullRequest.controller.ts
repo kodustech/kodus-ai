@@ -28,6 +28,7 @@ import {
 } from '@libs/code-review/application/use-cases/dashboard/get-awaiting-pull-requests.use-case';
 import { GetPrDecisionUseCase } from '@libs/code-review/application/use-cases/approval/get-pr-decision.use-case';
 import { GetPullRequestFilesUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-files.use-case';
+import { StartPullRequestReviewUseCase } from '@libs/code-review/application/use-cases/pullRequests/start-pull-request-review.use-case';
 import { GetPullRequestSuggestionsUseCase } from '@libs/code-review/application/use-cases/pullRequests/get-pull-request-suggestions.use-case';
 import {
     Action,
@@ -39,6 +40,8 @@ import {
     Controller,
     Get,
     Headers,
+    HttpCode,
+    HttpStatus,
     Inject,
     NotFoundException,
     OnApplicationShutdown,
@@ -57,6 +60,7 @@ import { from, fromEvent, interval, merge, Subject } from 'rxjs';
 import { filter, map, mergeMap, takeUntil } from 'rxjs/operators';
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { BackfillPRsDto } from '../dtos/backfill-prs.dto';
+import { StartPullRequestReviewDto } from '../dtos/start-pull-request-review.dto';
 import { EnrichedPullRequestsQueryDto } from '@libs/code-review/dtos/dashboard/enriched-pull-requests-query.dto';
 import {
     PaginatedEnrichedPullRequestsResponse,
@@ -153,6 +157,7 @@ export class PullRequestController implements OnApplicationShutdown {
         private readonly eventEmitter: EventEmitter2,
         private readonly authorizationService: AuthorizationService,
         private readonly findTeamKeyPullRequestUseCase: FindTeamKeyPullRequestUseCase,
+        private readonly startPullRequestReviewUseCase: StartPullRequestReviewUseCase,
     ) {
         this.jwtConfig = this.configService.get<JWT>('jwtConfig');
     }
@@ -859,6 +864,35 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryName,
             prNumber: number,
             executionId: executionId || undefined,
+        });
+    }
+
+    @Post('/review')
+    @HttpCode(HttpStatus.ACCEPTED)
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    // Whoever reads the pull request can ask for its review, as they can by
+    // commenting `@kody review` on it.
+    @CheckPolicies(
+        checkRepoPermissions({
+            action: Action.Read,
+            resource: ResourceType.PullRequests,
+            repo: { key: { body: 'repositoryId' } },
+        }),
+    )
+    @ApiOperation({
+        summary: 'Start a review of a pull request',
+        description:
+            'Asks Kody to review an open pull request now, by commenting the review command on it. The review runs in the background: read its progress in the PR executions. Commits already reviewed are not reviewed again.',
+    })
+    public async startPullRequestReview(
+        @Body() body: StartPullRequestReviewDto,
+    ) {
+        return this.startPullRequestReviewUseCase.execute({
+            organizationId: this.request.user.organization.uuid,
+            teamId: body.teamId,
+            repositoryId: body.repositoryId,
+            prNumber: body.prNumber,
         });
     }
 

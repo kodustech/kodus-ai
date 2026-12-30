@@ -74,6 +74,7 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 - Organization > Team > Members hierarchy
 - Git integrations: GitHub, GitLab, Bitbucket, Azure Repos, Forgejo
 - Project management integrations: Jira, Linear, Azure Boards
+- Kody's chat with a member (`POST /agent/chat`) uses the API itself, as that member: any route with a summary and a DTO body is available to it, and a change runs only after they confirm. How it works and what is kept out: `libs/agents/infrastructure/services/agents/operations/README.md`
 - "Dry Run" is a preview mode to test code review rules before enabling
 - "Business Logic" ("Delivered as asked") checks a PR against the task it names, beside the review; every view (Cockpit, PR page, settings card) reads its run records. How it flows, and where each definition lives, in `libs/agents/business-validation/README.md`
 - CLI reviews via team API keys (`x-team-key` header or `Bearer kodus_*`)

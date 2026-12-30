@@ -62,6 +62,13 @@ const NIGHTLY_EVALS = [
         sets: { controlled: [], full: null },
         files: ['evals/conversation/targets.json'],
     },
+    {
+        id: 'member-chat',
+        stage: 'member-chat',
+        run: ['evals/member-chat/run.js'],
+        sets: { controlled: [], full: null },
+        files: ['evals/member-chat/targets.json'],
+    },
     // Writes and offers are two stages, each gating its own number (evals/thread-actions).
     ...['rule', 'memory'].flatMap((kind) => [
         {

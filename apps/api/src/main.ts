@@ -79,6 +79,7 @@ import {
     buildDocsConfig,
     createDocsBasicAuthMiddleware,
 } from './docs/docs-guard';
+import { provideOperationCatalog } from './docs/operation-catalog';
 import { ApiErrorDto } from './dtos/api-error.dto';
 import { createApiValidationPipe } from './utils/api-validation-pipe';
 import { startDoctorListener } from './doctor/doctor-listener';
@@ -197,8 +198,14 @@ async function bootstrap() {
             );
         }
         app.use('/runtime/a2a', ...runtimeA2AJsonParser());
-        app.use('/internal/runtime/model-turn', ...runtimeModelTurnJsonParser());
-        app.use('/internal/runtime/planner-source', ...runtimePlannerSourceJsonParser());
+        app.use(
+            '/internal/runtime/model-turn',
+            ...runtimeModelTurnJsonParser(),
+        );
+        app.use(
+            '/internal/runtime/planner-source',
+            ...runtimePlannerSourceJsonParser(),
+        );
         app.use(bodyParser.json({ limit: '25mb' }));
         app.use(bodyParser.urlencoded({ limit: '25mb', extended: true }));
         app.set('trust proxy', 1);
@@ -210,6 +217,8 @@ async function bootstrap() {
         const apiPort = process.env.API_PORT
             ? parseInt(process.env.API_PORT, 10)
             : port;
+
+        provideOperationCatalog(app);
 
         const docsConfig = buildDocsConfig(process.env);
         if (docsConfig.enabled) {

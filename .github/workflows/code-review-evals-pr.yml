@@ -35,8 +35,10 @@ on:
         types: [opened, synchronize, reopened, labeled]
         paths:
             - 'libs/**'
-            - 'apps/api/src/cron/CheckIfPRCanBeApproved*'
-            - 'apps/api/src/cron/__tests__/CheckIfPRCanBeApproved*'
+            # The whole API: Kody's chat reads what it can do from its routes
+            # (evals/member-chat).
+            - 'apps/api/src/**'
+            - 'apps/api/package.json'
             - 'apps/worker/src/cron/refresh-code-area-risk-map*'
             - 'evals/**'
             - 'test/fixtures/**'
