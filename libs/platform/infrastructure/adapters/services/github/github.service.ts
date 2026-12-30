@@ -4,6 +4,8 @@ import type {
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import {
+    APPROVAL_KEEPS_BEING_REMOVED,
+    githubApprovalKeepsBeingRemoved,
     githubOwnApprovalState,
     type OwnApprovalState,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
@@ -8861,6 +8863,31 @@ This is an experimental feature that generates committable changes. Review the d
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<OwnApprovalState | null> {
+        return this.readOwnApprovalHistory(params, githubOwnApprovalState);
+    }
+
+    async approvalKeepsBeingRemoved(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<boolean | null> {
+        return this.readOwnApprovalHistory(
+            params,
+            githubApprovalKeepsBeingRemoved,
+        );
+    }
+
+    /** Kody's own reviews; the timeline and the head when the reader asks. */
+    private async readOwnApprovalHistory<T>(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+        },
+        read: (
+            history: Parameters<typeof githubApprovalKeepsBeingRemoved>[0],
+        ) => Promise<T>,
+    ): Promise<T | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
         if (!repository?.name || !repository.id || !prNumber) return null;
         try {
@@ -8883,15 +8910,29 @@ This is an experimental feature that generates committable changes. Review the d
                 octokit.rest.pulls.listReviews,
                 { ...target, pull_number: prNumber, per_page: 100 },
             );
-            return await githubOwnApprovalState({
+            return await read({
                 ownReviews: reviews.filter((review) =>
                     this.isViewer(viewer, review.user),
                 ),
-                loadDismissals: () =>
-                    octokit.paginate(
+                loadDismissals: (enough) => {
+                    const events: any[] = [];
+                    return octokit.paginate(
                         octokit.rest.issues.listEventsForTimeline,
                         { ...target, issue_number: prNumber, per_page: 100 },
-                    ) as Promise<any[]>,
+                        (page, done) => {
+                            events.push(...page.data);
+                            if (enough?.(events)) done();
+                            return page.data as any[];
+                        },
+                    );
+                },
+                loadHeadSha: async () =>
+                    (
+                        await octokit.rest.pulls.get({
+                            ...target,
+                            pull_number: prNumber,
+                        })
+                    ).data?.head?.sha,
             });
         } catch (error) {
             this.logger.warn({
@@ -9094,6 +9135,31 @@ This is an experimental feature that generates committable changes. Review the d
             });
 
             return;
+        }
+
+        if (
+            reviewStatus === PullRequestReviewState.DISMISSED &&
+            (await this.approvalKeepsBeingRemoved({
+                organizationAndTeamData,
+                repository,
+                prNumber,
+            }))
+        ) {
+            this.logger.warn({
+                message: `PR#${prNumber} is left unapproved: GitHub keeps removing Kody's approval of its head`,
+                context: GithubService.name,
+                serviceName:
+                    'GithubService - checkIfPullRequestShouldBeApproved',
+                metadata: {
+                    organizationAndTeamData,
+                    prNumber,
+                    repository: {
+                        name: repository.name,
+                        id: repository.id,
+                    },
+                },
+            });
+            return APPROVAL_KEEPS_BEING_REMOVED;
         }
 
         this.logger.log({

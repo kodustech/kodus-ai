@@ -2205,6 +2205,24 @@ export class CodeManagementService implements ICodeManagementService {
         return provider.getOwnApprovalState(routed.params);
     }
 
+    async approvalKeepsBeingRemoved(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+        },
+        platform?: PlatformType,
+    ): Promise<boolean | null> {
+        const routed = await this.route(params, platform);
+        if (!routed.type) return null;
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
+        if (!provider?.approvalKeepsBeingRemoved) return false;
+        return provider.approvalKeepsBeingRemoved(routed.params);
+    }
+
     async dismissOwnPullRequestApprovals(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;

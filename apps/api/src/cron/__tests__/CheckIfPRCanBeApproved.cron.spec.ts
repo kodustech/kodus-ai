@@ -86,6 +86,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         const codeManagementService = {
             connectionIdFor: jest.fn().mockResolvedValue(undefined),
             approvePullRequest: jest.fn().mockResolvedValue(undefined),
+            approvalKeepsBeingRemoved: jest.fn().mockResolvedValue(false),
             getPullRequest: jest.fn(),
             getPullRequestReviewThreads: jest.fn(),
             getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
@@ -347,6 +348,33 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 deps.codeManagementService.createIssueComment,
             ).toHaveBeenCalledTimes(1);
         });
+    });
+
+    it('holds a named approval GitHub keeps removing at the reviewed head', async () => {
+        const { deps, input, run } = namedPolicyCase();
+        input.pr.provider = PlatformType.GITHUB;
+        deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+            [],
+        );
+        deps.codeManagementService.approvalKeepsBeingRemoved.mockResolvedValue(
+            true,
+        );
+
+        expect(await run()).toBe(false);
+
+        expect(
+            deps.codeManagementService.approvePullRequest,
+        ).not.toHaveBeenCalled();
+        expect(
+            deps.codeManagementService.createIssueComment,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                body: expect.stringContaining(
+                    'GitHub keeps removing this approval',
+                ),
+            }),
+            PlatformType.GITHUB,
+        );
     });
 
     it('approves a new named policy on its exact reviewed head and publishes the policy name', async () => {

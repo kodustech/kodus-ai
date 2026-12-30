@@ -44,6 +44,7 @@ import {
     riskAtSnapshot,
     sameCommit,
 } from '@libs/code-review/domain/approval/restore-approval';
+import { APPROVAL_KEEPS_BEING_REMOVED } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
 import {
     IPullRequestManagerService,
@@ -205,6 +206,8 @@ const RISK_RETRY_MAX_ATTEMPTS = 6;
 // is read again sooner: some hosts remove it a few seconds after the push.
 const RESTORE_RECHECK_APPROVED_MS = 12 * 60 * 1000;
 const RESTORE_RECHECK_SETTLED_MS = 6 * 60 * 60 * 1000;
+const APPROVAL_KEEPS_BEING_REMOVED_REASON =
+    'GitHub keeps removing this approval because it reads the merge base as changed. Update the branch with its target branch, then request a new review if Kody does not approve it.';
 
 /** What the cron decides with; `deferred` waits for the next run, silently. */
 type SharedRiskLookup = {
@@ -1887,6 +1890,17 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 return hold(
                     'The PR changed while approval conditions were evaluated.',
                 );
+            if (
+                await runWithBoundedTimeout(
+                    this.codeManagementService.approvalKeepsBeingRemoved(
+                        request,
+                        platformType,
+                    ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'policy approval history',
+                )
+            )
+                return hold(APPROVAL_KEEPS_BEING_REMOVED_REASON);
             const approvalAttemptAt = new Date().toISOString();
             let approveResult: unknown;
             let approveThrew = false;
@@ -3440,17 +3454,32 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
 
                 const approvalAttemptAt = new Date().toISOString();
-                await this.codeManagementService.checkIfPullRequestShouldBeApproved(
-                    {
-                        organizationAndTeamData,
-                        prNumber,
-                        repository: {
-                            name: repository?.name,
-                            id: repository?.id,
+                const outcome =
+                    await this.codeManagementService.checkIfPullRequestShouldBeApproved(
+                        {
+                            organizationAndTeamData,
+                            prNumber,
+                            repository: {
+                                name: repository?.name,
+                                id: repository?.id,
+                            },
                         },
-                    },
-                    platformType,
-                );
+                        platformType,
+                    );
+                if (outcome === APPROVAL_KEEPS_BEING_REMOVED) {
+                    const removed: ApprovalDecision = {
+                        kind: 'hold',
+                        reason: APPROVAL_KEEPS_BEING_REMOVED_REASON,
+                    };
+                    await this.recordRecheck(lastExecution, removed);
+                    if (conditionalDecision)
+                        await this.postConditionalApprovalReason(
+                            codeManagementRequestData,
+                            platformType,
+                            removed,
+                        );
+                    return false;
+                }
                 if (conditionalDecision?.kind === 'approve') {
                     const after =
                         await this.codeManagementService.getReviewStatusByPullRequest(

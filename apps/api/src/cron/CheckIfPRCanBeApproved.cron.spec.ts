@@ -2,6 +2,7 @@ import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/asses
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
+import { APPROVAL_KEEPS_BEING_REMOVED } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { CheckIfPRCanBeApprovedCronProvider } from './CheckIfPRCanBeApproved.cron';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -25,6 +26,7 @@ type Deps = {
         checkIfPullRequestShouldBeApproved: jest.Mock;
         getReviewStatusByPullRequest: jest.Mock;
         approvePullRequest: jest.Mock;
+        approvalKeepsBeingRemoved: jest.Mock;
         getAllCommentsInPullRequest: jest.Mock;
     };
     pullRequestMessagesService: {
@@ -48,6 +50,7 @@ function buildDeps(): Deps {
                 .mockResolvedValue(undefined),
             getReviewStatusByPullRequest: jest.fn().mockResolvedValue('NONE'),
             approvePullRequest: jest.fn().mockResolvedValue(undefined),
+            approvalKeepsBeingRemoved: jest.fn().mockResolvedValue(false),
             getAllCommentsInPullRequest: jest.fn().mockResolvedValue([]),
         },
         pullRequestMessagesService: {
@@ -493,6 +496,48 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                 kind: 'approve',
             });
             expect(written.dataExecution.approvalDecision.kind).toBe('hold');
+        });
+
+        it('records why when GitHub keeps removing the approval, once', async () => {
+            const deps = buildDeps();
+            const execution = {
+                uuid: 'exec-9',
+                dataExecution: {
+                    lastAnalyzedCommit: 'sha-1',
+                    approvalRecheck: { kind: 'approve', reason: 'x' },
+                },
+            };
+            deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                execution,
+            );
+            deps.codeManagementService.getPullRequest.mockResolvedValue({
+                head: { sha: 'sha-1' },
+            });
+            deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                [{ fullDatabaseId: 1, isResolved: true }],
+            );
+            deps.codeManagementService.checkIfPullRequestShouldBeApproved.mockResolvedValue(
+                APPROVAL_KEEPS_BEING_REMOVED,
+            );
+            const pass = () =>
+                call(deps, {
+                    organizationAndTeamData: ORG_DATA,
+                    pr: basePr(),
+                    teamAutomationId: 'ta-1',
+                });
+
+            await expect(pass()).resolves.toBe(false);
+            await expect(pass()).resolves.toBe(false);
+
+            expect(execution.dataExecution.approvalRecheck).toMatchObject({
+                kind: 'hold',
+                reason: expect.stringContaining(
+                    'GitHub keeps removing this approval',
+                ),
+            });
+            expect(
+                deps.automationExecutionService.update,
+            ).toHaveBeenCalledTimes(1);
         });
 
         it('looks up the provider status once, not on every pass over an approved PR', async () => {

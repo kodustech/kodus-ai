@@ -6,6 +6,7 @@ import githubPushDismissal from './__fixtures__/own-approval/github-push-dismiss
 import {
     azureOwnApprovalState,
     bitbucketCloudOwnApprovalState,
+    githubApprovalKeepsBeingRemoved,
     githubOwnApprovalState,
     gitlabOwnApprovalState,
 } from './own-approval-state';
@@ -125,6 +126,80 @@ describe('GitHub', () => {
                 loadDismissals: jest.fn(),
             }),
         ).resolves.toBe('none');
+    });
+});
+
+describe('GitHub removing the approval of one head again and again', () => {
+    const review = (id: number, overrides: Record<string, unknown> = {}) => ({
+        id,
+        state: 'DISMISSED',
+        submitted_at: `2026-12-17T10:0${id}:00Z`,
+        commit_id: 'head-1',
+        ...overrides,
+    });
+    const dismissal = (review_id: number, message: string | null) => ({
+        event: 'review_dismissed',
+        dismissed_review: {
+            state: 'approved',
+            review_id,
+            dismissal_message: message,
+        },
+    });
+    const MERGE_BASE =
+        githubMergeBaseDismissal.timeline[0].dismissed_review.dismissal_message;
+    const read = (ownReviews: any[], timeline: any[], head = 'head-1') => {
+        const loadDismissals = jest.fn().mockResolvedValue(timeline);
+        const loadHeadSha = jest.fn().mockResolvedValue(head);
+        return {
+            loadDismissals,
+            loadHeadSha,
+            result: githubApprovalKeepsBeingRemoved({
+                ownReviews,
+                loadDismissals,
+                loadHeadSha,
+            }),
+        };
+    };
+    const thrice = [review(1), review(2), review(3)];
+
+    it('sees three approvals GitHub removed at the live head', async () => {
+        const { result, loadDismissals } = read(
+            thrice,
+            [1, 2, 3].map((id) => dismissal(id, MERGE_BASE)),
+        );
+        await expect(result).resolves.toBe(true);
+        // The reader can stop paging once the third is read.
+        const [enough] = loadDismissals.mock.calls[0];
+        expect(enough([dismissal(1, MERGE_BASE)])).toBe(false);
+    });
+
+    it('does not count removals with another message', async () => {
+        const { result } = read(thrice, [
+            dismissal(1, MERGE_BASE),
+            dismissal(2, 'Withdrawn by a maintainer.'),
+            dismissal(3, null),
+        ]);
+        await expect(result).resolves.toBe(false);
+    });
+
+    it('starts over at a new head', async () => {
+        const { result, loadDismissals } = read(
+            thrice,
+            [1, 2, 3].map((id) => dismissal(id, MERGE_BASE)),
+            'head-2',
+        );
+        await expect(result).resolves.toBe(false);
+        expect(loadDismissals).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['an approval stands', [...thrice, review(4, { state: 'APPROVED' })]],
+        ['fewer were dismissed', [review(1), review(2)]],
+    ])('reads nothing more while %s', async (_label, reviews) => {
+        const { result, loadDismissals, loadHeadSha } = read(reviews, []);
+        await expect(result).resolves.toBe(false);
+        expect(loadDismissals).not.toHaveBeenCalled();
+        expect(loadHeadSha).not.toHaveBeenCalled();
     });
 });
 

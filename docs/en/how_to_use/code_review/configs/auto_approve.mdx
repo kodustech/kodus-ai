@@ -96,6 +96,8 @@ If Kody cannot confirm the comment appeared on the PR, the PR in the [Pull reque
 
 Changing or disabling a policy does not withdraw an approval already on the provider while the PR stays as it was approved. A later review that holds approval, for example because it is no longer clean or risk was found, dismisses Kody's earlier approval and says why. So does a review of new commits that match no policy: Kody's approval covers the commits it was given on.
 
+GitHub can dismiss an approval with "The merge-base changed after approval." when nothing was pushed. After three of these on the same commit, Kody stops approving that commit automatically while the target branch stays the same. Update the PR branch with its target branch. If Kody does not approve the updated PR, comment `@kody review`.
+
 ## YAML
 
 Turn on **Prefer kodus-config.yml settings** in **Code review → General** (repository scope) before using repository configuration files.
