@@ -75,8 +75,189 @@ describe('checkFix', () => {
     // no longer this gate's job to guess whether a string "reads like" code.
 
     describe('truncated', () => {
+        // Quoted lines that cut a block leave the fix with the same open
+        // brackets as the code it replaces (#2295): that is not truncation.
+        it('does not flag a fix that inherits the imbalance of the lines it replaces', () => {
+            const existingCode = 'if (a) {\n  foo();';
+            const improvedCode = 'if (a) {\n  foo();\n  bar();';
+            expect(checkFix(existingCode, improvedCode)).toBeNull();
+        });
+
+        it('does not flag a fix that inherits an orphan closer', () => {
+            const existingCode = "}.property('a')";
+            const improvedCode = "}.property('b')";
+            expect(checkFix(existingCode, improvedCode)).toBeNull();
+        });
+
+        it('flags a fix cut after an orphan closer the original also had', () => {
+            const existingCode = "}.property('a')";
+            const improvedCode = '}.property(x';
+            expect(checkFix(existingCode, improvedCode)).toBe('truncated');
+        });
+
+        it('flags a closer that mismatches an open bracket even when the original has an orphan closer', () => {
+            const existingCode = "}.property('a')";
+            const improvedCode = "x(}).property('b')";
+            expect(checkFix(existingCode, improvedCode)).toBe('truncated');
+        });
+
+        it('still accepts an orphan closer met with an empty stack (positive control)', () => {
+            const existingCode = "}.property('a')";
+            const improvedCode = "}.property('b').other()";
+            expect(checkFix(existingCode, improvedCode)).toBeNull();
+        });
+
+        it('accepts a TypeScript regex literal containing a slash and a star', () => {
+            expect(
+                checkFix(
+                    'const r = /src/;',
+                    'const r = /src\\/*/;',
+                    'typescript',
+                ),
+            ).toBeNull();
+        });
+
+        it.each(['javascript', 'typescript'])(
+            'accepts a %s regex literal returned by an arrow function',
+            (language) => {
+                expect(
+                    checkFix(
+                        'const f = p => /src/.test(p);',
+                        'const f = p => /src\\/*/.test(p);',
+                        language,
+                    ),
+                ).toBeNull();
+            },
+        );
+
+        it.each([
+            ['negation', 'if (/src/.test(p)) {', 'if (!/src\\/*/.test(p)) {'],
+            ['logical or', 'const ok = a || /src/.test(p);', 'const ok = a || /src\\/*/.test(p);'],
+            ['logical and', 'const ok = a && /src/.test(p);', 'const ok = a && /src\\/*/.test(p);'],
+            ['ternary', 'const m = a ? /src/ : b;', 'const m = a ? /src\\/*/ : b;'],
+            ['array', 'const rs = [/src/];', 'const rs = [/src\\/*/];'],
+            ['statement start', 'x = 1;\n/src/.test(p);', 'x = 1;\n/src\\/*/.test(p);'],
+        ])(
+            'accepts a TypeScript regex literal with a slash and a star after %s',
+            (_name, existingCode, improvedCode) => {
+                expect(
+                    checkFix(existingCode, improvedCode, 'typescript'),
+                ).toBeNull();
+            },
+        );
+
+        it('flags a block comment left open after an arrow', () => {
+            expect(
+                checkFix(
+                    'const f = () => run();',
+                    'const f = () => /* retry a/b',
+                    'typescript',
+                ),
+            ).toBe('truncated');
+        });
+
+        it.each([
+            ['dockerfile', 'COPY app/main /app/', 'COPY app/* /app/'],
+            ['makefile', 'SRC = src/main.c', 'SRC = src/*.c'],
+            [
+                'bash',
+                'for f in src/main; do echo $f; done',
+                'for f in src/*; do echo $f; done',
+            ],
+        ])(
+            'accepts a %s glob without treating it as a block comment',
+            (language, existing, improved) => {
+                expect(checkFix(existing, improved, language)).toBeNull();
+            },
+        );
+
+        it.each([
+            ['Dockerfile', 'COPY build/ /app/', 'COPY dist/* /app/'],
+            ['Makefile', 'rm -f build/x.o', 'rm -f build/*.o'],
+            ['bash', 'cp build/a out/', 'cp dist/* out/'],
+            ['bash', 'cp build/a out/', 'cp /* out'],
+        ])('accepts the requested %s glob', (language, existing, improved) => {
+            expect(checkFix(existing, improved, language)).toBeNull();
+        });
+
+        it.each([
+            'c',
+            'c++',
+            'javascript',
+            'typescript',
+            'java',
+            'go',
+            'rust',
+            'css',
+            'php',
+            'kotlin',
+            'swift',
+            'c#',
+            'sql',
+            ' TypeScript ',
+        ])('detects an adjacent block comment for %s', (language) => {
+            expect(checkFix('x=a;', 'x=a/* retry', language)).toBe('truncated');
+            expect(checkFix('run(', 'run(/* retry', language)).toBe(
+                'truncated',
+            );
+        });
+
+        it.each([
+            ['Dockerfile', 'COPY build/ /app/', 'COPY dist/* /app/'],
+            ['Makefile', 'rm -f build/x.o', 'rm -f build/*.o'],
+        ])(
+            'accepts a glob in a %s when the finding carries no language',
+            (_file, existing, improved) => {
+                expect(checkFix(existing, improved, '')).toBeNull();
+                expect(checkFix(existing, improved)).toBeNull();
+            },
+        );
+
+        it('flags a fix cut inside an unterminated block comment', () => {
+            const existingCode = 'if (a) {\n  run();';
+            const improvedCode = 'if (a) {\n  run();\n  /* retry the call';
+            expect(checkFix(existingCode, improvedCode, 'typescript')).toBe(
+                'truncated',
+            );
+        });
+
+        it('accepts a closed block comment in a fix that inherits the imbalance', () => {
+            const existingCode = 'if (a) {\n  run();';
+            const improvedCode = 'if (a) {\n  run();\n  /* retry the call */';
+            expect(
+                checkFix(existingCode, improvedCode, 'typescript'),
+            ).toBeNull();
+        });
+
+        it('accepts a dangling block comment opener the replaced lines already had', () => {
+            const existingCode = 'if (a) {\n  /* note';
+            const improvedCode = 'if (a) {\n  /* note\n  run();';
+            expect(
+                checkFix(existingCode, improvedCode, 'typescript'),
+            ).toBeNull();
+        });
+
+        it('flags a fix cut inside a block when the original was balanced', () => {
+            const existingCode = 'foo();';
+            const improvedCode = 'if (a) {\n  foo();';
+            expect(checkFix(existingCode, improvedCode)).toBe('truncated');
+        });
+
+        it('flags a fix that opens more than the lines it replaces', () => {
+            const existingCode = 'if (a) {';
+            const improvedCode = 'if (a) {\n  call(';
+            expect(checkFix(existingCode, improvedCode)).toBe('truncated');
+        });
+
+        it('still flags an unclosed string when the original was cut the same way', () => {
+            const existingCode = 'if (a) {';
+            const improvedCode = 'if (a) {\n  s = "abc';
+            expect(checkFix(existingCode, improvedCode)).toBe('truncated');
+        });
+
         it('flags unbalanced brackets', () => {
-            const existingCode = 'function parseConfig(raw) {\n  return JSON.parse(raw);\n}';
+            const existingCode =
+                'function parseConfig(raw) {\n  return JSON.parse(raw);\n}';
             const improvedCode =
                 'function parseConfig(raw) {\n  try {\n    return JSON.parse(raw);\n  } catch {\n    return safe default pa';
             expect(checkFix(existingCode, improvedCode)).toBe('truncated');
@@ -120,23 +301,28 @@ describe('checkFix', () => {
             ['return a if b else c', 'return x if y else z'],
             ['return a and b', 'return x and y'],
             ['return a is None', 'return x is None'],
-        ])('does NOT flag valid multi-word Python return/yield (%j -> %j)', (existingCode, improvedCode) => {
-            expect(checkFix(existingCode, improvedCode, 'python')).toBeNull();
-        });
+        ])(
+            'does NOT flag valid multi-word Python return/yield (%j -> %j)',
+            (existingCode, improvedCode) => {
+                expect(
+                    checkFix(existingCode, improvedCode, 'python'),
+                ).toBeNull();
+            },
+        );
 
         // Kody's own review caught this: the connector exemption above was
         // too broad — it also exempted a run that DANGLES on a connector
         // word ("return a if", with nothing after "if"), which is just as
         // truncated as the plain word-run case, only with a keyword instead
         // of an identifier as the last word.
-        it.each([
-            'return a if',
-            'return x and',
-            'return a is',
-            'return x in',
-        ])('flags a truncated tail dangling on a connector word (%j)', (improvedCode) => {
-            expect(checkFix('return b;', improvedCode, 'python')).toBe('truncated');
-        });
+        it.each(['return a if', 'return x and', 'return a is', 'return x in'])(
+            'flags a truncated tail dangling on a connector word (%j)',
+            (improvedCode) => {
+                expect(checkFix('return b;', improvedCode, 'python')).toBe(
+                    'truncated',
+                );
+            },
+        );
 
         it('does NOT flag "var x int" (Go) — a valid multi-word declaration, not return/yield', () => {
             const existingCode = 'var x string';
@@ -177,7 +363,7 @@ describe('checkFix', () => {
         // characters are a character class, not an unterminated string.
         it('does NOT flag a regex literal containing quote characters', () => {
             const existingCode = 'const hasQuote = /[a-z]/.test(x);';
-            const improvedCode = "const hasQuote = /[\"']/.test(x);";
+            const improvedCode = 'const hasQuote = /["\']/.test(x);';
             expect(checkFix(existingCode, improvedCode)).toBeNull();
         });
 
@@ -263,8 +449,7 @@ describe('checkFix', () => {
         // line get paired as if they were one string, swallowing the real
         // code between them — this is the literal signature under test.
         it('does NOT mistake Rust lifetime markers for an unterminated string (SUPPORTED_LANGUAGES: rust)', () => {
-            const existingCode =
-                "fn parse(input: &str) -> Result<&str, Error>";
+            const existingCode = 'fn parse(input: &str) -> Result<&str, Error>';
             const improvedCode =
                 "fn parse<'a>(input: &'a str) -> Result<&'a str, Error>";
             expect(checkFix(existingCode, improvedCode, 'rust')).toBeNull();
@@ -329,7 +514,8 @@ describe('checkFix', () => {
     describe('usable fixes', () => {
         it('accepts a real single-line fix', () => {
             const existingCode = 'const result = data.map(x => x.value);';
-            const improvedCode = 'const result = data?.map(x => x.value) ?? [];';
+            const improvedCode =
+                'const result = data?.map(x => x.value) ?? [];';
             expect(checkFix(existingCode, improvedCode)).toBeNull();
             expect(isUsableFix(existingCode, improvedCode)).toBe(true);
         });
@@ -383,10 +569,12 @@ describe('checkFix', () => {
             ['redo', 'do_something'], // Ruby
             ['retry', 'do_something'], // Ruby
             ['fallthrough', 'do_something()'], // Go
-        ])('accepts a bare "%s" statement as the whole fix', (bareFix, existing) => {
-            expect(checkFix(existing, bareFix)).toBeNull();
-        });
-
+        ])(
+            'accepts a bare "%s" statement as the whole fix',
+            (bareFix, existing) => {
+                expect(checkFix(existing, bareFix)).toBeNull();
+            },
+        );
     });
 });
 
@@ -426,9 +614,21 @@ describe('withoutCommentsOrStrings', () => {
     });
 
     it('reads a line comment right after code, but not a URL or Python division', () => {
-        expect(names('return value;// dashboard total')).toEqual(['return', 'value']);
-        expect(names('fetch(base + http://host)')).toEqual(['fetch', 'base', 'http', 'host']);
-        expect(names('pages = total//size', 'python')).toEqual(['pages', 'total', 'size']);
+        expect(names('return value;// dashboard total')).toEqual([
+            'return',
+            'value',
+        ]);
+        expect(names('fetch(base + http://host)')).toEqual([
+            'fetch',
+            'base',
+            'http',
+            'host',
+        ]);
+        expect(names('pages = total//size', 'python')).toEqual([
+            'pages',
+            'total',
+            'size',
+        ]);
     });
 
     it('ends an unclosed quote at its line', () => {

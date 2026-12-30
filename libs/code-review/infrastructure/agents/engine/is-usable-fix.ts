@@ -145,7 +145,10 @@ function outsideStringLiterals(
 }
 
 /** Drop string-literal CONTENT entirely (kept only for structural scans). */
-function stripStringLiterals(code: string, language: string | undefined): string {
+function stripStringLiterals(
+    code: string,
+    language: string | undefined,
+): string {
     return code
         .split(stringLiteralRegexFor(language))
         .map((chunk, i) => (i % 2 === 1 ? '' : chunk))
@@ -158,7 +161,10 @@ function stripStringLiterals(code: string, language: string | undefined): string
  * (fixing a double space in a user-facing message), not a formatting no-op,
  * so it must not compare equal to the original.
  */
-function normalizeForComparison(code: string, language: string | undefined): string {
+function normalizeForComparison(
+    code: string,
+    language: string | undefined,
+): string {
     return outsideStringLiterals(code.trim(), language, (chunk) =>
         chunk.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n'),
     );
@@ -250,15 +256,58 @@ export function withoutCommentsOrStrings(
  * exact false-positive this file's header says it must avoid.
  *
  * Gated on what can precede a regex literal (assignment, open paren, comma,
- * colon, start of text, or "return") and never a division operand — the
+ * colon, arrow, negation, logical or ternary operator, open bracket or brace,
+ * statement end, start of text, or "return") and never a division operand — the
  * standard regex-vs-divide disambiguation every JS tokenizer needs, so
- * `total / count` is never mistaken for the start of one.
+ * `total / count` is never mistaken for the start of one. A body never starts
+ * with `*`: that is a block comment opener, which must stay visible.
  */
 const REGEX_LITERAL_RE =
-    /(^|[=(,:]|\breturn)(\s*)(\/(?:[^/\\\n]|\\.)+\/[a-z]*)/g;
+    /(^|[=(,:!&|?[;{]|=>|\breturn)(\s*)(\/(?!\*)(?:[^/\\\n]|\\.)+\/[a-z]*)/g;
 
 function stripRegexLiterals(code: string): string {
-    return code.replace(REGEX_LITERAL_RE, (_m, pre: string, ws: string) => pre + ws);
+    return code.replace(
+        REGEX_LITERAL_RE,
+        (_m, pre: string, ws: string) => pre + ws,
+    );
+}
+
+/**
+ * The brackets `code` leaves open or unmatched. `signature` is `null` when
+ * they balance, otherwise "<closers with no opener>|<unclosed openers>" ("|{("
+ * for an open block holding an open call, "}|" for a lone "}"). Two texts with
+ * the same signature are cut in the same place. `mismatched` is true when a
+ * closer meets a NON-empty stack whose top is a different bracket
+ * (`x(})`): that is broken whatever the quoted lines look like, whereas a
+ * closer met with an empty stack is only an orphan the original can share.
+ */
+function bracketImbalance(nonLiteral: string): {
+    signature: string | null;
+    mismatched: boolean;
+} {
+    const closers: Record<string, string> = { '}': '{', ')': '(', ']': '[' };
+    const stack: string[] = [];
+    let orphans = '';
+    let mismatched = false;
+    for (const ch of nonLiteral) {
+        if (ch === '{' || ch === '(' || ch === '[') {
+            stack.push(ch);
+        } else if (ch in closers) {
+            if (stack[stack.length - 1] === closers[ch]) {
+                stack.pop();
+            } else {
+                if (stack.length > 0) {
+                    mismatched = true;
+                }
+                orphans += ch;
+            }
+        }
+    }
+    return {
+        signature:
+            orphans || stack.length > 0 ? `${orphans}|${stack.join('')}` : null,
+        mismatched,
+    };
 }
 
 /**
@@ -280,13 +329,31 @@ function stripRegexLiterals(code: string): string {
  * character is legitimately part of a lifetime marker there and never closes
  * by design (see `STRING_LITERAL_RE_RUST`), so it carries no truncation
  * signal for that language the way it does everywhere else.
+ *
+ * `reference` (the code the fix replaces) only relaxes the bracket check: when
+ * the quoted lines cut a block, the fix inherits that same imbalance, so an
+ * identical signature in `reference` is not a truncation signal. A closer that
+ * mismatches an open bracket (`x(})`) is never excused by `reference`.
  */
-function isStructurallyBroken(code: string, language: string | undefined): boolean {
-    const withoutComments = outsideStringLiterals(code, language, stripComments);
-    // Everything left over after every COMPLETE literal is removed.
-    const nonLiteral = stripRegexLiterals(
-        stripStringLiterals(withoutComments, language),
+function isStructurallyBroken(
+    code: string,
+    language: string | undefined,
+    reference?: string,
+): boolean {
+    const nonLiteralOf = (text: string) =>
+        stripRegexLiterals(
+            stripStringLiterals(
+                outsideStringLiterals(text, language, stripComments),
+                language,
+            ),
+        );
+    const withoutComments = outsideStringLiterals(
+        code,
+        language,
+        stripComments,
     );
+    // Everything left over after every COMPLETE literal is removed.
+    const nonLiteral = nonLiteralOf(code);
 
     // A tail that cannot end a statement in ANY supported language — a bare
     // binary/assignment operator, a dangling "?"/":"/",", or an arrow with
@@ -323,7 +390,9 @@ function isStructurallyBroken(code: string, language: string | undefined): boole
     // "return x and" dangle the same way "return safe default pa" does,
     // just with a keyword instead of an identifier, and every one of these
     // connectors requires an operand after it in every supported language.
-    const returnTailMatch = RETURN_TAIL_WORD_RUN_RE.exec(withoutComments.trimEnd());
+    const returnTailMatch = RETURN_TAIL_WORD_RUN_RE.exec(
+        withoutComments.trimEnd(),
+    );
     if (
         returnTailMatch &&
         (!LOGICAL_CONNECTOR_WORD_RE.test(returnTailMatch[1]) ||
@@ -342,18 +411,34 @@ function isStructurallyBroken(code: string, language: string | undefined): boole
         }
     }
 
-    const closers: Record<string, string> = { '}': '{', ')': '(', ']': '[' };
-    const stack: string[] = [];
-    for (const ch of nonLiteral) {
-        if (ch === '{' || ch === '(' || ch === '[') {
-            stack.push(ch);
-        } else if (ch in closers) {
-            if (stack.pop() !== closers[ch]) {
-                return true;
-            }
-        }
+    // A `/*` that survives comment stripping never closed: applied, it would
+    // comment out the rest of the file. Equal bracket signatures must not
+    // excuse it, unless the replaced lines already carried the same dangling
+    // opener. Only for languages known to have block comments: a file with no
+    // known language (`Dockerfile`, `Makefile`) can hold a `dir/*` glob.
+    const blockCommentLanguage =
+        /^(?:c|c\+\+|cpp|cxx|objective-c|objective-c\+\+|javascript|javascriptreact|js|jsx|typescript|typescriptreact|ts|tsx|java|go|golang|rust|css|scss|php|kotlin|swift|c#|csharp|sql)$/i.test(
+            (language ?? '').trim(),
+        );
+    if (
+        blockCommentLanguage &&
+        nonLiteral.includes('/*') &&
+        (reference === undefined || !nonLiteralOf(reference).includes('/*'))
+    ) {
+        return true;
     }
-    return stack.length > 0;
+
+    const imbalance = bracketImbalance(nonLiteral);
+    if (imbalance.mismatched) {
+        return true;
+    }
+    return (
+        imbalance.signature !== null &&
+        imbalance.signature !==
+            (reference === undefined
+                ? null
+                : bracketImbalance(nonLiteralOf(reference)).signature)
+    );
 }
 
 /**
@@ -407,9 +492,9 @@ function startsWithListMarker(code: string): boolean {
  * before the more involved structural checks run.
  *
  * `language` (the finding's own `CodeSuggestion.language`) is optional and
- * only changes how a single-quote character is read — everything else is
- * language-agnostic by construction. Omitting it is always safe: it just
- * falls back to the general (non-Rust) reading.
+ * controls Rust single-quote handling and enables the dangling block-comment
+ * check only for languages with block comments. An omitted or blank language
+ * skips that check and keeps the general (non-Rust) quote handling.
  */
 export function checkFix(
     existingCode: string | null | undefined,
@@ -435,12 +520,15 @@ export function checkFix(
         return 'empty';
     }
 
-    if (normalizeForComparison(fix, lang) === normalizeForComparison(existing, lang)) {
+    if (
+        normalizeForComparison(fix, lang) ===
+        normalizeForComparison(existing, lang)
+    ) {
         return 'noop-fix';
     }
 
     if (
-        isStructurallyBroken(fix, lang) ||
+        isStructurallyBroken(fix, lang, existing) ||
         looksLikeDiffHunk(fix) ||
         startsWithListMarker(fix)
     ) {
