@@ -177,17 +177,7 @@ func New(c Config) (*Registry, error) {
 	if c.HTTP != nil {
 		client = *c.HTTP
 	}
-	// Go keeps the Authorization header on a redirect to the same host name
-	// on another port: the store drops it for anything but the registry.
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("remotecache: too many redirects")
-		}
-		if !sameHost(req.URL, r.base) {
-			req.Header.Del("Authorization")
-		}
-		return nil
-	}
+	client.CheckRedirect = CheckRedirect
 	r.http = &client
 	if r.maxBytes <= 0 {
 		r.maxBytes = DefaultMaxBytes
@@ -273,6 +263,36 @@ func (r *Registry) request(ctx context.Context, method, path string, body io.Rea
 // sameHost: the credential goes only to the registry, never to where a blob
 // read redirects (an S3-backed registry hands out signed URLs).
 func sameHost(a, b *url.URL) bool { return a.Scheme == b.Scheme && a.Host == b.Host }
+
+// CheckRedirect is the redirect policy of a store's client. The credential
+// stays with the store (Go keeps it on a redirect to the same host name on
+// another port), an HTTPS store never sends the cell to plain HTTP, and no
+// store sends it to the cell's own loopback or link-local addresses.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("remotecache: too many redirects")
+	}
+	base := via[0].URL
+	if base.Scheme == "https" && req.URL.Scheme != "https" {
+		return errors.New("remotecache: redirect from HTTPS to plain HTTP")
+	}
+	if ownAddress(req.URL.Hostname()) && !ownAddress(base.Hostname()) {
+		return errors.New("remotecache: redirect to the cell's own address")
+	}
+	if !sameHost(req.URL, base) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+// ownAddress is a loopback, unspecified or link-local host (cloud metadata is link-local).
+func ownAddress(host string) bool {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast())
+}
 
 func drain(resp *http.Response) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))

@@ -136,6 +136,21 @@ export function coverageEntryOf(params: {
 }
 
 /** `git ls-files -s -z` output → path → blob. */
+/** The empty blob's object id, in SHA-1 and in SHA-256 repositories. */
+const EMPTY_BLOBS = new Set([
+    'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+    '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+]);
+
+/** Tracked files with no content: nothing in them for a lens to read. */
+export function emptyFilesOf(blobs: ReadonlyMap<string, string>): Set<string> {
+    const empty = new Set<string>();
+    for (const [path, object] of blobs) {
+        if (EMPTY_BLOBS.has(object)) empty.add(path);
+    }
+    return empty;
+}
+
 export function parseStagedListing(stdout: string): Map<string, string> {
     const blobs = new Map<string, string>();
     for (const record of stdout.split('\0')) {

@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
 import { toast } from "@components/ui/toaster/use-toast";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-
 import { FixPromptSelectionTooLarge } from "@services/issues/fetch";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { CopyFixPromptButton } from "./copy-fix-prompt-button";
 

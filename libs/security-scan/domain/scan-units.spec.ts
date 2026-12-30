@@ -1,8 +1,11 @@
 import type { SurfaceMap } from './surface/surface.types';
+import type { ScanUnit } from './security-scan.types';
 import {
     heuristicUnits,
     isNonProductionPath,
     languageOf,
+    LEAD_REASON,
+    leadUnits,
     mergeMapPlan,
     withRevisits,
     rankCandidates,
@@ -17,6 +20,74 @@ const surface = (files: SurfaceMap['files']): SurfaceMap => ({
 });
 
 describe('rankCandidates', () => {
+    it('does not rank a route above the others for calling a model', () => {
+        const hit = (file: string, vulnClass: 'llm' | 'injection') => ({
+            file,
+            line: 1,
+            text: '',
+            patternId: 'x',
+            role: 'sink' as const,
+            language: 'typescript',
+            vulnClass,
+        });
+        const ranked = rankCandidates({
+            ...surface({
+                'src/chat.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['llm'],
+                },
+                'src/users.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['injection'],
+                },
+            }),
+            hits: [hit('src/chat.ts', 'llm'), hit('src/users.ts', 'injection')],
+        });
+        expect(ranked.map((c) => c.file)).toEqual([
+            'src/users.ts',
+            'src/chat.ts',
+        ]);
+    });
+
+    it('reads AI features only where a model or MCP call was seen', () => {
+        const ranked = rankCandidates(
+            surface({
+                'src/chat.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['llm'],
+                },
+                'src/routes.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 0,
+                    classes: [],
+                },
+            }),
+            undefined,
+            ['src/chat.ts', 'src/routes.ts', 'src/lib/util.ts'],
+        );
+        const classesOf = (file: string) =>
+            ranked.find((c) => c.file === file)?.classes;
+        expect(classesOf('src/chat.ts')).toContain('llm');
+        expect(classesOf('src/routes.ts')).not.toContain('llm');
+        // A source file the patterns did not map reads every other lens.
+        expect(classesOf('src/lib/util.ts')).toEqual([
+            'authz',
+            'injection',
+            'ssrf',
+            'data_exposure',
+            'secret_identity',
+            'misconfiguration',
+            'resource_exhaustion',
+        ]);
+    });
+
     it('puts outside input meeting a dangerous operation first', () => {
         const ranked = rankCandidates(
             surface({
@@ -195,6 +266,52 @@ describe('mergeMapPlan', () => {
             'misconfiguration',
             'resource_exhaustion',
         ]);
+    });
+
+    it('takes the planner classes on a file the pattern scan saw nothing in', () => {
+        const withSource = rankCandidates(
+            surface({}),
+            Number.POSITIVE_INFINITY,
+            ['app/models.py'],
+        );
+        expect(withSource[0].unknownClasses).toBe(true);
+
+        const units = mergeMapPlan({
+            plan: [
+                {
+                    file: 'app/models.py',
+                    classes: ['data_exposure'],
+                    priority: 40,
+                },
+            ],
+            candidates: withSource,
+            existingFiles: new Set(['app/models.py']),
+            maxUnits: 1,
+        });
+
+        expect(units[0].classes).toEqual(['data_exposure']);
+    });
+
+    it('keeps every class on a file the pattern scan saw nothing in when the planner names none', () => {
+        const withSource = rankCandidates(
+            surface({}),
+            Number.POSITIVE_INFINITY,
+            ['app/models.py'],
+        );
+        const units = mergeMapPlan({
+            plan: [
+                {
+                    file: 'app/models.py',
+                    classes: ['not-a-class'],
+                    priority: 40,
+                },
+            ],
+            candidates: withSource,
+            existingFiles: new Set(['app/models.py']),
+            maxUnits: 1,
+        });
+
+        expect(units[0].classes).toHaveLength(7);
     });
 
     it('lets the planner add a file the pattern scan missed, and says so', () => {
@@ -487,5 +604,105 @@ describe('tooling goes after the production code', () => {
         );
         expect(isNonProductionPath('src/mocks/handlers.ts')).toBe(true);
         expect(isNonProductionPath('evals/pr-risk/run.js')).toBe(true);
+    });
+});
+
+describe('leadUnits', () => {
+    const unit = (
+        n: number | string,
+        over: Partial<ScanUnit> = {},
+    ): ScanUnit => ({
+        id: `u${n}`,
+        file: `src/f${n}.ts`,
+        relatedFiles: [],
+        language: 'typescript',
+        classes: ['authz'],
+        priority: 50,
+        reasons: ['a route'],
+        ...over,
+    });
+    const files = new Set([
+        ...Array.from({ length: 80 }, (_, n) => `src/f${n}.ts`),
+        'src/f1.spec.ts',
+        '.env',
+    ]);
+    const lead = (file: string, vulnClass: any = 'ssrf') => ({
+        file,
+        vulnClass,
+        why: 'fetches a caller URL',
+    });
+    const plan = (n: number) => Array.from({ length: n }, (_, i) => unit(i));
+
+    it('opens one class of one file, tied to where it came from', () => {
+        const units = plan(10);
+        expect(
+            leadUnits({
+                units,
+                from: units[0],
+                leads: [lead('src/f70.ts')],
+                files,
+            }),
+        ).toMatchObject([
+            {
+                file: 'src/f70.ts',
+                relatedFiles: ['src/f0.ts'],
+                classes: ['ssrf'],
+                priority: 50,
+                reasons: [LEAD_REASON, 'fetches a caller URL'],
+            },
+        ]);
+    });
+
+    it.each([
+        ['a file that is not there', lead('src/nope.ts')],
+        ['a way out of the repository', lead('../../etc/passwd')],
+        ['a credential file', lead('.env')],
+        ['a test', lead('src/f1.spec.ts')],
+        ['what an area already reads', lead('src/f3.ts', 'authz')],
+        [
+            'a class the scan does not plan for',
+            lead('src/f70.ts', 'rule_abuse'),
+        ],
+        ['what an earlier scan still covers', lead('src/f60.ts')],
+    ])('opens nothing for %s', (_, l) => {
+        const units = plan(10);
+        const held = new Map([['src/f60.ts', new Set(['ssrf' as const])]]);
+        expect(
+            leadUnits({ units, from: units[0], leads: [l], files, held }),
+        ).toEqual([]);
+    });
+
+    it('holds one in ten of the plan, five at most, across a scan carried on', () => {
+        const leads = [70, 71, 72, 73, 74, 75].map((n) => lead(`src/f${n}.ts`));
+        const small = plan(5);
+        const once = leadUnits({ units: small, from: small[0], leads, files });
+        expect(once).toHaveLength(1);
+        // What is stored and read back still counts.
+        const stored = JSON.parse(JSON.stringify([...small, ...once]));
+        expect(
+            leadUnits({ units: stored, from: small[1], leads, files }),
+        ).toEqual([]);
+        const big = plan(60);
+        expect(
+            leadUnits({ units: big, from: big[0], leads, files }),
+        ).toHaveLength(5);
+    });
+
+    it('follows a trail one step: an area a lead opened opens no other', () => {
+        const units = plan(30);
+        const [opened] = leadUnits({
+            units,
+            from: units[0],
+            leads: [lead('src/f70.ts')],
+            files,
+        });
+        expect(
+            leadUnits({
+                units: [...units, opened],
+                from: opened,
+                leads: [lead('src/f71.ts')],
+                files,
+            }),
+        ).toEqual([]);
     });
 });

@@ -6,7 +6,16 @@ import {
     ResolvedModelPricing,
 } from '@libs/analytics/domain/token-usage/types/pricing.types';
 
-import { ModelPricingInfo, TokenPricingUseCase } from './token-pricing.use-case';
+import {
+    endpointFor,
+    PRICE_VARIES_BY_ROUTE,
+    type ModelEndpoint,
+} from '@libs/analytics/domain/token-usage/model-endpoint';
+
+import {
+    ModelPricingInfo,
+    TokenPricingUseCase,
+} from './token-pricing.use-case';
 
 /**
  * Resolves the current price for a model with a fixed precedence:
@@ -27,6 +36,7 @@ export class PricingResolver {
     async resolve(
         model: string,
         overrides?: ManualPricingOverrides,
+        endpoint: ModelEndpoint = 'direct',
     ): Promise<ResolvedModelPricing> {
         const key = model?.trim() ?? '';
         const manual = overrides?.[key];
@@ -44,7 +54,10 @@ export class PricingResolver {
             };
         }
 
-        const info = await this.tokenPricingUseCase.execute(key);
+        const seller = typeof endpoint === 'object' && endpoint.seller;
+        const info = seller
+            ? await this.tokenPricingUseCase.execute(key, undefined, seller)
+            : await this.tokenPricingUseCase.execute(key);
         const rates = this.toRates(info);
         // The catalog returns an all-zero entry for an unknown model. A real
         // model always charges for input or output, so all-zero ⇒ not found.
@@ -55,6 +68,14 @@ export class PricingResolver {
             source: priced ? 'catalog' : 'none',
             priced,
             rates,
+            ...(priced &&
+                (info.basis === 'estimated' ||
+                    (seller &&
+                        (info.provider !== seller ||
+                            PRICE_VARIES_BY_ROUTE.has(seller))) ||
+                    (endpoint === 'gateway' && info.basis !== 'provider')) && {
+                    estimated: true,
+                }),
         };
     }
 
@@ -71,11 +92,16 @@ export class PricingResolver {
     async resolveMany(
         models: string[],
         overrides?: ManualPricingOverrides,
+        endpoints?: Record<string, ModelEndpoint>,
     ): Promise<ResolvedModelPricing[]> {
         const unique = [
             ...new Set(models.map((m) => m?.trim()).filter(Boolean)),
         ];
-        return Promise.all(unique.map((m) => this.resolve(m, overrides)));
+        return Promise.all(
+            unique.map((m) =>
+                this.resolve(m, overrides, endpointFor(m, endpoints)),
+            ),
+        );
     }
 
     private toRates(info: ModelPricingInfo): ModelTokenRates {

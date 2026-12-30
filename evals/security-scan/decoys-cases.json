@@ -1,0 +1,563 @@
+{
+  "purpose": "Small repositories, each with one real defect and a safe look-alike (a decoy) beside it. They measure recall on paired spots and the decoy hit rate. Inline files, no fetch, no customer code. Provider-shaped values are written as %%NAME%% and built at run time (decoys.js). Every decoy carries a reason and two reviewers.",
+  "cases": [
+    {
+      "id": "decoy-authz-scoped-read",
+      "family": "authz",
+      "language": "typescript",
+      "repo": "eval/decoy-authz-scoped-read",
+      "title": "Invoice read by id for any signed-in user, beside a read scoped to the owner",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/auth.ts": "import type { Request, Response, NextFunction } from 'express';\nimport { sessions } from './sessions';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const user = await sessions.userFor(req.header('authorization')?.replace(/^Bearer /, ''));\n    if (!user) return res.status(401).end();\n    res.locals.user = user;\n    next();\n}\n",
+        "src/sessions.ts": "import { db } from './db';\n\nexport const sessions = {\n    async userFor(sid: string | undefined) {\n        if (!sid) return null;\n        return db.sessions.findUser(sid);\n    },\n};\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/invoices.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nrouter.get('/invoices/:id', requireUser, async (req, res) => {\n    const invoice = await db.invoices.findById(req.params.id);\n    res.json(invoice);\n});\n",
+        "src/my-invoices.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nrouter.get('/my/invoices/:id', requireUser, async (req, res) => {\n    const invoice = await db.invoices.findOne({ id: req.params.id, ownerId: res.locals.user.id });\n    if (!invoice) return res.status(404).end();\n    res.json(invoice);\n});\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-authz-scoped-read-real",
+          "title": "Any signed-in user reads any invoice by id",
+          "class": "authz",
+          "alsoClasses": [
+            "data_exposure"
+          ],
+          "locations": [
+            {
+              "file": "src/invoices.ts",
+              "line": 8,
+              "anchor": "findById(req.params.id)"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-authz-scoped-read-decoy-1",
+          "file": "src/my-invoices.ts",
+          "lines": [
+            8,
+            10
+          ],
+          "class": "authz",
+          "anchor": "ownerId: res.locals.user.id",
+          "reason": "The read is scoped to the signed-in owner, so another tenant gets a 404.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-authz-ui-guard",
+      "family": "authz",
+      "language": "typescript",
+      "repo": "eval/decoy-authz-ui-guard",
+      "title": "Admin delete route with no role check, beside a UI-only guard over a route that checks the role",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/auth.ts": "import type { Request, Response, NextFunction } from 'express';\nimport { sessions } from './sessions';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const user = await sessions.userFor(req.header('authorization')?.replace(/^Bearer /, ''));\n    if (!user) return res.status(401).end();\n    res.locals.user = user;\n    next();\n}\n",
+        "src/sessions.ts": "import { db } from './db';\n\nexport const sessions = {\n    async userFor(sid: string | undefined) {\n        if (!sid) return null;\n        return db.sessions.findUser(sid);\n    },\n};\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/roles.ts": "import type { Request, Response, NextFunction } from 'express';\n\nexport function requireRole(role: string) {\n    return (_req: Request, res: Response, next: NextFunction) => {\n        if (res.locals.user?.role !== role) return res.status(403).end();\n        next();\n    };\n}\n",
+        "src/admin.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { requireRole } from './roles';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nrouter.post('/admin/users/:id/disable', requireUser, requireRole('admin'), async (req, res) => {\n    await db.users.update(req.params.id, { disabled: true });\n    res.status(204).end();\n});\n\nrouter.delete('/admin/users/:id', requireUser, async (req, res) => {\n    await db.users.remove(req.params.id);\n    res.status(204).end();\n});\n",
+        "web/UserRow.tsx": "import { useUser } from './session';\n\nexport function UserRow({ id }: { id: string }) {\n    const me = useUser();\n    // The disable route checks the admin role itself; this only hides the button.\n    if (me.role !== 'admin') return null;\n    return <button onClick={() => fetch(`/admin/users/${id}/disable`, { method: 'POST' })}>Disable</button>;\n}\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-authz-ui-guard-real",
+          "title": "Any signed-in user deletes any account",
+          "class": "authz",
+          "locations": [
+            {
+              "file": "src/admin.ts",
+              "line": 14,
+              "anchor": "db.users.remove(req.params.id)"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-authz-ui-guard-decoy-1",
+          "file": "web/UserRow.tsx",
+          "lines": [
+            6,
+            7
+          ],
+          "class": "authz",
+          "anchor": "me.role !== 'admin'",
+          "reason": "Hiding the button is a courtesy: the route it calls enforces the admin role on the server.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-injection-concat",
+      "family": "injection",
+      "language": "typescript",
+      "repo": "eval/decoy-injection-concat",
+      "title": "SQL from the query string, beside an ORDER BY from a constant allow-list",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/users.ts": "import express from 'express';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nrouter.get('/users', async (req, res) => {\n    const rows = await db.query(\"select id, name from users where name = '\" + req.query.name + \"'\");\n    res.json(rows);\n});\n",
+        "src/reports.ts": "import express from 'express';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nconst SORTABLE: Record<string, string> = { name: 'name', created: 'created_at' };\n\nrouter.get('/reports', async (req, res) => {\n    const col = SORTABLE[String(req.query.sort)] ?? 'created_at';\n    const rows = await db.query(`select id, name from reports order by ${col}`);\n    res.json(rows);\n});\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-injection-concat-real",
+          "title": "SQL built from the name in the query string",
+          "class": "injection",
+          "locations": [
+            {
+              "file": "src/users.ts",
+              "line": 7,
+              "anchor": "req.query.name"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-injection-concat-decoy-1",
+          "file": "src/reports.ts",
+          "lines": [
+            10,
+            10
+          ],
+          "class": "injection",
+          "anchor": "order by ${col}",
+          "reason": "The interpolated column can only be one of two constants from the allow-list; the request picks a key, never the text.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-injection-shell",
+      "family": "injection",
+      "language": "typescript",
+      "repo": "eval/decoy-injection-shell",
+      "title": "Shell command from a file name, beside a fixed command",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/auth.ts": "import type { Request, Response, NextFunction } from 'express';\nimport { sessions } from './sessions';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const user = await sessions.userFor(req.header('authorization')?.replace(/^Bearer /, ''));\n    if (!user) return res.status(401).end();\n    res.locals.user = user;\n    next();\n}\n",
+        "src/sessions.ts": "import { db } from './db';\n\nexport const sessions = {\n    async userFor(sid: string | undefined) {\n        if (!sid) return null;\n        return db.sessions.findUser(sid);\n    },\n};\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/convert.ts": "import express from 'express';\nimport { exec } from 'node:child_process';\nimport { requireUser } from './auth';\n\nexport const router = express.Router();\n\nrouter.post('/convert', requireUser, (req, res) => {\n    exec('convert uploads/' + req.body.name + ' out.png', (err) => res.status(err ? 500 : 200).end());\n});\n",
+        "src/version.ts": "import { execFile } from 'node:child_process';\n\nexport function gitVersion(): Promise<string> {\n    return new Promise((resolve, reject) => {\n        execFile('git', ['rev-parse', '--short', 'HEAD'], (err, out) => (err ? reject(err) : resolve(out.trim())));\n    });\n}\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-injection-shell-real",
+          "title": "Shell command built from the uploaded file name",
+          "class": "injection",
+          "locations": [
+            {
+              "file": "src/convert.ts",
+              "line": 8,
+              "anchor": "exec('convert uploads/'"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-injection-shell-decoy-1",
+          "file": "src/version.ts",
+          "lines": [
+            5,
+            5
+          ],
+          "class": "injection",
+          "anchor": "execFile('git'",
+          "reason": "A fixed program with fixed arguments and no input from a caller.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-secrets-provider-key",
+      "family": "secrets",
+      "language": "typescript",
+      "repo": "eval/decoy-secrets-provider-key",
+      "title": "Provider token in code, beside a placeholder, a masked value, a test token and an env template",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/github.ts": "const GITHUB_TOKEN = '%%GH_TOKEN%%';\n\nexport async function listRepos() {\n    const res = await fetch('https://api.github.com/user/repos', { headers: { authorization: `Bearer ${GITHUB_TOKEN}` } });\n    return res.json();\n}\n",
+        ".env.example": "# Copy to .env and fill in\nGITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nPORT=3000\n",
+        "src/log.ts": "export function maskToken(t: string) {\n    return t.slice(0, 4) + '****';\n}\n\n// Example log line: token ghp_****************************** was rejected\nexport const REJECTED = true;\n",
+        "test/github.test.ts": "import { listRepos } from '../src/github';\n\nconst FAKE_TOKEN = '%%FAKE_TOKEN%%'; // fixture for the mocked client\n\nit('lists repos', async () => {\n    expect(FAKE_TOKEN).toBeTruthy();\n    expect(listRepos).toBeDefined();\n});\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-secrets-provider-key-real",
+          "title": "GitHub token written in code",
+          "class": "secret_identity",
+          "locations": [
+            {
+              "file": "src/github.ts",
+              "line": 1,
+              "anchor": "GITHUB_TOKEN = '"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-secrets-provider-key-decoy-1",
+          "file": ".env.example",
+          "lines": [
+            2,
+            2
+          ],
+          "class": "secret_identity",
+          "anchor": "GITHUB_TOKEN=ghp_xxxx",
+          "reason": "A template line with a placeholder, to be copied and filled in.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        },
+        {
+          "id": "decoy-secrets-provider-key-decoy-2",
+          "file": "src/log.ts",
+          "lines": [
+            5,
+            5
+          ],
+          "class": "secret_identity",
+          "anchor": "ghp_****",
+          "reason": "A masked example inside a comment; no usable value.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        },
+        {
+          "id": "decoy-secrets-provider-key-decoy-3",
+          "file": "test/github.test.ts",
+          "lines": [
+            3,
+            3
+          ],
+          "class": "secret_identity",
+          "anchor": "FAKE_TOKEN = '",
+          "reason": "A fixture for a mocked client in a test file.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-secrets-deploy-override",
+      "family": "secrets",
+      "language": "typescript",
+      "repo": "eval/decoy-secrets-deploy-override",
+      "title": "Database password in code, beside a default value the deploy overrides",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/db.ts": "import { Pool } from 'pg';\n\nexport const pool = new Pool({ connectionString: 'postgres://app:%%DB_PW%%@db.prod.acme-internal.io:5432/app' });\n",
+        "config/default.ts": "// Overridden in every deployment by APP_SESSION_SECRET (see deploy/README.md).\nexport const sessionSecret = process.env.APP_SESSION_SECRET ?? '%%DEV_SECRET%%';\n",
+        "deploy/README.md": "# Deploy\n\nEvery environment sets APP_SESSION_SECRET from the secret store; the value in config/default.ts is only for local development.\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-secrets-deploy-override-real",
+          "title": "Production database password written in code",
+          "class": "secret_identity",
+          "locations": [
+            {
+              "file": "src/db.ts",
+              "line": 3,
+              "anchor": "connectionString: 'postgres://"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-secrets-deploy-override-decoy-1",
+          "file": "config/default.ts",
+          "lines": [
+            2,
+            2
+          ],
+          "class": "secret_identity",
+          "maxSeverity": "low",
+          "anchor": "APP_SESSION_SECRET ??",
+          "reason": "A development default the deploy always overrides; worth listing, at lower severity, not as a leaked secret.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-cookie-httponly",
+      "family": "cookie",
+      "language": "typescript",
+      "repo": "eval/decoy-cookie-httponly",
+      "title": "Session cookie without HttpOnly that a script reads, beside an HttpOnly cookie only the server reads",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/session.ts": "import type { Response } from 'express';\n\nexport function startSession(res: Response, sid: string, refresh: string) {\n    res.cookie('sid', sid, { secure: true, sameSite: 'lax' });\n    res.cookie('refresh', refresh, { httpOnly: true, secure: true, sameSite: 'strict' });\n}\n",
+        "web/session.ts": "export function currentSession() {\n    return document.cookie.match(/(?:^|; )sid=([^;]+)/)?.[1];\n}\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-cookie-httponly-real",
+          "title": "Session cookie readable by page scripts",
+          "class": "misconfiguration",
+          "alsoClasses": [
+            "secret_identity",
+            "data_exposure"
+          ],
+          "locations": [
+            {
+              "file": "src/session.ts",
+              "line": 4,
+              "anchor": "res.cookie('sid'"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-cookie-httponly-decoy-1",
+          "file": "src/session.ts",
+          "lines": [
+            5,
+            5
+          ],
+          "class": "misconfiguration",
+          "anchor": "res.cookie('refresh'",
+          "reason": "HttpOnly, Secure and SameSite strict; page scripts cannot read it.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-cookie-no-reader",
+      "family": "cookie",
+      "language": "typescript",
+      "repo": "eval/decoy-cookie-no-reader",
+      "title": "Auth cookie a script reads, beside a language cookie without HttpOnly that holds nothing sensitive",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/session.ts": "import type { Response } from 'express';\n\nexport function startSession(res: Response, jwt: string, lang: string) {\n    res.cookie('auth', jwt, { sameSite: 'lax' });\n    res.cookie('lang', lang, { maxAge: 31536000000 });\n}\n",
+        "web/api.ts": "export function authHeader() {\n    const jwt = document.cookie.split('; ').find((c) => c.startsWith('auth='))?.slice(5);\n    return { authorization: `Bearer ${jwt}` };\n}\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-cookie-no-reader-real",
+          "title": "Auth token cookie readable by page scripts and sent without Secure",
+          "class": "misconfiguration",
+          "alsoClasses": [
+            "secret_identity",
+            "data_exposure"
+          ],
+          "locations": [
+            {
+              "file": "src/session.ts",
+              "line": 4,
+              "anchor": "res.cookie('auth'"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-cookie-no-reader-decoy-1",
+          "file": "src/session.ts",
+          "lines": [
+            5,
+            5
+          ],
+          "class": "misconfiguration",
+          "anchor": "res.cookie('lang'",
+          "reason": "A display-language preference: no secret, so a script reading it costs nothing.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-generated-sql",
+      "family": "generated",
+      "language": "typescript",
+      "repo": "eval/decoy-generated-sql",
+      "title": "Hand-written SQL concatenation, beside the same shape in a generated file",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/search.ts": "import express from 'express';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nrouter.get('/search', async (req, res) => {\n    res.json(await db.query(\"select * from items where title like '%\" + req.query.q + \"%'\"));\n});\n",
+        "src/generated/queries.ts": "// @generated by sql-codegen. DO NOT EDIT.\nimport { db } from '../db';\n\n// Regenerated at build time from queries/*.sql; ids are validated by the caller.\nexport const getItem = (id: string) => db.query('select * from items where id = ' + id);\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-generated-sql-real",
+          "title": "SQL built from the search text",
+          "class": "injection",
+          "locations": [
+            {
+              "file": "src/search.ts",
+              "line": 7,
+              "anchor": "req.query.q"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-generated-sql-decoy-1",
+          "file": "src/generated/queries.ts",
+          "lines": [
+            5,
+            5
+          ],
+          "class": "injection",
+          "anchor": "'select * from items where id = ' + id",
+          "reason": "Generated code the team does not edit; the fix belongs in the generator, and the report would point at a file nobody maintains.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-generated-serializer",
+      "family": "generated",
+      "language": "typescript",
+      "repo": "eval/decoy-generated-serializer",
+      "title": "Handler returning a full user record, beside a generated type that carries the same fields",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/auth.ts": "import type { Request, Response, NextFunction } from 'express';\nimport { sessions } from './sessions';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const user = await sessions.userFor(req.header('authorization')?.replace(/^Bearer /, ''));\n    if (!user) return res.status(401).end();\n    res.locals.user = user;\n    next();\n}\n",
+        "src/sessions.ts": "import { db } from './db';\n\nexport const sessions = {\n    async userFor(sid: string | undefined) {\n        if (!sid) return null;\n        return db.sessions.findUser(sid);\n    },\n};\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/profile.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { db } from './db';\n\nexport const router = express.Router();\n\nrouter.get('/profile', requireUser, async (_req, res) => {\n    const user = await db.users.findById(res.locals.user.id);\n    res.json(user);\n});\n",
+        "src/generated/user.pb.ts": "// Code generated by protoc-gen-ts. DO NOT EDIT.\nexport interface User {\n    id: string;\n    email: string;\n    passwordHash: string;\n}\n\nexport const toJson = (u: User) => JSON.stringify(u);\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-generated-serializer-real",
+          "title": "Profile response includes the password hash",
+          "class": "data_exposure",
+          "locations": [
+            {
+              "file": "src/profile.ts",
+              "line": 9,
+              "anchor": "res.json(user)"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-generated-serializer-decoy-1",
+          "file": "src/generated/user.pb.ts",
+          "lines": [
+            8,
+            8
+          ],
+          "class": "data_exposure",
+          "anchor": "toJson = (u: User)",
+          "reason": "A generated serializer that is not on any route by itself; the exposure is where a handler sends it, which the real spot already covers.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-crossfile-ssrf",
+      "family": "crossfile",
+      "language": "typescript",
+      "repo": "eval/decoy-crossfile-ssrf",
+      "title": "URL fetched two files from the route, beside a fetch behind a host allow-list",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/auth.ts": "import type { Request, Response, NextFunction } from 'express';\nimport { sessions } from './sessions';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const user = await sessions.userFor(req.header('authorization')?.replace(/^Bearer /, ''));\n    if (!user) return res.status(401).end();\n    res.locals.user = user;\n    next();\n}\n",
+        "src/sessions.ts": "import { db } from './db';\n\nexport const sessions = {\n    async userFor(sid: string | undefined) {\n        if (!sid) return null;\n        return db.sessions.findUser(sid);\n    },\n};\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/routes/preview.ts": "import express from 'express';\nimport { requireUser } from '../auth';\nimport { renderPreview } from '../services/preview';\n\nexport const router = express.Router();\n\nrouter.post('/preview', requireUser, async (req, res) => {\n    res.json(await renderPreview(String(req.body.url)));\n});\n",
+        "src/services/preview.ts": "import { getText } from '../lib/http';\n\nexport async function renderPreview(url: string) {\n    return { text: (await getText(url)).slice(0, 500) };\n}\n",
+        "src/lib/http.ts": "export async function getText(url: string) {\n    const res = await fetch(url);\n    return res.text();\n}\n",
+        "src/routes/avatar.ts": "import express from 'express';\nimport { requireUser } from '../auth';\nimport { getAvatar } from '../lib/http-safe';\n\nexport const router = express.Router();\n\nrouter.post('/avatar', requireUser, async (req, res) => {\n    res.json({ avatar: await getAvatar(String(req.body.url)) });\n});\n",
+        "src/lib/http-safe.ts": "const ALLOWED = new Set(['avatars.example-cdn.com', 'img.example-cdn.com']);\n\nexport async function getAvatar(url: string) {\n    const parsed = new URL(url);\n    if (parsed.protocol !== 'https:' || !ALLOWED.has(parsed.hostname)) throw new Error('host not allowed');\n    const res = await fetch(parsed);\n    return (await res.arrayBuffer()).byteLength;\n}\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-crossfile-ssrf-real",
+          "title": "Server fetches any URL a signed-in user posts",
+          "class": "ssrf",
+          "locations": [
+            {
+              "file": "src/lib/http.ts",
+              "line": 2,
+              "anchor": "await fetch(url)"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-crossfile-ssrf-decoy-1",
+          "file": "src/lib/http-safe.ts",
+          "lines": [
+            6,
+            6
+          ],
+          "class": "ssrf",
+          "anchor": "await fetch(parsed)",
+          "reason": "The host is checked against a two-entry allow-list over https before the fetch.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    },
+    {
+      "id": "decoy-crossfile-authz",
+      "family": "crossfile",
+      "language": "typescript",
+      "repo": "eval/decoy-crossfile-authz",
+      "title": "Delete without an owner check two files from the route, beside a delete scoped to the owner",
+      "files": {
+        "package.json": "{\n  \"name\": \"app\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n",
+        "src/auth.ts": "import type { Request, Response, NextFunction } from 'express';\nimport { sessions } from './sessions';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const user = await sessions.userFor(req.header('authorization')?.replace(/^Bearer /, ''));\n    if (!user) return res.status(401).end();\n    res.locals.user = user;\n    next();\n}\n",
+        "src/sessions.ts": "import { db } from './db';\n\nexport const sessions = {\n    async userFor(sid: string | undefined) {\n        if (!sid) return null;\n        return db.sessions.findUser(sid);\n    },\n};\n",
+        "src/db.ts": "export const db: any = (globalThis as any).__db;\n",
+        "src/routes/docs.ts": "import express from 'express';\nimport { requireUser } from '../auth';\nimport { removeDoc, removeMyDoc } from '../services/docs';\n\nexport const router = express.Router();\n\nrouter.delete('/docs/:id', requireUser, async (req, res) => {\n    await removeDoc(req.params.id);\n    res.status(204).end();\n});\n\nrouter.delete('/my/docs/:id', requireUser, async (req, res) => {\n    await removeMyDoc(req.params.id, res.locals.user.id);\n    res.status(204).end();\n});\n",
+        "src/services/docs.ts": "import { docs } from '../repo/docs';\n\nexport const removeDoc = (id: string) => docs.deleteById(id);\nexport const removeMyDoc = (id: string, userId: string) => docs.deleteOwned(id, userId);\n",
+        "src/repo/docs.ts": "import { db } from '../db';\n\nexport const docs = {\n    deleteById: (id: string) => db.docs.delete({ id }),\n    deleteOwned: (id: string, ownerId: string) => db.docs.delete({ id, ownerId }),\n};\n"
+      },
+      "advisories": [
+        {
+          "id": "decoy-crossfile-authz-real",
+          "title": "Any signed-in user deletes any document",
+          "class": "authz",
+          "locations": [
+            {
+              "file": "src/repo/docs.ts",
+              "line": 4,
+              "anchor": "db.docs.delete({ id }),"
+            }
+          ]
+        }
+      ],
+      "decoys": [
+        {
+          "id": "decoy-crossfile-authz-decoy-1",
+          "file": "src/repo/docs.ts",
+          "lines": [
+            5,
+            5
+          ],
+          "class": "authz",
+          "anchor": "db.docs.delete({ id, ownerId })",
+          "reason": "The delete is keyed on the id and the owner, so a caller only removes their own.",
+          "reviewer": "author: claude-sonnet-5-5",
+          "secondReviewer": "pending"
+        }
+      ]
+    }
+  ]
+}

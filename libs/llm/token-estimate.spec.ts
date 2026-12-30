@@ -356,6 +356,24 @@ describe('estimateTextTokens — memo bounds', () => {
         );
     });
 
+    it('keeps thousands of messages counted, so concurrent agent loops do not evict each other', () => {
+        const encode = jest.fn().mockReturnValue([1]);
+        withFreshModule(
+            (getEncoding) =>
+                getEncoding.mockReturnValue({ encode_ordinary: encode }),
+            ({ estimateTextTokens }) => {
+                // 5,000 distinct messages, short and digested ones: 50 scans
+                // of 4 lenses of ~25 messages, re-measured on the next step.
+                const texts = Array.from({ length: 5_000 }, (_, i) =>
+                    i % 2 ? `msg ${i}` : `${i} ${'tool result '.repeat(40)}`,
+                );
+                texts.forEach((t) => estimateTextTokens(t));
+                texts.forEach((t) => estimateTextTokens(t));
+                expect(encode).toHaveBeenCalledTimes(5_000);
+            },
+        );
+    });
+
     it('reads a text of exactly 200,000 chars from the memo it was written to', () => {
         const encode = jest.fn().mockReturnValue([1]);
         withFreshModule(

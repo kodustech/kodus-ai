@@ -125,6 +125,52 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             }
         });
 
+        it('names the organization whose people were on an email domain first', async () => {
+            if (!canRun) return;
+            const domain = `${randomUUID()}.example`;
+            const [removedOrg, firstOrg, laterOrg] = [
+                randomUUID(),
+                randomUUID(),
+                randomUUID(),
+            ];
+            for (const uuid of [removedOrg, firstOrg, laterOrg]) {
+                await dataSource
+                    .getRepository(OrganizationModel)
+                    .insert({ uuid, name: `it-${uuid}`, tenantName: uuid });
+                createdOrganizations.push(uuid);
+            }
+            const join = async (
+                organization: string,
+                email: string,
+                day: number,
+                status = STATUS.ACTIVE,
+            ) => {
+                const uuid = randomUUID();
+                await dataSource.getRepository(UserModel).insert({
+                    uuid,
+                    email,
+                    password: 'not-a-real-hash',
+                    status,
+                    organization: { uuid: organization },
+                    createdAt: new Date(Date.UTC(2026, 0, day)),
+                });
+                created.push(uuid);
+            };
+            await join(laterOrg, `a@${domain}`, 3);
+            await join(firstOrg, `B@${domain.toUpperCase()}`, 2);
+            await join(removedOrg, `c@${domain}`, 1, STATUS.REMOVED);
+
+            expect(
+                await repository.findFirstOrganizationIdByEmailDomain(domain),
+            ).toBe(firstOrg);
+            // Another domain that only ends the same way is another domain.
+            expect(
+                await repository.findFirstOrganizationIdByEmailDomain(
+                    domain.slice(1),
+                ),
+            ).toBeUndefined();
+        });
+
         // AcceptUserInvitationUseCase: the filter names the status it changes.
         it('returns the updated user when the filter matches a column the update changes', async () => {
             if (!canRun) return;

@@ -1,28 +1,40 @@
 "use client";
 
+import { useId } from "react";
+import { Switch } from "@components/ui/switch";
 import { isTeamsOrEnterprisePlan } from "src/features/ee/byok/_utils";
 import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
 
 export const IncludeLinkedRepositories = ({
+    code,
     checked,
     disabled,
     onChange,
 }: {
+    code: boolean;
     checked: boolean;
     disabled: boolean;
     onChange: (checked: boolean) => void;
 }) => {
+    const id = useId();
     const { license } = useSubscriptionContext();
     if (!isTeamsOrEnterprisePlan(license)) return null;
     return (
-        <label className="flex items-center gap-2 text-sm">
-            <input
-                type="checkbox"
+        <div className="flex items-center gap-2.5">
+            <Switch
+                id={id}
+                size="sm"
                 checked={checked}
                 disabled={disabled}
-                onChange={(event) => onChange(event.target.checked)}
+                onCheckedChange={onChange}
             />
-            Review RabbitMQ contracts in linked repositories
-        </label>
+            <label
+                htmlFor={id}
+                className="text-text-secondary cursor-pointer text-sm">
+                {code
+                    ? "Read linked repositories while auditing"
+                    : "Include linked repositories in inventory"}
+            </label>
+        </div>
     );
 };

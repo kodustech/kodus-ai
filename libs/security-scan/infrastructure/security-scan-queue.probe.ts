@@ -13,6 +13,12 @@ export interface ISecurityScanQueueProbe {
      * queue does not exist (no worker has declared it) or the broker is off.
      */
     consumerCount(): Promise<number | null>;
+    /**
+     * Messages waiting in the security-scan queue for a worker: not those a
+     * worker holds, nor those waiting to be retried. `null` as for
+     * consumerCount.
+     */
+    readyCount(): Promise<number | null>;
 }
 
 /**
@@ -24,6 +30,17 @@ export interface ISecurityScanQueueProbe {
 @Injectable()
 export class SecurityScanQueueProbe implements ISecurityScanQueueProbe {
     async consumerCount(): Promise<number | null> {
+        return (await this.checkQueue())?.consumerCount ?? null;
+    }
+
+    async readyCount(): Promise<number | null> {
+        return (await this.checkQueue())?.messageCount ?? null;
+    }
+
+    private async checkQueue(): Promise<{
+        consumerCount: number;
+        messageCount: number;
+    } | null> {
         if (process.env.API_RABBITMQ_ENABLED === 'false') {
             return null;
         }
@@ -35,10 +52,7 @@ export class SecurityScanQueueProbe implements ISecurityScanQueueProbe {
             const channel = await connection.createChannel();
             channel.on('error', () => undefined);
             try {
-                const { consumerCount } = await channel.checkQueue(
-                    SECURITY_SCAN_JOB_QUEUE,
-                );
-                return consumerCount;
+                return await channel.checkQueue(SECURITY_SCAN_JOB_QUEUE);
             } catch (error: any) {
                 if (error?.code === 404) {
                     return null;

@@ -1,11 +1,15 @@
 import type { BaseUsageContract } from '@libs/analytics/domain/token-usage/types/tokenUsage.types';
+import {
+    endpointsByModel,
+    type ModelEndpoint,
+} from '@libs/analytics/domain/token-usage/model-endpoint';
 import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
 import { kodusUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
 import { BYOKConfig, isByokConfig } from '@libs/llm/byok-config';
 
 // OpenAI-compatible customer endpoints can use the full Fireworks ID too.
 // Only carry routing metadata into analytics, never the credential contents.
-export function legacyRoutes(config?: BYOKConfig | null) {
+export function legacyRoutes(config?: BYOKConfig | null): LegacyRoutes {
     const gatewayIds: string[] = [];
     const slots: { model: string; credentialId: string }[] = [];
     if (isByokConfig(config)) {
@@ -17,10 +21,20 @@ export function legacyRoutes(config?: BYOKConfig | null) {
                 slots.push({ model, credentialId: slot.credentialId });
         }
     }
-    return { gatewayIds, slots };
+    const endpoints = endpointsByModel(config);
+    return {
+        gatewayIds,
+        slots,
+        ...(Object.keys(endpoints).length > 0 && { endpoints }),
+    };
 }
 
-export type LegacyRoutes = ReturnType<typeof legacyRoutes>;
+export type LegacyRoutes = {
+    gatewayIds: string[];
+    slots: { model: string; credentialId: string }[];
+    /** Models not billed by their own provider (endpointsByModel). */
+    endpoints?: Record<string, ModelEndpoint>;
+};
 
 // Prefer stamped IDs. When multiple credentials share one aggregate, only
 // attribute the entire unreceipted amount if every source is Kodus.
@@ -52,7 +66,11 @@ export function withReceiptEvidence(
     const gatewayIds = new Set(routes?.gatewayIds);
     for (const row of rows)
         if (row.credentialId && row.kodusCost) gatewayIds.add(row.credentialId);
-    return { gatewayIds: [...gatewayIds], slots: routes?.slots ?? [] };
+    return {
+        gatewayIds: [...gatewayIds],
+        slots: routes?.slots ?? [],
+        ...(routes?.endpoints && { endpoints: routes.endpoints }),
+    };
 }
 
 // Apply the wallet's fallback only when the stamped credential proves

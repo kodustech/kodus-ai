@@ -162,7 +162,11 @@ describe('dev Runtime material in the compose files', () => {
         // /certs: the API (openbao/api.env and the files it names), the hub, the worker and the fleet (container.env, fleet.env, pools/)
         // and the preview edge (preview.env). The evidence bucket init and the product's workers read no certificate.
         expect(naming('.runtime-certs')).toEqual(['kodus-api', 'runtime-fleet', 'runtime-hub', 'runtime-preview-edge', 'runtime-worker']);
-        expect(servicesWith(compose, (s) => reach(s, '.runtime-certs').named.length > 0)).toEqual(naming('.runtime-certs'));
+        // The deep scan worker reads its own AppRole, from a part of it that holds nothing else.
+        const deepScan = naming('.runtime-certs', '.runtime-certs/openbao-deep-scan');
+        expect(deepScan).toEqual(['worker-security-scan']);
+        expect(reach(compose.services['worker-security-scan'], '.runtime-certs').named).toEqual(['.runtime-certs/openbao-deep-scan:/certs/openbao-deep-scan']);
+        expect(servicesWith(compose, (s) => reach(s, '.runtime-certs').named.length > 0)).toEqual([...naming('.runtime-certs'), ...deepScan].sort());
     });
 
     it('the isolated test stack names neither directory', () => {

@@ -55,17 +55,71 @@ export function authorizationServerMetadataUrls(issuer: string): string[] {
 
 const logger = new Logger('OAuthDiscovery');
 
+/** How long one OAuth request, a token refresh included, may take. */
+export const OAUTH_REFRESH_TIMEOUT_MS = 15_000;
+/** How long discovery may take over all the metadata URLs it tries. */
+export const OAUTH_DISCOVERY_TIMEOUT_MS = 30_000;
+/** OAuth metadata and token answers are a few KB of JSON. */
+export const OAUTH_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/**
+ * One request to an OAuth server: bounded in time from start to end and in
+ * size. A request that got no answer throws a reason of ours and the error
+ * code: the HTTP client's own error carries the whole request, and its message
+ * can name addresses.
+ */
+async function askOAuthServer<T>(
+    send: (bounds: {
+        timeout: number;
+        signal: AbortSignal;
+        maxContentLength: number;
+    }) => Promise<AxiosResponse<T>>,
+    deadline?: AbortSignal,
+): Promise<AxiosResponse<T>> {
+    const ownTime = AbortSignal.timeout(OAUTH_REFRESH_TIMEOUT_MS);
+    const signal = deadline ? AbortSignal.any([deadline, ownTime]) : ownTime;
+    try {
+        return await send({
+            timeout: OAUTH_REFRESH_TIMEOUT_MS,
+            signal,
+            maxContentLength: OAUTH_MAX_RESPONSE_BYTES,
+        });
+    } catch (error) {
+        const { config, code, message } = error as {
+            config?: unknown;
+            code?: string;
+            message?: string;
+        };
+        if (!config && !signal.aborted) throw error;
+        throw Object.assign(
+            new Error(
+                signal.aborted
+                    ? 'The OAuth server took too long to answer'
+                    : message?.startsWith('maxContentLength')
+                      ? 'The OAuth server sent an answer that is too large'
+                      : 'The OAuth server could not be reached',
+            ),
+            { code },
+        );
+    }
+}
+
 export async function discoverOAuth(baseUrl: string) {
     let rsMetadataUrl = buildWellKnownUrl(baseUrl, 'oauth-protected-resource');
     // Every URL below comes from the org's server or from what it answered:
     // each request is judged by the address it dials (integrationRequestGuard).
-    let rsResp = await axios.get<OAuthProtectedResourceMetadata>(
-        rsMetadataUrl,
-        {
-            validateStatus: () => true,
-            ...integrationRequestGuard(rsMetadataUrl),
-        },
-    );
+    const deadline = AbortSignal.timeout(OAUTH_DISCOVERY_TIMEOUT_MS);
+    const read = <T>(url: string) =>
+        askOAuthServer<T>(
+            (bounds) =>
+                axios.get<T>(url, {
+                    validateStatus: () => true,
+                    ...bounds,
+                    ...integrationRequestGuard(url),
+                }),
+            deadline,
+        );
+    let rsResp = await read<OAuthProtectedResourceMetadata>(rsMetadataUrl);
     if (rsResp.status >= 400) {
         logger.warn(
             `Error accessing ${rsMetadataUrl}, status: ${rsResp.status}, attempting with root url`,
@@ -76,10 +130,7 @@ export async function discoverOAuth(baseUrl: string) {
             'oauth-protected-resource',
         );
 
-        rsResp = await axios.get(rsMetadataUrl, {
-            validateStatus: () => true,
-            ...integrationRequestGuard(rsMetadataUrl),
-        });
+        rsResp = await read<OAuthProtectedResourceMetadata>(rsMetadataUrl);
 
         if (rsResp.status >= 400) {
             logger.warn(
@@ -110,10 +161,7 @@ export async function discoverOAuth(baseUrl: string) {
     ].filter(Boolean);
     let asResp: AxiosResponse<OAuthAuthorizationServerMetadata> | undefined;
     for (const url of issuers.flatMap(authorizationServerMetadataUrls)) {
-        const resp = await axios.get<OAuthAuthorizationServerMetadata>(url, {
-            validateStatus: () => true,
-            ...integrationRequestGuard(url),
-        });
+        const resp = await read<OAuthAuthorizationServerMetadata>(url);
         if (resp.status < 400) {
             asResp = resp;
             break;
@@ -150,11 +198,14 @@ export async function registerOauthClient(
         ...(oauthScopes?.length > 0 ? { scope: oauthScopes.join(' ') } : {}),
     };
 
-    const regResp = await axios.post(registrationEndpoint, registrationBody, {
-        headers: { 'Content-Type': 'application/json' },
-        validateStatus: () => true,
-        ...integrationRequestGuard(registrationEndpoint),
-    });
+    const regResp = await askOAuthServer((bounds) =>
+        axios.post(registrationEndpoint, registrationBody, {
+            headers: { 'Content-Type': 'application/json' },
+            validateStatus: () => true,
+            ...bounds,
+            ...integrationRequestGuard(registrationEndpoint),
+        }),
+    );
 
     if (regResp.status >= 400) {
         throw new Error(
@@ -333,25 +384,28 @@ export async function exchangeCodeForTokens(
     } = params;
 
     const exchange = (withResource: boolean) =>
-        axios.post(
-            endpoint,
-            new URLSearchParams({
-                client_id: clientId,
-                ...(clientSecret ? { client_secret: clientSecret } : {}),
-                grant_type: 'authorization_code',
-                code,
-                redirect_uri: redirectUri,
-                code_verifier: codeVerifier,
-                ...(withResource ? { resource } : {}),
-                state,
-            }).toString(),
-            {
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
+        askOAuthServer((bounds) =>
+            axios.post(
+                endpoint,
+                new URLSearchParams({
+                    client_id: clientId,
+                    ...(clientSecret ? { client_secret: clientSecret } : {}),
+                    grant_type: 'authorization_code',
+                    code,
+                    redirect_uri: redirectUri,
+                    code_verifier: codeVerifier,
+                    ...(withResource ? { resource } : {}),
+                    state,
+                }).toString(),
+                {
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                    },
+                    validateStatus: () => true,
+                    ...bounds,
+                    ...integrationRequestGuard(endpoint),
                 },
-                validateStatus: () => true,
-                ...integrationRequestGuard(endpoint),
-            },
+            ),
         );
 
     let tokenResp = await exchange(true);
@@ -375,9 +429,6 @@ export async function exchangeCodeForTokens(
 
     return parsedTokens;
 }
-
-/** How long a token refresh may take before it counts as failed. */
-export const OAUTH_REFRESH_TIMEOUT_MS = 15_000;
 
 /**
  * Whether `checkAndRefreshOAuth` would call the token endpoint: there is a
@@ -423,14 +474,16 @@ export async function checkAndRefreshOAuth(
 
         // Bounded: a refresh runs while the grant's refresh lock is held, and
         // a token endpoint that never answers would hold it for good.
-        const tokenResp = await axios.post(endpoint, body.toString(), {
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            timeout: OAUTH_REFRESH_TIMEOUT_MS,
-            validateStatus: () => true,
-            ...integrationRequestGuard(endpoint),
-        });
+        const tokenResp = await askOAuthServer((bounds) =>
+            axios.post(endpoint, body.toString(), {
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                validateStatus: () => true,
+                ...bounds,
+                ...integrationRequestGuard(endpoint),
+            }),
+        );
 
         // RFC 6749 §5.2: `invalid_grant` is the answer for a refresh token that
         // is revoked or expired; only a new authorization fixes that. Other

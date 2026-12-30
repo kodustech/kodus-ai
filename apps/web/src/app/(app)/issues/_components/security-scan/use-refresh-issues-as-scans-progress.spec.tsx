@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
+import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
 
 import { useRefreshIssuesAsScansProgress } from "./use-refresh-issues-as-scans-progress";
 
@@ -14,10 +14,13 @@ const scan = (uuid: string, status: string, created = 0) =>
 
 function hookWith(queryClient: QueryClient) {
     const wrapper = ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        <QueryClientProvider client={queryClient}>
+            {children}
+        </QueryClientProvider>
     );
     return renderHook(
-        ({ scans }: { scans: any[] }) => useRefreshIssuesAsScansProgress(scans, true),
+        ({ scans }: { scans: any[] }) =>
+            useRefreshIssuesAsScansProgress(scans, true),
         { wrapper, initialProps: { scans: [] as any[] } },
     );
 }

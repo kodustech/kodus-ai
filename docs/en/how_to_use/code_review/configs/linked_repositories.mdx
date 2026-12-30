@@ -16,7 +16,7 @@ import { FeatureBadge } from "/snippets/feature-badge.jsx";
 
 Linked Repositories let Kody read other repositories of your organization as **read-only context** while reviewing a pull request. Without it, the review sees exactly one thing: the repository under review, checked out at the PR's head. Anything that lives in another repository — a service you call, a library you import — is invisible.
 
-Link up to three connected repositories per review repository.
+Link up to ten connected repositories. A code review reads the first three in the list; a security scan with linked repositories turned on can read all of them.
 
 Links are directional and configured per repository. Linking `frontend → backend-api` gives Kody access to `backend-api` when it reviews `frontend`. Add the reverse link if both repositories need the check.
 
@@ -87,7 +87,7 @@ The first two are the feature working as designed. To confirm a link is wired co
 
 <Info>
 - Only repositories **already connected to the same Kodus organization** can be linked (Kody reuses your existing Git integration — no extra tokens).
-- Up to **3 linked repositories** per repository. In `kodus-config.yml`, entries after the third are dropped.
+- Up to **10 linked repositories** per repository. Code reviews read the **first 3** in the list, so put the ones that matter most for reviews first. Security scans can read all 10.
 - Access is read-only. Kody never pushes to, comments on, or modifies a linked repository.
 - If a linked repository can't be fetched (permissions, timeout), the review continues normally without it.
 </Info>

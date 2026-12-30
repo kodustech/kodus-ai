@@ -46,6 +46,11 @@ export interface ResolvedModelPricing {
     model: string;
     source: PricingSource;
     priced: boolean;
+    /**
+     * The rates are a guess: Kodus does not know what this customer's provider
+     * charges for the model. Shown as an estimate, never as the price.
+     */
+    estimated?: boolean;
     rates: ModelTokenRates;
     /**
      * The catalog's rates for this model, independent of any active manual
@@ -54,4 +59,6 @@ export interface ResolvedModelPricing {
      * GetSpendLimitConfigUseCase, not the resolver.
      */
     catalogRates?: ModelTokenRates;
+    /** Those catalog rates are an estimate (see `estimated`). */
+    catalogEstimated?: boolean;
 }

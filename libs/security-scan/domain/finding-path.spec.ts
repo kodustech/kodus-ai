@@ -28,7 +28,12 @@ describe('admitFindingPath', () => {
 
     it('never matches a relative path to another file by its tail', () => {
         // The model wrote api/ for app/: not the root views.py.
-        expect(admitFindingPath('api/views.py', new Set(['app/views.py', 'views.py']))).toEqual({
+        expect(
+            admitFindingPath(
+                'api/views.py',
+                new Set(['app/views.py', 'views.py']),
+            ),
+        ).toEqual({
             rejected: 'missing',
         });
     });

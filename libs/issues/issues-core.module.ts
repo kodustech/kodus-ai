@@ -24,6 +24,8 @@ import { OrganizationModule } from '@libs/organization/modules/organization.modu
 import { GlobalCacheModule } from '@libs/core/cache/cache.module';
 import { LicenseModule } from '@libs/ee/license/license.module';
 import { PermissionValidationModule } from '@libs/ee/shared/permission-validation.module';
+import { ScanIssueDecisions } from './application/scan-issue-decisions';
+import { DecisionLog } from '@libs/security-scan/application/decision-log';
 import { IssuesService } from './infrastructure/adapters/service/issues.service';
 import { UserModule } from '@libs/identity/modules/user.module';
 import { PermissionsModule } from '@libs/identity/modules/permissions.module';
@@ -50,6 +52,8 @@ import { PermissionsModule } from '@libs/identity/modules/permissions.module';
     ],
     providers: [
         ...UseCases,
+        ScanIssueDecisions,
+        DecisionLog,
 
         {
             provide: ISSUES_REPOSITORY_TOKEN,
@@ -74,6 +78,7 @@ import { PermissionsModule } from '@libs/identity/modules/permissions.module';
         KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN,
         KODY_ISSUES_ANALYSIS_SERVICE_TOKEN,
         ...UseCases,
+        ScanIssueDecisions,
     ],
 })
 export class IssuesCoreModule {}

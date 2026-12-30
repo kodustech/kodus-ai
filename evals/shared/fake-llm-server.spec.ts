@@ -4,6 +4,8 @@
  * submit through the done tool — every eval "passes" the smoke without the
  * engine doing anything, so its script is pinned here.
  */
+import { FINALIZE_SYSTEM_PROMPT } from '../../libs/security-scan/domain/scan-prompts';
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { startFakeLlmServer, instanceOf, decide, completionFor } = require('./fake-llm-server');
 
@@ -164,6 +166,13 @@ describe('fake llm — over HTTP', () => {
         expect(res.headers.get('content-type')).toContain('text/event-stream');
         expect(text).toContain('"content":"{}"');
         expect(text.trim().endsWith('data: [DONE]')).toBe(true);
+    });
+
+    it('structures a scan finding, by the prompt the engine sends', () => {
+        const messages = [{ role: 'system', content: FINALIZE_SYSTEM_PROMPT }];
+        const { text } = decide({ messages, response_format: { type: 'json_object' } });
+
+        expect(JSON.parse(text)).toMatchObject({ cwe: 'CWE-89', severity: 'high' });
     });
 
     it('keeps the prompt of every verdict request, so a check can see what the verifier was given', async () => {

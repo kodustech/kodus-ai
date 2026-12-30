@@ -1,3 +1,4 @@
+import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 import { IssueStatus } from '@libs/core/infrastructure/config/types/general/issues.type';
 import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
@@ -60,7 +61,112 @@ function modelWith(existing: Record<string, unknown> | null) {
     };
 }
 
+/** The gate's read: one repository of one organization, open or lapsed. */
+const openVerdictsFilter = {
+    'organizationId': 'org-1',
+    'repository.platform': PlatformType.GITHUB,
+    'repository.host': 'github.com',
+    'repository.id': 'repo-1',
+    'source': IssueSource.SECURITY_SCAN,
+    '$or': [
+        { status: IssueStatus.OPEN },
+        {
+            'status': IssueStatus.DISMISSED,
+            'dismissal.until': { $exists: true },
+        },
+    ],
+};
+
 describe('IssuesRepository — security-scan findings', () => {
+    it('counts a dismissal past its review date as open for the gate', async () => {
+        const row = (id: string, status: IssueStatus, until?: string) => ({
+            _id: id,
+            title: id,
+            severity: 'high',
+            status,
+            ...(until ? { dismissal: { until } } : {}),
+        });
+        const model = {
+            find: jest.fn(() => ({
+                lean: () =>
+                    exec([
+                        row('open', IssueStatus.OPEN),
+                        row('lapsed', IssueStatus.DISMISSED, '2020-01-01'),
+                        row('future', IssueStatus.DISMISSED, '2999-01-01'),
+                    ]),
+            })),
+        };
+        const repository = new IssuesRepository(model as any);
+        const out = await repository.findOpenScanFindingVerdicts({
+            organizationId: 'org-1',
+            repositoryPlatform: PlatformType.GITHUB,
+            repositoryHost: 'github.com',
+            repositoryId: 'repo-1',
+        } as any);
+        expect(out.map((o) => o.uuid)).toEqual(['open', 'lapsed']);
+        expect((model.find.mock.calls[0] as unknown as any[])[0]).toEqual(
+            openVerdictsFilter,
+        );
+    });
+
+    it('gives the gate the code each proof was made on and last seen at', async () => {
+        const provenAt = {
+            commitSha: 'aaa',
+            files: [{ path: 'src/a.ts', blob: 'b1' }],
+        };
+        const seenAt = {
+            commitSha: 'bbb',
+            files: [{ path: 'src/a.ts', blob: 'b2' }],
+        };
+        const model = {
+            find: jest.fn(() => ({
+                lean: () =>
+                    exec([
+                        {
+                            _id: 'i1',
+                            title: 't',
+                            severity: 'high',
+                            status: IssueStatus.OPEN,
+                            evidence: { verified: true, provenAt, seenAt },
+                        },
+                    ]),
+            })),
+        };
+        const repository = new IssuesRepository(model as any);
+        const [out] = await repository.findOpenScanFindingVerdicts({
+            organizationId: 'org-1',
+            repositoryPlatform: PlatformType.GITHUB,
+            repositoryHost: 'github.com',
+            repositoryId: 'repo-1',
+        } as any);
+        expect(out).toEqual(expect.objectContaining({ provenAt, seenAt }));
+        expect(model.find.mock.calls).toEqual([
+            [
+                openVerdictsFilter,
+                {
+                    '_id': 1,
+                    'status': 1,
+                    'dismissal.until': 1,
+                    'title': 1,
+                    'severity': 1,
+                    'filePath': 1,
+                    'startLine': 1,
+                    'evidence.verified': 1,
+                    'owner': 1,
+                    'evidence.foothold': 1,
+                    'evidence.assumption': 1,
+                    'evidence.attackPath.file': 1,
+                    'evidence.attackPath.line': 1,
+                    'evidence.attackPath.note': 1,
+                    'evidence.reproduction.executed': 1,
+                    'evidence.reproduction.reproduced': 1,
+                    'evidence.provenAt': 1,
+                    'evidence.seenAt': 1,
+                },
+            ],
+        ]);
+    });
+
     it('points a sighted issue at the commit the sighting scan read', async () => {
         const model = modelWith({
             _id: 'i-1',
@@ -290,6 +396,105 @@ describe('IssuesRepository — security-scan findings', () => {
             'consecutiveScanMisses',
             'lastSeenAt',
             'lastSeenScanId',
+        ]);
+    });
+
+    const dismissal = (until?: string) => ({
+        category: 'accepted-risk',
+        reason: 'Reviewed with the owner',
+        ...(until ? { until } : {}),
+        by: { userId: 'u1' },
+        at: '2030-01-01T00:00:00.000Z',
+    });
+
+    it('keeps a dismissed finding dismissed before its review date', async () => {
+        const until = new Date(Date.now() + 86_400_000).toISOString();
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(until),
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('dismissed');
+        expect(result.dismissalLapsed).toBeUndefined();
+        // Only the sighting is written: never the status or the decision.
+        expect(model.findOneAndUpdate).toHaveBeenCalledTimes(1);
+        const update = model.findOneAndUpdate.mock.calls[0][1];
+        expect(update.$set).not.toHaveProperty('status');
+        expect(update.$set).not.toHaveProperty('dismissal');
+        expect(update.$unset ?? {}).not.toHaveProperty('dismissal');
+    });
+
+    it('reopens a dismissed finding a scan sights after its review date', async () => {
+        const until = new Date(Date.now() - 86_400_000).toISOString();
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(until),
+            consecutiveScanMisses: 2,
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('reopened');
+        expect(result.dismissalLapsed).toEqual({ until });
+        expect(model.findOneAndUpdate).toHaveBeenCalledTimes(1);
+        const [filter, update, options] = model.findOneAndUpdate.mock
+            .calls[0] as unknown as [any, any, any];
+        // Lands only while it is still the dismissed issue that was read.
+        expect(filter).toEqual({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            lastSeenScanId: null,
+            occurrences: { $in: [null, []] },
+        });
+        expect(options).toEqual({ returnDocument: 'after' });
+        expect(update.$set).toMatchObject({
+            status: IssueStatus.OPEN,
+            consecutiveScanMisses: 0,
+        });
+        expect(update.$unset).toEqual({ dismissal: '' });
+    });
+
+    it('keeps a dismissal without a review date dismissed', async () => {
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(),
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('dismissed');
+    });
+
+    it('clears the dismissal when a finding is reopened', async () => {
+        const findOneAndUpdate = jest.fn(async () => ({ _id: 'i-1' }));
+        const repository = new IssuesRepository({
+            ...modelWith(null),
+            findOneAndUpdate,
+        } as any);
+
+        await repository.reopenScanIssue('i-1');
+
+        expect(findOneAndUpdate.mock.calls).toEqual([
+            [
+                // Two requests at once: only one finds it dismissed.
+                { _id: 'i-1', status: IssueStatus.DISMISSED },
+                {
+                    $set: {
+                        status: IssueStatus.OPEN,
+                        consecutiveScanMisses: 0,
+                    },
+                    $unset: { resolvedAt: '', dismissal: '' },
+                },
+                { returnDocument: 'after' },
+            ],
         ]);
     });
 
@@ -884,6 +1089,106 @@ describe('IssuesRepository.markScanFindingsSeen', () => {
             }),
         ).resolves.toEqual({ sighted: 0, reopened: 0 });
         expect(updateMany).not.toHaveBeenCalled();
+    });
+});
+
+describe('IssuesRepository: which version of the code a proof was made on', () => {
+    const scope = {
+        organizationId: 'org-1',
+        repositoryPlatform: PlatformType.GITHUB,
+        repositoryHost: 'github.com',
+        repositoryId: 'repo-1',
+    };
+    const repositoryScope = {
+        'organizationId': 'org-1',
+        'repository.platform': PlatformType.GITHUB,
+        'repository.host': 'github.com',
+        'repository.id': 'repo-1',
+        'source': IssueSource.SECURITY_SCAN,
+    };
+    const stamp = {
+        commitSha: 'c2',
+        files: [{ path: 'src/a.ts', blob: 'b2' }],
+    };
+
+    it('reads the open findings proven at another commit than this scan', async () => {
+        const exec = jest.fn(async () => [
+            {
+                fingerprint: 'fp-1',
+                evidence: {
+                    provenAt: {
+                        commitSha: 'c1',
+                        files: [{ path: 'src/a.ts', blob: 'b1' }],
+                    },
+                },
+            },
+            { fingerprint: 'fp-2', evidence: {} },
+        ]);
+        const maxTimeMS = jest.fn();
+        const chain = { maxTimeMS, lean: () => chain, exec };
+        maxTimeMS.mockReturnValue(chain);
+        const find = jest.fn(() => chain);
+        const repository = new IssuesRepository({ find } as any);
+
+        const out = await repository.findScanFindingProofsBefore({
+            ...scope,
+            commitSha: 'c2',
+        });
+
+        expect(out).toEqual([
+            {
+                fingerprint: 'fp-1',
+                provenAt: {
+                    commitSha: 'c1',
+                    files: [{ path: 'src/a.ts', blob: 'b1' }],
+                },
+            },
+        ]);
+        expect(find.mock.calls).toEqual([
+            [
+                {
+                    ...repositoryScope,
+                    'status': IssueStatus.OPEN,
+                    'evidence.provenAt.commitSha': { $exists: true, $ne: 'c2' },
+                },
+                { 'fingerprint': 1, 'evidence.provenAt': 1 },
+            ],
+        ]);
+        expect(maxTimeMS.mock.calls).toEqual([[MONGO_QUERY_MAX_TIME_MS]]);
+    });
+
+    it('records what the scan saw the files at, never over a proof made at this commit', async () => {
+        const bulkWrite = jest.fn(async () => ({}));
+        const repository = new IssuesRepository({ bulkWrite } as any);
+
+        await repository.recordScanFindingsSeenAt({
+            ...scope,
+            commitSha: 'c2',
+            seenAt: { 'fp-1': stamp },
+        });
+
+        const [ops] = bulkWrite.mock.calls[0] as unknown as [any[]];
+        expect(ops).toEqual([
+            {
+                updateOne: {
+                    filter: {
+                        ...repositoryScope,
+                        'fingerprint': 'fp-1',
+                        'evidence.provenAt.commitSha': {
+                            $exists: true,
+                            $ne: 'c2',
+                        },
+                    },
+                    update: { $set: { 'evidence.seenAt': stamp } },
+                },
+            },
+        ]);
+        await repository.recordScanFindingsSeenAt({
+            ...scope,
+            commitSha: 'c2',
+            seenAt: {},
+        });
+        expect(bulkWrite).toHaveBeenCalledTimes(1);
     });
 });
 

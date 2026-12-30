@@ -126,6 +126,8 @@ export interface EnrichedModelUsage extends BaseUsageContract {
     /** Cost per bracket, aligned index-for-index with `byTier`. */
     costByTier?: CostBreakdown[];
     pricingSource: PricingSource;
+    /** The cost uses a guessed price: the provider's own isn't known. */
+    priceEstimated?: boolean;
 }
 
 /** Rich payload returned by `/usage/tokens/summary`. */

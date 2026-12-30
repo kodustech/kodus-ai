@@ -12,7 +12,12 @@ import type {
     IssueListItem,
     IssuesFixPrompt,
     IssuesFixPromptAvailability,
+    RepositoryChecks,
 } from '../../types/issues.js';
+import type {
+    SecurityGateAnswer,
+    SecurityGateQuery,
+} from '../../types/security-gate.js';
 import type { RepositorySettings } from '../../types/repo-config.js';
 import type {
     CodeReviewScope,
@@ -236,6 +241,17 @@ export interface IIssuesApi {
     fixPromptAvailability(
         accessToken: string,
     ): Promise<IssuesFixPromptAvailability>;
+    repositoryChecks(
+        accessToken: string,
+        filter: { repository?: string; keys?: string[] },
+    ): Promise<RepositoryChecks[]>;
+}
+
+export interface ISecurityGateApi {
+    gate(
+        teamKey: string,
+        query: SecurityGateQuery,
+    ): Promise<SecurityGateAnswer>;
 }
 
 export interface IKodusApi {
@@ -246,4 +262,5 @@ export interface IKodusApi {
     sessions: ISessionsApi;
     rules: IRulesApi;
     issues: IIssuesApi;
+    securityGate: ISecurityGateApi;
 }

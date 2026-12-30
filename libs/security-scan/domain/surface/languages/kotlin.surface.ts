@@ -15,6 +15,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -49,7 +50,7 @@ export const KOTLIN_SURFACE: LanguageSurface = {
             'kt.sql.string-built',
             'injection',
             'CWE-89',
-            any(sqlConcat(), sqlInString('"', TEMPLATE)),
+            any(sqlConcat(), sqlInString('"', TEMPLATE), sqlLine(TEMPLATE)),
         ),
         sink(
             'kt.sql.raw-call',

@@ -1,4 +1,9 @@
-import { Injectable, Inject, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    Injectable,
+    Inject,
+    NotFoundException,
+} from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
 import { KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN } from '@libs/code-review/domain/contracts/KodyIssuesManagement.contract';
@@ -12,6 +17,8 @@ import {
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import { ISSUES_SERVICE_TOKEN } from '@libs/issues/domain/contracts/issues.service.contract';
+import { ScanIssueDecisions } from '@libs/issues/application/scan-issue-decisions';
+import { IssueSource } from '@libs/issues/domain/interfaces/issues.interface';
 import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
 import { KodyIssuesManagementService } from '@libs/issues/infrastructure/adapters/service/kodyIssuesManagement.service';
 import { IssuesService } from '@libs/issues/infrastructure/adapters/service/issues.service';
@@ -29,11 +36,14 @@ export class UpdateIssuePropertyUseCase implements IUseCase {
         private readonly request: Request & {
             user: {
                 uuid: string;
+                email?: string;
                 organization: { uuid: string };
             };
         },
 
         private readonly authorizationService: AuthorizationService,
+
+        private readonly scanDecisions: ScanIssueDecisions,
     ) {}
 
     async execute(
@@ -60,6 +70,27 @@ export class UpdateIssuePropertyUseCase implements IUseCase {
             resource: ResourceType.Issues,
             repoIds: [issue.repository.id],
         });
+
+        // A finding of a deep scan is dismissed with a category and a reason,
+        // through its own route, and reopened with a record of who did it.
+        if (field === 'status' && issue.source === IssueSource.SECURITY_SCAN) {
+            if (value === IssueStatus.DISMISSED)
+                throw new BadRequestException(
+                    'Choose why this finding is dismissed.',
+                );
+            if (
+                value === IssueStatus.OPEN &&
+                issue.status === IssueStatus.DISMISSED
+            ) {
+                await this.kodyIssuesManagementService.clearIssuesCache(
+                    issue.organizationId,
+                );
+                return this.scanDecisions.reopen(issue, {
+                    userId: this.request.user.uuid,
+                    email: this.request.user.email,
+                });
+            }
+        }
 
         await this.kodyIssuesManagementService.clearIssuesCache(
             issue.organizationId,

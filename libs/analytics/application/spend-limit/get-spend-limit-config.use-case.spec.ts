@@ -11,13 +11,11 @@ describe('GetSpendLimitConfigUseCase', () => {
     beforeEach(() => {
         configService = { getConfig: jest.fn().mockResolvedValue(null) };
         getOrgByokModels = {
-            pricingScope: jest
-                .fn()
-                .mockResolvedValue({
-                    editable: [],
-                    gatewayOnly: new Set(),
-                    kodus: [],
-                }),
+            pricingScope: jest.fn().mockResolvedValue({
+                editable: [],
+                gatewayOnly: new Set(),
+                kodus: [],
+            }),
         };
         pricingResolver = { resolveMany: jest.fn().mockResolvedValue([]) };
         useCase = new GetSpendLimitConfigUseCase(
@@ -103,6 +101,7 @@ describe('GetSpendLimitConfigUseCase', () => {
         expect(pricingResolver.resolveMany).toHaveBeenCalledWith(
             ['gpt-x', 'custom'],
             modelPricing,
+            undefined,
         );
         expect(result.enabled).toBe(true);
         expect(result.monthlyLimitUsd).toBe(1000);
@@ -156,10 +155,14 @@ describe('GetSpendLimitConfigUseCase', () => {
             1,
             ['custom'],
             undefined,
+            undefined,
         );
-        expect(pricingResolver.resolveMany).toHaveBeenNthCalledWith(2, [
-            'custom',
-        ]);
+        expect(pricingResolver.resolveMany).toHaveBeenNthCalledWith(
+            2,
+            ['custom'],
+            undefined,
+            undefined,
+        );
     });
 
     it('flags priceable=false when any model has no price', async () => {

@@ -46,6 +46,9 @@ describe('CreateOrUpdateSSOConfigUseCase', () => {
             ssoTestSessionService as any,
             ssoDomainVerificationService as any,
             { ssoConfigured: jest.fn() } as any,
+            {
+                findFirstOrganizationIdByEmailDomain: jest.fn(),
+            } as any,
         );
 
         return {

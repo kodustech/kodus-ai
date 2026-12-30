@@ -530,5 +530,57 @@ const TEST_DB = 'issues_scan_prune_it';
                     .duplicateOf,
             ).toBe('fp-holder');
         });
+
+        it('keeps one thumbs up per person and takes back only that person’s', async () => {
+            const _id = new mongoose.Types.ObjectId();
+            await model.collection.insertOne({
+                ...issue('unused', 'org-1', []),
+                _id,
+            } as any);
+            const agreed = async () =>
+                (
+                    ((await model.collection.findOne({ _id })) as any)
+                        .agreements ?? []
+                ).map((a: any) => a.userId);
+            const uuid = _id.toString();
+            const at = '2026-12-22T00:00:00.000Z';
+            const others = [
+                new mongoose.Types.ObjectId(),
+                new mongoose.Types.ObjectId(),
+            ];
+            const agreements = [{ userId: 'u1', at }];
+            await model.collection.insertMany([
+                {
+                    ...issue('same-org', 'org-1', []),
+                    _id: others[0],
+                    agreements,
+                },
+                {
+                    ...issue('other-org', 'org-2', []),
+                    _id: others[1],
+                    agreements,
+                },
+            ] as any);
+            const untouched = () =>
+                model.collection
+                    .find({ _id: { $in: others } })
+                    .sort({ _id: 1 })
+                    .toArray();
+            const before = await untouched();
+
+            await issues.agreeScanIssue(uuid, {
+                userId: 'u1',
+                email: 'u1@example.com',
+                at,
+            });
+            await issues.agreeScanIssue(uuid, { userId: 'u1', at });
+            await issues.agreeScanIssue(uuid, { userId: 'u2', at });
+            expect(await agreed()).toEqual(['u1', 'u2']);
+
+            await issues.withdrawScanIssueAgreement(uuid, 'u1');
+            expect(await agreed()).toEqual(['u2']);
+            expect(before).toHaveLength(2);
+            expect(await untouched()).toEqual(before);
+        });
     },
 );

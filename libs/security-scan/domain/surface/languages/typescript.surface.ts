@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -107,6 +108,20 @@ export const TYPESCRIPT_SURFACE: LanguageSurface = {
                 sqlConcat(),
                 String.raw`(?:^|[(=,:+?]|return)\s*${sqlInString('\\x60', String.raw`\$\{`)}`,
             ),
+        ),
+        sink(
+            'ts.sql.line-built',
+            'injection',
+            'CWE-89',
+            // `${ORDERS_TABLE}` is a constant of the code, not a caller's word.
+            sqlLine(String.raw`\$\{\s*[a-z(]`),
+        ),
+        sink(
+            'ts.sql.text-from-variable',
+            'injection',
+            'CWE-89',
+            // The query was put together elsewhere: read where.
+            String.raw`\.(?:query|execute|raw|unsafe|createQueryJob|prepare)\(\s*(?:\{\s*(?:query|sql|text)\s*:\s*)?(?:sql|SQL|[a-zA-Z]\w*(?:Sql|SQL|Query)|\w+\.join\()\s*[,)}'"\x60]|\b(?:query|sql|text)\s*:\s*(?:sql|[a-z]\w*(?:Sql|SQL))\s*,?\s*$`,
         ),
         sink(
             'ts.sql.raw-call',
@@ -232,6 +247,48 @@ export const TYPESCRIPT_SURFACE: LanguageSurface = {
             'misconfiguration',
             'CWE-1004',
             String.raw`\bhttpOnly\s*:\s*false|\bsecure\s*:\s*false|\bsameSite\s*:\s*['"]?none\b`,
+        ),
+        // Where the product talks to a model or serves tools to one: the
+        // AI lens runs only on files these see.
+        sink(
+            'ts.llm.model-call',
+            'llm',
+            'CWE-1427',
+            // `client.messages.create` is also how Twilio sends an SMS: the
+            // Anthropic SDK is told apart by its import.
+            String.raw`\.(?:chat\.completions|responses)\.(?:create|stream|parse)\(|\bfrom\s+['"](?:@anthropic-ai/sdk|openai|@ai-sdk/[\w-]+|ai|@langchain/[\w-]+|@modelcontextprotocol/sdk[\w/.-]*)['"]|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+Chat(?:OpenAI|Anthropic|GoogleGenerativeAI|VertexAI|BedrockConverse|Ollama|MistralAI|Groq)\(|\bChatPromptTemplate\.from\w*\(`,
+        ),
+        sink(
+            'ts.llm.tool-server',
+            'llm',
+            'CWE-862',
+            String.raw`\bnew\s+McpServer\(|\.registerTool\(|\.setRequestHandler\(\s*CallToolRequestSchema\b|(?:^|[^.\w])tool\(\s*\{|\bnew\s+DynamicStructuredTool\(`,
+        ),
+        // Work an outside caller can make the process do without bound: a hit
+        // says where to read for the missing limit, nothing more.
+        sink(
+            'ts.resource.unbounded-body',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\bawait\s+(?:req|request)\.(?:text|arrayBuffer|blob)\(\)|\bBuffer\.concat\(\s*chunks\b|\b(?:express|bodyParser)\.(?:json|urlencoded|raw|text)\(\s*\)`,
+        ),
+        sink(
+            'ts.resource.alloc-from-input',
+            'resource_exhaustion',
+            'CWE-789',
+            String.raw`\b(?:Buffer\.alloc(?:Unsafe)?|new\s+Array|new\s+Uint8Array|new\s+ArrayBuffer)\(\s*(?:Number\(|parseInt\(|\+)?\s*${REQ}|\bArray\.from\(\s*\{\s*length\s*:\s*(?:Number\(|parseInt\(|\+)?\s*${REQ}`,
+        ),
+        sink(
+            'ts.resource.request-keyed-map',
+            'resource_exhaustion',
+            'CWE-770',
+            String.raw`\b\w+(?:\.\w+)*\[\s*(?:req|request)\.(?:params|query|body|headers|ip)\b[^\]]*\]\s*=[^=]|\.set\(\s*(?:req|request)\.(?:params|query|body|headers|ip)\b`,
+        ),
+        sink(
+            'ts.resource.caller-sized-query',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\.(?:take|limit|skip)\(\s*(?:Number\(|parseInt\(|\+)?\s*${REQ}|\.(?:query|execute|raw)\(\s*(?:req|request)\.(?:body|query)\.\w+`,
         ),
         ...commonSinks('ts', { nosql: true }),
     ],

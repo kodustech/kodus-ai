@@ -142,7 +142,7 @@ export const useMainNavItems = () => {
                 // destination, so a team finds it without knowing it lives
                 // next to the Cockpit's issues.
                 id: "deep-scan",
-                label: "Deep scan",
+                label: "Security",
                 icon: ShieldCheckIcon,
                 href: "/deep-scan",
                 // Private alpha: only organizations the flag lets in.

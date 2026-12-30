@@ -9,6 +9,7 @@ import {
     sink,
     sqlConcat,
     sqlInString,
+    sqlLine,
     timingCompare,
 } from './shared';
 
@@ -55,7 +56,11 @@ export const ELIXIR_SURFACE: LanguageSurface = {
             'ex.sql.string-built',
             'injection',
             'CWE-89',
-            any(sqlConcat(String.raw`<>`), sqlInString('"', INTERP)),
+            any(
+                sqlConcat(String.raw`<>`),
+                sqlInString('"', INTERP),
+                sqlLine(INTERP),
+            ),
         ),
         sink(
             'ex.sql.raw-call',

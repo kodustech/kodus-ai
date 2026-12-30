@@ -380,6 +380,42 @@ func TestTheCredentialStaysWithTheRegistry(t *testing.T) {
 	}
 }
 
+func TestRedirectPolicy(t *testing.T) {
+	for _, c := range []struct {
+		name, from, to string
+		ok, keepsAuth  bool
+	}{
+		{"signed URL elsewhere", "https://store.example/v2/a", "https://bucket.example/a?sig=1", true, false},
+		{"same store", "https://store.example/v2/a", "https://store.example/v2/b", true, true},
+		{"same name, another port", "https://store.example/v2/a", "https://store.example:8443/b", true, false},
+		{"plain HTTP", "https://store.example/v2/a", "http://store.example/b", false, false},
+		{"metadata address", "http://10.0.0.5/v2/a", "http://169.254.169.254/latest", false, false},
+		{"loopback", "https://store.example/v2/a", "https://127.0.0.1/b", false, false},
+		{"localhost", "https://store.example/v2/a", "https://localhost/b", false, false},
+		{"IPv6 loopback", "https://store.example/v2/a", "https://[::1]/b", false, false},
+		{"a loopback store", "http://127.0.0.1:5000/v2/a", "http://127.0.0.1:5001/b", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first, err := http.NewRequest(http.MethodGet, c.from, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := http.NewRequest(http.MethodGet, c.to, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.Header.Set("Authorization", "Bearer x")
+			err = CheckRedirect(next, []*http.Request{first})
+			if (err == nil) != c.ok {
+				t.Fatalf("CheckRedirect = %v, want ok %v", err, c.ok)
+			}
+			if err == nil && (next.Header.Get("Authorization") != "") != c.keepsAuth {
+				t.Fatalf("Authorization kept = %v, want %v", !c.keepsAuth, c.keepsAuth)
+			}
+		})
+	}
+}
+
 // pushNothing asserts a push of dir fails and nothing reached the registry:
 // no upload opened, no blob stored, no manifest written.
 func pushNothing(t *testing.T, dir string) {

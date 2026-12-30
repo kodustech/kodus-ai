@@ -11,10 +11,16 @@ export class TierUsageDto {
 }
 
 export class ByTierUsageDto {
-    @ApiProperty({ type: TierUsageDto, description: 'Calls at or below the model threshold.' })
+    @ApiProperty({
+        type: TierUsageDto,
+        description: 'Calls at or below the model threshold.',
+    })
     le: TierUsageDto;
 
-    @ApiProperty({ type: TierUsageDto, description: 'Calls above the model threshold.' })
+    @ApiProperty({
+        type: TierUsageDto,
+        description: 'Calls above the model threshold.',
+    })
     gt: TierUsageDto;
 }
 
@@ -57,16 +63,24 @@ export class CostBreakdownDto {
     @ApiProperty({ description: 'USD spent on uncached input tokens.' })
     input: number;
 
-    @ApiProperty({ description: 'USD spent on output tokens (includes reasoning).' })
+    @ApiProperty({
+        description: 'USD spent on output tokens (includes reasoning).',
+    })
     output: number;
 
-    @ApiProperty({ description: 'USD spent on cache-read tokens (discounted).' })
+    @ApiProperty({
+        description: 'USD spent on cache-read tokens (discounted).',
+    })
     cacheRead: number;
 
-    @ApiProperty({ description: 'USD spent on cache-write tokens (Anthropic).' })
+    @ApiProperty({
+        description: 'USD spent on cache-write tokens (Anthropic).',
+    })
     cacheWrite: number;
 
-    @ApiProperty({ description: 'Sum of input + output + cacheRead + cacheWrite.' })
+    @ApiProperty({
+        description: 'Sum of input + output + cacheRead + cacheWrite.',
+    })
     total: number;
 }
 
@@ -92,6 +106,12 @@ export class EnrichedModelUsageDto extends TokenUsageBaseDto {
             '`missing` means we could not price this model — the UI should surface a warning and exclude it from totals.',
     })
     pricingSource: 'manual' | 'catalog' | 'missing';
+
+    @ApiPropertyOptional({
+        description:
+            "The cost uses an estimated price: Kodus does not know what the customer's provider charges for this model.",
+    })
+    priceEstimated?: boolean;
 }
 
 export class UsageSummaryDataDto {

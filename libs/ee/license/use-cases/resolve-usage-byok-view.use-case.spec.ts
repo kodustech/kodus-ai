@@ -113,6 +113,30 @@ describe('ResolveUsageByokViewUseCase', () => {
         ).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a bounded number of reads, the newest ones', async () => {
+        const { useCase, licenseService } = make();
+        licenseService.validateOrganizationLicense.mockResolvedValue({
+            valid: true,
+            subscriptionStatus: 'active',
+            planType: 'teams_byok',
+        });
+        for (let i = 0; i < 1200; i++) {
+            await useCase.execute({
+                organizationId: 'org-1',
+                teamId: `team-${i}`,
+            });
+        }
+        expect((useCase as any).cache.size).toBe(1000);
+
+        await useCase.execute({
+            organizationId: 'org-1',
+            teamId: 'team-1199',
+        });
+        expect(
+            licenseService.validateOrganizationLicense,
+        ).toHaveBeenCalledTimes(1200);
+    });
+
     it('does not keep a failed license read', async () => {
         const { useCase, licenseService } = make();
         licenseService.validateOrganizationLicense

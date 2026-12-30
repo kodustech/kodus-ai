@@ -259,5 +259,27 @@ describeSurfaceCases(
             match: false,
             code: '    let digest = SHA256.hash(data: data)',
         },
+
+        // a query written over several lines, read line by line
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'swift.sql.string-built',
+            code: "    WHERE store = '\\(store)'",
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'swift.sql.string-built',
+            code: '    ORDER BY \\(sort)',
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: false,
+            code: '    WHERE id = ?',
+        },
     ],
 );

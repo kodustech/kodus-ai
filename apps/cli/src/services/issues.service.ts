@@ -2,9 +2,11 @@ import type {
     IssueListItem,
     IssueStatus,
     IssuesFixPrompt,
+    RepositoryChecks,
 } from '../types/issues.js';
 import { CommandError } from '../utils/command-errors.js';
 import { api } from './api/index.js';
+import { gitService } from './git.service.js';
 import { userContextService } from './user-context.service.js';
 
 const ISSUES_FEATURE = 'Issues';
@@ -92,6 +94,33 @@ class IssuesService {
             accessToken,
             wanted.slice(0, FIX_PROMPT_MAX_ISSUES),
         );
+    }
+
+    /**
+     * The deep scan's checks of a repository's AI agent files, containers
+     * and images. Without --repo, the repository of the current directory's
+     * origin remote; with --repo all, every repository the user can read.
+     */
+    async checks(
+        filter: { repo?: string; keys?: string[] } = {},
+    ): Promise<RepositoryChecks[]> {
+        const accessToken =
+            await userContextService.requireUserToken(ISSUES_FEATURE);
+        let repository = filter.repo?.trim();
+        if (!repository) {
+            const remote = await gitService.extractOrgRepo();
+            if (!remote) {
+                throw new CommandError(
+                    'INVALID_INPUT',
+                    'Not in a Git repository with an origin remote. Pass --repo <owner/name>, or --repo all.',
+                );
+            }
+            repository = remote.org + '/' + remote.repo;
+        }
+        return api.issues.repositoryChecks(accessToken, {
+            repository: repository === 'all' ? undefined : repository,
+            keys: filter.keys,
+        });
     }
 
     /**

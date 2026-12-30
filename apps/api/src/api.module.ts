@@ -61,6 +61,7 @@ import { AuthController } from './controllers/auth.controller';
 import { CliConfigController } from './controllers/cli/cli-config.controller';
 import { CliCentralizedConfigController } from './controllers/cli/cli-centralized-config.controller';
 import { CliKodyRulesController } from './controllers/cli/cli-kody-rules.controller';
+import { CliSecurityGateController } from './controllers/cli/cli-security-gate.controller';
 import { CliAuthController } from './controllers/cli-auth.controller';
 import { CliReviewController } from './controllers/cli/cli-review.controller';
 import { CliReviewsController } from './controllers/cli-reviews.controller';
@@ -72,6 +73,7 @@ import { GithubController } from './controllers/github.controller';
 import { IntegrationController } from './controllers/integration.controller';
 import { IntegrationConfigController } from './controllers/integrationConfig.controller';
 import { IssuesController } from './controllers/issues.controller';
+import { CloudIdentityController } from './controllers/cloudIdentity.controller';
 import { SecurityScansController } from './controllers/securityScans.controller';
 import { KodyRulesController } from './controllers/kodyRules.controller';
 import { LicenseController } from './controllers/license.controller';
@@ -210,6 +212,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         CodeBaseController,
         IssuesController,
         SecurityScansController,
+        CloudIdentityController,
         KodyRulesController,
         RuleLikeController,
         OrganizationController,
@@ -240,6 +243,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         CliConfigController,
         CliCentralizedConfigController,
         CliKodyRulesController,
+        CliSecurityGateController,
         SSOConfigController,
         LicenseController,
         CockpitController,

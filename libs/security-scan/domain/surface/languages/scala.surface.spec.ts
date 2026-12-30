@@ -252,4 +252,26 @@ describeSurfaceCases(SCALA_SURFACE, 'app/controllers/UserController.scala', [
         match: false,
         code: '  if (MessageDigest.isEqual(a, b)) Ok else Forbidden',
     },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'scala.sql.string-built',
+        code: "    WHERE store = '${store}'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'scala.sql.string-built',
+        code: '    ORDER BY $sort',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = ?',
+    },
 ]);

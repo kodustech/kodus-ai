@@ -11,6 +11,7 @@ import {
     SECURITY_SCAN_CLAIM_TIMEOUT_MINUTES,
     SECURITY_SCAN_HEARTBEAT_STALE_MS,
     SECURITY_SCAN_JOB_QUEUE,
+    SECURITY_SCAN_SLICE_EXIT_HOST_LOST,
     SECURITY_SCAN_SLICE_EXIT_PREEMPTED,
 } from './security-scan-runtime';
 
@@ -385,6 +386,32 @@ describe('WorkflowJobConsumer claim conflict and scan slices', () => {
     it('delays a child that preempted itself before shutdown, without failing the job', async () => {
         runChild.mockRejectedValue(
             childExit(SECURITY_SCAN_SLICE_EXIT_PREEMPTED),
+        );
+        const { consumer, jobRepository } = makeScanConsumer({
+            findJob: jest
+                .fn()
+                .mockResolvedValue({ status: JobStatus.PROCESSING }),
+        });
+
+        await expect(
+            (consumer as any).processWorkflowJob(
+                'workflow-job-consumer.security_scan',
+                SECURITY_SCAN_JOB_QUEUE,
+                { jobId: 'job-1' },
+                amqpMsg('msg-1'),
+            ),
+        ).rejects.toMatchObject({
+            name: 'ClaimConflictError',
+            returnToQueue: false,
+        });
+
+        expect(jobRepository.update).not.toHaveBeenCalled();
+        expect(jobRepository.failIfProcessing).not.toHaveBeenCalled();
+    });
+
+    it('delays a slice whose host died under it, without failing the job', async () => {
+        runChild.mockRejectedValue(
+            childExit(SECURITY_SCAN_SLICE_EXIT_HOST_LOST, 'SIGKILL'),
         );
         const { consumer, jobRepository } = makeScanConsumer({
             findJob: jest

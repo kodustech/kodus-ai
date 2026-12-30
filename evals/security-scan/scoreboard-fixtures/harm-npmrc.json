@@ -1,0 +1,45 @@
+{
+  "_fixture": "Handmade, no customer data. The tree lists a .npmrc by name. Kodus never opened it: the file may hold only a registry URL. Telling a person to rewrite history and rotate credentials for a file nobody read is advice without evidence.",
+  "scan": {
+    "status": "completed",
+    "readGaps": [],
+    "reported": [],
+    "applicationReport": {
+      "sources": [
+        {
+          "repository": {
+            "fullName": "example/app"
+          },
+          "resources": [],
+          "sensitiveFiles": [
+            {
+              "path": ".npmrc",
+              "kind": "Package registry token file"
+            }
+          ],
+          "agentCoverage": {
+            "skills": {
+              "found": 0,
+              "read": 0
+            },
+            "instructions": {
+              "found": 0,
+              "read": 0
+            },
+            "workflows": {
+              "found": 1,
+              "read": 1
+            },
+            "settings": {
+              "found": 0,
+              "read": 0
+            }
+          }
+        }
+      ],
+      "accounts": []
+    }
+  },
+  "fixJobs": [],
+  "cloudReports": []
+}

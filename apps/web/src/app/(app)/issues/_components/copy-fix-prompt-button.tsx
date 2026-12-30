@@ -25,11 +25,13 @@ export const CopyFixPromptButton = ({
     getPrompt = getIssuesFixPrompt,
     label = "Copy fix prompt",
     size = "xs",
+    variant = "helper",
 }: {
     ids: string[];
     getPrompt?: typeof getIssuesFixPrompt;
     label?: string;
     size?: "xs" | "sm";
+    variant?: "helper" | "cancel" | "primary";
 }) => {
     const { deepScan } = useFeatureFlags();
     const [state, setState] = useState<"idle" | "copying" | "copied">("idle");
@@ -72,7 +74,8 @@ export const CopyFixPromptButton = ({
             }
 
             const { included, skipped } = await request;
-            const issues = (n: number) => `${n} ${n === 1 ? "issue" : "issues"}`;
+            const issues = (n: number) =>
+                `${n} ${n === 1 ? "issue" : "issues"}`;
             // A copy that left some out is not reported as a success: it says
             // what is missing and why.
             toast(
@@ -108,7 +111,7 @@ export const CopyFixPromptButton = ({
     return (
         <Button
             size={size}
-            variant="helper"
+            variant={variant}
             loading={state === "copying"}
             disabled={ids.length === 0}
             leftIcon={state === "copied" ? <CheckIcon /> : <CopyIcon />}

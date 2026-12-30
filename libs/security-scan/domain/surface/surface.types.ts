@@ -6,7 +6,9 @@ export type VulnClass =
     | 'data_exposure'
     | 'secret_identity'
     | 'misconfiguration'
-    | 'resource_exhaustion';
+    | 'resource_exhaustion'
+    | 'llm'
+    | 'rule_abuse';
 
 export type SurfaceRole = 'entry_point' | 'auth_check' | 'sink';
 

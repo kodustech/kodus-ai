@@ -1,6 +1,7 @@
 import {
     coverageEntryOf,
     heldClasses,
+    emptyFilesOf,
     parseStagedListing,
     unchangedFiles,
 } from './coverage-ledger';
@@ -45,8 +46,18 @@ describe('unchangedFiles', () => {
     it('sends a file back when any of its classes no longer holds', () => {
         const got = unchangedFiles(
             [
-                { filePath: 'src/b.ts', vulnerabilityClass: 'authz', blob: 'b1', evidence: [] },
-                { filePath: 'src/b.ts', vulnerabilityClass: 'injection', blob: 'b0', evidence: [] },
+                {
+                    filePath: 'src/b.ts',
+                    vulnerabilityClass: 'authz',
+                    blob: 'b1',
+                    evidence: [],
+                },
+                {
+                    filePath: 'src/b.ts',
+                    vulnerabilityClass: 'injection',
+                    blob: 'b0',
+                    evidence: [],
+                },
             ],
             blobs,
         );
@@ -70,19 +81,35 @@ describe('unchangedFiles', () => {
 });
 
 describe('unchangedFiles: per class', () => {
-    const authz = { filePath: 'src/a.ts', vulnerabilityClass: 'authz' as const, blob: 'a1', evidence: [] };
+    const authz = {
+        filePath: 'src/a.ts',
+        vulnerabilityClass: 'authz' as const,
+        blob: 'a1',
+        evidence: [],
+    };
 
     it('keeps a file whose class was assigned but not read to the end', () => {
         const got = unchangedFiles(
-            [authz, { ...authz, vulnerabilityClass: 'injection' as const, incomplete: true }],
+            [
+                authz,
+                {
+                    ...authz,
+                    vulnerabilityClass: 'injection' as const,
+                    incomplete: true,
+                },
+            ],
             blobs,
         );
         expect([...got]).toEqual([]);
     });
 
     it('keeps a file the map ties to a class with no conclusion on record', () => {
-        expect([...unchangedFiles([authz], blobs, () => ['authz', 'ssrf'])]).toEqual([]);
-        expect([...unchangedFiles([authz], blobs, () => ['authz'])]).toEqual(['src/a.ts']);
+        expect([
+            ...unchangedFiles([authz], blobs, () => ['authz', 'ssrf']),
+        ]).toEqual([]);
+        expect([...unchangedFiles([authz], blobs, () => ['authz'])]).toEqual([
+            'src/a.ts',
+        ]);
     });
 });
 
@@ -90,9 +117,25 @@ describe('heldClasses', () => {
     it('lists per file only the classes whose conclusion holds', () => {
         const held = heldClasses(
             [
-                { filePath: 'src/a.ts', vulnerabilityClass: 'authz', blob: 'a1', evidence: [] },
-                { filePath: 'src/a.ts', vulnerabilityClass: 'injection', blob: 'a1', evidence: [], incomplete: true },
-                { filePath: 'src/a.ts', vulnerabilityClass: 'ssrf', blob: 'old', evidence: [] },
+                {
+                    filePath: 'src/a.ts',
+                    vulnerabilityClass: 'authz',
+                    blob: 'a1',
+                    evidence: [],
+                },
+                {
+                    filePath: 'src/a.ts',
+                    vulnerabilityClass: 'injection',
+                    blob: 'a1',
+                    evidence: [],
+                    incomplete: true,
+                },
+                {
+                    filePath: 'src/a.ts',
+                    vulnerabilityClass: 'ssrf',
+                    blob: 'old',
+                    evidence: [],
+                },
             ],
             blobs,
         );
@@ -106,7 +149,12 @@ describe('coverageEntryOf', () => {
             coverageEntryOf({
                 file: './src/a.ts',
                 vulnerabilityClass: 'authz',
-                evidence: ['src/auth.ts', 'src/a.ts', 'src/auth.ts', 'node_modules/x.js'],
+                evidence: [
+                    'src/auth.ts',
+                    'src/a.ts',
+                    'src/auth.ts',
+                    'node_modules/x.js',
+                ],
                 blobs,
             }),
         ).toEqual({
@@ -119,7 +167,12 @@ describe('coverageEntryOf', () => {
 
     it('records nothing for a file whose blob is unknown', () => {
         expect(
-            coverageEntryOf({ file: 'src/x.ts', vulnerabilityClass: 'authz', evidence: [], blobs }),
+            coverageEntryOf({
+                file: 'src/x.ts',
+                vulnerabilityClass: 'authz',
+                evidence: [],
+                blobs,
+            }),
         ).toBeNull();
     });
 });
@@ -132,6 +185,25 @@ describe('parseStagedListing', () => {
         expect([...out]).toEqual([
             ['src/a.ts', 'aaa111'],
             ['src/ação.sh', 'bbb222'],
+        ]);
+    });
+});
+
+describe('emptyFilesOf', () => {
+    it('lists the tracked files whose blob is empty, in SHA-1 and SHA-256 repositories', () => {
+        const empty = emptyFilesOf(
+            new Map([
+                ['app/__init__.py', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'],
+                [
+                    'pkg/__init__.py',
+                    '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+                ],
+                ['app/main.py', '3b18e512dba79e4c8300dd08aeb37f8e728b8dad'],
+            ]),
+        );
+        expect([...empty].sort()).toEqual([
+            'app/__init__.py',
+            'pkg/__init__.py',
         ]);
     });
 });

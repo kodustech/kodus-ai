@@ -2,6 +2,7 @@ import { Inject } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
 
+import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 import {
     toIntegrationCategory,
@@ -22,7 +23,11 @@ export class CheckHasIntegrationByPlatformUseCase implements IUseCase {
             user: { organization: { uuid: string } };
         },
     ) {}
-    public async execute(params: any): Promise<any> {
+    /** `visibleConnectionIds`: the Git connections the caller is granted; null for all. */
+    public async execute(
+        params: any,
+        visibleConnectionIds: ReadonlySet<string> | null = null,
+    ): Promise<any> {
         const organizationAndTeamData = {
             organizationId: this.request.user.organization.uuid,
         };
@@ -30,13 +35,23 @@ export class CheckHasIntegrationByPlatformUseCase implements IUseCase {
         const platformType = toPlatformType(params.platform);
         const integrationCategory = toIntegrationCategory(params.category);
 
-        const integration = await this.integrationService.findOne({
+        const filter = {
             organization: { uuid: organizationAndTeamData.organizationId },
             status: true,
             platform: platformType,
             integrationCategory: integrationCategory,
-        });
+        };
 
-        return !!integration;
+        if (visibleConnectionIds) {
+            const found = (await this.integrationService.find(filter)) ?? [];
+            return found.some(
+                (integration) =>
+                    integration.integrationCategory !==
+                        IntegrationCategory.CODE_MANAGEMENT ||
+                    visibleConnectionIds.has(integration.uuid),
+            );
+        }
+
+        return !!(await this.integrationService.findOne(filter));
     }
 }

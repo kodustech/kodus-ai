@@ -288,4 +288,26 @@ describeSurfaceCases(CSHARP_SURFACE, 'src/Api/Controllers/UsersController.cs', [
         match: false,
         code: '        var resetCode = RandomNumberGenerator.GetInt32(100000, 999999);',
     },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'cs.sql.string-built',
+        code: "    WHERE store = '{store}'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'cs.sql.string-built',
+        code: '    ORDER BY {sort}',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = @id',
+    },
 ]);

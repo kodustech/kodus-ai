@@ -50,6 +50,7 @@ export class GetSpendLimitConfigUseCase {
             editable: models,
             kodus,
             gatewayOnly,
+            endpoints,
         } = await this.getOrgByokModels.pricingScope(organizationAndTeamData);
         const overrides = !gatewayOnly.size
             ? config?.modelPricing
@@ -62,11 +63,16 @@ export class GetSpendLimitConfigUseCase {
         const resolved = await this.pricingResolver.resolveMany(
             models,
             overrides,
+            endpoints,
         );
         // Resolve again against the catalog only, so each model carries its
         // catalog rates even when a manual override is currently active —
         // the UI uses these to revert an override back to catalog pricing.
-        const catalogResolved = await this.pricingResolver.resolveMany(models);
+        const catalogResolved = await this.pricingResolver.resolveMany(
+            models,
+            undefined,
+            endpoints,
+        );
         const catalogByModel = new Map(
             catalogResolved.map((r) => [r.model, r]),
         );
@@ -76,6 +82,7 @@ export class GetSpendLimitConfigUseCase {
             return {
                 ...r,
                 catalogRates: catalog?.priced ? catalog.rates : undefined,
+                catalogEstimated: catalog?.estimated || undefined,
             };
         });
 

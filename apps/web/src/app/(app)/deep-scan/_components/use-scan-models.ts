@@ -49,6 +49,7 @@ export const useScanModels = () => {
         models,
         isLoading: status.isLoading,
         nameOf: (id?: string) => (id ? labels.get(id) : undefined),
+        routingName: routedLabel ?? "Routing default",
         routingLabel: routedLabel
             ? `${routedLabel} (from Routing)`
             : "the model set in Routing",

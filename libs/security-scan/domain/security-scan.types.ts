@@ -110,6 +110,14 @@ export interface SecurityScanCoverage {
     unitsDone: number;
     unitsFailed: number;
     unitsSkippedByBudget: number;
+    /**
+     * Files not read in full with at least one finished check; see
+     * unitsPartlyRead. Absent on scans before it existed.
+     */
+    unitsPartly?: number;
+    /** Checks done and planned (one file for one type); see checksOf. */
+    checksDone?: number;
+    checksPlanned?: number;
     /** Languages the repository holds and how the map handled them. */
     languages: string[];
     /**
@@ -124,7 +132,35 @@ export interface SecurityScanCoverage {
      * scan concluded about them still holds (nothing they read changed).
      */
     unchangedFiles?: number;
+    /**
+     * Files left out because they mark themselves generated (a comment in
+     * their first lines), at most 200 by path and the count in all.
+     */
+    notAppCode?: string[];
+    notAppCodeTotal?: number;
+    /**
+     * Areas of the plan this scan did not read to the end, by name (at most
+     * MAX_NOT_EXAMINED) and in all: what a clean result does not cover.
+     */
+    notExamined?: import('./coverage-gaps').ScanNotExamined[];
+    notExaminedTotal?: number;
+    /** How far the scan read each class it planned; see classCoverage. */
+    byClass?: import('./coverage-gaps').ClassCoverage[];
+    /**
+     * What the plan's size and the spending limit buy, made when the plan
+     * was: shown before and during the scan, and set against what it did.
+     * Absent on scans before it existed.
+     */
+    forecast?: import('./plan-forecast').PlanForecast;
+    /** At which step each lens ended and each finding appeared; see lens-trace. */
+    lensTrace?: import('./lens-trace').ScanLensTrace;
 }
+
+/** A scan as the report views read it: no working state, no data manifest. */
+export type SecurityScanReportView = Omit<
+    SecurityScanRecord,
+    'units' | 'progress' | 'dataManifest'
+>;
 
 export interface SecurityScanRecord {
     uuid: string;
@@ -165,6 +201,15 @@ export interface SecurityScanRecord {
     reported?: ScanReportedFinding[];
     coverage?: SecurityScanCoverage;
     outcome?: SecurityScanOutcomeCounts;
+    /** What the independent check set aside, and why: shown, never read back. */
+    refutedFindings?: import('./refuted-findings').RefutedRecord[];
+    /** What its application report could not read; kept beside it for lists. */
+    readGaps?: import('./read-gaps').ReadGap[];
+    /**
+     * Set on what a reader gets (never stored): the scan has an application
+     * report, even when the list leaves its content out.
+     */
+    hasReport?: true;
     /** Model the scan ran on, as `provider:model`. */
     modelName?: string;
     /**
@@ -180,7 +225,37 @@ export interface SecurityScanRecord {
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
-    contractReport?: import('./rabbit-contract').RabbitContractReport;
+    /**
+     * What reached the model provider: paths and byte counts, never file
+     * text. Absent on scans before it existed.
+     */
+    dataManifest?: import('./data-manifest').DataManifest;
+    instructionReview?:
+        | {
+              summary: string;
+              limitations: string;
+              policies?: {
+                  index: number;
+                  summary: string;
+                  limitations: string;
+                  evidence: { label: string; source: string }[];
+              }[];
+              sources?: string[];
+              partial?: boolean;
+          }
+        | { skipped: 'budget' | 'unavailable' };
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
+    applicationReport?: import('../domain/application-report').ApplicationReport;
+    /**
+     * Each cloud account's outcome, written as the read records it so a
+     * running scan can show a failure at once. Returned for active scans
+     * only; the report holds the final answer. Account data.
+     */
+    cloudProgress?: CloudAccountProgress[];
+    contractReport?: import('./service-contracts').ContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;
     startedAt?: string;
@@ -217,7 +292,13 @@ export interface ScanFinding {
     endLine: number;
     language: string;
     symbol?: string;
-    attackPath: { file: string; line: number; note: string }[];
+    attackPath: {
+        file: string;
+        line: number;
+        note: string;
+        /** Where the note's code was found: see checkSteps. Unset on older findings. */
+        located?: 'exact' | 'near' | 'unlocated';
+    }[];
     suggestedFix?: string;
     /** One setting the whole application shares, not this place's own bug. */
     appWide?: boolean;
@@ -226,6 +307,31 @@ export interface ScanFinding {
      * verifier could not read it in the code.
      */
     assumption?: string;
+    /**
+     * What an attacker must already have or control for this to work, in one
+     * sentence (cleaned, at most 200 characters). Unset on findings from
+     * before it was asked, and when the verifier gave none.
+     */
+    foothold?: string;
+    /** The short text the issue opens with. Unset when none was written. */
+    summary?: FindingSummary;
+    /**
+     * Whether the independent check judged it: false when its run failed or
+     * ended without a verdict and the finding was kept as the lens reported
+     * it. Unset on findings from before it was recorded.
+     */
+    verified?: boolean;
+    /**
+     * Who else reads what the fix would change, found by a literal search of
+     * the source at the scanned commit. Unset on findings from before it, on
+     * low severity, and when the search could not run.
+     */
+    readerCheck?: import('@libs/issues/domain/reader-check').ReaderCheck;
+    /**
+     * The commit and the blobs of its file and attack-path files it was
+     * checked against. Unset when git could not list the checkout.
+     */
+    provenAt?: import('./proof-age').CodeStamp;
     reproduction?: {
         path: string;
         content: string;
@@ -242,6 +348,15 @@ export interface ScanFinding {
     };
 }
 
+/** One plain sentence each, written after the check: see finding-summary.ts. */
+export interface FindingSummary {
+    /** Who can do what, and to whose data or money. */
+    impact?: string;
+    /** When it is a problem, for a finding that depends on something: "Only if ...". */
+    condition?: string;
+    fix?: string;
+}
+
 /** The part of a reported finding the dedup compares a new one against. */
 export type ScanReportedFinding = Pick<
     ScanFinding,
@@ -254,12 +369,35 @@ export type ScanReportedFinding = Pick<
     | 'startLine'
     | 'endLine'
 > &
-    Partial<Pick<ScanFinding, 'attackPath' | 'symbol'>> & {
+    Partial<
+        Pick<
+            ScanFinding,
+            'attackPath' | 'symbol' | 'verified' | 'assumption' | 'foothold'
+        >
+    > & {
         /** The issue it was stored as: a scan carrying it on sights it too. */
         fingerprint?: string;
+        /**
+         * This place's own rating, when the issue's severity (the worst of
+         * its places) is higher. Absent on rows stored before it.
+         */
+        ownSeverity?: ScanFinding['severity'];
         /**
          * The identities of the places folded into this issue as occurrences:
          * a finding found again at one of them is that occurrence again.
          */
         fingerprintAliases?: string[];
+        /** The weakness found at each of those places. */
+        places?: { fingerprint: string; cwe?: string }[];
     };
+
+/** One cloud account's outcome while its scan runs. */
+export interface CloudAccountProgress {
+    connectionId: string;
+    name: string;
+    status: 'read' | 'partial' | 'failed';
+    cause?: import('./cloud-sign-in').AccountCause;
+    stage?: 'kodus' | 'aws';
+    error?: string;
+    at: string;
+}

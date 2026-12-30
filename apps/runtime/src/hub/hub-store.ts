@@ -933,7 +933,7 @@ export class PgHubStore implements HubStore {
             const r = await client.query(
                 `UPDATE runtime.runtime_cells c SET bound_key = $3
                   WHERE c.host_id = $1 AND c.topology = 'fleet' AND c.bound_key = $2 AND c.status = 'connected' AND c.cordoned_at IS NULL
-                    AND ($3::text NOT LIKE 'suite:%' OR EXISTS (
+                    AND (($3::text NOT LIKE 'suite:%' AND $3::text NOT LIKE 'run:%') OR EXISTS (
                         SELECT 1 FROM runtime.runtime_pool_demand d WHERE d.pool_id = c.pool_id AND d.bound_key = $3
                           AND d.organization_id = substr(split_part($2, '/', 1), 6) AND d.environment_id = split_part($2, '/', 2)
                           AND d.failed_at IS NULL AND d.expires_at > now() AND d.host_id IS NULL

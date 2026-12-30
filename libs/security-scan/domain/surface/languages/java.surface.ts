@@ -13,6 +13,7 @@ import {
     logsSensitive,
     sink,
     sqlConcat,
+    sqlLine,
     SQL_SHAPE,
     timingCompare,
 } from './shared';
@@ -45,6 +46,7 @@ export const JAVA_SURFACE: LanguageSurface = {
             any(
                 sqlConcat(),
                 String.raw`\bString\.format\(\s*"[^"]*${SQL_SHAPE}`,
+                sqlLine('%s'),
             ),
         ),
         sink(

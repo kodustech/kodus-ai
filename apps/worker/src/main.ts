@@ -1,5 +1,5 @@
 import './instrument';
-import 'source-map-support/register';
+import './source-maps';
 
 import { initPyroscope } from '@libs/core/infrastructure/config/profiling/pyroscope';
 import { reportExceptionToSentry } from '@libs/core/infrastructure/config/log/sentry';
@@ -11,8 +11,12 @@ import { NEST_APP_OPTIONS } from '@libs/core/infrastructure/nest/nest-app-option
 // before NestFactory so the global dispatcher is set for every module.
 configureLongFetchTimeouts();
 
-// Initialize profiling early (before NestJS bootstrap)
-initPyroscope({ appName: 'kodus-worker' });
+// Initialize profiling early (before NestJS bootstrap). Not in the deep
+// scan parent: it only consumes and heartbeats, the CPU goes to its slice
+// host, and the profiler costs ~23 MB in each process.
+if (!isSecurityScanParent(process.env)) {
+    initPyroscope({ appName: 'kodus-worker' });
+}
 
 import { hostname } from 'os';
 import { INestApplicationContext } from '@nestjs/common';
@@ -25,8 +29,11 @@ import {
 } from '@libs/core/log/runtime-identity';
 import { ObservabilityService } from '@libs/core/log/observability.service';
 
-import { securityScanSliceJobId } from '@libs/core/workflow/infrastructure/security-scan-runtime';
-import { runSecurityScanSliceProcess } from './run-security-scan-slice-process';
+import {
+    isSecurityScanParent,
+    isSecurityScanSliceProcess,
+} from '@libs/core/workflow/infrastructure/security-scan-runtime';
+import { runSecurityScanSliceHost } from './run-security-scan-slice-process';
 
 import { resolveWorkerRole } from './worker-role';
 import { WorkerModule } from './worker.module';
@@ -52,8 +59,8 @@ async function bootstrap() {
     let logger: LoggerWrapperService | undefined;
     // Before the app boots, so every log line and alert from boot on names
     // its ECS task (the release comes from RELEASE_VERSION in the image).
-    // A slice child skips it: it runs only the engine, off the consumer.
-    const taskId = securityScanSliceJobId() ? undefined : await ecsTaskId();
+    // The slice host skips it: it runs only the engine, off the consumer.
+    const taskId = isSecurityScanSliceProcess() ? undefined : await ecsTaskId();
     setRuntimeTaskId(taskId);
 
     try {
@@ -110,20 +117,20 @@ async function bootstrap() {
 
         await appContext.get(ObservabilityService).init('worker');
 
-        // A slice child runs the engine only: no health port (the parent
+        // The slice host runs the engine only: no health port (the parent
         // already bound :3334) and no queue consumer. Skip Nest shutdown
-        // hooks so SIGTERM is ours: abort the processor, release the
-        // sandbox, then close.
-        const sliceJobId = securityScanSliceJobId();
+        // hooks so SIGTERM is ours: abort the slices, release their
+        // sandboxes, then close.
+        const sliceHost = isSecurityScanSliceProcess();
 
         // Kept running through shutdown (unref'd): the drain is when we most
         // need to see whether the thread is blocked. The stall watchdog
         // captures where a stall is stuck and alerts while it happens; not in
-        // a slice child, whose whole point is to run heavy work off the
+        // the slice host, whose whole point is to run heavy work off the
         // consumer's event loop. The ECS task id joins a stall alert to the
         // task ECS stops (resolved before boot, above).
         startEventLoopMonitor(
-            sliceJobId
+            sliceHost
                 ? {}
                 : {
                       stallWatchdog: {
@@ -146,24 +153,17 @@ async function bootstrap() {
                   },
         );
 
-        if (sliceJobId) {
-            logger?.log(
-                `Running security-scan slice ${sliceJobId}`,
-                'Bootstrap',
-            );
-            const code = await runSecurityScanSliceProcess(
-                appContext,
-                sliceJobId,
-                {
-                    onError: (err) =>
-                        logger?.error({
-                            message: `Security-scan slice failed: ${err.message}`,
-                            context: 'Bootstrap',
-                            error: err,
-                            metadata: { jobId: sliceJobId },
-                        }),
-                },
-            );
+        if (sliceHost) {
+            logger?.log('Running the security-scan slice host', 'Bootstrap');
+            const code = await runSecurityScanSliceHost(appContext, {
+                onError: (err, jobId) =>
+                    logger?.error({
+                        message: `Security-scan slice failed: ${err.message}`,
+                        context: 'Bootstrap',
+                        error: err,
+                        metadata: { jobId },
+                    }),
+            });
             process.exit(code);
         }
 

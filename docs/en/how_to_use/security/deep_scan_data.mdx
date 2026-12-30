@@ -1,0 +1,142 @@
+---
+title: "Deep Scan: security and data"
+description: "Where Deep Scan data goes, what Kodus stores, and the exact read access it asks for in AWS."
+---
+
+This page says what a Deep Scan sends out, what Kodus keeps, and what its cloud read access can and cannot do.
+
+## Where data goes
+
+**Model provider.** The scan reads files of the repository with tools and sends the model what it needs to judge them: tool reads, quoted snippets, and facts derived from the files it reads. The provider is the one you set up under [BYOK](/en/how_to_use/byok), so its terms are the ones in your contract with it.
+
+**Files that are not read.** Deep Scan does not read a file whose name is on a fixed list: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, SSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), and also `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.vault-token`, `.git-credentials`, Terraform state and `*.tfvars` files, kubeconfig files, `.aws/credentials`, `.docker/config.json` and the gcloud config folder. The full list is `DEEP_SCAN_EXTRA_SECRET_GLOBS` in `libs/security-scan/domain/data-manifest.ts` plus the shared `SECRET_FILE_GLOBS` in `libs/common/utils/tool-output/secret-files.ts`. The match is by name only. A secret kept in a file with another name, such as `secrets.yaml` or `config/prod.yml`, is not on the list and can be read and sent to the model. Lines of search results that come from a listed file are dropped.
+
+**Data manifest.** Every scan records the files its tools read and the snippets it sent, as paths and byte counts, and the paths it refused. Facts derived from inventory and agent files are listed but not sized.
+
+**Local actions and reusable workflows.** To say whether a job needs `id-token: write`, Deep Scan also reads the composite actions in `.github/actions/*/action.yml` (or `action.yaml`) and the reusable workflows a job calls with `uses: ./.github/workflows/...`, up to 60 action files. A job is called traced only when every step and every local action it calls was read, down to three levels, and every other action it uses is one that cannot sign in. Otherwise the report says "not traced through" and what was not read, and never suggests removing the permission. A file beyond the cap, or an action that runs code rather than steps, counts as not traced.
+
+**Stored cloud keys in deploy workflows.** A workflow job that deploys or publishes and passes an AWS access key, a Google Cloud service-account key or an Azure client secret from `secrets.*` is listed as a high agent risk. Deep Scan reads the names of the entries and of the secrets, never a secret value, and a literal value is left to the credential rule. The fix says to move to the keyless sign-in first (`role-to-assume` with `id-token: write`, workload identity federation, or a federated credential), run one deploy, and only then delete the stored key. When another workflow in the same repository already signs in that way, the row points to it.
+
+**Credential files that are listed.** A file such as `.npmrc` or a kubeconfig is listed by name and never opened. The report says so and tells you what to look for in that kind of file, and what to keep if it only holds settings.
+
+**Kodus storage.** Kodus keeps:
+
+- the scan record: status, spend, the commit, and the plan;
+- findings, with file paths, line numbers, quoted lines, descriptions and attack paths;
+- coverage: how much of the plan was read, and what was not;
+- the report: packages, agent files and, for cloud, metadata of resources;
+- fix checks: the lines quoted from a merged change;
+- the data manifest: the paths and byte counts of what was sent to the model;
+- the decision log: who accepted or dismissed something, with their user and email, the reason and the date.
+
+## What is kept out of storage
+
+- Whole files are not stored. Findings and fix checks quote lines of your code, and the text a finding or report writes about them can repeat repository text.
+- Values that look like credentials (by their shape, for example key prefixes and token formats) are masked before a quote or description is stored. A secret with no recognizable shape can still appear in a quoted line, so keep real secrets out of the repository.
+
+## Cloud read access
+
+Cloud access is read-only. Kodus signs in with a short-lived token, with no stored access key. The signing key is created in a vault, cannot be exported, and is destroyed when you remove the connection. The role grants configuration and metadata, never the contents of your storage.
+
+The actions below are the ones the AWS role grants and denies. They are generated from the role template, and a test fails if this page and the template differ.
+
+{/* iam-actions:start (generated) */}
+**Storage settings (always).** Bucket configuration, never objects. With a bucket list, the grant names only those buckets and nothing is listed.
+
+| Action | Resource |
+| --- | --- |
+| `s3:GetBucketVersioning` | `arn:aws:s3:::<bucket>` |
+| `s3:GetBucketPublicAccessBlock` | `arn:aws:s3:::<bucket>` |
+| `s3:GetBucketPolicyStatus` | `arn:aws:s3:::<bucket>` |
+| `s3:GetEncryptionConfiguration` | `arn:aws:s3:::<bucket>` |
+| `s3:GetBucketLogging` | `arn:aws:s3:::<bucket>` |
+
+**Bucket listing (only when no bucket list is given).**
+
+| Action | Resource |
+| --- | --- |
+| `s3:ListAllMyBuckets` | `*` |
+| `s3:GetAccountPublicAccessBlock` | `*` |
+
+**Threats module (optional).** Findings of the account's security services.
+
+| Action | Resource |
+| --- | --- |
+| `securityhub:GetFindings` | `*` |
+| `guardduty:ListDetectors` | `*` |
+| `guardduty:ListFindings` | `*` |
+| `guardduty:GetFindings` | `*` |
+
+**Governance module (optional).** Account summary and who holds the AdministratorAccess policy.
+
+| Action | Resource |
+| --- | --- |
+| `iam:GetAccountSummary` | `*` |
+| `iam:GetAccountPasswordPolicy` | `*` |
+| `iam:ListEntitiesForPolicy` | `arn:aws:iam::aws:policy/AdministratorAccess` |
+
+**Keys module (optional).** Which account owns an access key, and when a key was last used. Metadata only.
+
+| Action | Resource |
+| --- | --- |
+| `iam:GetAccessKeyLastUsed` | `arn:aws:iam::<account-id>:user/*` |
+| `iam:ListAccessKeys` | `arn:aws:iam::<account-id>:user/*` |
+| `sts:GetAccessKeyInfo` | `*` |
+
+**Server credentials module (optional).** Which EC2 instances still accept IMDSv1, in every region the account has enabled. Never what runs on them.
+
+| Action | Resource |
+| --- | --- |
+| `ec2:DescribeRegions` | `*` |
+| `ec2:DescribeInstances` | `*` |
+
+**Attack agent traces module (optional).** Names of IAM users and roles, and a short list of actions in the free 90-day CloudTrail event history. Callers, addresses and request contents are not kept.
+
+| Action | Resource |
+| --- | --- |
+| `iam:ListUsers` | `*` |
+| `iam:ListRoles` | `*` |
+| `cloudtrail:LookupEvents` | `*` |
+
+**Open to the internet module (optional).** Public addresses, security group rules, and disk snapshots and server images shared with everyone, in every region the account has enabled. Kodus never connects to an address. Load balancers, route tables, network ACLs and database (RDS) snapshots are not read.
+
+| Action | Resource |
+| --- | --- |
+| `ec2:DescribeRegions` | `*` |
+| `ec2:DescribeNetworkInterfaces` | `*` |
+| `ec2:DescribeSecurityGroups` | `*` |
+| `ec2:DescribeSnapshots` | `*` |
+| `ec2:DescribeImages` | `*` |
+
+**Ways in and alarms module (optional).** Which roles trust someone outside the account, which users have a password and no second factor, keys nobody used in 90 days, and whether CloudTrail and GuardDuty are on in the connection region. Names and dates, never a password or a key.
+
+| Action | Resource |
+| --- | --- |
+| `iam:ListRoles` | `*` |
+| `iam:ListUsers` | `*` |
+| `iam:GetLoginProfile` | `*` |
+| `iam:ListMFADevices` | `*` |
+| `iam:ListAccessKeys` | `*` |
+| `iam:GetAccessKeyLastUsed` | `*` |
+| `cloudtrail:DescribeTrails` | `*` |
+| `cloudtrail:GetTrailStatus` | `*` |
+| `guardduty:ListDetectors` | `*` |
+| `guardduty:GetDetector` | `*` |
+
+**Always denied.** A Deny policy named `NoData` is attached to the role, so a broader grant added later cannot read or change data.
+
+| Denied action |
+| --- |
+| `s3:GetObject*` |
+| `s3:PutObject*` |
+| `s3:DeleteObject*` |
+| `s3:ListBucket` |
+| `s3:ListBucketVersions` |
+| `s3:ListMultipartUploadParts` |
+| `s3:PutBucket*` |
+| `s3:DeleteBucket*` |
+{/* iam-actions:end */}
+
+## Retention
+
+There is no retention or purge setting for scan records today.

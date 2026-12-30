@@ -16,7 +16,8 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // the legacy SQL probes' driver
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/observer"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/tlsutil"
@@ -76,6 +77,12 @@ func legacySQLClient(template string) func(observer.Target) (*sql.DB, error) {
 		if t.Kind != "postgres" {
 			return nil, errUnsupported(t.Kind)
 		}
-		return sql.Open("pgx", strings.ReplaceAll(template, "{address}", t.Address))
+		cfg, err := pgx.ParseConfig(strings.ReplaceAll(template, "{address}", t.Address))
+		if err != nil {
+			// The parser's error can quote the DSN.
+			return nil, errors.New("observer SQL configuration is invalid")
+		}
+		observer.BoundMessages(cfg)
+		return stdlib.OpenDB(*cfg), nil
 	}
 }

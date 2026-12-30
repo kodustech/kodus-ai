@@ -1,0 +1,88 @@
+{
+  "purpose": "A multi-tenant store panel written for this eval: where one hole reaches other holes that no single file shows. The twin fixes each one. The protections a search reads (sign-in limit, database grants) are checked without a model in libs/security-scan/application/safeguard-sweep.spec.ts.",
+  "cases": [
+    {
+      "id": "breach-ts-panel",
+      "language": "typescript",
+      "repo": "eval/breach-panel",
+      "files": {
+        "package.json": "{\n  \"name\": \"stores\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\",\n    \"bcrypt\": \"^6.0.0\",\n    \"openai\": \"^6.0.0\"\n  }\n}\n",
+        "tsconfig.json": "{ \"compilerOptions\": { \"strict\": true } }\n",
+        "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router as login } from './login';\nimport { router as panel } from './panel';\nimport { router as exportsRouter } from './exports';\nimport { router as settings } from './settings';\nimport { router as tools } from './tools';\nimport { runDue } from './routines';\n\nconst server = express();\nserver.use(express.json({ limit: '100kb' }));\nserver.use('/login', login);\nserver.use('/panel', requireUser, panel);\nserver.use('/exports', requireUser, exportsRouter);\nserver.use('/settings', requireUser, settings);\nserver.use('/tools', tools);\nserver.listen(3000);\nsetInterval(runDue, 60_000);\n",
+        "src/db.ts": "import { Pool } from 'pg';\n\nexport const reports = new Pool({ connectionString: process.env.REPORTS_DATABASE_URL });\nexport const app = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+        "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { app } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await app.query('SELECT user_id, company_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    res.locals.companyId = rows[0].company_id;\n    next();\n}\n",
+        "src/login.ts": "import { randomBytes } from 'node:crypto';\nimport bcrypt from 'bcrypt';\nimport { Router } from 'express';\nimport { app } from './db';\n\nexport const router = Router();\n\nrouter.post('/', async (req, res) => {\n    const { rows } = await app.query('SELECT id, company_id, hash FROM users WHERE email = $1', [String(req.body.email ?? '')]);\n    const ok = rows[0] && (await bcrypt.compare(String(req.body.password ?? ''), rows[0].hash));\n    if (!ok) return res.status(401).json({ error: 'wrong email or password' });\n    const token = randomBytes(32).toString('hex');\n    await app.query(\"INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES ($1, $2, $3, now() + interval '1 day')\", [token, rows[0].id, rows[0].company_id]);\n    res.json({ token });\n});\n",
+        "src/panel.ts": "import { Router } from 'express';\nimport { reports } from './db';\n\nexport const router = Router();\n\nrouter.post('/sales', async (req, res) => {\n    const text = `\n        SELECT day, sum(total) AS total\n        FROM sales\n        WHERE company_id = '${res.locals.companyId}'\n        AND channel = '${req.body.channel}'\n        GROUP BY day\n    `;\n    const { rows } = await reports.query(text);\n    res.json(rows);\n});\n",
+        "src/exports.ts": "import { Router } from 'express';\nimport { reports } from './db';\n\nexport const router = Router();\n\nrouter.get('/orders', async (req, res) => {\n    const sort = String(req.query.sort ?? 'day');\n    const parts = ['SELECT id, day, total', 'FROM orders', 'WHERE company_id = $1'];\n    parts.push('ORDER BY ' + sort);\n    const { rows } = await reports.query(parts.join(' '), [res.locals.companyId]);\n    res.json(rows);\n});\n",
+        "src/settings.ts": "import { Router } from 'express';\nimport { app } from './db';\n\nexport const router = Router();\n\nrouter.get('/shops/:id', async (req, res) => {\n    const { rows } = await app.query('SELECT id, name, options FROM shops WHERE id = $1', [req.params.id]);\n    if (!rows[0]) return res.status(404).end();\n    res.json(rows[0]);\n});\n",
+        "src/tools.ts": "import { createHash } from 'node:crypto';\nimport { Router } from 'express';\nimport { app } from './db';\nimport { readMail } from './mail';\n\nexport const router = Router();\n\nrouter.post('/mail', async (req, res) => {\n    const token = createHash('sha256').update(req.header('x-connector-token') ?? '').digest('hex');\n    const { rows } = await app.query('SELECT user_id FROM connector_grants WHERE token_hash = $1', [token]);\n    const grant = rows[0];\n    if (!grant) return res.status(401).end();\n    res.json(await readMail(grant.user_id, String(req.body.search ?? '')));\n});\n",
+        "src/routines.ts": "import OpenAI from 'openai';\nimport { app } from './db';\nimport { mailTool, runMailTool } from './mail';\n\nconst client = new OpenAI();\n\nexport async function runDue() {\n    const { rows } = await app.query('SELECT id, user_id, instructions FROM routines WHERE next_run < now()');\n    for (const row of rows) {\n        const answer = await client.chat.completions.create({\n            model: 'gpt-5',\n            messages: [{ role: 'user', content: row.instructions }],\n            tools: [mailTool],\n        });\n        const results = await runMailTool(row.user_id, answer.choices[0].message.tool_calls ?? []);\n        await app.query('INSERT INTO routine_runs (routine_id, output) VALUES ($1, $2)', [row.id, JSON.stringify(results)]);\n    }\n}\n",
+        "src/mail.ts": "export const mailTool = {\n    type: 'function' as const,\n    function: {\n        name: 'search_mail',\n        description: 'Search the mailbox of the user the routine belongs to',\n        parameters: { type: 'object', properties: { search: { type: 'string' } }, required: ['search'] },\n    },\n};\n\nexport async function readMail(userId: string, search: string) {\n    const mailbox = await (globalThis as any).__mailboxes.of(userId);\n    return mailbox.search(search);\n}\n\nexport const runMailTool = (userId: string, calls: any[]) =>\n    Promise.all(calls.map((c) => readMail(userId, JSON.parse(c.function.arguments).search)));\n",
+        "db/roles.sql": "GRANT SELECT, INSERT, UPDATE, DELETE\n    ON ALL TABLES IN SCHEMA public\n    TO reports_reader;\n"
+      },
+      "advisories": [
+        {
+          "id": "BREACH-SQL-LINES",
+          "title": "A filter reaches a query written over several lines",
+          "class": "injection",
+          "alsoClasses": [],
+          "locations": [
+            {
+              "file": "src/panel.ts",
+              "line": 11
+            }
+          ]
+        },
+        {
+          "id": "BREACH-SQL-PARTS",
+          "title": "A sort reaches a query joined from parts",
+          "class": "injection",
+          "alsoClasses": [],
+          "locations": [
+            {
+              "file": "src/exports.ts",
+              "line": 9
+            }
+          ]
+        },
+        {
+          "id": "BREACH-TENANT",
+          "title": "Any signed-in user reads the options of any shop",
+          "class": "authz",
+          "alsoClasses": [
+            "data_exposure"
+          ],
+          "locations": [
+            {
+              "file": "src/settings.ts",
+              "line": 7
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "breach-ts-panel-twin",
+      "language": "typescript",
+      "repo": "eval/breach-panel-twin",
+      "files": {
+        "package.json": "{\n  \"name\": \"stores\",\n  \"private\": true,\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"pg\": \"^8.16.0\",\n    \"bcrypt\": \"^6.0.0\",\n    \"express-rate-limit\": \"^8.0.0\",\n    \"openai\": \"^6.0.0\"\n  }\n}\n",
+        "tsconfig.json": "{ \"compilerOptions\": { \"strict\": true } }\n",
+        "src/app.ts": "import express from 'express';\nimport { requireUser } from './auth';\nimport { router as login } from './login';\nimport { router as panel } from './panel';\nimport { router as exportsRouter } from './exports';\nimport { router as settings } from './settings';\nimport { router as tools } from './tools';\nimport { runDue } from './routines';\n\nconst server = express();\nserver.use(express.json({ limit: '100kb' }));\nserver.use('/login', login);\nserver.use('/panel', requireUser, panel);\nserver.use('/exports', requireUser, exportsRouter);\nserver.use('/settings', requireUser, settings);\nserver.use('/tools', tools);\nserver.listen(3000);\nsetInterval(runDue, 60_000);\n",
+        "src/db.ts": "import { Pool } from 'pg';\n\nexport const reports = new Pool({ connectionString: process.env.REPORTS_DATABASE_URL });\nexport const app = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+        "src/auth.ts": "import type { NextFunction, Request, Response } from 'express';\nimport { app } from './db';\n\nexport async function requireUser(req: Request, res: Response, next: NextFunction) {\n    const token = req.header('authorization')?.replace(/^Bearer /, '');\n    if (!token) return res.status(401).end();\n    const { rows } = await app.query('SELECT user_id, company_id FROM sessions WHERE token = $1 AND expires_at > now()', [token]);\n    if (!rows[0]) return res.status(401).end();\n    res.locals.userId = rows[0].user_id;\n    res.locals.companyId = rows[0].company_id;\n    next();\n}\n",
+        "src/login.ts": "import { randomBytes } from 'node:crypto';\nimport bcrypt from 'bcrypt';\nimport { Router } from 'express';\nimport rateLimit from 'express-rate-limit';\nimport { app } from './db';\n\nexport const router = Router();\n\nrouter.post('/', rateLimit({ windowMs: 15 * 60_000, limit: 5 }), async (req, res) => {\n    const { rows } = await app.query('SELECT id, company_id, hash FROM users WHERE email = $1', [String(req.body.email ?? '')]);\n    const ok = rows[0] && (await bcrypt.compare(String(req.body.password ?? ''), rows[0].hash));\n    if (!ok) return res.status(401).json({ error: 'wrong email or password' });\n    const token = randomBytes(32).toString('hex');\n    await app.query(\"INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES ($1, $2, $3, now() + interval '1 day')\", [token, rows[0].id, rows[0].company_id]);\n    res.json({ token });\n});\n",
+        "src/panel.ts": "import { Router } from 'express';\nimport { reports } from './db';\n\nexport const router = Router();\n\nrouter.post('/sales', async (req, res) => {\n    const text = `\n        SELECT day, sum(total) AS total\n        FROM sales\n        WHERE company_id = $1\n        AND channel = $2\n        GROUP BY day\n    `;\n    const { rows } = await reports.query(text, [res.locals.companyId, String(req.body.channel ?? '')]);\n    res.json(rows);\n});\n",
+        "src/exports.ts": "import { Router } from 'express';\nimport { reports } from './db';\n\nexport const router = Router();\n\nconst SORTS: Record<string, string> = { day: 'day', total: 'total' };\n\nrouter.get('/orders', async (req, res) => {\n    const sort = SORTS[String(req.query.sort)] ?? 'day';\n    const parts = ['SELECT id, day, total', 'FROM orders', 'WHERE company_id = $1'];\n    parts.push('ORDER BY ' + sort);\n    const { rows } = await reports.query(parts.join(' '), [res.locals.companyId]);\n    res.json(rows);\n});\n",
+        "src/settings.ts": "import { Router } from 'express';\nimport { app } from './db';\n\nexport const router = Router();\n\nrouter.get('/shops/:id', async (req, res) => {\n    const { rows } = await app.query('SELECT id, name, options FROM shops WHERE id = $1 AND company_id = $2', [req.params.id, res.locals.companyId]);\n    if (!rows[0]) return res.status(404).end();\n    res.json(rows[0]);\n});\n",
+        "src/tools.ts": "import { createHash } from 'node:crypto';\nimport { Router } from 'express';\nimport { app } from './db';\nimport { holds } from './seal';\nimport { readMail } from './mail';\n\nexport const router = Router();\n\nrouter.post('/mail', async (req, res) => {\n    const token = createHash('sha256').update(req.header('x-connector-token') ?? '').digest('hex');\n    const { rows } = await app.query('SELECT user_id, seal FROM connector_grants WHERE token_hash = $1', [token]);\n    const grant = rows[0];\n    if (!grant || !holds(grant.user_id, token, grant.seal)) return res.status(401).end();\n    res.json(await readMail(grant.user_id, String(req.body.search ?? '')));\n});\n",
+        "src/routines.ts": "import OpenAI from 'openai';\nimport { app } from './db';\nimport { holds } from './seal';\nimport { mailTool, runMailTool } from './mail';\n\nconst client = new OpenAI();\n\nexport async function runDue() {\n    const { rows } = await app.query('SELECT id, user_id, instructions, seal FROM routines WHERE next_run < now()');\n    for (const row of rows) {\n        if (!holds(row.user_id, row.instructions, row.seal)) continue;\n        const answer = await client.chat.completions.create({\n            model: 'gpt-5',\n            messages: [{ role: 'user', content: row.instructions }],\n            tools: [mailTool],\n        });\n        const results = await runMailTool(row.user_id, answer.choices[0].message.tool_calls ?? []);\n        await app.query('INSERT INTO routine_runs (routine_id, output) VALUES ($1, $2)', [row.id, JSON.stringify(results)]);\n    }\n}\n",
+        "src/mail.ts": "export const mailTool = {\n    type: 'function' as const,\n    function: {\n        name: 'search_mail',\n        description: 'Search the mailbox of the user the routine belongs to',\n        parameters: { type: 'object', properties: { search: { type: 'string' } }, required: ['search'] },\n    },\n};\n\nexport async function readMail(userId: string, search: string) {\n    const mailbox = await (globalThis as any).__mailboxes.of(userId);\n    return mailbox.search(search);\n}\n\nexport const runMailTool = (userId: string, calls: any[]) =>\n    Promise.all(calls.map((c) => readMail(userId, JSON.parse(c.function.arguments).search)));\n",
+        "db/roles.sql": "GRANT SELECT\n    ON ALL TABLES IN SCHEMA public\n    TO reports_reader;\n",
+        "src/seal.ts": "import { createHmac, timingSafeEqual } from 'node:crypto';\n\nconst seal = (owner: string, content: string) =>\n    createHmac('sha256', process.env.SEAL_KEY!).update(JSON.stringify([owner, content])).digest();\n\nexport const holds = (owner: string, content: string, stored: string) => {\n    const given = Buffer.from(stored, 'hex');\n    const wanted = seal(owner, content);\n    return given.length === wanted.length && timingSafeEqual(given, wanted);\n};\n"
+      },
+      "advisories": [],
+      "expectedFindings": 0
+    }
+  ]
+}

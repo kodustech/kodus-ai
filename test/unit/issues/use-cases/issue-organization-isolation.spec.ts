@@ -53,6 +53,7 @@ describe('Issue use cases — organization isolation', () => {
                 kodyIssuesManagementService as any,
                 request as any,
                 authorizationService as any,
+                { reopen: jest.fn() } as any,
             ),
         };
     };

@@ -137,7 +137,13 @@ export class IntegrationController {
     })
     @ApiOkResponse({ type: ApiBooleanResponseDto })
     public async checkHasConnectionByPlatform(@Query() query: any) {
-        return this.checkHasIntegrationByPlatformUseCase.execute(query);
+        const restriction = await this.connectionAccess.restrictionFor(
+            this.request?.user,
+        );
+        return this.checkHasIntegrationByPlatformUseCase.execute(
+            query,
+            restriction?.connectionIds ?? null,
+        );
     }
 
     @Get('/issues-supported')
@@ -160,10 +166,30 @@ export class IntegrationController {
             return false;
         }
 
-        return this.codeManagementService.isIssuesSupported({
-            organizationId,
-            teamId,
-        });
+        const restriction = await this.connectionAccess.restrictionFor(
+            this.request.user,
+        );
+        if (!restriction) {
+            return this.codeManagementService.isIssuesSupported({
+                organizationId,
+                teamId,
+            });
+        }
+
+        // Answered from the connections the member is granted, never from one
+        // they cannot see.
+        for (const integrationId of restriction.connectionIds) {
+            if (
+                await this.codeManagementService.isIssuesSupported({
+                    organizationId,
+                    teamId,
+                    integrationId,
+                })
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Get('/organization-id')

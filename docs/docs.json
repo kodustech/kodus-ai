@@ -176,7 +176,10 @@
                                             "en/how_to_use/code_review/general_config/forgejo_pat"
                                         ]
                                     },
-                                    "en/how_to_use/security/data_usage"
+                                    "en/how_to_use/security/data_usage",
+                                    "en/how_to_use/security/release_gate",
+                                    "en/how_to_use/security/deep_scan_data",
+                                    "en/how_to_use/security/container_checks"
                                 ]
                             },
                             {

@@ -265,4 +265,73 @@ describeSurfaceCases(GO_SURFACE, 'internal/api/handler.go', [
         match: false,
         code: '\tapiKey := os.Getenv("API_KEY")',
     },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: true,
+        patternId: 'go.resource.unbounded-read',
+        code: '\tbody, err := io.ReadAll(r.Body)',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: true,
+        patternId: 'go.resource.decode-without-limit',
+        code: '\terr := json.NewDecoder(r.Body).Decode(&payload)',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: true,
+        patternId: 'go.resource.alloc-from-input',
+        code: '\tbuf := make([]byte, req.Size)',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: true,
+        patternId: 'go.resource.request-keyed-map',
+        code: '\tseen[r.URL.Query().Get("id")] = time.Now()',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: true,
+        patternId: 'go.resource.query-text-from-caller',
+        code: '\trows, err := tx.QueryContext(ctx, p.Query)',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: false,
+        code: '\tbody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'resource_exhaustion',
+        match: false,
+        code: '\trows, err := db.QueryContext(ctx, "SELECT 1")',
+    },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'go.sql.string-built',
+        code: "    WHERE store = '%s'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'go.sql.string-built',
+        code: '    ORDER BY %s',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = $1',
+    },
 ]);

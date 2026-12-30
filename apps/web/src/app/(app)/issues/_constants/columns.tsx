@@ -17,6 +17,8 @@ import { useQueryState } from "nuqs";
 import { cn } from "src/core/utils/components";
 import type { Operator } from "src/core/utils/filtering";
 
+import { FindingTierBadge } from "../_components/security-scan/finding-tier-badge";
+import { listItemReadiness } from "../_components/security-scan/format";
 import { SecurityScanBadge } from "../_components/security-scan/security-scan-badge";
 import { StatusBadge } from "../_components/status-badge";
 
@@ -136,9 +138,19 @@ export const columns: ColumnDef<typeof issuesTableFeatures, Row>[] = [
         cell: ({ getValue, row }) => (
             <TableLink id={row.original.uuid} className="gap-2">
                 {row.original.source === "security_scan" && (
-                    <SecurityScanBadge />
+                    <>
+                        <SecurityScanBadge />
+                        <FindingTierBadge
+                            readiness={listItemReadiness(row.original)}
+                        />
+                    </>
                 )}
-                <Markdown>{getValue<string>()}</Markdown>
+                {/* A blocked deep scan finding shows its open question only. */}
+                <Markdown>
+                    {(row.original.source === "security_scan" &&
+                        listItemReadiness(row.original).question) ||
+                        getValue<string>()}
+                </Markdown>
             </TableLink>
         ),
     },

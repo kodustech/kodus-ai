@@ -15,6 +15,10 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { MongooseModule, getModelToken } from '@nestjs/mongoose';
+import {
+    ScanFixJob,
+    ScanFixJobSchema,
+} from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { Model } from 'mongoose';
 import { ConfigModule } from '@nestjs/config';
 
@@ -145,6 +149,7 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                             name: PullRequestsModel.name,
                             schema: PullRequestsSchema,
                         },
+                        { name: ScanFixJob.name, schema: ScanFixJobSchema },
                     ]),
                 ],
                 providers: [

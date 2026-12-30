@@ -38,9 +38,8 @@ const (
 
 var grantDigestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-// grantCacheHTTP is the client of the cell's pull. Go drops the Authorization header on a redirect to another host,
-// so a blob served from a signed URL elsewhere never sees the token.
-var grantCacheHTTP = &http.Client{}
+// grantCacheHTTP is the client of the cell's pull; a blob served from a signed URL elsewhere never sees the token.
+var grantCacheHTTP = &http.Client{CheckRedirect: remotecache.CheckRedirect}
 
 // cellGrantOf is the claim's cache grant when the cell, not the builder, uses it: a machine whose builder holds the
 // credential (builderGrantOf) imports through BuildKit instead.

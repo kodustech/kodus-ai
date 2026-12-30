@@ -43,6 +43,12 @@ export class UsersService implements IUsersService {
         return this.userRepository.count(filter);
     }
 
+    public findFirstOrganizationIdByEmailDomain(
+        domain: string,
+    ): Promise<string | undefined> {
+        return this.userRepository.findFirstOrganizationIdByEmailDomain(domain);
+    }
+
     public getLoginData(email: string): Promise<UserEntity> {
         return this.userRepository.getLoginData(email);
     }

@@ -12,7 +12,7 @@ import { CreateOrUpdateSSOConfigUseCase } from '../create-or-update.use-case';
  * verification as any other SSO domain; self-hosted trusts it.
  */
 describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
-    const makeSut = () => {
+    const makeSut = (found: { first?: string; active?: unknown[] } = {}) => {
         const ssoDomainVerificationService = {
             getDomainVerificationStatus: jest.fn().mockResolvedValue(null),
             // No TXT record published unless a test says so.
@@ -22,7 +22,7 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
         };
         const useCase = new CreateOrUpdateSSOConfigUseCase(
             {
-                find: jest.fn().mockResolvedValue([]),
+                find: jest.fn().mockResolvedValue(found.active ?? []),
                 findOne: jest.fn(),
                 create: jest.fn(),
                 update: jest.fn(),
@@ -33,6 +33,11 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
             } as any,
             ssoDomainVerificationService as any,
             { ssoConfigured: jest.fn() } as any,
+            {
+                findFirstOrganizationIdByEmailDomain: jest
+                    .fn()
+                    .mockResolvedValue(found.first),
+            } as any,
         );
         return { useCase, ssoDomainVerificationService };
     };
@@ -69,9 +74,11 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
 
     it('on cloud, reads the DNS record again when the save lands on a replica that did not run the check', async () => {
         const { useCase, ssoDomainVerificationService } = makeSut();
-        ssoDomainVerificationService.checkDomainVerification.mockResolvedValue(
-            { verified: true, domain: 'acme.example', verifiedAt: new Date() },
-        );
+        ssoDomainVerificationService.checkDomainVerification.mockResolvedValue({
+            verified: true,
+            domain: 'acme.example',
+            verifiedAt: new Date(),
+        });
 
         // The domain passes, so the next gate (the connection test) answers.
         await expect(enable(useCase)).rejects.toMatchObject({
@@ -98,5 +105,29 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
         expect(
             ssoDomainVerificationService.getDomainVerificationStatus,
         ).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['another organization’s people were on it first', { first: 'org-1' }],
+        [
+            'another organization’s active SSO holds it',
+            { active: [{ active: true, organization: { uuid: 'org-1' } }] },
+        ],
+    ])('on self-hosted, refuses a domain when %s', async (_, found) => {
+        (environment as any).API_CLOUD_MODE = false;
+        const { useCase } = makeSut(found);
+
+        await expect(enable(useCase)).rejects.toMatchObject({
+            response: { code: 'SSO_DOMAIN_ALREADY_CLAIMED' },
+        });
+    });
+
+    it('on self-hosted, accepts the domain its own people were on first', async () => {
+        (environment as any).API_CLOUD_MODE = false;
+        const { useCase } = makeSut({ first: 'org-other' });
+
+        await expect(enable(useCase)).rejects.toMatchObject({
+            response: { code: 'SSO_TEST_REQUIRED' },
+        });
     });
 });

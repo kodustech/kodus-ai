@@ -6,11 +6,13 @@ const catalogPricing = (opts: {
     outputPerM: number;
     cacheReadPerM?: number;
     inputPerMTier?: number;
+    basis?: ModelPricingInfo['basis'];
 }): ModelPricingInfo => {
     const perToken = (x?: number) => (typeof x === 'number' ? x / 1e6 : 0);
     return {
         id: 'catalog-model',
         provider: 'test',
+        basis: opts.basis ?? 'maker',
         pricing: {
             input: {
                 default: perToken(opts.inputPerM),
@@ -36,6 +38,7 @@ const catalogPricing = (opts: {
 // LiteLLM returns an all-zero ModelPricingInfo for an unknown model.
 const emptyCatalogPricing = (): ModelPricingInfo => ({
     id: 'unknown',
+    basis: 'estimated',
     pricing: {
         input: { default: 0 },
         output: { default: 0 },
@@ -54,6 +57,66 @@ describe('PricingResolver', () => {
     beforeEach(() => {
         tokenPricingUseCase = { execute: jest.fn() };
         resolver = new PricingResolver(tokenPricingUseCase as any);
+    });
+
+    it.each([
+        // [basis, who bills the calls, is it a guess]
+        ['maker', 'direct', undefined],
+        ['provider', 'direct', undefined],
+        ['provider', 'gateway', undefined],
+        ['maker', 'gateway', true],
+        ['estimated', 'direct', true],
+    ] as const)(
+        'a %s price billed by a %s endpoint: estimated = %s',
+        async (basis, endpoint, estimated) => {
+            tokenPricingUseCase.execute.mockResolvedValue(
+                catalogPricing({ inputPerM: 1, outputPerM: 2, basis }),
+            );
+            const resolved = await resolver.resolve('m', undefined, endpoint);
+            expect(resolved.estimated).toBe(estimated);
+        },
+    );
+
+    it.each([
+        // [who sells it, whose price was found, is it a guess]
+        ['opencode-go', 'opencode-go', undefined],
+        ['opencode-go', 'deepseek', true],
+        // Lists one price and may route the call to a dearer host.
+        ['openrouter', 'openrouter', true],
+    ])(
+        'sold by %s, priced by %s: estimated = %s',
+        async (seller, provider, estimated) => {
+            tokenPricingUseCase.execute.mockResolvedValue({
+                ...catalogPricing({
+                    inputPerM: 1,
+                    outputPerM: 2,
+                    basis: 'provider',
+                }),
+                provider,
+            });
+            const [resolved] = await resolver.resolveMany(['m'], undefined, {
+                m: { seller },
+            });
+            expect(tokenPricingUseCase.execute).toHaveBeenCalledWith(
+                'm',
+                undefined,
+                seller,
+            );
+            expect(resolved.estimated).toBe(estimated);
+        },
+    );
+
+    it('never calls the price the organization entered an estimate, nor a missing one', async () => {
+        const price = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 };
+        expect(
+            (await resolver.resolve('m', { m: price }, 'gateway')).estimated,
+        ).toBeUndefined();
+        tokenPricingUseCase.execute.mockResolvedValue(emptyCatalogPricing());
+        expect(await resolver.resolve('m')).toMatchObject({
+            source: 'none',
+            priced: false,
+        });
+        expect((await resolver.resolve('m')).estimated).toBeUndefined();
     });
 
     it('prefers a manual override and never consults the catalog', async () => {
@@ -98,7 +161,9 @@ describe('PricingResolver', () => {
             tiers: [{ threshold: 200_000, rate: 4e-6 }],
         });
         expect(resolved.rates.output).toEqual({ default: 12e-6 });
-        expect(tokenPricingUseCase.execute).toHaveBeenCalledWith('gemini-3.1-pro');
+        expect(tokenPricingUseCase.execute).toHaveBeenCalledWith(
+            'gemini-3.1-pro',
+        );
     });
 
     it('reports unpriceable when the catalog has no price for the model', async () => {
@@ -123,7 +188,9 @@ describe('PricingResolver', () => {
         });
 
         expect(resolved.source).toBe('none');
-        expect(tokenPricingUseCase.execute).toHaveBeenCalledWith('mystery-model');
+        expect(tokenPricingUseCase.execute).toHaveBeenCalledWith(
+            'mystery-model',
+        );
     });
 
     describe('resolveMany', () => {

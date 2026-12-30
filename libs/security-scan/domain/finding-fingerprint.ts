@@ -50,3 +50,47 @@ export function ownFingerprintOf(
         appWide: finding.appWide,
     });
 }
+
+const SEVERITY_ORDER = ['low', 'medium', 'high', 'critical'] as const;
+type Severity = (typeof SEVERITY_ORDER)[number];
+
+/**
+ * One severity per fingerprint. Two places of one issue are stored as two
+ * reported rows under the host issue's fingerprint, each with the severity
+ * its own finding got; the issue itself already takes the worst of them
+ * (issues.interface.ts), so every row of a fingerprint takes the worst
+ * severity of that fingerprint, among `rows` and the rows already `known`.
+ * A row that is raised keeps its own rating as `ownSeverity`, so the place's
+ * rating is not lost. Rows without a fingerprint are left alone.
+ */
+export function calibrateSeverity<
+    T extends {
+        fingerprint?: string;
+        severity: Severity;
+        ownSeverity?: Severity;
+    },
+>(rows: T[], known: readonly T[] = []): T[] {
+    const worst = new Map<string, Severity>();
+    for (const row of [...known, ...rows]) {
+        if (!row.fingerprint) continue;
+        const was = worst.get(row.fingerprint);
+        if (
+            !was ||
+            SEVERITY_ORDER.indexOf(row.severity) > SEVERITY_ORDER.indexOf(was)
+        )
+            worst.set(row.fingerprint, row.severity);
+    }
+    return rows.map((row) => {
+        const top = row.fingerprint ? worst.get(row.fingerprint) : undefined;
+        if (
+            !top ||
+            SEVERITY_ORDER.indexOf(top) <= SEVERITY_ORDER.indexOf(row.severity)
+        )
+            return row;
+        return {
+            ...row,
+            severity: top,
+            ownSeverity: row.ownSeverity ?? row.severity,
+        };
+    });
+}

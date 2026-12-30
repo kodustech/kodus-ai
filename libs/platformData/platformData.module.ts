@@ -1,3 +1,7 @@
+import {
+    ScanFixJob,
+    ScanFixJobSchema,
+} from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { Module, forwardRef } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
@@ -36,6 +40,7 @@ import {
 @Module({
     imports: [
         MongooseModule.forFeature([
+            { name: ScanFixJob.name, schema: ScanFixJobSchema },
             {
                 name: PullRequestsModel.name,
                 schema: PullRequestsSchema,

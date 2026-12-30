@@ -294,4 +294,26 @@ describeSurfaceCases(RUBY_SURFACE, 'app/controllers/invoices_controller.rb', [
         match: false,
         code: '    ActiveSupport::SecurityUtils.secure_compare(a, b)',
     },
+
+    // a query written over several lines, read line by line
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'rb.sql.string-built',
+        code: "    WHERE store = '#{store}'",
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: true,
+        patternId: 'rb.sql.string-built',
+        code: '    ORDER BY #{sort}',
+    },
+    {
+        role: 'sink',
+        vulnClass: 'injection',
+        match: false,
+        code: '    WHERE id = ?',
+    },
 ]);

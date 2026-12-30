@@ -30,8 +30,13 @@ const Checkbox = React.forwardRef<
             size={props.size ?? "icon-sm"}
             variant={props.variant ?? "primary"}>
             <CheckboxPrimitive.Indicator>
-                {props.checked === "indeterminate" && <MinusIcon />}
-                {props.checked === true && <CheckIcon />}
+                {/* Rendered only while checked or indeterminate, also when the
+                    state is Radix's own (`defaultChecked`). */}
+                {props.checked === "indeterminate" ? (
+                    <MinusIcon />
+                ) : (
+                    <CheckIcon />
+                )}
             </CheckboxPrimitive.Indicator>
         </Button>
     </CheckboxPrimitive.Root>

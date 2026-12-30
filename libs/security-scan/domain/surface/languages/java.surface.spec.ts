@@ -327,5 +327,27 @@ describeSurfaceCases(
             match: false,
             code: '        byte[] salt = new byte[16]; new SecureRandom().nextBytes(salt);',
         },
+
+        // a query written over several lines, read line by line
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'java.sql.string-built',
+            code: "    WHERE store = '%s'",
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: true,
+            patternId: 'java.sql.string-built',
+            code: '    ORDER BY %s',
+        },
+        {
+            role: 'sink',
+            vulnClass: 'injection',
+            match: false,
+            code: '    WHERE id = ?',
+        },
     ],
 );
