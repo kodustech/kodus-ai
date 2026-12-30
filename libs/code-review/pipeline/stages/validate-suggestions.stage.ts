@@ -53,10 +53,12 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
                 context;
             const prNumber = pullRequest.number;
 
-            const filtered = await this.filterSuggestions(
-                validSuggestions,
-                context,
-            );
+            // Entries filterSuggestions marked isCommittable:false (unsupported
+            // language, too large, not simple) must not be validated: otherwise
+            // mapValidationResults would flip them back to committable.
+            const filtered = (
+                await this.filterSuggestions(validSuggestions, context)
+            ).filter((s) => s.isCommittable !== false);
 
             if (filtered.length === 0) {
                 this.logGeneral(
@@ -90,8 +92,24 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
                 return context;
             }
 
+            const suggestionsById = new Map(filtered.map((s) => [s.id, s]));
+            const patchesByFile = new Map(
+                changedFiles.map((f) => [f.filename, f.patch]),
+            );
+            const inDiffCandidates = candidates.filter((candidate) =>
+                this.isCommittableRangeValid(
+                    candidate,
+                    suggestionsById,
+                    patchesByFile,
+                ),
+            );
+
+            if (inDiffCandidates.length === 0) {
+                return context;
+            }
+
             const validIds = await this.performFullValidation(
-                candidates,
+                inDiffCandidates,
                 organizationAndTeamData,
                 prNumber,
                 context.codeReviewConfig?.resolvedModelSlot,
@@ -99,7 +117,7 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
 
             const updatedSuggestions = this.mapValidationResults(
                 validSuggestions,
-                candidates,
+                inDiffCandidates,
                 validIds,
             );
 
@@ -255,6 +273,45 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
         }
     }
 
+    /**
+     * A committable suggestion is posted at the Morph edit's line range, and
+     * GitHub rejects a range that is not inside a diff hunk of the file. Only
+     * keep it committable when the range lies within one hunk of the PR diff
+     * and overlaps the finding's own lines; otherwise it is posted as a plain
+     * comment.
+     */
+    private isCommittableRangeValid(
+        candidate: ValidationCandidate,
+        suggestionsById: Map<string | undefined, Partial<CodeSuggestion>>,
+        patchesByFile: Map<string, string | undefined>,
+    ): boolean {
+        const suggestion = suggestionsById.get(candidate.id);
+        const patch = patchesByFile.get(candidate.filePath);
+        if (!suggestion || !patch) return false;
+
+        try {
+            const hunks = parsePatch(patch)[0]?.hunks ?? [];
+            const inHunk = hunks.some(
+                (h) =>
+                    candidate.newLineStart >= h.newStart &&
+                    candidate.newLineEnd <= h.newStart + h.newLines - 1,
+            );
+            if (!inHunk) return false;
+
+            const findingStart = suggestion.relevantLinesStart;
+            const findingEnd = suggestion.relevantLinesEnd ?? findingStart;
+            if (findingStart === undefined || findingEnd === undefined)
+                return false;
+
+            return (
+                candidate.newLineStart <= findingEnd &&
+                candidate.newLineEnd >= findingStart
+            );
+        } catch {
+            return false;
+        }
+    }
+
     private mapValidationResults(
         originalSuggestions: Partial<CodeSuggestion>[],
         candidates: ValidationCandidate[],
@@ -344,35 +401,42 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
             return null;
         }
 
+        // The suggestion replaces the original lines from the first to the
+        // last changed line of the hunk, so the unchanged lines between two
+        // edits must stay in its code; otherwise applying it deletes them.
+        // Context before the first change and after the last stays out.
+        const isChange = (line: string) => line[0] === '+' || line[0] === '-';
+        const firstChange = hunk.lines.findIndex(isChange);
+        const lastChange = hunk.lines.findLastIndex(isChange);
+
         const suggestionLines: string[] = [];
-
         let currentLineNum = hunk.oldStart;
-        let firstAddedLineNum: number | null = null;
-        let lastAddedLineNum: number | null = null;
+        let startLine: number | null = null;
+        let endLine: number | null = null;
 
-        for (const line of hunk.lines) {
+        for (const [index, line] of hunk.lines.entries()) {
             const indicator = line[0];
+            if (indicator === '\\') continue;
 
+            // parsePatch keeps the file headers out of hunk lines, so every
+            // '+' line is code, an added '++i;' included.
             if (indicator === '+') {
-                if (!line.startsWith('+++')) {
-                    suggestionLines.push(line.slice(1));
-                }
-            } else if (indicator === '-') {
-                if (firstAddedLineNum === null) {
-                    firstAddedLineNum = currentLineNum;
-                }
-
-                lastAddedLineNum = currentLineNum;
-
-                currentLineNum++;
-            } else if (indicator !== '\\') {
-                currentLineNum++;
+                suggestionLines.push(line.slice(1));
+                continue;
             }
+
+            if (index >= firstChange && index <= lastChange) {
+                startLine ??= currentLineNum;
+                endLine = currentLineNum;
+                if (indicator !== '-') suggestionLines.push(line.slice(1));
+            }
+
+            currentLineNum++;
         }
 
-        if (firstAddedLineNum === null || lastAddedLineNum === null) {
+        if (startLine === null || endLine === null) {
             this.logWarn(
-                'No added lines found in suggestion hunk, marking as complex.',
+                'Suggestion hunk replaces no original line, marking as complex.',
                 { diff },
             );
 
@@ -381,8 +445,8 @@ export class ValidateSuggestionsStage extends BasePipelineStage<CodeReviewPipeli
 
         return {
             code: suggestionLines.join('\n'),
-            startLine: firstAddedLineNum,
-            endLine: lastAddedLineNum,
+            startLine,
+            endLine,
         };
     }
 

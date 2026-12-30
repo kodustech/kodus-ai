@@ -59,11 +59,19 @@ describe('ValidateSuggestionsStage', () => {
             {
                 id: 's1',
                 relevantFile: 'test.ts',
+                relevantLinesStart: 1,
+                relevantLinesEnd: 1,
                 improvedCode: 'const x = 1;',
                 llmPrompt: 'Use const',
             },
         ],
-        changedFiles: [{ filename: 'test.ts', fileContent: 'var x;' } as any],
+        changedFiles: [
+            {
+                filename: 'test.ts',
+                fileContent: 'var x;',
+                patch: '@@ -0,0 +1 @@\n+var x;',
+            } as any,
+        ],
         ...overrides,
     });
 
@@ -240,6 +248,41 @@ describe('ValidateSuggestionsStage', () => {
                 startLine: 1,
                 endLine: 1,
             });
+        });
+
+        // Kody review on #3254: applying the suggestion replaces its whole
+        // line range, so an unchanged line between two edits must be in it.
+        it('keeps the unchanged lines between two edits, not those around them', () => {
+            const diff = `--- a/test.ts
++++ b/test.ts
+@@ -1,5 +1,5 @@
+ first();
+-var a;
++const a = 1;
+ keep();
+-var b;
++const b = 2;
+ last();`;
+
+            const result = (stage as any).getFormattedSuggestionFromDiff(diff);
+
+            expect(result).toEqual({
+                code: 'const a = 1;\nkeep();\nconst b = 2;',
+                startLine: 2,
+                endLine: 4,
+            });
+        });
+
+        it('keeps an added line whose code starts with ++', () => {
+            const diff = `--- a/test.ts
++++ b/test.ts
+@@ -1,1 +1,1 @@
+-i += 1;
++++i;`;
+
+            const result = (stage as any).getFormattedSuggestionFromDiff(diff);
+
+            expect(result).toEqual({ code: '++i;', startLine: 1, endLine: 1 });
         });
 
         it('should return null for multi-file diffs', () => {
