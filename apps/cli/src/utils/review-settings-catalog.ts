@@ -2,7 +2,13 @@ import { CommandError } from './command-errors.js';
 import { parseRepositoryPatternList } from './repo-settings-schema.js';
 
 export type ReviewSettingType =
-    'boolean' | 'number' | 'string' | 'enum' | 'string[]' | 'json' | 'object[]';
+    | 'boolean'
+    | 'number'
+    | 'string'
+    | 'enum'
+    | 'string[]'
+    | 'json'
+    | 'object[]';
 
 export type ReviewSettingSection =
     | 'general'
@@ -184,6 +190,20 @@ export const REVIEW_SETTINGS: readonly ReviewSettingDefinition[] = [
         type: 'string[]',
         section: 'general',
         description: 'Paths that always need a human approval.',
+    },
+    {
+        key: 'findingDismissal.users',
+        type: 'string[]',
+        section: 'general',
+        description:
+            "Who can dismiss Kody's findings, by Git provider user id. Empty with no teams: anyone. Workspace or repository only.",
+    },
+    {
+        key: 'findingDismissal.teams',
+        type: 'string[]',
+        section: 'general',
+        description:
+            "Teams whose members can dismiss Kody's findings (GitHub, GitLab, Azure Repos).",
     },
     {
         key: 'isRequestChangesActive',

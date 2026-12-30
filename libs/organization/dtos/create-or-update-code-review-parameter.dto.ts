@@ -9,6 +9,10 @@ import {
     type NamedApprovalPolicy,
 } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import {
+    findingDismissalSchema,
+    type FindingDismissalConfig,
+} from '@libs/core/infrastructure/config/types/general/finding-dismissal';
+import {
     riskCriteriaInputSchema,
     riskReviewRoutingSchema,
     REVIEW_SETTINGS_INHERITABLE_FIELDS,
@@ -1018,6 +1022,21 @@ class CodeReviewConfigWithoutLLMProviderDto {
         },
     })
     approvalPolicies?: NamedApprovalPolicy[];
+
+    /** Who may dismiss Kody's findings (#2952): provider user ids and team slugs. */
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateBy({
+        name: 'findingDismissal',
+        validator: {
+            validate: (value: unknown) =>
+                findingDismissalSchema.safeParse(value).success,
+            defaultMessage: () =>
+                'findingDismissal takes `users` (provider user ids) and `teams` (team slugs), each a list of up to 100 non-empty strings.',
+        },
+    })
+    @ApiPropertyOptional({ type: Object })
+    findingDismissal?: FindingDismissalConfig;
 
     @IsOptional()
     @IsArray()

@@ -4,7 +4,10 @@ import {
     createMCPAdapter,
     type MCPServerConfig,
 } from '@libs/mcp-server/mcp-adapter';
-import { PROACTIVE_HINT_META_KEY } from '@libs/mcp-server/types/mcp-tool.interface';
+import {
+    PROACTIVE_HINT_META_KEY,
+    RELAXES_REVIEW_META_KEY,
+} from '@libs/mcp-server/types/mcp-tool.interface';
 import { isFirstPartyMcpIntegration } from '@libs/mcp-server/utils/mcp-auth.constants';
 import { jsonSchema, tool, type Tool } from 'ai';
 
@@ -36,6 +39,11 @@ export interface McpToolMetadata {
      * goes into the agent's prompt.
      */
     proactiveHint?: string;
+    /**
+     * The tool relaxes how Kody reviews (a memory, a Kody Rule change). Read
+     * from any server: it only narrows what the agent may do.
+     */
+    relaxesReview?: boolean;
 }
 
 export interface ConnectedMcpTools {
@@ -134,6 +142,9 @@ export async function connectMcpTools(
             metadata[mcpTool.name] = {
                 ...readAnnotations(mcpTool.annotations),
                 ...(hint && trusted ? { proactiveHint: hint } : {}),
+                ...(relaxesReview(mcpTool._meta)
+                    ? { relaxesReview: true }
+                    : {}),
             };
             tools[mcpTool.name] = tool({
                 description: mcpTool.description ?? '',
@@ -210,6 +221,14 @@ function readProactiveHint(meta: unknown): string | undefined {
 
     const hint = (meta as Record<string, unknown>)[PROACTIVE_HINT_META_KEY];
     return typeof hint === 'string' && hint ? hint : undefined;
+}
+
+function relaxesReview(meta: unknown): boolean {
+    return (
+        !!meta &&
+        typeof meta === 'object' &&
+        (meta as Record<string, unknown>)[RELAXES_REVIEW_META_KEY] === true
+    );
 }
 
 /**

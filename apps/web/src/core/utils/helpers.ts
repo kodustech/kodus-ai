@@ -210,6 +210,8 @@ export const codeReviewConfigRemovePropertiesNotInType = (
         "approvalSensitivePaths",
         "humanReviewLabelEnabled",
         "humanReviewLabelName",
+        // Who can dismiss Kody's findings (#2952).
+        "findingDismissal",
         "suggestionControl",
         "summary",
         "isRequestChangesActive",

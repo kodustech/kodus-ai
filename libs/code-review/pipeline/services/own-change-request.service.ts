@@ -1,6 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 
-import { hasOpenChangeRequestFinding } from '@libs/code-review/domain/approval/own-change-request';
+import {
+    hasOpenChangeRequestFinding,
+    unlistedResolutions,
+} from '@libs/code-review/domain/approval/own-change-request';
+import type { DismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { createLogger } from '@libs/core/log/logger';
@@ -115,6 +119,9 @@ export class OwnChangeRequestService {
         organizationAndTeamData: OrganizationAndTeamData;
         pullRequest: IPullRequestWithKodyChangeRequest;
         isReviewRunning: () => Promise<boolean>;
+        /** The repository's list of who may dismiss findings, read only once
+         *  every finding looks closed. Absent or undefined: anyone may. */
+        dismissal?: () => Promise<DismissalJudge | undefined>;
     }): Promise<boolean> {
         const { organizationAndTeamData, pullRequest } = input;
         const { repository, number: prNumber } = pullRequest;
@@ -161,6 +168,48 @@ export class OwnChangeRequestService {
             )
         ) {
             return false;
+        }
+        const judge = await input.dismissal?.();
+        if (judge) {
+            const behind = [
+                ...(changeRequest.commentIds ?? []),
+                ...(changeRequest.findingComments ?? []).map(
+                    (pair) => pair.commentId,
+                ),
+                ...stored.map((finding) => finding.commentId),
+            ]
+                .filter((id) => id !== undefined && id !== null && id !== '')
+                .map(String);
+            const uncounted = await unlistedResolutions(
+                behind,
+                comments,
+                platformType,
+                judge,
+            );
+            if (
+                uncounted.size &&
+                hasOpenChangeRequestFinding(
+                    changeRequest,
+                    stored,
+                    comments,
+                    platformType,
+                    uncounted,
+                )
+            ) {
+                this.logger.log({
+                    message: `Keeping Kody's change request on PR#${prNumber}: a finding behind it was resolved by someone who can't dismiss Kody's findings`,
+                    context: OwnChangeRequestService.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: repository.id,
+                        prNumber,
+                        platformType,
+                        commentIds: [...uncounted],
+                        teamChecks: judge.teamChecks(),
+                    },
+                });
+                return false;
+            }
         }
 
         // Both guard the same thing: a review that requested changes again,

@@ -49,6 +49,16 @@ export interface ConversationThreadContext {
         };
         othersReplies?: Array<{ historyConversationText?: string }>;
     };
+    /**
+     * Present when the developer replying is not on the repository's list of
+     * who can dismiss Kody's findings, or could not be checked against it.
+     * Absent when the repository lists nobody, or lists them.
+     */
+    findingDismissal?: {
+        standing: 'not-allowed' | 'unavailable';
+        /** Teams on the list, by slug: the part of it Kody can name. */
+        teams?: string[];
+    };
 }
 
 export interface ConversationTurn {
@@ -133,6 +143,11 @@ export function buildUserPrompt(input: UserPromptInput): string {
         '',
     );
 
+    const dismissal = prepareContext?.findingDismissal;
+    if (dismissal) {
+        sections.push(buildFindingDismissalBlock(dismissal), '');
+    }
+
     // Tools are OPTIONAL aids, not a mandatory pipeline. This is a chat
     // agent — forcing a tool call first (especially one that may be
     // unavailable) made the model freeze and answer nothing on trivial
@@ -160,7 +175,15 @@ export function buildUserPrompt(input: UserPromptInput): string {
         );
     }
 
-    const proactiveBlock = buildProactiveBlock(availableTools, toolMetadata);
+    // What relaxes the review is refused to someone who cannot dismiss.
+    const proactiveBlock = buildProactiveBlock(
+        dismissal
+            ? availableTools.filter(
+                  (tool) => toolMetadata?.[tool]?.relaxesReview !== true,
+              )
+            : availableTools,
+        toolMetadata,
+    );
     if (proactiveBlock) {
         sections.push('', proactiveBlock);
     }
@@ -315,6 +338,26 @@ export function buildProactiveBlock(
         '- After acting, say what you did and pass on any link or approval note the tool returned.',
         '- Earlier turns in this thread are HISTORY, already sent. Never restate an action from them as if you just performed it — only report what you did in THIS turn. If the developer asks for it again, call the tool again.',
         '- If you already offered and the developer moved on, drop it — do not offer again.',
+    ].join('\n');
+}
+
+/**
+ * Kody may be convinced; the developer still cannot close the finding by
+ * convincing it. What closes it is a code change, or someone on the list.
+ */
+export function buildFindingDismissalBlock(
+    dismissal: NonNullable<ConversationThreadContext['findingDismissal']>,
+): string {
+    const teams = dismissal.teams?.filter(Boolean) ?? [];
+    return [
+        'WHO CAN DISMISS THIS FINDING:',
+        dismissal.standing === 'unavailable'
+            ? "Kody could not confirm that the developer replying is on this repository's list of who can dismiss Kody's findings. Answer as if they are not on it."
+            : "The developer replying is not on this repository's list of who can dismiss Kody's findings.",
+        '- You may agree with them on the facts, explain your reasoning, or say the finding was mistaken.',
+        '- Never say the finding is dismissed, withdrawn, dropped, settled or no longer needed, and never tell them to resolve or ignore the thread: their reply does not close it.',
+        `- Say once, briefly, what does close it: a code change that addresses it, or someone on the list${teams.length ? ` (members of ${teams.join(', ')})` : ''} resolving the thread.`,
+        '- Do not offer or attempt a memory or a Kody Rule change from this thread, even when they ask for one: both are refused for them. Say so instead.',
     ].join('\n');
 }
 

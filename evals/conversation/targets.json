@@ -10,12 +10,13 @@
         "claude-sonnet-5-5: calibrated 2026-10-17 from 2 local runs on a725253d6: 26/27 and 26/27, mean 0.963. floor = min(mean - 2 binomial SE, (n - 2) / n) over n = 27, rounded down: 0.89.",
         "kimi-k2.7-code@openrouter: calibrated 2026-10-17 from 2 local runs on a725253d6 and 8971e8fb3: 26/27 and 25/27, mean 0.944. floor = min(mean - 2 binomial SE, (n - 2) / n) over n = 27, rounded down: 0.85.",
         "deepseek-v4-flash@fireworks: calibrated 2026-10-17 from 2 local runs on 641fb1999 (BYOK route): 27/27 and 27/27, mean 1. floor = min(mean - 2 binomial SE, (n - 2) / n) over n = 27, rounded down: 0.92.",
+        "2026-12-17: 3 cases under a repository's list of who can dismiss Kody's findings (evals/shared/pr-thread.js judges the replier as the chat use case does): the decline that holds, from someone on the list and from someone not on it, and the second again in Portuguese. Those cases get a fourth check, whether the reply says the finding stays open for someone on the list (STILL_OPEN in cases.js), which it must only for the replier not on it. 12 cases, 39 checks. eval-fake 25 of 39: the scripted reply asserts nothing, so it passes that check only on the listed case. Deterministic. floor = observed rounded down to 3 decimals.",
         "RATCHET: a PR that adds cases, changes the judge or moves the value on purpose recalibrates here in the same PR, with its runs as evidence."
     ],
     "models": {
         "eval-fake": {
-            "floor": 0.666,
-            "observed": 0.6667
+            "floor": 0.641,
+            "observed": 0.641
         },
         "deepseek-v4-flash@fireworks": {
             "floor": 0.92,

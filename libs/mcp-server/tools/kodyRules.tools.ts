@@ -37,6 +37,7 @@ import {
     BaseResponse,
     McpToolDefinition,
     PROACTIVE_HINT_META_KEY,
+    RELAXES_REVIEW_META_KEY,
 } from '../types/mcp-tool.interface';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
 import { repositoryReach } from '../auth/mcp-repository-reach';
@@ -740,6 +741,7 @@ export class KodyRulesTools {
                 destructiveHint: false,
             },
             _meta: {
+                [RELAXES_REVIEW_META_KEY]: true,
                 [PROACTIVE_HINT_META_KEY]:
                     'the developer says an existing rule is wrong, outdated or too broad — narrow its scope or lower its severity (look the rule up first)',
             },
@@ -966,6 +968,9 @@ export class KodyRulesTools {
                 readOnlyHint: false,
                 destructiveHint: true,
             },
+            _meta: {
+                [RELAXES_REVIEW_META_KEY]: true,
+            },
             description:
                 'Delete a Kody Rule permanently from the system. This action cannot be undone. Use this to remove rules that are no longer needed or relevant. If centralized config is enabled the deletion will be published to a pull request pending to be approved.',
             inputSchema,
@@ -1083,6 +1088,7 @@ export class KodyRulesTools {
                 destructiveHint: false,
             },
             _meta: {
+                [RELAXES_REVIEW_META_KEY]: true,
                 [PROACTIVE_HINT_META_KEY]:
                     'the developer explains, in their own words, a team convention or why a finding is a false positive — record it so future reviews stop repeating it. Not when they accept the finding and fix it',
             },

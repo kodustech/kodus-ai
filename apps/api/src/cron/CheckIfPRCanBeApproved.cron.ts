@@ -26,7 +26,11 @@ import {
 import { ApprovalPoliciesService } from '@libs/code-review/pipeline/services/approval-policies.service';
 import { PrRiskAssessmentService } from '@libs/code-review/pipeline/services/pr-risk-assessment.service';
 import { OwnChangeRequestService } from '@libs/code-review/pipeline/services/own-change-request.service';
-import { hostCommentKey } from '@libs/code-review/domain/approval/own-change-request';
+import {
+    hostCommentKey,
+    unlistedResolutions,
+} from '@libs/code-review/domain/approval/own-change-request';
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import {
     normalizeImplementationStatus,
     resolvesSuggestionThread,
@@ -1548,6 +1552,22 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                 ),
                             )
                         ).some(Boolean),
+                    // A list set in the repository's kodus-config.yml counts
+                    // too; a read that fails keeps the request.
+                    dismissal: async () =>
+                        repositoryDismissalJudge(
+                            await this.codeBaseConfigService.getConfig(
+                                organizationAndTeamData,
+                                {
+                                    id: pullRequest.repository?.id,
+                                    name: pullRequest.repository?.name,
+                                },
+                                [],
+                            ),
+                            this.codeManagementService,
+                            organizationAndTeamData,
+                            pullRequest.repository,
+                        ),
                 }),
                 CHANGE_REQUEST_WITHDRAWAL_TIMEOUT_MS,
                 'change request withdrawal',
@@ -1740,6 +1760,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 return hold(
                     'PR-level findings require a new clean review before automatic approval.',
                 );
+            const dismissal = repositoryDismissalJudge(
+                codeReviewConfig,
+                this.codeManagementService,
+                organizationAndTeamData,
+                pr.repository,
+            );
             const findingsHold = await deliveredReviewFindingsHoldReason(
                 pr.suggestions,
                 summary,
@@ -1758,6 +1784,18 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         FINAL_PROVIDER_TIMEOUT_MS,
                         'policy review findings',
                     ),
+                {
+                    dismissal,
+                    onUnlistedResolutions: (commentIds) =>
+                        this.logUnlistedResolutions({
+                            organizationAndTeamData,
+                            repositoryId: pr.repository?.id,
+                            prNumber: pr.number,
+                            platformType,
+                            commentIds,
+                            teamChecks: dismissal?.teamChecks() ?? 0,
+                        }),
+                },
             );
             if (findingsHold) return hold(findingsHold);
             // Labels, authors, files, line limits and sensitive paths decide
@@ -3245,6 +3283,35 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 (reviewComment) => reviewComment?.isResolved,
             );
 
+            // Only Kody's findings answer to the list; other threads do not.
+            const dismissal = isEveryReviewCommentResolved
+                ? repositoryDismissalJudge(
+                      codeReviewConfig,
+                      this.codeManagementService,
+                      organizationAndTeamData,
+                      repository,
+                  )
+                : undefined;
+            if (dismissal && deliveredCommentIds.size) {
+                const unlisted = await unlistedResolutions(
+                    [...deliveredCommentIds],
+                    reviewComments,
+                    platformType,
+                    dismissal,
+                );
+                if (unlisted.size) {
+                    this.logUnlistedResolutions({
+                        organizationAndTeamData,
+                        repositoryId: repository?.id,
+                        prNumber,
+                        platformType,
+                        commentIds: [...unlisted],
+                        teamChecks: dismissal.teamChecks(),
+                    });
+                    return false;
+                }
+            }
+
             if (isEveryReviewCommentResolved) {
                 const hasInProgressReview =
                     await this.hasInProgressReviewExecution({
@@ -3506,6 +3573,21 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
             return false;
         }
+    }
+
+    private logUnlistedResolutions(metadata: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repositoryId?: string;
+        prNumber: number;
+        platformType: PlatformType;
+        commentIds: string[];
+        teamChecks: number;
+    }): void {
+        this.logger.log({
+            message: `Not approving PR#${metadata.prNumber}: ${metadata.commentIds.length} finding(s) resolved by someone who can't dismiss Kody's findings`,
+            context: CheckIfPRCanBeApprovedCronProvider.name,
+            metadata,
+        });
     }
 
     /**

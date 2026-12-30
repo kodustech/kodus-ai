@@ -144,6 +144,8 @@ import {
     type NamedApprovalPolicy,
 } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import { REVIEW_SETTINGS_INHERITABLE_FIELDS } from '@libs/core/infrastructure/config/types/general/risk-assessment';
+import { findingDismissalSchema } from '@libs/core/infrastructure/config/types/general/finding-dismissal';
+import { findingDismissalProviderError } from '@libs/code-review/domain/dismissal/finding-dismissal-provider';
 import {
     hasRetiredSuggestionControl,
     withoutRetiredSuggestionControl,
@@ -263,6 +265,28 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     body.inheritFields?.includes('runtimePolicy.riskUnavailable'))
             ) {
                 throw new BadRequestException('Runtime is configured at the global or repository scope.');
+            }
+            // #2952: the list judges a whole PR's threads, so it is set where
+            // a PR is: the workspace or a repository.
+            if (configValue.findingDismissal !== undefined) {
+                if (
+                    !findingDismissalSchema.safeParse(
+                        configValue.findingDismissal,
+                    ).success
+                ) {
+                    throw new BadRequestException(
+                        'The list of who can dismiss findings is invalid.',
+                    );
+                }
+                if (
+                    body.directoryId ||
+                    (body.directoryPath && body.directoryPath !== '/') ||
+                    body.directoryPaths?.length
+                ) {
+                    throw new BadRequestException(
+                        'Who can dismiss findings is set for the workspace or a repository, not a directory.',
+                    );
+                }
             }
             let directoryPath = body.directoryPath;
             let directoryId = body.directoryId;
@@ -390,6 +414,17 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     approvalPolicies,
                     provider,
                 );
+                if (error) throw new BadRequestException(error);
+            }
+
+            if (configValue.findingDismissal?.teams?.length) {
+                const provider = await this.codeManagement.getTypeIntegration(
+                    organizationAndTeamData,
+                    repositoryId && repositoryId !== 'global'
+                        ? { id: repositoryId }
+                        : undefined,
+                );
+                const error = findingDismissalProviderError(provider);
                 if (error) throw new BadRequestException(error);
             }
 

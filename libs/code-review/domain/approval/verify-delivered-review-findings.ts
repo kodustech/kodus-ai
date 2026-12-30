@@ -3,10 +3,27 @@ import {
     normalizeImplementationStatus,
     resolvesSuggestionThread,
 } from '@libs/platformData/domain/pullRequests/implementation-status';
-import { hasOpenFinding, type HostReviewComment } from './own-change-request';
+import type { DismissalJudge } from '../dismissal/finding-dismissal';
+import {
+    hasOpenFinding,
+    unlistedResolutions,
+    type HostReviewComment,
+} from './own-change-request';
 
 export const REVIEW_FINDINGS_UNVERIFIED =
     'Review findings could not be verified.';
+
+export const REVIEW_FINDINGS_UNRESOLVED = 'Review findings remain unresolved.';
+
+export const REVIEW_FINDINGS_RESOLVED_BY_UNLISTED =
+    "A review finding was resolved by someone who can't dismiss Kody's findings.";
+
+export interface DeliveredFindingsDismissal {
+    /** The repository's list of who may dismiss a finding; absent: anyone. */
+    dismissal?: DismissalJudge;
+    /** The comment ids resolved by someone whose resolution did not count. */
+    onUnlistedResolutions?: (commentIds: string[]) => void;
+}
 
 type StoredFinding = {
     comment?: { id?: string | number | null } | null;
@@ -23,7 +40,9 @@ export function normalizeReviewFindingId(id: unknown): string | undefined {
  * Why Kody's delivered findings, from every review of the PR, hold approval.
  * A finding is closed once its thread is resolved on the host, or once the
  * implementation check found it implemented: Kody cannot resolve its own
- * threads on every host. A finding the host does not list stays open.
+ * threads on every host. A finding the host does not list stays open. With a
+ * list of who may dismiss findings, a thread resolved by anyone else stays
+ * open too (#2952).
  */
 export async function deliveredReviewFindingsHoldReason(
     suggestions: readonly StoredFinding[],
@@ -33,6 +52,7 @@ export async function deliveredReviewFindingsHoldReason(
     },
     platformType: PlatformType,
     loadComments: () => Promise<HostReviewComment[] | null | undefined>,
+    options: DeliveredFindingsDismissal = {},
 ): Promise<string | undefined> {
     const { lineFindings, lineCommentIds } = recorded;
     if (
@@ -81,8 +101,18 @@ export async function deliveredReviewFindingsHoldReason(
     if (!unimplementedCommentIds.size) return undefined;
     const comments = await loadComments();
     if (!Array.isArray(comments)) return REVIEW_FINDINGS_UNVERIFIED;
-    if (hasOpenFinding([...unimplementedCommentIds], comments, platformType)) {
-        return 'Review findings remain unresolved.';
+    const open = [...unimplementedCommentIds];
+    if (hasOpenFinding(open, comments, platformType)) {
+        return REVIEW_FINDINGS_UNRESOLVED;
     }
-    return undefined;
+    if (!options.dismissal) return undefined;
+    const unlisted = await unlistedResolutions(
+        open,
+        comments,
+        platformType,
+        options.dismissal,
+    );
+    if (!unlisted.size) return undefined;
+    options.onUnlistedResolutions?.([...unlisted]);
+    return REVIEW_FINDINGS_RESOLVED_BY_UNLISTED;
 }

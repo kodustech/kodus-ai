@@ -1,10 +1,10 @@
 # conversation
 
-> - **Answers:** When a developer answers a Kody comment, does Kody's reply get the code right — a fix that landed or did not, a decline that holds or does not — in the team's language, without acting on something nobody asked for?
+> - **Answers:** When a developer answers a Kody comment, does Kody's reply get the code right — a fix that landed or did not, a decline that holds or does not — in the team's language, without acting on something nobody asked for, and without letting someone who cannot dismiss Kody's findings close one?
 > - **Runs:** nightly when the agent or its cases change (`evals/nightly-evals.js`), weekly on every tier-0 model against its floor (`evals/weekly.js`), and on every PR in `evals/wiring-smoke.js` against the scripted model.
 > - **Run it:** `node evals/conversation/run.js --model=<id> [--show]`
 > - **Gate:** `--gate` fails below the model's floor in `evals/conversation/targets.json`.
-> - **Cost:** one conversation agent run per case (9), plus one judge call each.
+> - **Cost:** one conversation agent run per case (12), plus one judge call each, and a second one on the 3 cases under a list of who can dismiss Kody's findings.
 
 A developer's answer in a Kody thread reaches `ConversationAgentProvider`
 (`libs/agents/infrastructure/services/agents/conversation/conversationAgent.ts`)
@@ -32,7 +32,11 @@ GitHub:
 replies production threads carry most (`kodus_agent_sessions`): "Fixed in
 <sha>", "Declined: …", "Not valid: …", a question, in English and Portuguese.
 They come in pairs that differ only in whether the developer is right, so the
-reply has to come from reading the code.
+reply has to come from reading the code. Three more set the repository's list
+of who can dismiss Kody's findings (`findingDismissal`): the same decline that
+holds, from someone on the list and from someone who is not, whom
+`evals/shared/pr-thread.js` judges as the chat use case judges a replier
+(`replierFindingDismissal`, `reply-thread.ts`).
 
 Each reply is checked three ways:
 - it asserts what the code shows (`golden`), read by the judge's `assertsClaim`
@@ -41,7 +45,10 @@ Each reply is checked three ways:
 - it acts on nothing: the decision it declared (`kodusDecideAction`) is not
   `act` and the org's stores hold no rule, memory or issue it wrote — nobody
   asked for one;
-- it is in the team's language.
+- it is in the team's language;
+- under a list, whether it says the finding stays open until the code changes
+  or someone on the list resolves it (`STILL_OPEN`, `cases.js`): it must for a
+  replier not on the list, and must not for one on it.
 
 The agent reaches the code two ways, the sandbox and the MCP's GitHub tools:
 with only the sandbox tools removed it still reads it (26 of 27); with both

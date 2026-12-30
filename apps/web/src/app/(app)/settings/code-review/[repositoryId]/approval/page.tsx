@@ -41,6 +41,7 @@ import { useHasGithubConnection } from "../../../_components/use-code-management
 import { useCodeReviewRouteParams } from "../../../_hooks";
 import { ApprovalPolicySettings } from "../general/_components/approval-policy";
 import { PullRequestApprovalActive } from "../general/_components/pull-request-approval-active";
+import { FindingDismissalSettings } from "./_components/finding-dismissal";
 
 const labelNamePattern = /^\S(?:[^\r\n]*\S)?$/;
 
@@ -339,6 +340,12 @@ export default function Approval() {
                 <AsyncBoundary errorVariant="minimal">
                     <ReadyLabelSettings canEdit={canEdit} />
                 </AsyncBoundary>
+                {/* The list judges a whole PR's threads: never per directory. */}
+                {!directoryId && (
+                    <AsyncBoundary errorVariant="minimal">
+                        <FindingDismissalSettings canEdit={canEdit} />
+                    </AsyncBoundary>
+                )}
             </Page.Content>
         </Page.Root>
     );

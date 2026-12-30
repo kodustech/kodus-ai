@@ -133,6 +133,13 @@ export class CodeReviewConfigDataDto {
     @ApiPropertyOptional({ type: String, isArray: true })
     approvalSensitivePaths?: string[];
 
+    @ApiPropertyOptional({
+        type: Object,
+        description:
+            'Who may dismiss Kody findings: provider user ids (`users`) and team slugs (`teams`). Empty: anyone.',
+    })
+    findingDismissal?: { users?: string[]; teams?: string[] };
+
     @ApiPropertyOptional()
     humanReviewLabelEnabled?: boolean;
 

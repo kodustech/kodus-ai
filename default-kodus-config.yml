@@ -1169,6 +1169,15 @@ conversation:
     # every finding does not start a conversation.
     implicitReplies: true
 
+# who can dismiss Kody's findings, by replying in a finding's thread or
+# resolving it. Empty (the default): anyone. Otherwise only these people and
+# teams: Kody doesn't concede to anyone else, their reply doesn't settle the
+# point for later reviews, and a thread they resolve keeps holding automatic
+# approval. Set for the workspace or a repository, never a directory.
+findingDismissal:
+    users: [] # provider user ids, as the members list in the app shows them
+    teams: [] # GitHub team slugs, GitLab group paths, Azure DevOps team names
+
 # business logic: checks each PR against the task it references
 businessLogic:
     taskSource: 'auto' # auto = every connected tracker; or the integration id of one plugin

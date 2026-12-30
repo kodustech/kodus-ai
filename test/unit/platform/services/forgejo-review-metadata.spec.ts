@@ -118,7 +118,11 @@ describe('ForgejoService review metadata mapping', () => {
                     body: 'Needs work',
                     created_at: '2024-01-16T10:00:00Z',
                     updated_at: '2024-01-16T10:00:00Z',
-                    resolver: { id: 9 },
+                    resolver: {
+                        id: 9,
+                        login: 'maintainer',
+                        full_name: 'Maintainer Name',
+                    },
                     user: {
                         id: 7,
                         login: 'reviewer',
@@ -142,6 +146,8 @@ describe('ForgejoService review metadata mapping', () => {
                 id: 101,
                 threadId: '101',
                 isResolved: true,
+                // The id Forgejo's members list gives the same person.
+                resolvedBy: { id: 9, handle: 'maintainer' },
                 isOutdated: true,
                 body: 'Needs work',
                 createdAt: '2024-01-16T10:00:00Z',
@@ -209,5 +215,6 @@ describe('ForgejoService review metadata mapping', () => {
                 },
             },
         ]);
+        expect(result[0]).not.toHaveProperty('resolvedBy');
     });
 });

@@ -92,6 +92,12 @@ const PROPERTY_CONFIGS: Record<string, PropertyConfig> = {
     'conversation.implicitReplies': {
         actionDescription: 'Implicit Replies',
     },
+    'findingDismissal.users': {
+        actionDescription: 'Who Can Dismiss Findings — People',
+    },
+    'findingDismissal.teams': {
+        actionDescription: 'Who Can Dismiss Findings — Teams',
+    },
     //#endregion
 
     //#region Suggestion Control

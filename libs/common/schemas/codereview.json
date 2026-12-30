@@ -151,6 +151,25 @@
             },
             "additionalProperties": false
         },
+        "findingDismissal": {
+            "type": "object",
+            "description": "Who can dismiss Kody's findings, by replying in their thread or resolving it. Empty: anyone.",
+            "properties": {
+                "users": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "description": "Provider user ids."
+                },
+                "teams": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "description": "GitHub team slugs, GitLab group paths or Azure DevOps team names."
+                }
+            },
+            "additionalProperties": false
+        },
         "suggestionControl": {
             "type": "object",
             "properties": {

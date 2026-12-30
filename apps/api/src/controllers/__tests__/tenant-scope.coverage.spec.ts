@@ -141,6 +141,8 @@ const FREE_FORM_INPUTS: Record<string, string> = {
         'schema without a tenant key',
     'parameters.controller.ts#updateOrCreateCodeReviewParameter body configValue.customAgents[].prConditions[]: z.infer<typeof customAgentPrConditionSchema>':
         'schema without a tenant key',
+    'parameters.controller.ts#updateOrCreateCodeReviewParameter body configValue.findingDismissal: z.infer<typeof findingDismissalSchema>':
+        'schema without a tenant key',
     'parameters.controller.ts#updateOrCreateCodeReviewParameter body configValue.riskCriteria[]: z.infer<typeof riskCriterionSchema>':
         'schema without a tenant key',
     'parameters.controller.ts#updateOrCreateCodeReviewParameter body configValue.riskReviewRouting: z.infer<typeof riskReviewRoutingSchema>':

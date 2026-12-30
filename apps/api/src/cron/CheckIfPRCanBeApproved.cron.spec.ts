@@ -26,6 +26,7 @@ type Deps = {
         getReviewStatusByPullRequest: jest.Mock;
         approvePullRequest: jest.Mock;
         getAllCommentsInPullRequest: jest.Mock;
+        getApprovalTeamMembership: jest.Mock;
     };
     pullRequestMessagesService: {
         findOne: jest.Mock;
@@ -49,6 +50,9 @@ function buildDeps(): Deps {
             getReviewStatusByPullRequest: jest.fn().mockResolvedValue('NONE'),
             approvePullRequest: jest.fn().mockResolvedValue(undefined),
             getAllCommentsInPullRequest: jest.fn().mockResolvedValue([]),
+            getApprovalTeamMembership: jest
+                .fn()
+                .mockResolvedValue('not-member'),
         },
         pullRequestMessagesService: {
             findOne: jest.fn().mockResolvedValue(null),
@@ -589,6 +593,119 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             ).toHaveBeenCalledTimes(1);
         });
 
+        describe('with a list of who can dismiss findings', () => {
+            const listedConfig = { findingDismissal: { users: ['42'] } };
+
+            it('does not approve when someone not listed resolved a finding', async () => {
+                const deps = buildDeps();
+                deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                    [
+                        {
+                            fullDatabaseId: 1,
+                            isResolved: true,
+                            resolvedBy: { id: 7, handle: 'sam' },
+                        },
+                    ],
+                );
+                deps.automationExecutionService.find.mockResolvedValue([]);
+
+                const result = await call(deps, {
+                    organizationAndTeamData: ORG_DATA,
+                    pr: basePr({ suggestions: [{ comment: { id: 1 } }] }),
+                    codeReviewConfig: listedConfig,
+                    teamAutomationId: 'ta-1',
+                });
+
+                expect(result).toBe(false);
+                expect(
+                    deps.codeManagementService
+                        .checkIfPullRequestShouldBeApproved,
+                ).not.toHaveBeenCalled();
+            });
+
+            it('approves when a listed person resolved it', async () => {
+                const deps = buildDeps();
+                deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                    [
+                        {
+                            fullDatabaseId: 1,
+                            isResolved: true,
+                            resolvedBy: { id: 42, handle: 'lee' },
+                        },
+                    ],
+                );
+                deps.automationExecutionService.find.mockResolvedValue([]);
+
+                const result = await call(deps, {
+                    organizationAndTeamData: ORG_DATA,
+                    pr: basePr({ suggestions: [{ comment: { id: 1 } }] }),
+                    codeReviewConfig: listedConfig,
+                    teamAutomationId: 'ta-1',
+                });
+
+                expect(result).toBe(true);
+            });
+
+            it('judges only Kody findings, not other threads', async () => {
+                const deps = buildDeps();
+                deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                    [
+                        {
+                            fullDatabaseId: 1,
+                            isResolved: true,
+                            resolvedBy: { id: 7, handle: 'sam' },
+                        },
+                    ],
+                );
+                deps.automationExecutionService.find.mockResolvedValue([]);
+
+                const result = await call(deps, {
+                    organizationAndTeamData: ORG_DATA,
+                    pr: basePr(),
+                    codeReviewConfig: listedConfig,
+                    teamAutomationId: 'ta-1',
+                });
+
+                expect(result).toBe(true);
+            });
+
+            it.each([
+                ['a listed person replied', 'aad.NDI', true],
+                ['only someone not listed replied', 'aad.Nw', false],
+            ])(
+                'on Azure, approves a resolved thread only when %s',
+                async (_label, replier, approves) => {
+                    const deps = buildDeps();
+                    deps.codeManagementService.getPullRequestReviewComments.mockResolvedValue(
+                        [
+                            {
+                                id: 1,
+                                threadId: 100,
+                                commentType: 'codeChange',
+                                isResolved: true,
+                                replyAuthors: [{ id: replier }],
+                            },
+                        ],
+                    );
+                    deps.automationExecutionService.find.mockResolvedValue([]);
+
+                    const result = await call(deps, {
+                        organizationAndTeamData: ORG_DATA,
+                        pr: basePr({
+                            provider: PlatformType.AZURE_REPOS,
+                            suggestions: [{ comment: { id: 100 } }],
+                        }),
+                        codeReviewConfig: {
+                            findingDismissal: { users: ['aad.NDI'] },
+                        },
+                        teamAutomationId: 'ta-1',
+                    });
+
+                    expect(result).toBe(approves);
+                },
+            );
+        });
+
         it('returns undefined (no approval) when not every review comment is resolved', async () => {
             const deps = buildDeps();
             deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
@@ -1005,6 +1122,58 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                     kind: 'hold',
                     reason,
                 });
+            },
+        );
+
+        it.each([
+            ['someone not listed', 7, true],
+            ['a listed person', 42, false],
+        ])(
+            'with a list of who can dismiss findings, judges a finding resolved by %s',
+            async (_label, resolver, holds) => {
+                const deps = buildDeps();
+                deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                    execution(AutomationStatus.SUCCESS, false),
+                );
+                deps.codeManagementService.getPullRequest.mockResolvedValue(
+                    finalPr,
+                );
+                deps.codeManagementService.getPullRequestReviewThreads.mockResolvedValue(
+                    [
+                        {
+                            fullDatabaseId: '100',
+                            isResolved: true,
+                            resolvedBy: { id: resolver, handle: 'sam' },
+                        },
+                    ],
+                );
+                const evaluate = jest.fn().mockResolvedValue({
+                    decision: { kind: 'hold', reason: 'Policy.' },
+                    eligibility: {},
+                });
+                const provider = buildProvider(deps, true, { evaluate });
+
+                const approved = await (provider as any).approveByNamedPolicy({
+                    organizationAndTeamData: ORG_DATA,
+                    pr: {
+                        ...basePr(),
+                        suggestions: [{ comment: { id: 100 } }],
+                    },
+                    codeReviewConfig: {
+                        pullRequestApprovalActive: true,
+                        findingDismissal: { users: ['42'] },
+                    },
+                    teamAutomationId: 'ta-1',
+                });
+
+                expect(approved).toBe(false);
+                const written =
+                    deps.automationExecutionService.update.mock.calls.at(-1)[1];
+                expect(written.dataExecution.approvalRecheck.reason).toBe(
+                    holds
+                        ? "A review finding was resolved by someone who can't dismiss Kody's findings."
+                        : 'Policy.',
+                );
             },
         );
 

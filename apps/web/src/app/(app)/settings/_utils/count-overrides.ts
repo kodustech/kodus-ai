@@ -15,6 +15,7 @@ const CODE_REVIEW_ROUTE_OVERRIDE_PATH_PREFIXES: Record<string, string[]> = {
         "approvalSensitivePaths",
         "humanReviewLabelEnabled",
         "humanReviewLabelName",
+        "findingDismissal",
     ],
     "risk": ["riskAssessmentActive", "riskCriteria"],
     "routing": [

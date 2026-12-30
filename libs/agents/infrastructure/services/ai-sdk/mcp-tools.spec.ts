@@ -165,6 +165,7 @@ describe('connectMcpTools against the Kodus MCP server', () => {
                 readOnlyHint: false,
                 destructiveHint: false,
                 proactiveHint: proactiveHintOf('KODUS_CREATE_MEMORY'),
+                relaxesReview: true,
             });
             expect(mcp.metadata.KODUS_CREATE_KODY_RULE.proactiveHint).toBe(
                 proactiveHintOf('KODUS_CREATE_KODY_RULE'),
@@ -172,6 +173,7 @@ describe('connectMcpTools against the Kodus MCP server', () => {
             expect(mcp.metadata.KODUS_DELETE_KODY_RULE).toEqual({
                 readOnlyHint: false,
                 destructiveHint: true,
+                relaxesReview: true,
             });
         } finally {
             await mcp.close();
@@ -194,10 +196,30 @@ describe('connectMcpTools against the Kodus MCP server', () => {
     it('ignores a proactive hint from any other server, keeping its annotations', async () => {
         const mcp = await connect('linear-default');
         try {
+            // Relaxing the review only narrows what the agent may do, so it
+            // is honoured from any server.
             expect(mcp.metadata.KODUS_CREATE_MEMORY).toEqual({
                 readOnlyHint: false,
                 destructiveHint: false,
+                relaxesReview: true,
             });
+        } finally {
+            await mcp.close();
+        }
+    });
+
+    it('marks the tools that relax how findings are reviewed, and only those', async () => {
+        const mcp = await connect(KODUS_MCP_INTEGRATION_ID);
+        try {
+            const relaxing = Object.entries(mcp.metadata)
+                .filter(([, meta]) => meta.relaxesReview)
+                .map(([name]) => name)
+                .sort();
+            expect(relaxing).toEqual([
+                'KODUS_CREATE_MEMORY',
+                'KODUS_DELETE_KODY_RULE',
+                'KODUS_UPDATE_KODY_RULE',
+            ]);
         } finally {
             await mcp.close();
         }

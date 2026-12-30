@@ -37,9 +37,12 @@ jest.mock('@langfuse/tracing', () => ({
 import { setLlmObservability } from '@libs/llm/llm-observability';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { openOnFirstUse } from '@libs/sandbox/domain/open-on-first-use';
+import { tool } from 'ai';
 import { MockLanguageModelV3 } from 'ai/test';
+import { z } from 'zod';
 
 import { ConversationAgentProvider } from './conversationAgent';
+import { buildFindingDismissalBlock } from './conversation-prompt';
 import {
     CONVERSATION_FALLBACK_MESSAGE,
     CONVERSATION_PROVIDER_ERROR_MESSAGE,
@@ -542,6 +545,107 @@ describe('ConversationAgentProvider — sandbox opened on first read', () => {
         const call = modelRef.model.doGenerateCalls[0];
         expect(call.tools?.map((t: any) => t.name) ?? []).not.toContain('grep');
         expect(JSON.stringify(call.prompt)).not.toContain('grep / readFile');
+    });
+});
+
+describe('ConversationAgentProvider — a replier who cannot dismiss the finding', () => {
+    const usage = {
+        inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 5, text: 5, reasoning: 0 },
+    };
+
+    /** Step 1 declares the save and makes it; step 2 answers. */
+    function mockSaveMemoryModel(): MockLanguageModelV3 {
+        let call = 0;
+        return new MockLanguageModelV3({
+            doGenerate: async () =>
+                (call++ === 0
+                    ? {
+                          content: [
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: 'c1',
+                                  toolName: 'kodusDecideAction',
+                                  input: JSON.stringify({
+                                      intent: 'act',
+                                      tool: 'KODUS_CREATE_MEMORY',
+                                      authorizingQuote: 'save that',
+                                  }),
+                              },
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: 'c2',
+                                  toolName: 'KODUS_CREATE_MEMORY',
+                                  input: JSON.stringify({}),
+                              },
+                          ],
+                          finishReason: {
+                              unified: 'tool-calls',
+                              raw: 'tool_calls',
+                          },
+                          usage,
+                          warnings: [],
+                      }
+                    : {
+                          content: [{ type: 'text', text: 'noted' }],
+                          finishReason: { unified: 'stop', raw: 'stop' },
+                          usage,
+                          warnings: [],
+                      }) as any,
+        });
+    }
+
+    const withMemoryTool = (provider: ConversationAgentProvider) => {
+        const save = jest.fn().mockResolvedValue('saved');
+        jest.spyOn(provider as any, 'connectMcp').mockResolvedValue({
+            tools: {
+                KODUS_CREATE_MEMORY: tool({
+                    description: 'save a memory',
+                    inputSchema: z.object({}),
+                    execute: save,
+                }),
+            },
+            metadata: {
+                KODUS_CREATE_MEMORY: {
+                    readOnlyHint: false,
+                    relaxesReview: true,
+                },
+            },
+            close: async () => undefined,
+        });
+        return save;
+    };
+
+    it('refuses the memory to someone not on the list, even when asked', async () => {
+        modelRef.model = mockSaveMemoryModel();
+        const { provider } = build();
+        const save = withMemoryTool(provider);
+
+        await provider.execute('save that', {
+            ...ctx,
+            organizationAccess: {},
+            prepareContext: { findingDismissal: { standing: 'not-allowed' } },
+        });
+
+        expect(save).not.toHaveBeenCalled();
+        const [first] = modelRef.model.doGenerateCalls;
+        expect(JSON.stringify(first.tools ?? [])).not.toContain(
+            'KODUS_CREATE_MEMORY',
+        );
+        const user = first.prompt.find((m: any) => m.role === 'user');
+        expect(user.content.map((part: any) => part.text).join('')).toContain(
+            buildFindingDismissalBlock({ standing: 'not-allowed' }),
+        );
+    });
+
+    it('saves it for anyone when the repository lists nobody', async () => {
+        modelRef.model = mockSaveMemoryModel();
+        const { provider } = build();
+        const save = withMemoryTool(provider);
+
+        await provider.execute('save that', { ...ctx, organizationAccess: {} });
+
+        expect(save).toHaveBeenCalledTimes(1);
     });
 });
 

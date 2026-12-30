@@ -22,7 +22,7 @@ function build(all: jest.Mock) {
     return service;
 }
 
-describe('GitlabService.getAnsweredReviewThreadRootIds', () => {
+describe('GitlabService.getAnsweredReviewThreads', () => {
     it('keys an answered discussion by its first note id and its discussion id', async () => {
         const all = jest.fn().mockResolvedValue([
             { id: 'd-answered', notes: [note(1), note(2)] },
@@ -30,8 +30,13 @@ describe('GitlabService.getAnsweredReviewThreadRootIds', () => {
         ]);
 
         await expect(
-            build(all).getAnsweredReviewThreadRootIds(params),
-        ).resolves.toEqual(new Set(['1', 'd-answered']));
+            build(all).getAnsweredReviewThreads(params),
+        ).resolves.toEqual(
+            new Map([
+                ['1', []],
+                ['d-answered', []],
+            ]),
+        );
         expect(all).toHaveBeenCalledWith('repo-1', 7, expect.any(Object));
     });
 
@@ -43,15 +48,43 @@ describe('GitlabService.getAnsweredReviewThreadRootIds', () => {
             ]);
 
         await expect(
-            build(all).getAnsweredReviewThreadRootIds(params),
-        ).resolves.toEqual(new Set());
+            build(all).getAnsweredReviewThreads(params),
+        ).resolves.toEqual(new Map());
+    });
+
+    it('names who replied by user id and username, leaving Kody out', async () => {
+        const all = jest.fn().mockResolvedValue([
+            {
+                id: 'd-1',
+                notes: [
+                    note(1, { author: { id: 501, username: 'kody-bot' } }),
+                    note(2, {
+                        body: 'This is intentional.',
+                        author: { id: 502, username: 'ana.dev', name: 'Ana' },
+                    }),
+                    note(3, {
+                        body: 'Understood. <!-- kody-codereview -->',
+                        author: { id: 501, username: 'kody-bot' },
+                    }),
+                    note(4, {
+                        system: true,
+                        author: { id: 503, username: 'bruno.ops' },
+                    }),
+                ],
+            },
+        ]);
+
+        const answered = await build(all).getAnsweredReviewThreads(params);
+
+        expect(answered?.get('1')).toEqual([{ id: 502, handle: 'ana.dev' }]);
+        expect(answered?.get('d-1')).toEqual([{ id: 502, handle: 'ana.dev' }]);
     });
 
     it('returns null when GitLab cannot be read', async () => {
         const service = build(jest.fn().mockRejectedValue(new Error('500')));
 
         await expect(
-            service.getAnsweredReviewThreadRootIds(params),
+            service.getAnsweredReviewThreads(params),
         ).resolves.toBeNull();
         expect((service as any).logger.warn).toHaveBeenCalledWith(
             expect.objectContaining({

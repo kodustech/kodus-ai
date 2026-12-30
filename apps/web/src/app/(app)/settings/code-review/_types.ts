@@ -101,6 +101,12 @@ export type CodeReviewGlobalConfig = {
     approvalSensitivePaths?: string[];
     humanReviewLabelEnabled?: boolean;
     humanReviewLabelName?: string;
+    /** Who can dismiss Kody's findings, by resolving or replying. People by
+     *  provider id; teams by provider slug. Empty: anyone. */
+    findingDismissal?: {
+        users?: string[];
+        teams?: string[];
+    };
     kodusConfigFileOverridesWebPreferences: boolean;
     isRequestChangesActive: boolean;
     kodyRulesGeneratorEnabled?: boolean;

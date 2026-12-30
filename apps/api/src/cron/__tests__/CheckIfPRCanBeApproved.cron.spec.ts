@@ -4280,6 +4280,58 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             ).not.toHaveBeenCalled();
         });
 
+        it.each([
+            [
+                'someone not listed',
+                '7',
+                PullRequestReviewState.CHANGES_REQUESTED,
+            ],
+            ['a listed person', '42', PullRequestReviewState.DISMISSED],
+        ])(
+            'with a list of who can dismiss findings, judges a finding resolved by %s',
+            async (_label, resolver, kodyReview) => {
+                const { cron, deps, host, service } = setUp(['c1']);
+                deps.codeBaseConfigService.getConfig.mockResolvedValue({
+                    pullRequestApprovalActive: true,
+                    findingDismissal: { users: ['42'] },
+                });
+                service.getPullRequestReviewComments.mockResolvedValue([
+                    {
+                        id: 'c1',
+                        isResolved: true,
+                        resolvedBy: { id: resolver },
+                    },
+                ]);
+
+                await cron.handleCron();
+
+                expect(host.kodyReview).toBe(kodyReview);
+                expect(
+                    deps.codeBaseConfigService.getConfig,
+                ).toHaveBeenCalledWith(
+                    { organizationId: 'org-1', teamId: expect.any(String) },
+                    { id: 'repo-a', name: 'Repo A' },
+                    [],
+                );
+            },
+        );
+
+        it('keeps it when the list of who can dismiss findings cannot be read', async () => {
+            const { cron, deps, host } = setUp(['c1']);
+            deps.codeBaseConfigService.getConfig.mockRejectedValue(
+                new Error('config down'),
+            );
+
+            await cron.handleCron();
+
+            expect(host.kodyReview).toBe(
+                PullRequestReviewState.CHANGES_REQUESTED,
+            );
+            expect(
+                deps.pullRequestService.clearKodyChangeRequest,
+            ).not.toHaveBeenCalled();
+        });
+
         it('keeps it while a review of the PR is running', async () => {
             const { cron, host } = setUp(['c1']);
             jest.spyOn(
