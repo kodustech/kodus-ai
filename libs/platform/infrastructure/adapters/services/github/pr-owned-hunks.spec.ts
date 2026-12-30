@@ -215,6 +215,44 @@ describe('pr-owned hunks', () => {
             ).toBe(compare);
         });
 
+        // The PR added load/assertOwner/charge; the push deletes one.
+        it.each([
+            ['first', 'load();', ['assertOwner();', 'charge();']],
+            ['middle', 'assertOwner();', ['load();', 'charge();']],
+            ['last', 'charge();', ['load();', 'assertOwner();']],
+        ])(
+            'keeps a push that only deletes the %s line of a PR addition',
+            (_where, gone, left) => {
+                const all = ['load();', 'assertOwner();', 'charge();'];
+                const prNow = [
+                    '@@ -1,2 +1,4 @@',
+                    ' a',
+                    ...left.map((l) => `+${l}`),
+                    ' b',
+                ].join('\n');
+                const prAtReview = [
+                    '@@ -1,2 +1,5 @@',
+                    ' a',
+                    ...all.map((l) => `+${l}`),
+                    ' b',
+                ].join('\n');
+                const push = [
+                    '@@ -1,5 +1,4 @@',
+                    ' a',
+                    ...all.map((l) => `${l === gone ? '-' : ' '}${l}`),
+                    ' b',
+                ].join('\n');
+
+                expect(
+                    keepHunksWithin(
+                        push,
+                        hunkNewRanges(prNow),
+                        prOwnedLines(prNow, prAtReview),
+                    ),
+                ).toBe(push);
+            },
+        );
+
         it('drops a push that only reverts a PR line back to base', () => {
             const compare = patch(
                 '@@ -1,3 +1,3 @@',
@@ -290,6 +328,23 @@ describe('pr-owned hunks', () => {
             expect(out2).toContain('+  order.closedAt = new Date();');
             expect(out2).not.toContain('audit.log');
         });
+
+        it.each([
+            ['reverts to base', ['a', 'l10', 'b'], 'l10'],
+            ['resolves to main', ['a', 'M', 'b'], 'M'],
+        ])(
+            'drops a line the push %s beside one the PR still adds',
+            (_what, main, taken) => {
+                expect(
+                    run({
+                        base: ['a', 'l10', 'b'],
+                        reviewed: ['a', 'X', 'Y', 'b'],
+                        main,
+                        head: ['a', taken, 'Y', 'b'],
+                    }),
+                ).toBeNull();
+            },
+        );
 
         it('keeps a push deletion of a line the PR had rewritten', () => {
             const base = [
