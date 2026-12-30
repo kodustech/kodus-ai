@@ -297,7 +297,7 @@ interface HunkLine {
 
 interface Hunk {
     start: number;
-    header: { indent: number; name: string };
+    header: { indent: number; name: string; container: boolean };
     lines: HunkLine[];
 }
 
@@ -311,6 +311,15 @@ const indentOf = (text: string): number =>
 
 const BLANK_OR_OPENING_BRACKET = /^\s*(?:[{([;,][\s{}()[\];,]*)?$/;
 const COMMENT_OR_DIRECTIVE = /^\s*(?:\/\/|\/\*|\*|#|--|<!--)/;
+/**
+ * A hunk header naming the container around the hunk (`class Blueprint`,
+ * `module Sidekiq`) rather than the function: the git heuristics pick the
+ * last column-0 line, so an indented method is left out. Such a header may be
+ * displaced by a definition carried from an earlier hunk; a header naming a
+ * function is kept.
+ */
+const CONTAINER_HEADER =
+    /\b(?:class|module|namespace|interface|struct|enum|trait|union|object|record|package)\b/;
 /**
  * Goes on with the statement above instead of closing it: the rest of a
  * parameter list or array (`)`, `]`), a further clause (`else`, `rescue`,
@@ -388,6 +397,25 @@ interface Side {
     annotated: number;
     /** The holder found for each changed line among them. */
     pending: string[];
+    /**
+     * Stack length when the current hunk started: the entries below it were
+     * already open at the end of the hunk before, so the change sits in them
+     * when it is indented deeper.
+     */
+    carried: number;
+}
+
+const emptySide = (): Side => ({
+    open: [],
+    annotated: -1,
+    pending: [],
+    carried: 0,
+});
+
+/** What one side has open at the end of a hunk, carried into the next hunk. */
+interface FileSides {
+    old: Side;
+    new: Side;
 }
 
 /**
@@ -406,10 +434,18 @@ interface Side {
  * right below it; when its block ends on anything else, each of its lines
  * keeps the holder found for it.
  *
+ * The open stack carries over from one hunk of a file to the next: a `def` or
+ * `func` line above the hunk still holds the change when the change is
+ * indented deeper, unless the hunk itself closed it. A definition carried
+ * that way is only used when the hunk has no nearer one of its own. A hunk
+ * header naming a function keeps priority (it comes from the hunk's own
+ * context); a header naming a container like `class Blueprint` is too coarse
+ * for an indented change and yields to the carried definition.
+ *
  * One pass: a lookup walks one entry per indentation level, never the hunk. A
  * hunk is repository text of any size.
  */
-function holdersOf(hunk: Hunk): Set<string> {
+function holdersOf(hunk: Hunk, sides: FileSides): Set<string> {
     const holders = new Set<string>();
     const add = (name: string) => {
         if (name) holders.add(name);
@@ -427,7 +463,12 @@ function holdersOf(hunk: Hunk): Set<string> {
             side.annotated = line.indent;
         }
         if (changed) {
-            const holder = holderAt(side.open, line.depth, hunk.header);
+            const holder = holderAt(
+                side.open,
+                line.depth,
+                hunk.header,
+                side.carried,
+            );
             if (side.annotated >= 0) side.pending.push(holder);
             else add(holder);
         }
@@ -439,8 +480,16 @@ function holdersOf(hunk: Hunk): Set<string> {
         open.push(line);
     };
 
-    const oldSide: Side = { open: [], annotated: -1, pending: [] };
-    const newSide: Side = { open: [], annotated: -1, pending: [] };
+    const oldSide = sides.old;
+    const newSide = sides.new;
+    // A closing bracket left in the stack by the previous hunk ended the
+    // scope above it; it holds nothing in this hunk and would only narrow
+    // the header fallback. Drop it at the boundary, then mark what still
+    // stands as carried.
+    oldSide.open = oldSide.open.filter((line) => !line.closes);
+    newSide.open = newSide.open.filter((line) => !line.closes);
+    oldSide.carried = oldSide.open.length;
+    newSide.carried = newSide.open.length;
     for (const line of hunk.lines) {
         if (line.kind !== '+') visit(oldSide, line, line.kind === '-');
         if (line.kind !== '-') visit(newSide, line, line.kind === '+');
@@ -460,15 +509,34 @@ function holderAt(
     open: HunkLine[],
     depth: number,
     header: Hunk['header'],
+    carried = open.length,
 ): string {
     let limit = depth;
+    let fromEarlier = '';
+    let earlierIndent = -1;
     for (let i = open.length - 1; i >= 0; i--) {
         const enclosing = open[i];
         if (enclosing.indent >= limit) continue;
-        if (enclosing.name) return enclosing.name;
+        if (enclosing.name) {
+            if (i >= carried) return enclosing.name;
+            fromEarlier = enclosing.name;
+            earlierIndent = enclosing.indent;
+            break;
+        }
         limit = enclosing.indent;
     }
-    return header.name && header.indent < limit ? header.name : '';
+    const inHeader = header.name && header.indent < limit ? header.name : '';
+    if (fromEarlier && inHeader) {
+        // A header that names a function describes the hunk's own context, so
+        // it keeps priority. A header naming a container (class, module) is
+        // too coarse for an indented change: a carried definition indented
+        // deeper is the nearer one.
+        if (header.container && earlierIndent > header.indent) {
+            return fromEarlier;
+        }
+        return inHeader;
+    }
+    return fromEarlier || inHeader;
 }
 
 function readHunks(
@@ -494,6 +562,7 @@ function readHunks(
                 header: {
                     indent: indentOf(hunkContext.replace(/^ /, '')),
                     name: headerName.length >= 2 ? headerName : '',
+                    container: CONTAINER_HEADER.test(hunkContext),
                 },
                 lines: [],
             };
@@ -557,11 +626,16 @@ export function extractModifiedFunctionNames(
         if (modifiedRanges.length === 0) continue;
 
         const ranked: Array<{ name: string; line: number; rank: number }> = [];
-        for (const hunk of readHunks(patch, modifiedRanges)) {
-            const holders = holdersOf(hunk);
-            const rankOf = (name: string) =>
-                holders.has(name) ? HOLDS_A_CHANGED_LINE : UNTOUCHED;
+        const hunks = readHunks(patch, modifiedRanges);
+        const sides: FileSides = { old: emptySide(), new: emptySide() };
+        const holders = new Set<string>();
+        for (const hunk of hunks) {
+            for (const holder of holdersOf(hunk, sides)) holders.add(holder);
+        }
+        const rankOf = (name: string) =>
+            holders.has(name) ? HOLDS_A_CHANGED_LINE : UNTOUCHED;
 
+        for (const hunk of hunks) {
             if (hunk.header.name) {
                 ranked.push({
                     name: hunk.header.name,
