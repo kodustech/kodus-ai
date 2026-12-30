@@ -69,7 +69,13 @@ describe('GitHub installation linking', () => {
                 (opts.userInstallations ?? [4242]).map((id) => ({ id })),
             );
         svc.assertGithubOAuthEnv = jest.fn();
-        svc.configService = { get: () => 'https://app.example.test/' };
+        // Every URL setting is the web app's; the App stays on github.com.
+        svc.configService = {
+            get: (key: string) =>
+                key === 'API_GITHUB_APP_HOST'
+                    ? undefined
+                    : 'https://app.example.test/',
+        };
         svc.createOctokitInstance = jest.fn().mockReturnValue(appOctokit);
         svc.createUserOctokit = jest.fn().mockReturnValue({ paginate });
         const linkedTo = [opts.linkedTo ?? []].flat();
