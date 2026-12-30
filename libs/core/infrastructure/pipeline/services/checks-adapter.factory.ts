@@ -14,13 +14,25 @@ export class ChecksAdapterFactory {
     ) {}
 
     getAdapter(platformType: PlatformType): IChecksAdapter {
+        return this.adapterFor(platformType) ?? this.nullChecksAdapter;
+    }
+
+    /**
+     * Whether the platform publishes check runs at all. Callers that would
+     * only feed the null adapter skip their per-stage work instead (#2938).
+     */
+    supportsPlatform(platformType: PlatformType): boolean {
+        return !!this.adapterFor(platformType);
+    }
+
+    private adapterFor(platformType: PlatformType): IChecksAdapter | undefined {
         switch (platformType) {
             case PlatformType.GITHUB:
                 return this.githubChecksService;
             case PlatformType.FORGEJO:
                 return this.forgejoChecksService;
             default:
-                return this.nullChecksAdapter;
+                return undefined;
         }
     }
 }
