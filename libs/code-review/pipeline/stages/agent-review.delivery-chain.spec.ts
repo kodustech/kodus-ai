@@ -7,6 +7,8 @@ import { CodeReviewPipelineContext } from '../context/code-review-pipeline.conte
 import { LLM } from '@libs/llm/llm';
 import { PlatformType } from '@libs/core/domain/enums';
 import { formatSuggestionContent } from '@libs/code-review/infrastructure/agents/engine/format-suggestion-content';
+import { runChunkedReview } from '@libs/code-review/infrastructure/agents/collaborators/batch-runner';
+import { mapAgentFindings } from '@libs/code-review/infrastructure/agents/collaborators/finding-mapper';
 
 jest.mock(
     '@libs/code-review/infrastructure/agents/engine/classify-severity',
@@ -640,6 +642,108 @@ describe('delivery chain: a merged finding keeps its other locations', () => {
             expect(String(comment.suggestion?.llmPrompt ?? '')).not.toContain(
                 'Also found in',
             );
+        }
+    });
+});
+
+/**
+ * #2767: a PR reviewed in batches. A batch can report a finding on a file of
+ * another batch, including one the owning batch reports too.
+ */
+describe('delivery chain: findings on a sibling batch file (#2767)', () => {
+    const addedFile = (filename: string) => ({
+        filename,
+        patch: [
+            '@@ -0,0 +1,400 @@',
+            ...Array.from({ length: 400 }, (_, i) => `+const v${i} = ${i};`),
+        ].join('\n'),
+    });
+    const changedFiles = [addedFile('src/a.ts'), addedFile('src/b.ts')];
+    const finding = (id: string, relevantFile: string, line: number) => ({
+        relevantFile,
+        relevantLinesStart: line,
+        relevantLinesEnd: line,
+        label: 'bug',
+        severity: 'high',
+        oneSentenceSummary: `${id}: wrong value`,
+        suggestionContent: `${id}: wrong value`,
+        existingCode: '',
+        improvedCode: '',
+    });
+    const reportedBy: Record<string, any[]> = {
+        'src/a.ts': [finding('A', 'src/a.ts', 11)],
+        'src/b.ts': [
+            finding('A', 'src/a.ts', 11),
+            finding('B', 'src/a.ts', 40),
+            finding('C', 'src/b.ts', 7),
+        ],
+    };
+
+    it('posts a sibling finding, and once when the owning batch reports it too', async () => {
+        const runBatch = jest.fn(async (batch: any) => ({
+            ...mapAgentFindings(
+                {
+                    findings: {
+                        suggestions: reportedBy[batch.changedFiles[0].filename],
+                    },
+                },
+                {
+                    changedFiles: batch.changedFiles,
+                    allBatchFiles: batch.allBatchFiles,
+                    prNumber: 7,
+                    isKodyRules: false,
+                    identityName: 'agent',
+                    labelPolicy: {
+                        categoryLabel: 'bug',
+                        allowedLabels: ['bug'],
+                        supportsMixed: false,
+                    },
+                },
+            ),
+            turnsUsed: 1,
+        }));
+        const reviewed = await runChunkedReview(
+            { changedFiles, prNumber: 7 } as any,
+            {
+                identity: {
+                    name: 'agent',
+                    description: 'd',
+                    goal: 'g',
+                    expertise: [],
+                },
+                agentCategory: 'bug',
+                startTime: Date.now(),
+                diffBudget: 3_000,
+                runBatch: runBatch as any,
+                logger: { log: jest.fn(), error: jest.fn() },
+            },
+        );
+
+        expect(runBatch).toHaveBeenCalledTimes(2);
+        // Batches are concatenated as they are: the stage does the merging.
+        expect(reviewed.suggestions.map(tag)).toEqual(['A:', 'A:', 'B:', 'C:']);
+
+        const runSpy = jest.spyOn(LLM, 'run').mockResolvedValue({
+            groups: [{ keep: 0, duplicates: [1] }],
+            unique: [2, 3],
+        } as any);
+        try {
+            const { posted } = await runChain(reviewed.suggestions, {
+                changedFiles,
+                kodyRules: [],
+            });
+
+            expect(
+                posted.inline
+                    .map((c) => [tag(c.suggestion), c.path, c.line])
+                    .sort(),
+            ).toEqual([
+                ['A:', 'src/a.ts', 11],
+                ['B:', 'src/a.ts', 40],
+                ['C:', 'src/b.ts', 7],
+            ]);
+        } finally {
+            runSpy.mockRestore();
         }
     });
 });

@@ -224,6 +224,63 @@ describe('runChunkedReview — heavy mode lenses (#2578)', () => {
     });
 });
 
+describe('runChunkedReview — #2767', () => {
+    it('tells every batch which files the other batches hold', async () => {
+        const runBatch = jest.fn(async (_: ReviewAgentInput) => batchResult());
+        await runChunkedReview(makeInput(), {
+            identity: {
+                name: 'agent',
+                description: 'd',
+                goal: 'g',
+                expertise: [],
+            },
+            agentCategory: 'bug',
+            startTime: Date.now(),
+            diffBudget: 3_000,
+            runBatch,
+            logger: { log: jest.fn(), error: jest.fn() },
+        });
+
+        expect(runBatch).toHaveBeenCalledTimes(2);
+        for (const [batchInput] of runBatch.mock.calls) {
+            expect(batchInput.changedFiles).toHaveLength(1);
+            expect(batchInput.allBatchFiles?.map((f) => f.filename)).toEqual([
+                'src/a.ts',
+                'src/b.ts',
+            ]);
+        }
+    });
+
+    it('keeps the outer file list when a batch splits again', async () => {
+        const runBatch = jest.fn(async (_: ReviewAgentInput) => batchResult());
+        const allBatchFiles = [
+            ...makeInput().changedFiles,
+            { filename: 'src/c.ts', patch: bigPatch('c') },
+        ];
+        await runChunkedReview(
+            { ...makeInput(), allBatchFiles },
+            {
+                identity: {
+                    name: 'agent',
+                    description: 'd',
+                    goal: 'g',
+                    expertise: [],
+                },
+                agentCategory: 'bug',
+                startTime: Date.now(),
+                diffBudget: 3_000,
+                runBatch,
+                logger: { log: jest.fn(), error: jest.fn() },
+            },
+        );
+
+        expect(runBatch).toHaveBeenCalledTimes(2);
+        for (const [batchInput] of runBatch.mock.calls) {
+            expect(batchInput.allBatchFiles).toEqual(allBatchFiles);
+        }
+    });
+});
+
 describe('runChunkedReview — failed lenses across batches (#2364)', () => {
     const lens = (id: string) => `lens-${id}`;
 
