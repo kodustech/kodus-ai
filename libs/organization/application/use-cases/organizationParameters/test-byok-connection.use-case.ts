@@ -479,11 +479,29 @@ export class TestByokConnectionUseCase {
         }
 
         // Never send a stored secret (apiKey or saved header value) to a
-        // different endpoint than the one it was saved for.
-        const norm = (u?: string) => (u ?? '').trim().replace(/\/+$/, '').toLowerCase();
+        // different endpoint than the one it was saved for. Compare URL origin
+        // case-insensitively while preserving pathname and query casing.
+        const isSameEndpoint = (a?: string, b?: string): boolean => {
+            const ta = (a ?? '').trim();
+            const tb = (b ?? '').trim();
+            if (!ta && !tb) return true;
+            if (!ta || !tb) return false;
+            try {
+                const ua = new URL(ta);
+                const ub = new URL(tb);
+                return (
+                    ua.origin === ub.origin &&
+                    ua.pathname.replace(/\/+$/, '') ===
+                        ub.pathname.replace(/\/+$/, '') &&
+                    ua.search === ub.search
+                );
+            } catch {
+                return false;
+            }
+        };
         if (
             input.baseURL !== undefined &&
-            norm(input.baseURL) !== norm(slot.baseURL)
+            !isSameEndpoint(input.baseURL, slot.baseURL)
         ) {
             return input;
         }

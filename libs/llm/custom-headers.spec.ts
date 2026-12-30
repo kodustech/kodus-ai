@@ -88,47 +88,66 @@ describe('custom-headers', () => {
         });
 
         it('rejects CRLF, NUL, control chars, and non-printable ASCII without echoing names or values', () => {
+            const name = 'X-Sensitive-Header';
             const secret = 'super-secret-value';
-            expect(() =>
-                validateCustomHeaders({ 'X-Test': `${secret}\r\nInjected: 1` }),
-            ).toThrow(
-                expect.objectContaining({
-                    message: expect.not.stringContaining(secret),
-                }),
+            const assertSafeControlError = (value: string) => {
+                let thrown: unknown;
+                try {
+                    validateCustomHeaders({ [name]: value });
+                } catch (err) {
+                    thrown = err;
+                }
+                expect(thrown).toBeInstanceOf(CustomHeaderValidationError);
+                const msg = (thrown as Error).message;
+                expect(msg).not.toContain(name);
+                expect(msg).not.toContain(secret);
+                return msg;
+            };
+
+            expect(assertSafeControlError(`${secret}\r\nInjected: 1`)).toBe(
+                'Custom header #1 contains forbidden control characters.',
             );
-            expect(() =>
-                validateCustomHeaders({ 'X-Test': `${secret}\n` }),
-            ).toThrow(/Custom header #1.*control characters/);
-            expect(() =>
-                validateCustomHeaders({ 'X-Test': `${secret}\x00` }),
-            ).toThrow(/Custom header #1.*control characters/);
-            expect(() =>
-                validateCustomHeaders({ 'X-Test': `${secret}\x7f` }),
-            ).toThrow(/Custom header #1.*control characters/);
-            expect(() =>
-                validateCustomHeaders({ 'X-Test': `${secret}™` }),
-            ).toThrow(
-                expect.objectContaining({
-                    message: expect.not.stringContaining(secret),
-                }),
+            expect(assertSafeControlError(`${secret}\n`)).toBe(
+                'Custom header #1 contains forbidden control characters.',
+            );
+            expect(assertSafeControlError(`${secret}\x00`)).toBe(
+                'Custom header #1 contains forbidden control characters.',
+            );
+            expect(assertSafeControlError(`${secret}\x7f`)).toBe(
+                'Custom header #1 contains forbidden control characters.',
+            );
+            expect(assertSafeControlError(`${secret}™`)).toBe(
+                'Custom header #1 contains non-printable ASCII characters.',
             );
         });
 
-        it('rejects empty values and values exceeding max length', () => {
-            expect(() => validateCustomHeaders({ 'X-Empty': '   ' })).toThrow(
-                /Custom header #1 cannot be empty/,
+        it('rejects empty values and values exceeding max length without echoing names', () => {
+            const emptyErr = () => validateCustomHeaders({ 'X-Empty': '   ' });
+            expect(emptyErr).toThrow('Custom header #1 cannot be empty.');
+            expect(emptyErr).toThrow(
+                expect.objectContaining({
+                    message: expect.not.stringContaining('X-Empty'),
+                }),
             );
-            expect(() =>
+
+            const longErr = () =>
                 validateCustomHeaders({
                     'X-Long': 'a'.repeat(MAX_HEADER_VALUE_LENGTH + 1),
+                });
+            expect(longErr).toThrow(
+                `Custom header #1 exceeds maximum value length of ${MAX_HEADER_VALUE_LENGTH} characters.`,
+            );
+            expect(longErr).toThrow(
+                expect.objectContaining({
+                    message: expect.not.stringContaining('X-Long'),
                 }),
-            ).toThrow(/Custom header #1 exceeds maximum value length/);
+            );
         });
 
-        it('rejects non-string header values', () => {
+        it('rejects non-string header values without echoing names', () => {
             expect(() =>
                 validateCustomHeaders({ 'X-Num': 42 as unknown as string }),
-            ).toThrow(/Custom header #1 must have a string value/);
+            ).toThrow('Custom header #1 must have a string value.');
         });
 
         it('rejects case-insensitive duplicate header names without echoing them', () => {
@@ -137,26 +156,27 @@ describe('custom-headers', () => {
                     'X-Tenant': 'one',
                     'x-tenant': 'two',
                 }),
-            ).toThrow(/Custom header #2 duplicates custom header #1/);
+            ).toThrow(
+                'Custom header #2 duplicates custom header #1 (case-insensitive).',
+            );
         });
 
         it('blocks all reserved, hop-by-hop, auth, and SDK-owned headers case-insensitively without echoing name or value', () => {
             for (const blocked of BLOCKED_CUSTOM_HEADERS) {
                 const mixed = blocked.toUpperCase();
-                expect(() =>
-                    validateCustomHeaders({ [mixed]: 'should-not-echo' }),
-                ).toThrow(
-                    expect.objectContaining({
-                        message: expect.stringMatching(/reserved or SDK-owned/),
-                    }),
+                let thrown: unknown;
+                try {
+                    validateCustomHeaders({ [mixed]: 'should-not-echo' });
+                } catch (err) {
+                    thrown = err;
+                }
+                expect(thrown).toBeInstanceOf(CustomHeaderValidationError);
+                const msg = (thrown as Error).message;
+                expect(msg).toBe(
+                    'Custom header #1 uses a reserved or SDK-owned header name and cannot be overridden.',
                 );
-                expect(() =>
-                    validateCustomHeaders({ [mixed]: 'should-not-echo' }),
-                ).toThrow(
-                    expect.objectContaining({
-                        message: expect.not.stringContaining('should-not-echo'),
-                    }),
-                );
+                expect(msg).not.toContain(mixed);
+                expect(msg).not.toContain('should-not-echo');
             }
         });
 
