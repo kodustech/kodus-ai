@@ -60,6 +60,7 @@ Imports these Runtime modules:
 - [`apps/runtime-cell/internal/checkoutfs`](../../checkoutfs/AGENTS.md)
 - [`apps/runtime-cell/internal/claimlimits`](../../claimlimits/AGENTS.md)
 - [`apps/runtime-cell/internal/clock`](../../clock/AGENTS.md)
+- [`apps/runtime-cell/internal/commitsha`](../../commitsha/AGENTS.md)
 - [`apps/runtime-cell/internal/compose`](../../compose/AGENTS.md)
 - [`apps/runtime-cell/internal/compose/sandbox`](../../compose/sandbox/AGENTS.md)
 - [`apps/runtime-cell/internal/composecmd`](../../composecmd/AGENTS.md)

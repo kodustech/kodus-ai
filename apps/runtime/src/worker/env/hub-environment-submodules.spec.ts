@@ -16,11 +16,12 @@ const seal = (plain: string) => secrets.seal(plain, 'run-1');
 type Call = { url: string; body: any };
 const repo = { provider: 'github' as const, fullName: 'acme/verse', apiBase: 'https://api.github.com' };
 
-const hub = (calls: Call[], wants: any[]) =>
+const hub = (calls: Call[], wants: any[], unnamed: string[]) =>
     new HubClient({
         cellDirectory: {
             reserveCell: async (_org: string, want?: any) => {
                 wants.push(want);
+                if (want?.requiredFeatures?.some((f: string) => unnamed.includes(f))) return { refused: 'feature_unavailable' as const, features: want.requiredFeatures };
                 return { cellId: 'cell-a', replicaUrl: 'https://hub-1', owner: 'kodus' as const };
             },
             replicaForClaim: async () => 'https://hub-1',
@@ -32,8 +33,8 @@ const hub = (calls: Call[], wants: any[]) =>
         },
     });
 
-const client = (calls: Call[], wants: any[], token: string) =>
-    new HubEnvironmentClient(hub(calls, wants), secrets, {
+const client = (calls: Call[], wants: any[], token: string, unnamed: string[] = []) =>
+    new HubEnvironmentClient(hub(calls, wants, unnamed), secrets, {
         correlationId: 'corr',
         organizationId: 'org-a',
         runId: 'run-1',
@@ -78,5 +79,27 @@ describe('HubEnvironmentClient with git submodules', () => {
         expect(out).toMatchObject({ status: 'blocked', blockers: [{ kind: 'platform', signature: 'submodule_unavailable', message: expect.stringContaining('legacy/app/packages/commons') }] });
         expect(calls).toHaveLength(0);
         expect(wants).toHaveLength(0);
+    });
+
+    it('a commit of a SHA-256 repository asks for a cell that names sha256Commits: the claim\'s own or a submodule\'s', async () => {
+        const own: any[] = [];
+        await client([], own, 'ghs_repo').acquire(acquire('a'.repeat(64)));
+        expect(own[0]).toMatchObject({ requiredFeatures: ['sha256Commits'] });
+
+        const pinned: any[] = [];
+        const token = bundleRepoToken('ghs_repo', [{ path: 'packages/commons', fullName: 'acme/commons', token: 'ghs_commons', pins: { [A]: '6'.repeat(64) } }]);
+        await client([], pinned, token).acquire(acquire(A));
+        expect(pinned[0]).toMatchObject({ requiredFeatures: ['submodules', 'sha256Commits'] });
+    });
+
+    it('no connected cell names sha256Commits: blocked as a host too old for SHA-256 commits, not as a source the hub could not serve', async () => {
+        const calls: Call[] = [];
+        const own = await client(calls, [], 'ghs_repo', ['sha256Commits']).acquire(acquire('a'.repeat(64)));
+        expect(own).toMatchObject({ status: 'blocked', blockers: [{ kind: 'platform', signature: 'sha256_commits_unsupported', message: expect.stringContaining('sha256Commits') }] });
+
+        const token = bundleRepoToken('ghs_repo', [{ path: 'packages/commons', fullName: 'acme/commons', token: 'ghs_commons', pins: { [A]: '6'.repeat(64) } }]);
+        const pinned = await client(calls, [], token, ['sha256Commits']).acquire(acquire(A));
+        expect(pinned).toMatchObject({ status: 'blocked', blockers: [{ signature: 'sha256_commits_unsupported' }] });
+        expect(calls).toHaveLength(0);
     });
 });

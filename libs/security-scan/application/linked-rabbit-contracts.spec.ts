@@ -185,5 +185,9 @@ describe('refCandidates', () => {
             { branch: 'refs/tags/v1.2', checkoutSha: 'refs/tags/v1.2' },
         ]);
         expect(refCandidates(sha)).toEqual([{ branch: sha, checkoutSha: sha }]);
+        const sha256 = 'a'.repeat(64);
+        expect(refCandidates(sha256)).toEqual([
+            { branch: sha256, checkoutSha: sha256 },
+        ]);
     });
 });

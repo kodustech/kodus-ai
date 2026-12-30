@@ -26,6 +26,7 @@ import { DIFF_TRUNCATED_MARKER_PATH } from '@libs/runtime/entry-points/extract';
 
 import { type CommentPhase, RuntimeRunProgressSchema, RuntimeRunReportSchema } from './run-report';
 import { isSealedSecret } from './sealed-secret';
+import { CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 // Messages between the product and the Runtime (docs §7). Both travel as an
 // OutboxMessage without a job and with the full payload, in the envelope of
@@ -76,7 +77,7 @@ export const RuntimeEventName = {
 } as const;
 
 const id = z.string().min(1).max(128);
-const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const sha = CommitShaSchema;
 
 export { ExposeSchema };
 

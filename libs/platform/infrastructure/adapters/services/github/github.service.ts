@@ -10,6 +10,7 @@ import {
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { isCommitId } from '@libs/common/utils/commit-id';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from '../git-server-url.guard';
@@ -7200,12 +7201,11 @@ This is an experimental feature that generates committable changes. Review the d
 
         if (misses.length === 0) return result;
 
-        // 2. Split: batchable (valid 40-hex blob sha) vs REST-only
-        const SHA_RE = /^[a-f0-9]{40}$/i;
+        // 2. Split: batchable (a full blob id) vs REST-only
         const batchable: Array<{ file: any; cacheKey?: string }> = [];
         const restOnly: Array<{ file: any; cacheKey?: string }> = [];
         for (const m of misses) {
-            if (SHA_RE.test(m.file?.sha || '')) batchable.push(m);
+            if (isCommitId(m.file?.sha)) batchable.push(m);
             else restOnly.push(m);
         }
 
@@ -10505,7 +10505,7 @@ This is an experimental feature that generates committable changes. Review the d
         }
         if (!data || Array.isArray(data) || data.type !== 'submodule')
             return null;
-        return typeof data.sha === 'string' && /^[0-9a-f]{40}$/.test(data.sha)
+        return typeof data.sha === 'string' && COMMIT_SHA_PATTERN.test(data.sha)
             ? { sha: data.sha }
             : null;
     }

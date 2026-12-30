@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/tarball"
 )
@@ -111,14 +112,19 @@ func (d *Delta) fetchCommit(ctx context.Context, token, dir, sha string) error {
 
 // Seed makes sha the commit Diff starts from.
 func (d *Delta) Seed(ctx context.Context, token, dir, sha string) error {
-	if !commitSHA.MatchString(sha) {
+	if !commitsha.Valid(sha) {
 		return errors.New("not a full commit id")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		if _, err := d.run(ctx, "", dir, nil, "init", "--quiet", "--bare", "--template="); err != nil {
+		init := []string{"init", "--quiet", "--bare", "--template="}
+		if commitsha.IsSHA256(sha) {
+			// A git repository holds one object format, SHA-1 unless told: a fetch from a SHA-256 one would fail.
+			init = append(init, "--object-format=sha256")
+		}
+		if _, err := d.run(ctx, "", dir, nil, init...); err != nil {
 			return err
 		}
 		for _, kv := range [][2]string{{"remote.origin.url", d.URL}, {"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}} {
@@ -138,7 +144,7 @@ func (d *Delta) Seed(ctx context.Context, token, dir, sha string) error {
 // any other mode are errors; a submodule
 // that only moves is no difference, since an archive leaves it empty.
 func (d *Delta) Diff(ctx context.Context, token, dir, base, head string) (*tarball.Difference, error) {
-	if !commitSHA.MatchString(base) || !commitSHA.MatchString(head) {
+	if !commitsha.Valid(base) || !commitsha.Valid(head) {
 		return nil, errors.New("not full commit ids")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {

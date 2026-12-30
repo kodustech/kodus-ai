@@ -188,6 +188,17 @@ describe('Azure Repos webhooks for the Kody Runtime', () => {
             expect(msg).toContain('"branch":"main"');
         });
 
+        it('takes the 64-character ids of a SHA-256 repository, and its deletions', async () => {
+            const sha256 = 'c'.repeat(64);
+            const pr = build();
+            await pr.handler.execute(prParams('git.pullrequest.created', prResource({ lastMergeSourceCommit: { commitId: sha256 } })) as any);
+            expect(pr.runtimeMessages()[0]).toContain(`"headSha":"${sha256}"`);
+            const { handler, outbox } = build();
+            await handler.execute(push('refs/heads/main', sha256) as any);
+            expect(JSON.stringify(outbox.create.mock.calls[0][0])).toContain(`"headSha":"${sha256}"`);
+            expect(handler.canHandle(push('refs/heads/main', '0'.repeat(64)) as any)).toBe(false);
+        });
+
         it('to another branch, a branch deletion, or without the gate is not handled', () => {
             expect(build().handler.canHandle(push('refs/heads/feature') as any)).toBe(false);
             expect(build().handler.canHandle(push('refs/heads/main', '0'.repeat(40)) as any)).toBe(false);

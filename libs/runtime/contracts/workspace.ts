@@ -3,6 +3,7 @@ import { sha256Hex } from './derive-id';
 import { z } from 'zod';
 
 import { type EnvironmentRepositoryRole } from './enums';
+import { COMMIT_SHA_PATTERN } from './commit-sha';
 
 // An environment of several repositories: the names, bounds and keys every
 // layer shares (the membership table, the setup and Run messages, the cell
@@ -62,7 +63,7 @@ export function workspaceShapeError(entries: ReadonlyArray<{ repositoryId: strin
     return undefined;
 }
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = COMMIT_SHA_PATTERN;
 
 /**
  * The bake key of a multi-repository environment: sha256 over its
@@ -70,7 +71,7 @@ const SHA = /^[0-9a-f]{40}$/;
  * then the recipe digest. The order the repositories are listed in never
  * changes it; a new commit of any of them, or another recipe, does. Throws
  * on a ref it could not frame unambiguously (an empty id or one with a
- * newline, a sha that is not 40 hex characters, a repository twice).
+ * newline, a sha that is not a full commit id, a repository twice).
  */
 export function refsDigest(refs: ReadonlyArray<{ repositoryId: string; sha: string }>, recipeDigest: string): string {
     const seen = new Set<string>();

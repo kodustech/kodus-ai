@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { COMMIT_SHA_PATTERN } from './commit-sha';
 
 // A repository's download token with the tokens of the git submodules its recipe lists (recipe `submodules`), as the product
 // seals it for one claim. The product mints it wherever it mints the repository's token; the worker opens it (one place,
@@ -13,7 +14,7 @@ export const MAX_BUNDLED_SUBMODULES = 16;
 /** The longest bundle text: sealed (about 4/3 of it plus the envelope), it must stay inside a message's 8 KiB sealed token. */
 export const MAX_REPO_TOKEN_BUNDLE_CHARS = 5_500;
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = COMMIT_SHA_PATTERN;
 
 export const BundledSubmoduleSchema = z.strictObject({
     /** The submodule's path from the repository root, normalized (recipe normalizeSubmodulePath). */

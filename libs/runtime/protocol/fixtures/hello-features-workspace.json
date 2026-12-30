@@ -77,7 +77,8 @@
         "loginSessions",
         "heldValues",
         "browserStepPage",
-        "claimSource"
+        "claimSource",
+        "sha256Commits"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

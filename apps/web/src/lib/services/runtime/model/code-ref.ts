@@ -43,7 +43,7 @@ const PLATFORMS: Array<{
         file: (m, sha, path, line) => `${m[1]}/${m[2]}/${m[3]}/src/commit/${sha}/${path}${line ? `#L${line}` : ""}`,
     },
 ];
-const SHA = /^[0-9a-f]{7,40}$/i;
+const SHA = /^[0-9a-f]{7,64}$/i;
 
 /** A repository-relative path the link may carry: no scheme, no `..`, no leading slash. */
 const safePath = (file: string) =>

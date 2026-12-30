@@ -189,10 +189,13 @@ describe('source object keys', () => {
         expect(keys.size).toBe(3);
     });
 
-    it("a key is the org's only under its folder and that prefix, with a 32-hex scope and a 40-hex commit", () => {
+    it("a key is the org's only under its folder and that prefix, with a 32-hex scope and a full commit", () => {
         const p = { prefix: 'rt/' };
         expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE}/${SHA}.tar.gz`)).toBe(true);
         expect(isSourceKeyOf({ prefix: '' }, 'org-a', `sources/org-a/${SCOPE}/${SHA}.tar.gz`)).toBe(true);
+        const sha256 = 'b'.repeat(64);
+        expect(isSourceKeyOf(p, 'org-a', sourceObjectKey(p, { orgId: 'org-a', scope: SCOPE, sha: sha256 }))).toBe(true);
+        expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/${SCOPE}/${sha256.slice(0, 52)}.tar.gz`)).toBe(false);
         expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-b/${SCOPE}/${SHA}.tar.gz`)).toBe(false);
         expect(isSourceKeyOf(p, 'org-a', `other/sources/org-a/${SCOPE}/${SHA}.tar.gz`)).toBe(false);
         expect(isSourceKeyOf(p, 'org-a', `rt/sources/org-a/../x/${SHA}.tar.gz`)).toBe(false);

@@ -1,3 +1,4 @@
+import { isSha256Commit } from '@libs/runtime/contracts/commit-sha';
 import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, MACHINE_HOLDING_CLAIM_STATES, OPEN_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { type AcquireRequest, type Blocked, buildCacheLogFields, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { type MachineSize, presetOfSize } from '@libs/runtime/contracts/machine-size';
@@ -18,7 +19,7 @@ import { boundKeyOfRunSide } from '@libs/runtime/placement/candidate-pools';
 import { claimIdFor } from '../../shared/claim-id';
 import { DEFAULT_SANDBOX_MEMORY_MB } from '../../shared/config';
 import { inSpan } from '../../shared/observability/tracing';
-import { authoredFilesUnsupported, grantsSize, recipeCapabilityBlocker, sizeUnavailable, submodulesUnsupported, supports, workspaceUnsupported } from '../cell-capabilities';
+import { authoredFilesUnsupported, grantsSize, recipeCapabilityBlocker, sha256CommitsUnsupported, sizeUnavailable, submodulesUnsupported, supports, workspaceUnsupported } from '../cell-capabilities';
 import type { CellConnection, CellConnectionRegistry } from '../gateway/cell-connections';
 import type { CellSession, ClaimCause, ClaimMetering, ClaimRow, EvictedBuildStateRow, HubStore } from '../hub-store';
 import { CellUnavailableError, ClaimRef, ClaimScopeError, HubLog, HubMetrics, ReadyOutcome } from '../hub-types';
@@ -792,6 +793,12 @@ export class ClaimService {
             // A cell that cannot fetch them would boot with the submodules' directories empty.
             this.log('warn', 'claim.submodules_unsupported', { ...ids, submodules: req.submodules.map((s) => s.path) });
             return submodulesUnsupported(req.submodules.map((s) => s.path));
+        }
+        const sha256 = [req.ref, ...(req.repos ?? []), ...(req.submodules ?? [])].filter((r) => isSha256Commit(r.sha));
+        if (sha256.length && !supports(session, 'sha256Commits')) {
+            // Nothing was sent or recorded: a cell that does not name the feature would refuse the frame at decode.
+            this.log('warn', 'claim.sha256_commits_unsupported', { ...ids, commits: sha256.length });
+            return sha256CommitsUnsupported();
         }
         if (req.consumer === 'runtime' && req.ref.side === 'pr') {
             const evicted = await this.evictedBuildState(cellId, req);

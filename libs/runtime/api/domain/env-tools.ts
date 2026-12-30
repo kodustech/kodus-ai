@@ -1,4 +1,5 @@
 import type { EnvSessionOpen, EnvSessionOwner, EnvSessionUpload, EnvSessionView, EnvStepView, EnvUploadView, EnvValidationResolution } from '@libs/runtime/contracts/env-session';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 // The API side of the /mcp/env tools (§4 "MCP e CLI", Inc. 1, S-27, S-46).
 
@@ -71,7 +72,7 @@ export interface RuntimeEnvSessionPort {
 export const RUNTIME_ENV_SESSION_PORT = Symbol.for('RuntimeApi.EnvSessionPort');
 export const RUNTIME_ENV_AUDIT_STORE = Symbol.for('RuntimeApi.EnvAuditStore');
 
-const FULL_SHA = /^[0-9a-f]{40}$/;
+const FULL_SHA = COMMIT_SHA_PATTERN;
 
 /**
  * The commits env_up boots, by repository alias: `sha` names the primary's (as
@@ -86,16 +87,16 @@ export function envUpCommits(
 ): { commits: Map<string, string> } | { error: string } {
     const commits = new Map<string, string>();
     if (input.sha !== undefined && input.sha !== null && input.sha !== '') {
-        if (typeof input.sha !== 'string' || !FULL_SHA.test(input.sha)) return { error: 'sha must be a full 40-character commit SHA' };
+        if (typeof input.sha !== 'string' || !FULL_SHA.test(input.sha)) return { error: 'sha must be a full commit SHA' };
         commits.set(primaryAlias, input.sha);
     }
     if (input.commits === undefined || input.commits === null) return { commits };
     if (typeof input.commits !== 'object' || Array.isArray(input.commits)) {
-        return { error: 'commits maps a repository alias to a full 40-character commit SHA' };
+        return { error: 'commits maps a repository alias to a full commit SHA' };
     }
     for (const [alias, sha] of Object.entries(input.commits as Record<string, unknown>)) {
         if (!aliases.includes(alias)) return { error: `commits names ${alias.slice(0, 64)}, which is not a repository of this environment: ${aliases.join(', ')}` };
-        if (typeof sha !== 'string' || !FULL_SHA.test(sha)) return { error: `the commit of ${alias} must be a full 40-character commit SHA` };
+        if (typeof sha !== 'string' || !FULL_SHA.test(sha)) return { error: `the commit of ${alias} must be a full commit SHA` };
         if (commits.has(alias) && commits.get(alias) !== sha) return { error: `sha and commits name two different commits for ${alias}` };
         commits.set(alias, sha);
     }

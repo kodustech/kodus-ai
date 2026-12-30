@@ -197,6 +197,22 @@ describe('ForgejoService — Runtime source archive', () => {
         expect(guardedFetch).not.toHaveBeenCalled();
     });
 
+    it('downloads the 64-character commit of a SHA-256 repository', async () => {
+        const { res } = answer(200, { body: 'tgz', length: '3' });
+        guardedFetch.mockResolvedValue(res);
+        const sha = 'd'.repeat(64);
+
+        const out = await makeService().streamRepositoryArchive({
+            ...archiveParams,
+            sha,
+        });
+
+        expect(out.status).toBe(200);
+        expect(guardedFetch.mock.calls[0][0]).toBe(
+            `https://git.example.test/api/v1/repos/acme/ledger/archive/${sha}.tar.gz`,
+        );
+    });
+
     it('refuses anything but a full commit SHA', async () => {
         await expect(
             makeService().streamRepositoryArchive({

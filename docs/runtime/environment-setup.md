@@ -299,6 +299,8 @@ product with the org's BYOK key, which never reaches the worker.
   revocation, into a fresh directory it then moves into the path (`internal/agent/submodules.go`); a path that
   leaves the repository, crosses a link or already has files is refused (`submodule_fetch`). The pins enter the
   template key (`build-inputs.reader.ts`) and the extracted content enters the build fingerprint.
+  A commit of a SHA-256 repository (64 characters), the claim's own, a member's or a submodule's, goes only to a cell
+  that names `sha256Commits` (the hub refuses any other, `sha256_commits_unsupported`).
   A PR side whose submodule did not come (`submodule_fetch`, `submodule_unavailable`, `submodules_unsupported`) is
   never a regression: `CELL_FAULT_SIGNATURES` (`report.ts`) holds them, so the Run is partly tested and names the path.
   Dev 2026-12-17: a setup fetched the pin and its build read the submodule's file; a Run on a pin bump fetched each

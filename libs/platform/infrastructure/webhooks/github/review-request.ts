@@ -1,3 +1,4 @@
+import { COMMIT_ID_PATTERN } from '@libs/common/utils/commit-id';
 import type { HostAccount } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 
 /**
@@ -29,6 +30,6 @@ export function isCurrentApproval(payload: any): boolean {
     const head = payload?.pull_request?.head?.sha;
     return payload?.action === 'submitted' &&
         payload.review?.state === 'approved' &&
-        typeof head === 'string' && /^[0-9a-f]{40}$/.test(head) &&
+        typeof head === 'string' && COMMIT_ID_PATTERN.test(head) &&
         payload.review.commit_id === head;
 }

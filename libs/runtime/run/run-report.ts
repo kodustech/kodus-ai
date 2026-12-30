@@ -13,6 +13,7 @@ import { LEAF_CHANGE_KINDS, LEAF_DESCRIBED_BY } from './leaf-changes';
 import { DIAGNOSIS_CAUSES, DIAGNOSIS_NOTE_CODES } from './run-diagnosis';
 import { RUN_STATES } from './run-state';
 import { ReportProofSchema } from './side-outcome';
+import { CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 export { BLOCKER_KINDS, RUN_TRIGGERS };
 
@@ -21,7 +22,7 @@ export { BLOCKER_KINDS, RUN_TRIGGERS };
 // check from these fields with its own wording and sanitizing; no prose of
 // the agent or of the app reaches the PR through them.
 
-const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const sha = CommitShaSchema;
 const label = z.string().min(1).max(512);
 const at = z.iso.datetime();
 

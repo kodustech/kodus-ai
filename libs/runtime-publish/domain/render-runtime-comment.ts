@@ -25,6 +25,7 @@ import { stoppedByUndelivered, undeliveredOf } from '@libs/runtime/run/run-diagn
 import { NOTHING_TESTED_LABEL, testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 
 import type { RunTargetWorkspaceRef } from './run-target';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 // The product's wording of a Kody Proof result (product screens 6, 7 and 9).
 // Built only from the structured fields of RuntimePublishRequested (ADR-052):
@@ -249,7 +250,7 @@ export interface RanWith {
     workspace?: readonly WorkspaceRefLine[];
 }
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = COMMIT_SHA_PATTERN;
 
 /**
  * The other repositories a multi-repository Run booted, in one line: "Ran

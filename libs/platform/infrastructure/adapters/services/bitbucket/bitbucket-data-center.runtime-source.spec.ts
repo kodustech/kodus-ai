@@ -43,6 +43,13 @@ describe('BitbucketDataCenterService Kody Runtime source', () => {
         expect(init.headers).toEqual({ Authorization: 'Bearer plain-pat' });
     });
 
+    it('downloads a 64-character commit', async () => {
+        const sha = 'd'.repeat(64);
+        guardedFetch.mockResolvedValue(new Response(new ReadableStream(), { status: 200 }));
+        expect(await make().streamRepositoryArchive({ ...request, sha })).toMatchObject({ status: 200 });
+        expect(guardedFetch.mock.calls[0][0]).toContain(`archive?at=${sha}&`);
+    });
+
     it('passes a non-200 through with the body cancelled', async () => {
         const cancel = jest.fn().mockResolvedValue(undefined);
         const res = new Response('x', { status: 404 });

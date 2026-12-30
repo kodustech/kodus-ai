@@ -23,6 +23,7 @@ import {
     requestedReviewModeOf,
     parseCustomAgentCommand,
 } from '@libs/common/utils/codeManagement/codeCommentMarkers';
+import { COMMIT_ID_PATTERN } from '@libs/common/utils/commit-id';
 import { isNewThreadReply } from '@libs/common/utils/codeManagement/threadReply';
 import {
     bitbucketWebhookSource,
@@ -1056,7 +1057,7 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
         const candidates = pushed.filter(
             (p) =>
                 typeof p.branch === 'string' &&
-                /^[0-9a-f]{40}$/.test(p.headSha ?? ''),
+                COMMIT_ID_PATTERN.test(p.headSha ?? ''),
         );
         if (!candidates.length) return;
         const ctx = await this.runtime.commandContext(repositoryId, source);

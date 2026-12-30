@@ -6927,7 +6927,7 @@ export class BitbucketCloudService implements Omit<
         return { detail, auth };
     }
 
-    /** The full 40-hex hash of a commit named by an abbreviated one (PR payloads give 12 chars); the input when it cannot be read. */
+    /** The full hash of a commit named by an abbreviated one (PR payloads give 12 chars); the input when it cannot be read. */
     async resolveFullCommitHash(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryId: string;

@@ -43,6 +43,7 @@ describe('infraBootBlocker: a PR boot failure is excused only by what the cell o
         ["a submodule the cell could not download", blocked('platform', 'submodule_fetch', 'submodule packages/commons (o/commons at 2b317c2197e8): tarball: download status 404')],
         ['a submodule the product could not mint a token for', blocked('platform', 'submodule_unavailable', 'the recipe lists packages/commons and the claim carries no token for it')],
         ['a cell too old to fetch submodules', blocked('platform', 'submodules_unsupported', 'cell-1 does not fetch submodules')],
+        ['a cell too old for a SHA-256 commit', blocked('platform', 'sha256_commits_unsupported', 'cell-1 does not take SHA-256 commits')],
     ])('is the cell\'s: %s', (_label, b) => {
         expect(infraBootBlocker(b)).toBe(true);
     });

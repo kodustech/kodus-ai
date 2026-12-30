@@ -315,3 +315,53 @@ describe('claim.acquire submodules', () => {
         expect(JSON.stringify(ctx.logs)).not.toContain('ghs_submodule_token');
     });
 });
+
+// A commit of a SHA-256 repository (64 hex) reaches only a cell whose hello names sha256Commits: an older one refuses the frame
+// at decode, which would read as a protocol fault instead of a host to update.
+describe('commits of a SHA-256 repository', () => {
+    const SHA256 = 'b'.repeat(64);
+    const submodule = { path: 'packages/commons', repo: { provider: 'github' as const, fullName: 'acme/commons', apiBase: 'https://api.github.com' }, sha: SHA256, repoToken: 'ghs_submodule_token_commons' };
+
+    it.each([
+        ["the claim's own commit", { repos: undefined, ref: { side: 'setup', sha: SHA256 } }],
+        ['a member repository', { repos: [repos[0], { ...repos[1], sha: SHA256 }] }],
+        ['a submodule', { repos: undefined, submodules: [submodule] }],
+    ])('an older cell gets sha256_commits_unsupported for %s; nothing is recorded or sent', async (_label, over) => {
+        const ctx = setup();
+        const c = await ctx.connect([...FEATURES, 'workspace', 'submodules']);
+        const { claim, req } = await ctx.acquire(c, 'setup:sha256-old', over);
+        expect(req).toBeUndefined();
+        expect(claim).toEqual({ status: 'blocked', blockers: [{ kind: 'platform', signature: 'sha256_commits_unsupported', message: expect.stringContaining('SHA-256') }] });
+        expect(await ctx.store.claim(claimIdFor('org-a', 'setup:sha256-old'))).toBeNull();
+        expect(ctx.logs.find((l) => l.msg === 'claim.sha256_commits_unsupported')).toMatchObject({ cellId: 'cell-a' });
+        expect(JSON.stringify(ctx.logs)).not.toContain('ghs_');
+    });
+
+    it('a cell that names sha256Commits gets every commit whole', async () => {
+        const ctx = setup();
+        const c = await ctx.connect([...FEATURES, 'workspace', 'submodules', 'sha256Commits']);
+        const { claim, req } = await ctx.acquire(c, 'setup:sha256-new', { ref: { side: 'setup', sha: SHA256 }, repos: [{ ...repos[0], sha: SHA256 }], submodules: [submodule] });
+        expect(req.body).toMatchObject({ sha: SHA256, repos: [{ alias: 'billing', sha: SHA256 }], submodules: [{ sha: SHA256 }] });
+        expect(claim).toMatchObject({ claimId: req.claimId });
+    });
+
+    it('image.bake is refused for an older cell and sent whole to one that names the feature', async () => {
+        for (const named of [true, false]) {
+            const ctx = setup();
+            const c = await ctx.connect([...FEATURES, ...(named ? ['sha256Commits'] : [])]);
+            const { claim } = await ctx.acquire(c, `setup:sha256-bake:${named}`, { repos: undefined });
+            const p = ctx.hub.bake({ organizationId: 'org-a', environmentId: 'shop', recipeSha: SHA256, sha: SHA256, claimId: claim.claimId });
+            await tick();
+            await tick();
+            const sent = c.sock.last('image.bake');
+            if (named) {
+                expect(sent.body).toEqual({ orgId: 'org-a', environmentId: 'shop', recipeSha: SHA256, sha: SHA256 });
+                await c.onMessage(frame('cell-a', 'ack', {}, { re: sent.id }));
+                expect(await p).toEqual({ status: 'accepted' });
+            } else {
+                expect(sent).toBeUndefined();
+                expect(await p).toMatchObject({ status: 'refused', code: 'sha256_commits_unsupported' });
+            }
+        }
+    });
+});

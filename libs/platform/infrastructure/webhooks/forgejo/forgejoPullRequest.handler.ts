@@ -13,6 +13,7 @@ import {
     requestedReviewModeOf,
     parseCustomAgentCommand,
 } from '@libs/common/utils/codeManagement/codeCommentMarkers';
+import { isZeroCommitId } from '@libs/common/utils/commit-id';
 import {
     forgejoWebhookSource,
     getMappedPlatform,
@@ -470,8 +471,8 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
             !branchName ||
             !payload?.before ||
             !payload?.after ||
-            payload.before === '0000000000000000000000000000000000000000' ||
-            payload.after === '0000000000000000000000000000000000000000' ||
+            isZeroCommitId(payload.before) ||
+            isZeroCommitId(payload.after) ||
             payload.before === payload.after
         ) {
             return;

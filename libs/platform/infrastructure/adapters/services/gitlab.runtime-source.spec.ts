@@ -74,6 +74,14 @@ describe('GitlabService.streamRepositoryArchive', () => {
         expect(mockGuardedFetch).not.toHaveBeenCalled();
     });
 
+    it('asks for the 64-character commit of a SHA-256 project', async () => {
+        const sha = 'd'.repeat(64);
+        globalFetch.mockResolvedValue(answer(200, body().stream, '1234'));
+        const out = await archive(make({ authMode: AuthMode.TOKEN, accessToken: encrypt(PAT) }), '4711', sha);
+        expect(out.status).toBe(200);
+        expect(globalFetch.mock.calls[0][0]).toBe(`https://gitlab.com/api/v4/projects/4711/repository/archive.tar.gz?sha=${sha}`);
+    });
+
     it('sends an OAuth token as a Bearer header', async () => {
         globalFetch.mockResolvedValue(answer(200, body().stream));
         await archive(make({ authMode: AuthMode.OAUTH, accessToken: OAUTH }));

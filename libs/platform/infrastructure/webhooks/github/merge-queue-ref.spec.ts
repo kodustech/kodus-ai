@@ -11,6 +11,14 @@ describe('parseMergeQueueRef', () => {
         ).toEqual({ prNumber: 1, baseBranch: 'main' });
     });
 
+    it('reads the branch of a SHA-256 repository', () => {
+        expect(
+            parseMergeQueueRef(
+                `refs/heads/gh-readonly-queue/main/pr-7-${'a'.repeat(64)}`,
+            ),
+        ).toEqual({ prNumber: 7, baseBranch: 'main' });
+    });
+
     it('keeps slashes in the base branch', () => {
         expect(
             parseMergeQueueRef(
@@ -25,6 +33,7 @@ describe('parseMergeQueueRef', () => {
         'refs/tags/gh-readonly-queue/main/pr-1-' + base,
         'refs/heads/gh-readonly-queue/main/pr-x-' + base,
         'refs/heads/gh-readonly-queue/main/pr-1-abc',
+        'refs/heads/gh-readonly-queue/main/pr-1-' + 'a'.repeat(41),
         undefined,
         '',
     ])('returns null for %p', (ref) => {

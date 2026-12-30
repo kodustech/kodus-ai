@@ -7,7 +7,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { RunTargetConflictError, type RunTarget } from '../domain/run-target';
 import { PgRunTargetStore } from './pg-run-target.store';
 
-// Same DDL as migration 2026103000000000 (uuid default aside), in a throwaway
+// Same DDL as migrations 2026103000000000 and 2026122800000000 (uuid default aside), in a throwaway
 // schema of the integration database.
 
 // Opt-in: runs against the Postgres RUNTIME_IT_DATABASE_URL names (locally
@@ -58,7 +58,7 @@ const workspace: RunTarget['workspace'] = [
                 "repository_full_name" character varying(512),
                 "platform" character varying(32) NOT NULL,
                 "pr_number" integer NOT NULL,
-                "head_sha" character varying(40) NOT NULL,
+                "head_sha" character varying(64) NOT NULL,
                 "workspace" jsonb
             )`);
         await pool.query(`CREATE UNIQUE INDEX ON ${schema}.runtime_run_targets ("run_id")`);
@@ -78,6 +78,12 @@ const workspace: RunTarget['workspace'] = [
         expect(await store.get(randomUUID())).toBeNull();
         const { rows } = await pool.query(`SELECT count(*)::int AS n FROM ${schema}.runtime_run_targets WHERE run_id = $1`, [t.runId]);
         expect(rows[0].n).toBe(1);
+    });
+
+    it('keeps the 64-character head of a SHA-256 repository whole', async () => {
+        const t = target({ headSha: 'b'.repeat(64) });
+        await store.record(t);
+        expect(await store.get(t.runId)).toEqual(t);
     });
 
     it('never lets a second record move a Run to another target', async () => {

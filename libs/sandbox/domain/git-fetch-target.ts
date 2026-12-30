@@ -27,11 +27,3 @@ export function isFetchableRemote(value: unknown): value is string {
         return false;
     }
 }
-
-/** A full commit id: 40 hex digits (SHA-1) or 64 (SHA-256). */
-export function isCommitId(value: unknown): value is string {
-    return (
-        typeof value === 'string' &&
-        /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)
-    );
-}

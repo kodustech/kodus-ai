@@ -34,6 +34,7 @@ import {
     type RuntimeSourceTarballPort,
     type SourceConnection,
 } from '../../domain/ports';
+import { CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 /**
  * The body of the redeem and of the authorize: the ticket, the commit, and the
@@ -43,7 +44,7 @@ import {
 export const SourceTarballBodySchema = z
     .object({
         ticket: z.string().min(1).max(8192),
-        sha: z.string().regex(/^[0-9a-f]{40}$/),
+        sha: CommitShaSchema,
         organizationId: z.string().min(1).max(256),
         repositoryId: z.string().min(1).max(256).optional(),
         repositoryName: z.string().min(1).max(512).optional(),

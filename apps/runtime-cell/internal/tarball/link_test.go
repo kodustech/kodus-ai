@@ -42,6 +42,22 @@ func TestDownloadLinkSendsNoCredentialAndKeepsTheArchive(t *testing.T) {
 	}
 }
 
+func TestDownloadLinkTakesTheCommitOfASHA256Repository(t *testing.T) {
+	sha := strings.Repeat("0123456789abcdef", 4)
+	srv, host := linkServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("archive-bytes")) })
+	get := func(claimed string) error {
+		_, err := DownloadLink(context.Background(), LinkFetchOptions{Client: srv.Client(), URL: srv.URL + "/o/r/legacy.tar.gz/" + sha, Host: host, SHA: claimed, WorkDir: t.TempDir()})
+		return err
+	}
+	if err := get(sha); err != nil {
+		t.Fatal(err)
+	}
+	// The first 40 characters of the commit are no commit of that repository.
+	if err := get(sha[:40]); !errors.Is(err, ErrLinkRefused) {
+		t.Fatalf("a cut commit was not refused: %v", err)
+	}
+}
+
 func TestDownloadLinkRefusesWhatIsNotTheClaimsSignedArchive(t *testing.T) {
 	var calls atomic.Int32
 	srv, host := linkServer(t, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1) })

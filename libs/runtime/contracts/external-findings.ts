@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { ProbeSchema } from '@libs/runtime/probe/probe.schema';
 import { browserSelectorProblem } from './browser-exploration';
+import { CommitShaSchema } from './commit-sha';
 
 /** ADR-023/049: external observations are bounded input data, never replay proof. */
 export const EXTERNAL_FINDING_LIMITS = {
@@ -10,7 +11,7 @@ export const EXTERNAL_FINDING_LIMITS = {
     observationBytes: 16 * 1024,
 } as const;
 const id = z.string().min(1).max(128);
-const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const sha = CommitShaSchema;
 
 function withinJSONBudget(value: unknown, bytes: number): boolean {
     try {

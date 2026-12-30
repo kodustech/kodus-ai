@@ -6,6 +6,7 @@ import { ANNOTATION_MESSAGE_MAX, ANNOTATION_TITLE_MAX, ANNOTATIONS_MAX, DIAGNOSI
 import { CHECK_CONCLUSIONS } from '@libs/runtime/contracts/enums';
 
 import { RUNTIME_PUBLISH_ROUTING_KEY, runtimeEnvelope } from './run-messages';
+import { CommitShaSchema } from '@libs/runtime/contracts/commit-sha';
 
 // What the Runtime asks the product to publish of an e2e suite run (docs/runtime/e2e-suites.md section 10.1): the suite's own
 // check, `Kody Runtime e2e`, with a structured report. It travels the Runtime's publish queue under its own event name; the
@@ -14,7 +15,7 @@ import { RUNTIME_PUBLISH_ROUTING_KEY, runtimeEnvelope } from './run-messages';
 
 export const SUITE_PUBLISH_EVENT = 'runtime.suite.publish_requested';
 
-const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const sha = CommitShaSchema;
 const count = z.number().int().min(0).max(1_000_000);
 
 export const SuiteReportSchema = z.strictObject({

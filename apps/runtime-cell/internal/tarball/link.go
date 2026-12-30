@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 )
 
 // LinkFetchOptions is a download from the forge's own short-lived signed
@@ -105,7 +107,7 @@ func PrefixNamesCommit(prefix, sha string) bool {
 // linkAllowed: https, exactly host (no port, no user info, no fragment),
 // GitHub's tarball path ending in sha, and no query but GitHub's token.
 func linkAllowed(raw, host, sha string) bool {
-	if host == "" || len(sha) != 40 {
+	if host == "" || !commitsha.Valid(sha) {
 		return false
 	}
 	u, err := url.Parse(raw)

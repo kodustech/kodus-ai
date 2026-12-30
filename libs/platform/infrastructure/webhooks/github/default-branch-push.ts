@@ -1,3 +1,5 @@
+import { COMMIT_ID_PATTERN, isZeroCommitId } from '@libs/common/utils/commit-id';
+
 const BRANCH_REF = 'refs/heads/';
 
 export interface DefaultBranchPush {
@@ -30,8 +32,8 @@ export function defaultBranchPushOf(
         payload?.repository?.fork === true ||
         (!includeConfigurationBranches && payload?.repository?.default_branch !== branch) ||
         typeof payload?.after !== 'string' ||
-        !/^[0-9a-f]{40}$/.test(payload.after) ||
-        /^0+$/.test(payload.after)
+        !COMMIT_ID_PATTERN.test(payload.after) ||
+        isZeroCommitId(payload.after)
     ) {
         return null;
     }

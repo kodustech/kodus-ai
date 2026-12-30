@@ -67,6 +67,7 @@ const (
 	FeatureHeldValues            = "heldValues"
 	FeatureBrowserStepPage       = "browserStepPage"
 	FeatureClaimSource           = "claimSource"
+	FeatureSha256Commits         = "sha256Commits"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -133,6 +134,7 @@ var CellFeatures = []string{
 	FeatureHeldValues,
 	FeatureBrowserStepPage,
 	FeatureClaimSource,
+	FeatureSha256Commits,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

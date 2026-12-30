@@ -89,6 +89,28 @@ func installGenerationForTest(t *testing.T, d *Driver, docker *memDocker) string
 	return g.ID
 }
 
+// A bake of a SHA-256 repository's commit is a valid generation, its data is found by its id, and the id fits the protocol's 128 characters.
+func TestABakeOfASHA256CommitIsAGeneration(t *testing.T) {
+	d, docker := bakeDriver(t)
+	spec := bakeSpec(bakeWithData(t, d, docker, "claim-sha256", "seed"))
+	spec.SHA = strings.Repeat("ab", 32)
+	img, err := d.Bake(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(img.ImageID) != 125 {
+		t.Errorf("the image id has %d characters: %s", len(img.ImageID), img.ImageID)
+	}
+	if g := generationForTest(t, d, img.ImageID); g.SHA != spec.SHA {
+		t.Errorf("the generation is of %q", g.SHA)
+	}
+	ref := machine("claim-base", bakeEnv)
+	ref.ImageID = img.ImageID
+	if got, err := d.pinnedBakeSHA(ref); err != nil || got != spec.SHA {
+		t.Errorf("the pin reads %q, %v", got, err)
+	}
+}
+
 // Repeating a setup at the same source SHA used to overwrite the seed
 // behind an existing concrete image ID.
 func TestSameSHABakesHaveDifferentImmutableIdentities(t *testing.T) {

@@ -103,7 +103,7 @@ export class CliSessionCaptureRequestDto {
     @IsDefined()
     @ValidateIf((_, value) => value !== null)
     @IsString()
-    @MaxLength(40)
+    @MaxLength(64) // 40 for SHA-1, 64 for SHA-256
     @ApiProperty({ example: 'a1b2c3d4e5f6', nullable: true })
     sha: string | null;
 

@@ -143,6 +143,7 @@ describe('a PR boot failure confirmed against a base built cold', () => {
         ['resources', 'size_unavailable'],
         ['resources', 'memory_unavailable'],
         ['resources', 'isolation_unavailable'],
+        ['platform', 'sha256_commits_unsupported'],
     ])('is not attributed to the PR, and never "the base fails too", when the cold base was refused before it started: %s %s', async (kind, signature) => {
         const h = fixture(() => ({ status: 'blocked', blockers: [{ kind: kind as any, signature, message: 'x' }] }));
         const req = shopRunRequest();

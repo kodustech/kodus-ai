@@ -1,7 +1,10 @@
+import { COMMIT_ID_SOURCE } from '@libs/common/utils/commit-id';
+
 // GitHub's merge queue tests each queued PR on a temporary branch named
 // gh-readonly-queue/<base branch>/pr-<number>-<base sha>.
-const MERGE_QUEUE_REF =
-    /^refs\/heads\/gh-readonly-queue\/(.+)\/pr-(\d+)-[0-9a-f]{40}$/;
+const MERGE_QUEUE_REF = new RegExp(
+    `^refs/heads/gh-readonly-queue/(.+)/pr-(\\d+)-${COMMIT_ID_SOURCE}$`,
+);
 
 export interface MergeQueueRef {
     prNumber: number;

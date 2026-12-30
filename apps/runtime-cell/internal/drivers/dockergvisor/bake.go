@@ -44,7 +44,7 @@ func bakeRepo(cell, org, env string) (string, bool) {
 
 // bakeImageID is the id the agent and the protocol carry for a bake. The
 // repository name holds three ids and is too long for the protocol's 128
-// characters with UUIDs (136 with the commit), so the id names the
+// characters with UUIDs (136 with a SHA-1 commit), so the id names the
 // repository by a hash: it stays unique per cell, org and environment, and
 // the agent checks the org and environment of a baked id itself (S-52).
 func bakeImageID(cell, org, env, sha string) string {

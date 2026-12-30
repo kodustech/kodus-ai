@@ -16,6 +16,7 @@ import { resolveRecipe } from './resolve-recipe';
 import { countSetupOutcome } from './setup-journal';
 import { endStrandedSetup, type StrandedSetupCause } from './stranded-setup';
 import { atCommit, envFor, openSetup, settle, type SetupDeps, type SetupEnvFactory, type SetupExecutionOptions, type SetupExpose, type SetupOptions, type SetupRun, type SetupStepRunner } from './setup-scope';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 // The setup of an environment (runtime.environment.setup_requested), run as
 // a DBOS workflow (RunEngineService.startSetup): boot the default-branch head
@@ -145,7 +146,7 @@ async function bootAndRepair(run: SetupRun): Promise<EnvironmentSetupRecord> {
     }
 }
 
-const SHA_RE = /^[0-9a-f]{40}$/;
+const SHA_RE = COMMIT_SHA_PATTERN;
 
 /**
  * The worker's setup options from its config (loadSetupConfig, which reads
@@ -153,7 +154,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  */
 export function setupOptionsFrom(c: SetupConfig): SetupOptions {
     const devSha = c.devSha?.trim() || undefined;
-    if (devSha && !SHA_RE.test(devSha)) throw new Error('RUNTIME_SETUP_DEV_SHA must be a 40-hex commit SHA');
+    if (devSha && !SHA_RE.test(devSha)) throw new Error('RUNTIME_SETUP_DEV_SHA must be a full commit SHA');
     let devExpose: SetupExpose | undefined;
     if (c.devExposeJson?.trim()) {
         let json: unknown;

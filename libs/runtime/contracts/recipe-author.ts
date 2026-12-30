@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AuthoredFilesSchema } from './authored-files';
 import { RUNTIME_RECIPE_MAX_BYTES } from './runtime-commands';
 import { SETUP_AUTHOR_REPAIRS_MAX } from '@libs/runtime/run/environment-setup';
+import { CommitShaSchema } from './commit-sha';
 
 // POST /internal/runtime/recipe-author (docs RECIPE-AGENT-TEST-PLAN, "Ligar ao
 // produto"): the setup's recipe step asks the product to have Kody write the
@@ -68,7 +69,7 @@ export const RecipeAuthorReauthorSchema = z.strictObject({
 
 /** The commit the setup boots; the product checks it is the one it recorded for this setup. */
 export const RecipeAuthorRequestSchema = z.strictObject({
-    sha: z.string().regex(/^[0-9a-f]{40}$/),
+    sha: CommitShaSchema,
     last: RecipeAuthorLastSchema.optional(),
     /** Absent: `author-0`, answered as before (see RecipeAuthorAttemptSchema). */
     attempt: RecipeAuthorAttemptSchema.optional(),

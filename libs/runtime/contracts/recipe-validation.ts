@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CommitShaSchema } from './commit-sha';
 
 /** Explicit internal checks, never boot readiness or regression proof (ADR-053). */
 export const RECIPE_VALIDATION_LIMITS = {
@@ -51,7 +52,7 @@ export const RecipeValidationChecksSchema = z
     });
 export type RecipeValidationCheck = z.infer<typeof RecipeValidationCheckSchema>;
 export const RecipeValidationSnapshotSchema = z.strictObject({
-    recipeSha: z.string().regex(/^[0-9a-f]{40}$/),
+    recipeSha: CommitShaSchema,
     recipeDigest: z.string().regex(/^[0-9a-f]{64}$/),
     checks: RecipeValidationChecksSchema,
 });

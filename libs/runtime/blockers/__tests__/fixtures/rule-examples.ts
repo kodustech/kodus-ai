@@ -198,6 +198,12 @@ export const RULE_EXAMPLES: RuleExample[] = [
         input: { kind: 'platform', signature: 'submodules_unsupported', message: 'the cell does not fetch git submodules' },
     },
     {
+        rule: 'sha256_commits_unsupported',
+        behavior: 'reads a cell too old for the commits of a SHA-256 repository as an update to make',
+        card: { kind: 'platform', signature: 'sha256_commits_unsupported', fixes: ['retry_setup'] },
+        input: { kind: 'platform', signature: 'sha256_commits_unsupported', message: 'the cell does not take SHA-256 commits' },
+    },
+    {
         rule: 'authored_files',
         behavior: "names the path that kept Kody's build files from being written",
         card: { kind: 'toolchain', signature: 'authored_files', fixes: ['fix_recipe'] },

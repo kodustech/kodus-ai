@@ -29,6 +29,7 @@ Files (2, tests apart): `delta.go`, `github.go`
 
 Imports these Runtime modules:
 
+- [`apps/runtime-cell/internal/commitsha`](../commitsha/AGENTS.md)
 - [`apps/runtime-cell/internal/protocol`](../protocol/AGENTS.md)
 - [`apps/runtime-cell/internal/tarball`](../tarball/AGENTS.md)
 

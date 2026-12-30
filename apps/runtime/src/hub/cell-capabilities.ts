@@ -101,6 +101,17 @@ export function submodulesUnsupported(paths: readonly string[]): Blocked {
     };
 }
 
+/**
+ * The blocker of a claim that names a commit of a SHA-256 repository, for a cell whose hello names no sha256Commits: its
+ * decoder takes 40 hex characters only and would refuse the frame. Nothing is sent and nothing boots.
+ */
+export function sha256CommitsUnsupported(): Blocked {
+    return {
+        status: 'blocked',
+        blockers: [{ kind: 'platform', signature: 'sha256_commits_unsupported', message: "this cell's build does not take the commits of a SHA-256 repository (its hello names no sha256Commits); upgrade the cell; the claim was not started" }],
+    };
+}
+
 /** Whether the cell grants `size` to one claim. */
 export const grantsSize = (caps: Partial<CellCapabilities>, size: MachineSize): boolean =>
     supports(caps, 'claimSize') && !!caps.maxClaimSize && fitsWithin(size, caps.maxClaimSize);

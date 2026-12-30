@@ -35,7 +35,7 @@ export class RuntimeRunTargetModel extends CoreModel {
     @Column({ name: 'pr_number', type: 'integer' })
     pullRequestNumber: number;
 
-    @Column({ name: 'head_sha', type: 'varchar', length: 40 })
+    @Column({ name: 'head_sha', type: 'varchar', length: 64 })
     headSha: string;
 
     /** The commits of every repository of a multi-repository Run; null for one repository. */

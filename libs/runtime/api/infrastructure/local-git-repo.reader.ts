@@ -2,9 +2,10 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 
 import type { RepoReader } from '../application/recipe-author/repo-reader';
+import { COMMIT_SHA_PATTERN } from '@libs/runtime/contracts/commit-sha';
 
 const run = promisify(execFile);
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = COMMIT_SHA_PATTERN;
 
 /**
  * A RepoReader over a local git checkout at one commit, for the eval and the
@@ -17,7 +18,7 @@ export class LocalGitRepoReader implements RepoReader {
         private readonly dir: string,
         private readonly sha: string,
     ) {
-        if (!SHA.test(sha)) throw new Error('LocalGitRepoReader needs a 40-hex commit');
+        if (!SHA.test(sha)) throw new Error('LocalGitRepoReader needs a full commit');
     }
 
     /** Every file path at the commit, in one `ls-tree -r`; a failure throws, so it is never read as an empty tree. */

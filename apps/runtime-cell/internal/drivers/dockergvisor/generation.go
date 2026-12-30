@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/bakecatalog"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 )
 
@@ -38,7 +39,7 @@ func generationImage(g bakecatalog.Generation, fp string) string {
 
 func validGeneration(g bakecatalog.Generation, cell string) bool {
 	_, scope := bakeRepo(g.Cell, g.Org, g.Environment)
-	if !scope || g.Cell != cell || !bakecatalog.IsHex(g.SHA, 40) || !bakecatalog.IsHex(g.Nonce, 24) || g.ID != generationID(g.Cell, g.Org, g.Environment, g.SHA, g.Nonce) || len(g.RecipeSHA) == 0 || len(g.RecipeSHA) > 128 || g.RefsDigest != "" && !bakecatalog.IsRefsDigest(g.RefsDigest) || len(g.Images) > maxBakeArtifacts || len(g.Volumes) > maxBakeArtifacts {
+	if !scope || g.Cell != cell || !commitsha.Valid(g.SHA) || !bakecatalog.IsHex(g.Nonce, 24) || g.ID != generationID(g.Cell, g.Org, g.Environment, g.SHA, g.Nonce) || len(g.RecipeSHA) == 0 || len(g.RecipeSHA) > 128 || g.RefsDigest != "" && !bakecatalog.IsRefsDigest(g.RefsDigest) || len(g.Images) > maxBakeArtifacts || len(g.Volumes) > maxBakeArtifacts {
 		return false
 	}
 	for fp, ref := range g.Images {

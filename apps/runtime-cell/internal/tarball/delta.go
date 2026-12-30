@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/commitsha"
 )
 
 // RepoCache keeps the tarballs this cell downloaded, by repository and
@@ -39,8 +41,6 @@ type RepoCache struct {
 	// directory, written by one fetch at a time.
 	repos map[string]*sync.Mutex
 }
-
-var cacheSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func repoTag(repoKey string) string {
 	h := sha256.Sum256([]byte(repoKey))
@@ -84,7 +84,7 @@ func (c *RepoCache) commits(repoKey string) []cachedCommit {
 	var out []cachedCommit
 	for _, e := range entries {
 		sha := strings.TrimSuffix(strings.TrimPrefix(e.Name(), tag), ".tar.gz")
-		if !strings.HasPrefix(e.Name(), tag) || !cacheSHA.MatchString(sha) {
+		if !strings.HasPrefix(e.Name(), tag) || !commitsha.Valid(sha) {
 			continue
 		}
 		fi, err := e.Info()

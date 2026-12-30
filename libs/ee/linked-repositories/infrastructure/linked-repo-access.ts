@@ -2,6 +2,12 @@ import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import {
+    commitIdObjectFormat,
+    objectFormatInitArgs,
+    refusedObjectFormat,
+    type GitObjectFormat,
+} from '@libs/sandbox/infrastructure/providers/git-object-format';
 import type {
     CrossRepoGateMetadata,
     LinkedRepoAccess,
@@ -316,9 +322,11 @@ export class LazyLinkedRepoAccess implements LinkedRepoAccess {
 
         // Clean any partial previous attempt, then shallow-clone with blob:none.
         // Token rides in GIT_AUTH_HEADER env (never the command string).
+        // Git's messages pinned to English so a refusal of the remote's object
+        // format can be told apart (git-object-format.ts).
         const fetchCmd = hasAuth
-            ? `git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 --filter=blob:none ${safeUrl} ${safeRef}:linked-head`
-            : `git fetch --depth=1 --filter=blob:none ${safeUrl} ${safeRef}:linked-head`;
+            ? `LC_ALL=C git -c http.extraHeader="$GIT_AUTH_HEADER" fetch --depth=1 --filter=blob:none ${safeUrl} ${safeRef}:linked-head`
+            : `LC_ALL=C git fetch --depth=1 --filter=blob:none ${safeUrl} ${safeRef}:linked-head`;
 
         // The auth header must ALSO ride on checkout: with --filter=blob:none
         // the checkout lazily fetches blobs from the promisor remote, and
@@ -330,62 +338,99 @@ export class LazyLinkedRepoAccess implements LinkedRepoAccess {
             ? `git -c http.extraHeader="$GIT_AUTH_HEADER" checkout linked-head`
             : `git checkout linked-head`;
 
-        const cmd = [
-            `rm -rf ${safeRoot}`,
-            `mkdir -p ${safeRoot}`,
-            `git init ${safeRoot}`,
-            `cd ${safeRoot}`,
-            fetchCmd,
-            checkoutCmd,
-            `git remote add origin ${safeUrl}`,
-            `git remote set-url --push origin no-push-allowed`,
-        ].join(' && ');
+        const attempt = async (
+            format?: GitObjectFormat,
+        ): Promise<
+            { ok: true } | { ok: false; error: string; output: string }
+        > => {
+            const cmd = [
+                `rm -rf ${safeRoot}`,
+                `mkdir -p ${safeRoot}`,
+                // -q: without init.defaultBranch, git's hint would fill the error kept below.
+                `git init -q ${format ? `${objectFormatInitArgs(format).join(' ')} ` : ''}${safeRoot}`,
+                `cd ${safeRoot}`,
+                fetchCmd,
+                checkoutCmd,
+                `git remote add origin ${safeUrl}`,
+                `git remote set-url --push origin no-push-allowed`,
+            ].join(' && ');
 
-        try {
-            const result = await sandbox.run(cmd, {
-                timeoutMs: CLONE_TIMEOUT_MS,
-                envs: hasAuth
-                    ? { GIT_AUTH_HEADER: authHeader }
-                    : undefined,
-            });
-            if (result.exitCode !== 0) {
+            try {
+                const result = await sandbox.run(cmd, {
+                    timeoutMs: CLONE_TIMEOUT_MS,
+                    envs: hasAuth ? { GIT_AUTH_HEADER: authHeader } : undefined,
+                });
+                if (result.exitCode !== 0) {
+                    return {
+                        ok: false,
+                        error: (
+                            result.stderr ||
+                            result.stdout ||
+                            `exit ${result.exitCode}`
+                        ).slice(0, 300),
+                        output: `${result.stderr}\n${result.stdout}`,
+                    };
+                }
+                return { ok: true };
+            } catch (err) {
+                // E2B's commands.run throws CommandExitError on non-zero exit;
+                // its message is just "exit status N" — the actionable detail
+                // (git's stderr) rides on the error object. Surface it.
+                const e = err as {
+                    message?: string;
+                    stderr?: string;
+                    stdout?: string;
+                    result?: { stderr?: string; stdout?: string };
+                };
+                const detail =
+                    e?.stderr ||
+                    e?.result?.stderr ||
+                    e?.stdout ||
+                    e?.result?.stdout ||
+                    '';
+                const message = [
+                    err instanceof Error ? err.message : String(err),
+                    detail,
+                ]
+                    .filter(Boolean)
+                    .join(' — ');
                 return {
                     ok: false,
-                    error: (
-                        result.stderr ||
-                        result.stdout ||
-                        `exit ${result.exitCode}`
-                    ).slice(0, 300),
+                    error: message.slice(0, 300),
+                    output: detail,
                 };
             }
-            return { ok: true };
-        } catch (err) {
-            // E2B's commands.run throws CommandExitError on non-zero exit;
-            // its message is just "exit status N" — the actionable detail
-            // (git's stderr) rides on the error object. Surface it.
-            const e = err as {
-                message?: string;
-                stderr?: string;
-                stdout?: string;
-                result?: { stderr?: string; stdout?: string };
-            };
-            const detail =
-                e?.stderr ||
-                e?.result?.stderr ||
-                e?.stdout ||
-                e?.result?.stdout ||
-                '';
-            const message = [
-                err instanceof Error ? err.message : String(err),
-                detail,
-            ]
-                .filter(Boolean)
-                .join(' — ');
-            return {
-                ok: false,
-                error: message.slice(0, 300),
-            };
-        }
+        };
+
+        // The clone starts in git's default object format; a remote in the
+        // other one (SHA-256 vs SHA-1) is refused, so it starts over once in
+        // the format the server named. A pinned full SHA-256 id needs its own
+        // format from the start (commitIdObjectFormat). Any other failure is
+        // not retried.
+        const startedIn = commitIdObjectFormat(ref);
+        const first = await attempt(startedIn);
+        if (first.ok === true) return first;
+        const format = await refusedObjectFormat(
+            first.output,
+            startedIn,
+            async () =>
+                (
+                    await sandbox.run(
+                        `git -C ${safeRoot} rev-parse --show-object-format`,
+                        { timeoutMs: 5_000 },
+                    )
+                ).stdout,
+        );
+        if (!format) return { ok: false, error: first.error };
+        logger.warn({
+            message: `[LINKED-REPO] ${repo.fullName} uses ${format} objects; cloning again in that format`,
+            context: 'LinkedRepoAccess',
+            metadata: { repository: repo.fullName, ref, format },
+        });
+        const second = await attempt(format);
+        return second.ok === true
+            ? second
+            : { ok: false, error: second.error };
     }
 }
 

@@ -435,6 +435,18 @@ describe('GitHubPullRequestHandler', () => {
             expect(handler.canHandle(params() as any)).toBe(true);
         });
 
+        it('records the 64-character commit of a SHA-256 repository, and takes no deletion there', async () => {
+            const sha256 = 'c'.repeat(64);
+            await handler.execute(params({ after: sha256 }) as any);
+            expect(pushRows()[0].payload.payload).toMatchObject({
+                branch: 'main',
+                headSha: sha256,
+            });
+            expect(
+                handler.canHandle(params({ after: '0'.repeat(64) }) as any),
+            ).toBe(false);
+        });
+
         it('records the push for the Runtime in the outbox, with the branch and the commit', async () => {
             await handler.execute(params() as any);
             const [row] = pushRows();
