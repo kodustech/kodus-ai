@@ -692,7 +692,13 @@ async function runReviewCallOnce<T>(
                 ...(override?.outputArgs ?? mode.outputArgs),
                 // Per-model tuning (temperature / max-output) from the ONE
                 // montagem above — the review path can't silently drop it again.
+                // Resolve maxOutputTokens explicitly: a plain spread of callOptions
+                // would leave maxOutputTokens unset on Anthropic-wire non-Claude
+                // slots (where resolveSlotCallOptions sets defaultMaxOutputTokens
+                // instead), causing the SDK to silently floor output at 4096.
                 ...callOptions,
+                maxOutputTokens:
+                    callOptions.maxOutputTokens ?? callOptions.defaultMaxOutputTokens,
                 // Caller overrides win over the slot's callOptions (fixed-tuning
                 // demo paths); unset → the slot's own values above stand.
                 ...(temperatureOverride != null
