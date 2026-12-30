@@ -373,7 +373,8 @@
                                     "en/cookbook/z-ai",
                                     "en/cookbook/synthetic",
                                     "en/cookbook/chutes",
-                                    "en/cookbook/moonshot"
+                                    "en/cookbook/moonshot",
+                                    "en/cookbook/flatkey"
                                 ]
                             }
                         ]
@@ -735,7 +736,8 @@
                                     "es/cookbook/z-ai",
                                     "es/cookbook/synthetic",
                                     "es/cookbook/chutes",
-                                    "es/cookbook/moonshot"
+                                    "es/cookbook/moonshot",
+                                    "es/cookbook/flatkey"
                                 ]
                             }
                         ]
@@ -1097,7 +1099,8 @@
                                     "pt-BR/cookbook/z-ai",
                                     "pt-BR/cookbook/synthetic",
                                     "pt-BR/cookbook/chutes",
-                                    "pt-BR/cookbook/moonshot"
+                                    "pt-BR/cookbook/moonshot",
+                                    "pt-BR/cookbook/flatkey"
                                 ]
                             }
                         ]
@@ -1459,7 +1462,8 @@
                                     "ja/cookbook/z-ai",
                                     "ja/cookbook/synthetic",
                                     "ja/cookbook/chutes",
-                                    "ja/cookbook/moonshot"
+                                    "ja/cookbook/moonshot",
+                                    "ja/cookbook/flatkey"
                                 ]
                             }
                         ]
