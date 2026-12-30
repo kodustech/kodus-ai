@@ -37,7 +37,10 @@ import {
     processExpression,
     shouldReviewBranches,
 } from '@libs/code-review/infrastructure/adapters/services/branchReview.service';
-import { routeCodeReviewModel } from './route-code-review-model';
+import {
+    routeCodeReviewModel,
+    routeReviewModelForMode,
+} from './route-code-review-model';
 import {
     resolveRiskReviewMode,
     type ReviewRoutingReason,
@@ -405,10 +408,10 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
 
         // The review's routed slot, or none → the env/managed default
         // resolves downstream, matching a missing config.
-        const routed = routeCodeReviewModel(
+        const routed = routeReviewModelForMode(
             byokConfig?.configValue,
             context.codeReviewConfig,
-            heavy,
+            { heavy },
         );
         if (routed.blocked) {
             this.logger.warn({
@@ -702,9 +705,12 @@ export class ValidateConfigStage extends BasePipelineStage<CodeReviewPipelineCon
 
         // Kody Rules, the summary and the other single-model steps run on the
         // org's default model, which the prerequisites already checked for
-        // credits; a repository's model override applies to Balanced and
-        // Heavy only.
-        const routed = routeCodeReviewModel(storedConfig, {}, false);
+        // credits.
+        const routed = routeReviewModelForMode(
+            storedConfig,
+            context.codeReviewConfig,
+            { ultra: true },
+        );
         return this.updateContext(context, (draft) => {
             draft.heavy = false;
             draft.ultra = {

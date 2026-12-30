@@ -33,7 +33,10 @@ const {
 } = require('../../libs/code-review/domain/risk/risk-assessment.ts');
 
 async function runCase(item, storedConfig) {
-    const { pr, stage, approvalStage } = stageFor(item, storedConfig);
+    const { pr, setLabels, stage, approvalStage } = stageFor(
+        item,
+        storedConfig,
+    );
     const before = tokensUsed().calls;
     const result = await stage.execute({
         organizationAndTeamData: EVAL_ORG,
@@ -61,6 +64,8 @@ async function runCase(item, storedConfig) {
     const decision = await approvalStage.execute(approvalInput);
     const calls = tokensUsed().calls - before;
     const beforeReplay = tokensUsed().calls;
+    // Labels Kody adds after the review, such as its human-review label.
+    if (item.replayLabels) setLabels(item.replayLabels);
     const replay = await approvalStage.execute({
         ...approvalInput,
         lastExecution: {

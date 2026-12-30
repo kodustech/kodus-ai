@@ -57,7 +57,13 @@ Los nombres de usuario y las etiquetas se comparan sin distinguir mayúsculas de
 
 Un archivo renombrado cuenta tanto por su ruta antigua como por la nueva. Los conteos de líneas desconocidos o de archivos binarios no pueden satisfacer un límite de líneas, salvo que el archivo se excluya explícitamente de ese conteo. Usa el editor de patrones de archivo para validar la sintaxis glob y probar una ruta de ejemplo.
 
-Si una instrucción de elegibilidad falla, agota el tiempo o carece de evidencia, esa política no puede aprobar. Otra política habilitada aún puede coincidir.
+Una política cuya instrucción de elegibilidad Kody no puede confirmar no aprueba. Otra política habilitada aún puede coincidir. El comentario de decisión indica qué caso aplica:
+
+| Comentario | Significado | Qué pasa después |
+| --- | --- | --- |
+| The PR does not show enough to confirm the eligibility instruction. | Kody leyó el PR y encontró muy poco para decidir. | El resultado se mantiene hasta que cambie el PR (título, descripción, archivos, commits o etiquetas distintas de la etiqueta de revisión humana de Kody) o la política. Agrega al PR lo que pide la instrucción. Si ninguna otra política se sigue comprobando, la revisión marca el PR como listo para aprobación humana. |
+| The PR diff is too large or not fully readable. | El diff supera el límite de tamaño, o un archivo no tiene un diff legible, como un archivo binario. Kody no juzga una parte de un PR. | La revisión marca el PR como listo para aprobación humana. Divide un PR grande para que se compruebe la instrucción. |
+| Kody could not check the eligibility instruction. | La comprobación falló, o no había ningún modelo disponible para ejecutarla. | Kody lo vuelve a intentar en su próxima pasada. No se marca nada para aprobación humana mientras espera. |
 
 ## Requisitos que se aplican a toda política
 

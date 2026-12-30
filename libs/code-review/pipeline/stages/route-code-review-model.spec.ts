@@ -1,4 +1,4 @@
-import { routeCodeReviewModel } from './route-code-review-model';
+import { routeCodeReviewModel, routeReviewModelForMode } from './route-code-review-model';
 
 const config = (over: Record<string, unknown> = {}) => ({
     version: 2,
@@ -58,5 +58,27 @@ describe('routeCodeReviewModel', () => {
         const routed = config({ routing: { defaultModelId: 'm1', taskOverrides: { codeReviewHeavy: 'm1' } } });
         expect(routeCodeReviewModel(routed, { byokModelId: 'm2' }, true).resolvedModelSlot?.model).toBe('gpt-y');
         expect(routeCodeReviewModel(routed, { byokModelId: 'm2' }).resolvedModelSlot?.model).toBe('gpt-y');
+    });
+});
+
+describe('routeReviewModelForMode', () => {
+    const routed = config({
+        models: [
+            { id: 'm1', credentialId: 'c1', model: 'gpt-x' },
+            { id: 'm2', credentialId: 'c1', model: 'gpt-y' },
+            { id: 'm3', credentialId: 'c1', model: 'gpt-z' },
+        ],
+        routing: { defaultModelId: 'm1', taskOverrides: { codeReviewHeavy: 'm3' } },
+    });
+
+    it("runs Balanced and Heavy on the repository's model", () => {
+        expect(routeReviewModelForMode(routed, { byokModelId: 'm2' }, {}).resolvedModelSlot?.model).toBe('gpt-y');
+        expect(routeReviewModelForMode(routed, { byokModelId: 'm2' }, { heavy: true }).resolvedModelSlot?.model).toBe('gpt-y');
+        expect(routeReviewModelForMode(routed, {}, { heavy: true }).resolvedModelSlot?.model).toBe('gpt-z');
+    });
+
+    it("runs Ultra's single-model steps on the org's codeReview model, whatever the repository picked", () => {
+        expect(routeReviewModelForMode(routed, { byokModelId: 'm2' }, { ultra: true }).resolvedModelSlot?.model).toBe('gpt-x');
+        expect(routeReviewModelForMode(routed, { byokModelId: 'm2' }, { ultra: true, heavy: true }).resolvedModelSlot?.model).toBe('gpt-x');
     });
 });

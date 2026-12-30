@@ -57,7 +57,13 @@ Usernames e labels são comparados sem diferenciar maiúsculas de minúsculas. A
 
 Um arquivo renomeado conta tanto pelo caminho antigo quanto pelo novo. Contagens de linhas desconhecidas ou de arquivos binários não podem satisfazer um limite de linhas, a menos que o arquivo seja explicitamente excluído dessa contagem. Use o editor de padrões de arquivo para validar a sintaxe glob e testar um caminho de exemplo.
 
-Se uma eligibility instruction falhar, expirar ou não tiver evidências, essa política não pode aprovar. Outra política ativada ainda pode corresponder.
+Uma política cuja eligibility instruction a Kody não consegue confirmar não aprova. Outra política ativada ainda pode corresponder. O comentário de decisão diz qual caso se aplica:
+
+| Comentário | Significado | O que acontece depois |
+| --- | --- | --- |
+| The PR does not show enough to confirm the eligibility instruction. | A Kody leu o PR e encontrou pouco para decidir. | O resultado vale até o PR (título, descrição, arquivos, commits ou labels que não sejam a label de revisão humana da Kody) ou a política mudar. Adicione ao PR o que a instrução pede. Se nenhuma outra política ainda estiver sendo verificada, a revisão marca o PR como pronto para aprovação humana. |
+| The PR diff is too large or not fully readable. | O diff passa do limite de tamanho, ou um arquivo não tem diff legível, como um arquivo binário. A Kody não julga parte de um PR. | A revisão marca o PR como pronto para aprovação humana. Divida um PR grande para que a instrução seja verificada. |
+| Kody could not check the eligibility instruction. | A verificação falhou, ou nenhum modelo estava disponível para rodá-la. | A Kody tenta de novo na próxima passada. Nada é marcado para aprovação humana enquanto ela espera. |
 
 ## Requisitos que valem para toda política
 

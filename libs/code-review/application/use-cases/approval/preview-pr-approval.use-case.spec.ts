@@ -128,6 +128,22 @@ describe(PreviewPrApprovalUseCase.name, () => {
         );
     });
 
+    it.each([
+        [{ mergeModel: { modelId: 'm' } }, true],
+        [undefined, false],
+    ])(
+        'judges with the model the recorded review ran on (ultra: %j)',
+        async (ultra, expected) => {
+            const { useCase, evaluate, executions } = setup();
+            const recorded =
+                (await executions.findPullRequestExecutionsByOrganizationAndTeam()) as any;
+            recorded.data[0].dataExecution.ultra = ultra;
+            await useCase.execute(input);
+            expect(evaluate).toHaveBeenCalledTimes(1);
+            expect(evaluate.mock.calls[0][0].ultra).toBe(expected);
+        },
+    );
+
     it('accepts a recorded review whose only failure was the PR summary', async () => {
         const { useCase, evaluate, executions } = setup();
         const recorded =

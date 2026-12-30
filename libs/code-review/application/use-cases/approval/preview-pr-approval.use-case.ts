@@ -180,6 +180,7 @@ export class PreviewPrApprovalUseCase {
         }
 
         let previousHeavy: boolean | undefined;
+        let previousUltra = false;
         if (
             config.pullRequestApprovalActive &&
             !config.reviewSettingsError &&
@@ -278,6 +279,7 @@ export class PreviewPrApprovalUseCase {
                 return hold(REVIEW_FINDINGS_UNVERIFIED);
             }
             previousHeavy = data.heavy;
+            previousUltra = !!data.ultra;
         }
 
         const language = await this.parameters.findByKey(
@@ -333,6 +335,7 @@ export class PreviewPrApprovalUseCase {
             risk,
             fullPrFiles: files,
             heavy,
+            ultra: previousUltra,
         });
         return {
             snapshot,

@@ -57,7 +57,13 @@ import { FeatureBadge } from "/snippets/feature-badge.jsx";
 
 被重命名的文件会同时按旧路径和新路径计算。未知或二进制文件的行数无法满足行数限制，除非该文件被明确排除在此计数之外。使用文件模式编辑器可以验证 glob 语法并测试示例路径。
 
-如果 eligibility instruction 失败、超时或缺少依据，该策略不能批准。其他已启用的策略仍可能匹配。
+Kody 无法确认其 eligibility instruction 的策略不会批准。其他已启用的策略仍可能匹配。决策评论会说明属于哪种情况：
+
+| 评论 | 含义 | 接下来会发生什么 |
+| --- | --- | --- |
+| The PR does not show enough to confirm the eligibility instruction. | Kody 读取了 PR，但找到的内容不足以做出判断。 | 在 PR（标题、描述、文件、提交，或 Kody 人工审查标签以外的标签）或策略发生变化之前，该结果保持不变。请把指令要求的内容补充到 PR 中。如果没有其他策略仍在检查，审查会把 PR 标记为等待人工批准。 |
+| The PR diff is too large or not fully readable. | diff 超过大小限制，或者某个文件没有可读的 diff，例如二进制文件。Kody 不会只判断 PR 的一部分。 | 审查会把 PR 标记为等待人工批准。拆分较大的 PR，才能检查该指令。 |
+| Kody could not check the eligibility instruction. | 检查失败，或者没有可用的模型来运行它。 | Kody 会在下一轮重试。等待期间，不会标记为需要人工批准。 |
 
 ## 适用于每个策略的要求
 

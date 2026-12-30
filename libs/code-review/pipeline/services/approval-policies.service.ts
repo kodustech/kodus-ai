@@ -21,6 +21,7 @@ import {
     evaluateApprovalPolicies,
     approvalPoliciesFromConfig,
     eligibilityReusable,
+    isSettledEligibilityCause,
     policyResultsNotEvaluated,
     type PolicyEligibility,
 } from '@libs/code-review/domain/approval/approval-policies';
@@ -35,6 +36,7 @@ import {
     type ApprovalDecision,
 } from '@libs/code-review/domain/approval/approval-decision';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
+import { withoutManagedHumanReviewLabel } from '@libs/code-review/domain/approval/human-review-label-name';
 import {
     riskApprovalVeto,
     riskSnapshotMismatch,
@@ -42,7 +44,7 @@ import {
 } from '@libs/code-review/domain/risk/risk-assessment';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
-import { routeCodeReviewModel } from '../stages/route-code-review-model';
+import { routeReviewModelForMode } from '../stages/route-code-review-model';
 
 export type ApprovalEligibilityCache = Record<string, PolicyEligibility>;
 
@@ -61,6 +63,8 @@ export interface ApprovalPoliciesRequest {
     risk?: RiskAssessmentResult;
     fullPrFiles?: FileChange[];
     heavy?: boolean;
+    /** The review ran as Ultra: its single-model steps used the org's model. */
+    ultra?: boolean;
     previousEligibility?: ApprovalEligibilityCache;
     /**
      * Decide only on what needs no model call: risk is left out and every
@@ -260,14 +264,17 @@ export class ApprovalPoliciesService {
                 policy: PolicyEligibilityInput['policy'],
                 result: PolicyEligibility,
             ) => {
-                // A failed model call is logged where it failed, with its category.
-                if (result.status !== 'unavailable' || result.cause === 'error')
+                // A failed model call and exhausted credits are logged where
+                // they were found: the call with its category, credits by the gate.
+                if (
+                    result.status !== 'unavailable' ||
+                    result.cause === 'error' ||
+                    result.cause === 'credits'
+                )
                     return result;
-                const settled =
-                    result.cause === 'insufficient-context' ||
-                    result.cause === 'evidence-too-large' ||
-                    result.cause === 'evidence-incomplete';
-                this.logger[settled ? 'log' : 'warn']({
+                this.logger[
+                    isSettledEligibilityCause(result.cause) ? 'log' : 'warn'
+                ]({
                     message: 'Approval eligibility instruction left undecided',
                     context: ApprovalPoliciesService.name,
                     metadata: { ...where(policy), cause: result.cause },
@@ -287,10 +294,10 @@ export class ApprovalPoliciesService {
                                 OrganizationParametersKey.BYOK_CONFIG,
                                 input.organizationAndTeamData,
                             );
-                        const resolution = routeCodeReviewModel(
+                        const resolution = routeReviewModelForMode(
                             stored?.configValue,
                             input.config,
-                            input.heavy,
+                            { heavy: input.heavy, ultra: input.ultra },
                         );
                         modelSlot = resolution.resolvedModelSlot;
                         modelAvailable = !resolution.blocked;
@@ -312,7 +319,11 @@ export class ApprovalPoliciesService {
                     title: live.title,
                     body: live.body,
                     author: live.user?.login,
-                    labels: live.labels,
+                    // Kody adds and removes it after the review: not evidence.
+                    labels: withoutManagedHumanReviewLabel(
+                        live.labels,
+                        input.config,
+                    ),
                     files,
                     policy,
                     modelSlot,
@@ -353,7 +364,7 @@ export class ApprovalPoliciesService {
                         metadata: {
                             ...where(policy),
                             cause: 'error',
-                            errorType: loggableErrorName(error),
+                            errorName: loggableErrorName(error),
                         },
                     });
                     return { status: 'unavailable', cause: 'error' };
