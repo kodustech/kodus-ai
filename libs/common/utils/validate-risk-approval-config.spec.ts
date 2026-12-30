@@ -1,3 +1,4 @@
+import { riskCriteriaInputSchema } from '@libs/core/infrastructure/config/types/general/risk-assessment';
 import validateKodusConfigFile, {
     getDefaultKodusConfigFile,
     validateRiskApprovalSettings,
@@ -45,6 +46,53 @@ it.each([
         expect(result).not.toHaveLength(0);
     },
 );
+it('accepts author and team scopes on a team rule and on a Kodus rule in YAML', () => {
+    const riskCriteria = [
+        {
+            ...criterion,
+            authors: ['alice'],
+            authorTeams: ['acme/backend'],
+            excludedAuthors: ['renovate[bot]'],
+            excludedAuthorTeams: ['acme/interns'],
+        },
+        {
+            id: 'kodus-ci-build',
+            enabled: true,
+            excludedAuthors: ['dependabot[bot]'],
+        },
+    ];
+    const riskErrors = (criteria: unknown) =>
+        (
+            validateKodusConfigFile({
+                ...(getDefaultKodusConfigFile() as object),
+                version: '1.2',
+                riskCriteria: criteria,
+            }).validationErrors ?? []
+        ).filter((error) => error.instancePath.startsWith('/riskCriteria'));
+    expect(check({ riskCriteria })).toEqual([]);
+    expect(riskErrors(riskCriteria)).toEqual([]);
+    // Kept, not dropped as unknown keys.
+    expect(riskCriteriaInputSchema.parse(riskCriteria)).toEqual(riskCriteria);
+});
+it.each([
+    [{ authors: [''] }, '0.authors.0'],
+    [{ excludedAuthors: ['  '] }, '0.excludedAuthors.0'],
+    [{ authorTeams: ['x'.repeat(201)] }, '0.authorTeams.0'],
+    [
+        { excludedAuthorTeams: Array.from({ length: 51 }, (_, i) => `t${i}`) },
+        '0.excludedAuthorTeams',
+    ],
+])('rejects an invalid author scope on a risk rule: %j', (scope, path) => {
+    const riskCriteria = [{ ...criterion, ...scope }];
+    expect(check({ riskCriteria }).map((error) => error.instancePath)).toEqual([
+        '/riskCriteria',
+    ]);
+    expect(
+        riskCriteriaInputSchema
+            .safeParse(riskCriteria)
+            .error?.issues.map((issue) => issue.path.join('.')),
+    ).toEqual([path]);
+});
 it('accepts a Kodus default rule turned off or edited by id in the YAML file', () => {
     const riskCriteria = [
         { id: 'kodus-shared-contract', enabled: false },

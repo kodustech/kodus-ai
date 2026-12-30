@@ -55,9 +55,11 @@ Kody finds risk when a PR falls under an enabled rule. Kodus ships these rules, 
 - `kodus-ai-behavior` **Production prompts and model behavior:** the prompts, model choice or model settings a production feature runs with.
 - `kodus-broad-change` **Broad or mixed changes:** a broad rewrite of core paths, or one PR that mixes several consequential changes.
 
-You can turn a Kodus rule off, or edit its name, instructions or file filters. Your edits replace Kodus's version until you click **Reset**; what you leave unchanged follows Kodus's updates. Add your own rules for team context, such as the consequences of changing account permissions or deleting customer data.
+You can turn a Kodus rule off, or edit its name, instructions, file filters or author filters. Your edits replace Kodus's version until you click **Reset**; what you leave unchanged follows Kodus's updates. Add your own rules for team context, such as the consequences of changing account permissions or deleting customer data.
 
-A rule has a name, instructions, a switch and optional included/excluded file patterns. The settings keep up to 50 entries, counting your rules and the Kodus rules you changed. A name is up to 120 characters and instructions up to 4,000; in a file, each `id` must be unique. A rule with file filters applies only to the changes in matching files; Kody still assesses the rest of the PR against the other rules. When no enabled rule applies to the changed files, Kody finds no risk without calling the model, so a clean review can approve.
+A rule has a name, instructions, a switch, and optional included/excluded file patterns and authors. The settings keep up to 50 entries, counting your rules and the Kodus rules you changed. A name is up to 120 characters and instructions up to 4,000; in a file, each `id` must be unique. A rule with file filters applies only to the changes in matching files; Kody still assesses the rest of the PR against the other rules. When no enabled rule applies to the changed files, Kody finds no risk without calling the model, so a clean review can approve.
+
+A rule can also depend on who opened the PR. **Included authors** limits it to PRs opened by the listed usernames or bots, or by members of the listed teams. **Excluded authors** turns it off for them, and wins over an inclusion. Kody never assesses a PR against a rule its author is left out of. Kodus rules take author filters too, for example to exclude a dependency bot from `kodus-ci-build`. Teams work on GitHub, GitLab and Azure Repos; on Bitbucket and Forgejo, list usernames. When Kody can't read whether the author is in a team, the rule applies.
 
 Risk instructions saved before risk rules existed appear as **Team context**. Kody reads them as context rather than as a rule: they can say that a change needs a person or that it does not. When they ask for a person, the approval comment names **Team context**.
 
@@ -72,10 +74,12 @@ riskAssessmentActive: true
 riskCriteria:
   - id: kodus-shared-contract # A Kodus rule, turned off
     enabled: false
-  - id: kodus-ci-build # A Kodus rule, limited to release workflows
+  - id: kodus-ci-build # A Kodus rule, limited to release workflows, not for a bot
     enabled: true
     includedFiles:
       - '.github/workflows/release*.yml'
+    excludedAuthors:
+      - 'dependabot[bot]'
   - id: access-control
     name: Access control
     enabled: true
@@ -84,8 +88,16 @@ riskCriteria:
       - 'src/access/**'
     excludedFiles:
       - '**/*.test.ts'
+  - id: payments
+    name: Payments
+    enabled: true
+    instructions: 'Check changes to how customers are charged.'
+    authorTeams: # Only for PRs opened by this team on your Git provider
+      - payments
+    excludedAuthors:
+      - 'renovate[bot]'
 ```
 
-A Kodus rule is listed by its `id` with only what you change. An entry whose `id` matches no Kodus rule needs a name and instructions. `riskCriteria: []` applies Kodus's rules as shipped. A repository or directory that sets `riskCriteria` replaces the list it inherits, so list there every change it needs, including the organization's own rules. `kodus config remote risk-rules .` lists the rules in effect, with their ids. To stop assessment, set `riskAssessmentActive: false`.
+A Kodus rule is listed by its `id` with only what you change. An entry whose `id` matches no Kodus rule needs a name and instructions. `authors`, `authorTeams`, `excludedAuthors` and `excludedAuthorTeams` take up to 50 entries each. `riskCriteria: []` applies Kodus's rules as shipped. A repository or directory that sets `riskCriteria` replaces the list it inherits, so list there every change it needs, including the organization's own rules. `kodus config remote risk-rules .` lists the rules in effect, with their ids. To stop assessment, set `riskAssessmentActive: false`.
 
 A configuration that never set **Risk assessment** keeps its existing approval risk behavior until you change this setting. Turning automatic approval on or off does not change the **Risk assessment** switch.

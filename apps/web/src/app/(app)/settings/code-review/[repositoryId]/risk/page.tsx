@@ -23,6 +23,7 @@ import {
     useWatch,
 } from "react-hook-form";
 import { useFeatureFlags } from "src/app/(app)/settings/_components/context";
+import { useApprovalTeamsUnavailable } from "src/app/(app)/settings/_components/use-code-management-platform";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { unformatConfig } from "src/core/utils/helpers";
 import { isTeamsOrEnterprisePlan } from "src/features/ee/byok/_utils";
@@ -40,6 +41,8 @@ import { CriterionDialog } from "./_components/criterion-dialog";
 import { RiskPreview } from "./_components/risk-preview";
 import {
     applyRiskRule,
+    authorFilterLines,
+    hasAuthorFilters,
     resetRiskRule,
     riskRuleRows,
     type RiskRuleRow,
@@ -47,6 +50,7 @@ import {
 
 function RiskSettings() {
     const { teamId } = useSelectedTeamId();
+    const teamsUnavailable = useApprovalTeamsUnavailable();
     const { repositoryId, directoryId } = useCodeReviewRouteParams();
     const form = useFormContext<CodeReviewFormType>();
     const { dirtyFields, isSubmitting, isValid } = useFormState({
@@ -387,6 +391,23 @@ function RiskSettings() {
                                                 </div>
                                             </details>
                                         )}
+                                        {hasAuthorFilters(rule) && (
+                                            <details className="border-card-lv3 border-t pt-3 text-xs">
+                                                <summary className="text-text-secondary cursor-pointer">
+                                                    Author filters
+                                                </summary>
+                                                <div className="mt-3 flex flex-col gap-2">
+                                                    {authorFilterLines(
+                                                        rule,
+                                                    ).map(([label, value]) => (
+                                                        <p key={label}>
+                                                            {label}:{" "}
+                                                            <code>{value}</code>
+                                                        </p>
+                                                    ))}
+                                                </div>
+                                            </details>
+                                        )}
                                     </li>
                                 ))}
                             </ul>
@@ -397,6 +418,7 @@ function RiskSettings() {
             {editing && (
                 <CriterionDialog
                     criterion={editing === "new" ? undefined : editing}
+                    teamsUnavailable={teamsUnavailable}
                     onClose={() => setEditing(null)}
                     onApply={(rule) => {
                         updateRule(rule);

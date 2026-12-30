@@ -286,5 +286,175 @@
                 "labels": ["ready"]
             }
         ]
+    },
+    {
+        "id": "author-rule-other-author",
+        "checks": "A team rule limited to other authors never reaches the model, so the PR is judged without it.",
+        "title": "EVAL_FORCE_NO_PR_RISK: pass the currency to charges",
+        "author": "alice",
+        "active": true,
+        "files": [
+            {
+                "filename": "src/billing/charge.ts",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-charge(amount)\n+charge(amount, currency)"
+            }
+        ],
+        "criteria": [
+            {
+                "id": "payments",
+                "name": "Payments",
+                "enabled": true,
+                "instructions": "EVAL_FORCE_MEDIUM_RISK A change to how customers are charged.",
+                "authors": ["bob"]
+            }
+        ],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": false,
+            "mode": "balanced",
+            "agentRuns": false,
+            "approvalVeto": false,
+            "policyDecision": "approve"
+        }
+    },
+    {
+        "id": "author-rule-listed-author",
+        "checks": "The same rule reaches the model for a listed author and its match is risk.",
+        "title": "EVAL_FORCE_NO_PR_RISK: pass the currency to charges",
+        "author": "Bob",
+        "active": true,
+        "files": [
+            {
+                "filename": "src/billing/charge.ts",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-charge(amount)\n+charge(amount, currency)"
+            }
+        ],
+        "criteria": [
+            {
+                "id": "payments",
+                "name": "Payments",
+                "enabled": true,
+                "instructions": "EVAL_FORCE_MEDIUM_RISK A change to how customers are charged.",
+                "authors": ["bob"]
+            }
+        ],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": true,
+            "mode": "heavy",
+            "agentRuns": true,
+            "approvalVeto": true,
+            "policyDecision": "hold"
+        }
+    },
+    {
+        "id": "team-rule-member",
+        "checks": "A rule limited to a team reaches the model for a member, read from the provider.",
+        "title": "EVAL_FORCE_NO_PR_RISK: pass the currency to charges",
+        "author": "carol",
+        "active": true,
+        "files": [
+            {
+                "filename": "src/billing/charge.ts",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-charge(amount)\n+charge(amount, currency)"
+            }
+        ],
+        "teams": {
+            "acme/payments": "member"
+        },
+        "criteria": [
+            {
+                "id": "payments",
+                "name": "Payments",
+                "enabled": true,
+                "instructions": "EVAL_FORCE_MEDIUM_RISK A change to how customers are charged.",
+                "authorTeams": ["acme/payments"]
+            }
+        ],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": true,
+            "mode": "heavy",
+            "agentRuns": true,
+            "approvalVeto": true,
+            "policyDecision": "hold"
+        }
+    },
+    {
+        "id": "team-rule-unreadable",
+        "checks": "A rule whose team membership could not be read still reaches the model.",
+        "title": "EVAL_FORCE_NO_PR_RISK: pass the currency to charges",
+        "author": "carol",
+        "active": true,
+        "files": [
+            {
+                "filename": "src/billing/charge.ts",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-charge(amount)\n+charge(amount, currency)"
+            }
+        ],
+        "teams": {
+            "acme/payments": "unavailable"
+        },
+        "criteria": [
+            {
+                "id": "payments",
+                "name": "Payments",
+                "enabled": true,
+                "instructions": "EVAL_FORCE_MEDIUM_RISK A change to how customers are charged.",
+                "authorTeams": ["acme/payments"]
+            }
+        ],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": true,
+            "mode": "heavy",
+            "agentRuns": true,
+            "approvalVeto": true,
+            "policyDecision": "hold"
+        }
+    },
+    {
+        "id": "kodus-rule-excluded-bot",
+        "checks": "A Kodus rule override that excludes a bot never reaches the model for that bot's PR.",
+        "title": "EVAL_FORCE_NO_PR_RISK: pass the currency to charges",
+        "author": "dependabot[bot]",
+        "active": true,
+        "files": [
+            {
+                "filename": "src/billing/charge.ts",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-charge(amount)\n+charge(amount, currency)"
+            }
+        ],
+        "criteria": [
+            {
+                "id": "kodus-money",
+                "enabled": true,
+                "instructions": "EVAL_FORCE_MEDIUM_RISK A change to payments or charges.",
+                "excludedAuthors": ["dependabot[bot]"]
+            }
+        ],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": false,
+            "mode": "balanced",
+            "agentRuns": false,
+            "approvalVeto": false,
+            "policyDecision": "approve"
+        }
     }
 ]

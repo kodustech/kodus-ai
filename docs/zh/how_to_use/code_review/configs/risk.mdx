@@ -55,9 +55,11 @@ Kody 会评估整个 PR。[审查模式](/zh/how_to_use/code_review/configs/rout
 - `kodus-ai-behavior` **Production prompts and model behavior:** 生产功能运行时所使用的提示词、模型选择或模型设置。
 - `kodus-broad-change` **Broad or mixed changes:** 对核心路径的大范围重写,或一个混合了多项重大变更的 PR。
 
-你可以关闭某条 Kodus 规则,或编辑它的名称、说明或文件过滤器。在你点击 **Reset** 之前,你的修改会取代 Kodus 的版本;你没有修改的部分会跟随 Kodus 的更新。你可以添加自己的规则来补充团队上下文,例如更改账户权限或删除客户数据的后果。
+你可以关闭某条 Kodus 规则,或编辑它的名称、说明、文件过滤器或作者过滤器。在你点击 **Reset** 之前,你的修改会取代 Kodus 的版本;你没有修改的部分会跟随 Kodus 的更新。你可以添加自己的规则来补充团队上下文,例如更改账户权限或删除客户数据的后果。
 
-一条规则包含名称、说明、开关,以及可选的包含/排除文件模式。设置中最多保存 50 个条目,包括你的规则和你修改过的 Kodus 规则。名称最长 120 个字符,说明最长 4,000 个字符;在文件中,每个 `id` 必须唯一。带有文件过滤器的规则只适用于匹配文件中的变更;Kody 仍会依据其他规则评估 PR 的其余部分。如果没有任何已启用的规则适用于变更的文件,Kody 会在不调用模型的情况下判定没有风险,因此一次干净的审查即可批准。
+一条规则包含名称、说明、开关,以及可选的包含/排除文件模式和作者。设置中最多保存 50 个条目,包括你的规则和你修改过的 Kodus 规则。名称最长 120 个字符,说明最长 4,000 个字符;在文件中,每个 `id` 必须唯一。带有文件过滤器的规则只适用于匹配文件中的变更;Kody 仍会依据其他规则评估 PR 的其余部分。如果没有任何已启用的规则适用于变更的文件,Kody 会在不调用模型的情况下判定没有风险,因此一次干净的审查即可批准。
+
+规则也可以取决于谁创建了 PR。**Included authors** 将规则限定于列出的用户名或机器人,或列出团队的成员所创建的 PR。**Excluded authors** 对这些人关闭规则,并且优先于包含设置。Kody 绝不会用作者被排除在外的规则来评估 PR。Kodus 规则同样支持作者过滤器,例如将依赖更新机器人从 `kodus-ci-build` 中排除。团队适用于 GitHub、GitLab 和 Azure Repos;在 Bitbucket 和 Forgejo 上,请列出用户名。当 Kody 无法读取作者是否属于某个团队时,规则仍然适用。
 
 在风险规则出现之前保存的风险说明会显示为 **Team context**。Kody 会将其作为上下文而不是规则来读取:它们可以说明某个变更需要人工审核,也可以说明不需要。当它们要求人工审核时,批准评论会列出 **Team context**。
 
@@ -72,10 +74,12 @@ riskAssessmentActive: true
 riskCriteria:
   - id: kodus-shared-contract # A Kodus rule, turned off
     enabled: false
-  - id: kodus-ci-build # A Kodus rule, limited to release workflows
+  - id: kodus-ci-build # A Kodus rule, limited to release workflows, not for a bot
     enabled: true
     includedFiles:
       - '.github/workflows/release*.yml'
+    excludedAuthors:
+      - 'dependabot[bot]'
   - id: access-control
     name: Access control
     enabled: true
@@ -84,8 +88,16 @@ riskCriteria:
       - 'src/access/**'
     excludedFiles:
       - '**/*.test.ts'
+  - id: payments
+    name: Payments
+    enabled: true
+    instructions: 'Check changes to how customers are charged.'
+    authorTeams: # Only for PRs opened by this team on your Git provider
+      - payments
+    excludedAuthors:
+      - 'renovate[bot]'
 ```
 
-Kodus 规则通过其 `id` 列出,只需写出你要更改的内容。`id` 与任何 Kodus 规则都不匹配的条目需要名称和说明。`riskCriteria: []` 会按原样应用 Kodus 的规则。设置了 `riskCriteria` 的代码库或目录会替换其继承的列表,因此请在那里列出它需要的所有更改,包括组织自己的规则。`kodus config remote risk-rules .` 会列出当前生效的规则及其 id。要停止评估,请设置 `riskAssessmentActive: false`。
+Kodus 规则通过其 `id` 列出,只需写出你要更改的内容。`id` 与任何 Kodus 规则都不匹配的条目需要名称和说明。`authors`、`authorTeams`、`excludedAuthors` 和 `excludedAuthorTeams` 各自最多可包含 50 个条目。`riskCriteria: []` 会按原样应用 Kodus 的规则。设置了 `riskCriteria` 的代码库或目录会替换其继承的列表,因此请在那里列出它需要的所有更改,包括组织自己的规则。`kodus config remote risk-rules .` 会列出当前生效的规则及其 id。要停止评估,请设置 `riskAssessmentActive: false`。
 
 从未设置过 **Risk assessment** 的配置,在你更改此设置之前会保持其现有的批准风险行为。开启或关闭自动批准不会改变 **Risk assessment** 开关。

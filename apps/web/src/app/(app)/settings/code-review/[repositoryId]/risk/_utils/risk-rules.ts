@@ -6,28 +6,34 @@ import type {
 /** A rule as the page lists it: a Kodus default with the team's changes, or a team rule. */
 export type RiskRuleRow = DefaultRiskCriterion & {
     isDefault: boolean;
-    /** A default whose name, instructions or files the team changed. */
+    /** A default whose name, instructions, files or authors the team changed. */
     edited: boolean;
 };
 
-const EDITABLE = [
-    "name",
-    "instructions",
+/** Filters Kodus's rules ship without: set means changed. */
+const FILTERS = [
     "includedFiles",
     "excludedFiles",
+    "authors",
+    "authorTeams",
+    "excludedAuthors",
+    "excludedAuthorTeams",
 ] as const;
 
-const stored = (rule: RiskCriterion): RiskCriterion =>
-    Object.fromEntries(
-        Object.entries({
-            id: rule.id,
-            name: rule.name,
-            enabled: rule.enabled,
+const EDITABLE = ["name", "instructions", ...FILTERS] as const;
+
+const stored = (rule: RiskCriterion): RiskCriterion => {
+    const entry: RiskCriterion = {
+        id: rule.id,
+        ...(rule.name !== undefined && { name: rule.name }),
+        enabled: rule.enabled,
+        ...(rule.instructions !== undefined && {
             instructions: rule.instructions,
-            includedFiles: rule.includedFiles,
-            excludedFiles: rule.excludedFiles,
-        }).filter(([, value]) => value !== undefined),
-    ) as RiskCriterion;
+        }),
+    };
+    for (const key of FILTERS) if (rule[key]?.length) entry[key] = rule[key];
+    return entry;
+};
 
 export function riskRuleRows(
     defaults: readonly DefaultRiskCriterion[],
@@ -91,7 +97,7 @@ export function applyRiskRule(
         : [...criteria, entry];
 }
 
-/** A default back to Kodus's name, instructions and files, on or off as it was. */
+/** A default back to Kodus's name, instructions, files and authors, on or off as it was. */
 export const resetRiskRule = (
     defaults: readonly DefaultRiskCriterion[],
     criteria: readonly RiskCriterion[],
@@ -110,9 +116,26 @@ function overrideOf(
     if (rule.name && rule.name !== base.name) entry.name = rule.name;
     if (rule.instructions && rule.instructions !== base.instructions)
         entry.instructions = rule.instructions;
-    if (rule.includedFiles?.length) entry.includedFiles = rule.includedFiles;
-    if (rule.excludedFiles?.length) entry.excludedFiles = rule.excludedFiles;
+    for (const key of FILTERS) if (rule[key]?.length) entry[key] = rule[key];
     const changesSomething =
         !entry.enabled || EDITABLE.some((key) => entry[key] !== undefined);
     return changesSomething ? entry : undefined;
 }
+
+const AUTHOR_FILTERS = [
+    ["Included authors", "authors", ""],
+    ["Included teams", "authorTeams", "@"],
+    ["Excluded authors", "excludedAuthors", ""],
+    ["Excluded teams", "excludedAuthorTeams", "@"],
+] as const;
+
+export const hasAuthorFilters = (rule: RiskCriterion) =>
+    AUTHOR_FILTERS.some(([, key]) => !!rule[key]?.length);
+
+/** Label and value of each author filter a rule sets, for its row. */
+export const authorFilterLines = (rule: RiskCriterion) =>
+    AUTHOR_FILTERS.flatMap(([label, key, prefix]) =>
+        rule[key]?.length
+            ? [[label, rule[key].map((name) => prefix + name).join(", ")]]
+            : [],
+    );

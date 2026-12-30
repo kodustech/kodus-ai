@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { filePatternListSchema } from './file-pattern-schema';
-
-const logins = z.array(z.string().trim().min(1).max(200)).max(50);
+import { loginListSchema as logins } from './login-list-schema';
 
 export const approvalPolicySchema = z.object({
     id: z.string().trim().min(1).max(100),

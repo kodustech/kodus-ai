@@ -23,9 +23,12 @@ import {
 } from '@libs/code-review/domain/approval/approval-decision';
 import { assessApprovalRisk } from '@libs/code-review/domain/approval/assess-approval-risk';
 import {
+    LEGACY_RISK_CRITERION_ID,
     riskContextFor,
     riskRulesFor,
 } from '@libs/code-review/domain/risk/assess-pr-risk';
+import { riskRulesOutOfAuthorScope } from '@libs/code-review/domain/risk/risk-rule-authors';
+import { memoizeTeamMembership } from '@libs/code-review/domain/author-condition';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import {
     riskApprovalVeto,
@@ -288,6 +291,19 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                     };
                 });
             }
+            const { outOfScope } = await riskRulesOutOfAuthorScope(
+                config.riskCriteria,
+                fullFiles,
+                author,
+                memoizeTeamMembership((team, login) =>
+                    this.codeManagement.getApprovalTeamMembership({
+                        organizationAndTeamData,
+                        repository,
+                        team,
+                        author: login,
+                    }),
+                ),
+            );
             risk = await assessApprovalRisk({
                 organizationId,
                 prNumber: pullRequest.number,
@@ -297,10 +313,17 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                 files: fullFiles,
                 // The team's rules and its old free-text instruction as
                 // context, as the shared assessment sends them.
-                rules: riskRulesFor(config.riskCriteria, fullFiles),
-                teamContext:
-                    riskContextFor(config.riskCriteria, fullFiles) ??
-                    (policy.riskInstructions?.trim() || undefined),
+                rules: riskRulesFor(config.riskCriteria, fullFiles, outOfScope),
+                // The old instruction is the legacy rule's own text, so a
+                // legacy rule left out of the author scope leaves it out too.
+                teamContext: outOfScope.includes(LEGACY_RISK_CRITERION_ID)
+                    ? undefined
+                    : (riskContextFor(
+                          config.riskCriteria,
+                          fullFiles,
+                          outOfScope,
+                      ) ??
+                      (policy.riskInstructions?.trim() || undefined)),
                 language: config.languageResultPrompt,
                 areaMap,
                 modelSlot: config.resolvedModelSlot,

@@ -82,6 +82,12 @@ export interface RiskRule {
     instructions: string;
     includedFiles?: string[];
     excludedFiles?: string[];
+    /** Applies only to PRs opened by these logins or team members. */
+    authors?: string[];
+    authorTeams?: string[];
+    /** Never applies to PRs opened by these logins or team members. */
+    excludedAuthors?: string[];
+    excludedAuthorTeams?: string[];
 }
 
 /** Kodus's risk rules, and the ids of rules it stopped shipping. */

@@ -149,7 +149,14 @@ function setup(
                   ]
                 : []),
         );
-    return { run, save, stored, reload, resolved, getTypeIntegration };
+    const runRisk = (riskCriteria: unknown) =>
+        useCase.execute({
+            organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
+            configValue: { riskCriteria },
+            actor: { source: 'web', userId: 'user' },
+            requestUser: { uuid: 'user' },
+        } as any);
+    return { run, runRisk, save, stored, reload, resolved, getTypeIntegration };
 }
 
 const labels = {
@@ -334,5 +341,65 @@ describe('approval policies with provider conditions (#3098)', () => {
             await expectRefused(run([labels], 'orphan'), NO_PROVIDER);
             expect(save).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('risk rules scoped by author team', () => {
+    const teamRule = {
+        id: 'payments',
+        name: 'Payments',
+        enabled: true,
+        instructions: 'Check charge changes.',
+        authorTeams: ['payments-team'],
+    };
+    const excludedTeam = {
+        id: 'kodus-ci-build',
+        enabled: true,
+        excludedAuthorTeams: ['release-team'],
+    };
+
+    it.each([
+        PlatformType.GITHUB,
+        PlatformType.GITLAB,
+        PlatformType.AZURE_REPOS,
+    ])('saves included and excluded teams on %s', async (platform) => {
+        const { runRisk, save, resolved } = setup([connection('c', platform)]);
+        await runRisk([teamRule, excludedTeam]);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(resolved().riskCriteria).toEqual([teamRule, excludedTeam]);
+    });
+
+    it.each([
+        [PlatformType.BITBUCKET, [teamRule]],
+        [PlatformType.FORGEJO, [excludedTeam]],
+    ])('refuses team conditions on %s', async (platform, criteria) => {
+        const { runRisk, save } = setup([connection('c', platform)]);
+        await expectRefused(runRisk(criteria), NO_TEAMS);
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it('refuses team conditions without a connected provider', async () => {
+        const { runRisk, save } = setup([]);
+        await expectRefused(
+            runRisk([teamRule]),
+            'Connect a code provider before adding team conditions.',
+        );
+        expect(save).not.toHaveBeenCalled();
+    });
+
+    it('saves usernames without resolving a provider', async () => {
+        const { runRisk, save, resolved, getTypeIntegration } = setup([]);
+        const rule = {
+            id: 'payments',
+            name: 'Payments',
+            enabled: true,
+            instructions: 'Check charge changes.',
+            authors: ['alice'],
+            excludedAuthors: ['renovate[bot]'],
+        };
+        await runRisk([rule]);
+        expect(getTypeIntegration).not.toHaveBeenCalled();
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(resolved().riskCriteria).toEqual([rule]);
     });
 });

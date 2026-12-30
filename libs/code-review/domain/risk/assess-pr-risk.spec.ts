@@ -6,6 +6,7 @@ import { FileChange } from '@libs/core/infrastructure/config/types/general/codeR
 import {
     applicableRiskCriteria,
     assessPrRisk,
+    riskContextFor,
     riskRulesFor,
     prRiskSnapshot,
     type AssessPrRiskInput,
@@ -731,4 +732,79 @@ it('invalidates identity when guidance, model, history, PR data or the diff chan
             } as any,
         }).assessmentKey,
     );
+});
+
+describe('rules outside the PR author scope', () => {
+    const scoped = {
+        id: 'payments',
+        name: 'Payments',
+        enabled: true,
+        instructions: 'Check charge changes.',
+        authors: ['alice'],
+    };
+    const context = {
+        id: 'legacy-risk',
+        name: 'Team context',
+        enabled: true,
+        instructions: 'Check account isolation.',
+        authors: ['alice'],
+    };
+
+    it('never sends a rule or the team context left out of scope to the model', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            matchedRules: [],
+            reason: 'Looks safe.',
+        } as any);
+        await assessPrRisk({
+            ...input,
+            criteria: [scoped, context, { id: 'kodus-money', enabled: true }],
+            authorScope: {
+                outOfScope: ['payments', 'legacy-risk', 'kodus-money'],
+                unverified: [],
+            },
+        });
+        const sent = JSON.parse(jest.mocked(LLM.run).mock.calls[0][0].user);
+        const ids = sent.riskRules.map((rule: { id: string }) => rule.id);
+        expect(ids).not.toContain('payments');
+        expect(ids).not.toContain('kodus-money');
+        expect(ids).toContain('kodus-security');
+        expect(sent.teamRiskContext).toBeUndefined();
+    });
+
+    it('drops out-of-scope ids from the rules and the context helpers', () => {
+        expect(
+            riskRulesFor([scoped], input.files, ['payments']).map(
+                (rule) => rule.id,
+            ),
+        ).not.toContain('payments');
+        expect(
+            riskRulesFor([scoped], input.files).map((rule) => rule.id),
+        ).toContain('payments');
+        expect(riskContextFor([context], input.files, ['legacy-risk'])).toBe(
+            undefined,
+        );
+    });
+
+    it('keeps the identity of an assessment with nothing out of scope, and moves it when the scope changes', () => {
+        const base = { ...input, criteria: [scoped] };
+        const key = prRiskSnapshot(base).assessmentKey;
+        expect(
+            prRiskSnapshot({
+                ...base,
+                authorScope: { outOfScope: [], unverified: ['payments'] },
+            }).assessmentKey,
+        ).toBe(key);
+        expect(
+            prRiskSnapshot({
+                ...base,
+                authorScope: { outOfScope: ['payments'], unverified: [] },
+            }).assessmentKey,
+        ).not.toBe(key);
+        expect(prRiskSnapshot(base).configurationKey).toBe(
+            prRiskSnapshot({
+                ...base,
+                authorScope: { outOfScope: ['payments'], unverified: [] },
+            }).configurationKey,
+        );
+    });
 });
