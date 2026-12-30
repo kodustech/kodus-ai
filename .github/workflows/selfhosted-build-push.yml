@@ -327,15 +327,25 @@ jobs:
                   fi
                   echo "rc_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-    build-and-push:
-        name: Build and Push RC Docker Images
+    # One native runner per architecture. arm64 used to run under QEMU on an
+    # amd64 runner, where the app builds died with "Illegal instruction".
+    # Each leg pushes `:X.Y.Z-rc.N-<arch>`; build-and-push joins them.
+    build-images:
+        name: Build RC images (${{ matrix.arch }})
         needs:
             - plan-release
             - create-rc-tag
         # See create-rc-tag: explicit condition so the skipped cloud-gate does
         # not cascade down the chain.
         if: ${{ !cancelled() && needs.create-rc-tag.result == 'success' }}
-        runs-on: ubuntu-latest
+        strategy:
+            matrix:
+                include:
+                    - arch: amd64
+                      runner: ubuntu-latest
+                    - arch: arm64
+                      runner: ubuntu-24.04-arm
+        runs-on: ${{ matrix.runner }}
         # No environment: production here on purpose. The gate is at PROMOTE,
         # not at build — the Friday-morning flow dispatches at 9h and lets
         # the RC build + matrix run in background DURING the weekly meeting
@@ -347,17 +357,11 @@ jobs:
         permissions:
             contents: read
             packages: write
-            security-events: write
         steps:
             - name: Checkout RC tag
               uses: actions/checkout@v6.0.2
               with:
                   ref: ${{ needs.plan-release.outputs.rc_tag }}
-
-            - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4.0.0
-              with:
-                  platforms: amd64,arm64
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4.0.0
@@ -384,21 +388,72 @@ jobs:
                   OWNER: ${{ github.repository_owner }}
                   # Durable build cache in GHCR (no 10GB GHA eviction). Read
                   # by bake's CACHE_TYPE/CACHE_REF variables (see docker-bake.hcl).
-                  # Multi-arch tag — this job builds amd64+arm64.
                   CACHE_TYPE: registry
-                  CACHE_REF: ghcr.io/${{ github.repository_owner }}/kodus-ai-buildcache:selfhosted
-                  API_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-api:${{ needs.plan-release.outputs.rc_version }}
-                  WEBHOOKS_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-webhook:${{ needs.plan-release.outputs.rc_version }}
-                  WORKER_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-worker:${{ needs.plan-release.outputs.rc_version }}
-                  WEB_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-web:${{ needs.plan-release.outputs.rc_version }}
-                  MCP_MANAGER_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-mcp-manager:${{ needs.plan-release.outputs.rc_version }}
+                  CACHE_REF: ghcr.io/${{ github.repository_owner }}/kodus-ai-buildcache:selfhosted-${{ matrix.arch }}
+                  # The web target caches in GHA under this scope.
+                  CACHE_SCOPE: kodus-ai-selfhosted-${{ matrix.arch }}
+                  API_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-api:${{ needs.plan-release.outputs.rc_version }}-${{ matrix.arch }}
+                  WEBHOOKS_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-webhook:${{ needs.plan-release.outputs.rc_version }}-${{ matrix.arch }}
+                  WORKER_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-worker:${{ needs.plan-release.outputs.rc_version }}-${{ matrix.arch }}
+                  WEB_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-ai-web:${{ needs.plan-release.outputs.rc_version }}-${{ matrix.arch }}
+                  MCP_MANAGER_TAGS: ghcr.io/${{ github.repository_owner }}/kodus-mcp-manager:${{ needs.plan-release.outputs.rc_version }}-${{ matrix.arch }}
               run: |
                   set -euo pipefail
                   docker buildx bake -f docker-bake.hcl \
                     --set base.args.RELEASE_VERSION=${RELEASE_VERSION_FINAL} \
                     --set base.args.API_CLOUD_MODE=false \
-                    --set *.platform=linux/amd64,linux/arm64 \
+                    --set *.platform=linux/${{ matrix.arch }} \
                     --push
+
+    build-and-push:
+        name: Build and Push RC Docker Images
+        needs:
+            - plan-release
+            - create-rc-tag
+            - build-images
+        # Runs even when a leg failed, and fails below: the jobs after this
+        # one, and the failure alert, read this job's result.
+        if: ${{ !cancelled() && needs.create-rc-tag.result == 'success' }}
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write
+            security-events: write
+        steps:
+            - name: Require both architectures
+              if: needs.build-images.result != 'success'
+              run: |
+                  echo "::error::Build RC images: ${{ needs.build-images.result }}"
+                  exit 1
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v4.0.0
+
+            - name: Login to GitHub Container Registry
+              uses: docker/login-action@v4.1.0
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Publish the multi-arch RC tags
+              env:
+                  RC_VERSION: ${{ needs.plan-release.outputs.rc_version }}
+                  REGISTRY: ghcr.io/${{ github.repository_owner }}
+              run: |
+                  set -euo pipefail
+                  for image in kodus-ai-api kodus-ai-webhook kodus-ai-worker kodus-ai-web kodus-mcp-manager; do
+                    ref="$REGISTRY/$image:$RC_VERSION"
+                    docker buildx imagetools create -t "$ref" "$ref-amd64" "$ref-arm64"
+                    platforms=$(docker buildx imagetools inspect "$ref" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
+                    echo "$image: $platforms"
+                    for want in linux/amd64 linux/arm64; do
+                      case " $platforms " in
+                        *" $want "*) ;;
+                        *) echo "::error::$ref has no $want"; exit 1 ;;
+                      esac
+                    done
+                  done
 
             - name: Trivy scan — kodus-ai-api
               uses: aquasecurity/trivy-action@v0.36.0
