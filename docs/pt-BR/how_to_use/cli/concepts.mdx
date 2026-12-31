@@ -107,7 +107,9 @@ kodus config remote unset . runOnDraft         # Inherit again
 
 `kodus config repo` continua funcionando como alias de `kodus config remote`.
 
-Uma revisão pelo CLI usa as configurações globais e as Kody Rules da sua equipe, além das regras, do modo de revisão e das instruções do repositório correspondente. As demais configurações por repositório, como branches base e títulos ignorados, dizem respeito a pull requests.
+Uma revisão pelo CLI usa as configurações globais e as Kody Rules da sua equipe. Quando o remote do Git corresponde a um repositório na Kodus, `kodus review` também usa as regras, o modo de revisão, as instruções e os [agentes customizados](/pt-BR/how_to_use/code_review/custom_agents) desse repositório. A lista de agentes do repositório substitui a lista global. Repositórios sem lista própria herdam a lista global.
+
+A Kodus lê as skills e os documentos vinculados desse repositório na branch padrão. Configurações como branches base e títulos ignorados se aplicam apenas a pull requests.
 
 ## Configuração Centralizada
 

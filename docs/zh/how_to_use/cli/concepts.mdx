@@ -107,7 +107,9 @@ kodus config remote unset . runOnDraft         # Inherit again
 
 `kodus config repo` 仍可作为 `kodus config remote` 的别名使用。
 
-CLI 审查使用团队的全局设置和 Kody Rules，以及匹配仓库的规则、审查模式和仓库指令。除此之外的单仓库设置，例如基础分支和忽略的标题，则与 Pull Request 有关。
+CLI 审查使用团队的全局设置和 Kody Rules。当 Git 远程地址与 Kodus 中的仓库匹配时，`kodus review` 还会使用该仓库的规则、审查模式、仓库指令和[自定义代理](/zh/how_to_use/code_review/custom_agents)。仓库自己的代理列表会替换全局列表。没有单独设置代理列表的仓库会继承全局列表。
+
+Kodus 从匹配仓库的默认分支读取该仓库中关联的技能和文档。基础分支和忽略的标题等设置仅适用于 Pull Request。
 
 ## 集中化配置（Centralized Config）
 

@@ -107,7 +107,9 @@ kodus config remote unset . runOnDraft         # Inherit again
 
 `kodus config repo` still works as an alias of `kodus config remote`.
 
-A CLI review uses your team's global settings and Kody Rules, plus the matched repository's rules, review mode, and repository instructions. Per-repository settings beyond those, such as base branches and ignored titles, concern pull requests.
+A CLI review uses your team's global settings and Kody Rules. When the Git remote matches a repository in Kodus, `kodus review` also uses its rules, review mode, repository instructions and [custom agents](/en/how_to_use/code_review/custom_agents). The repository's agent list replaces the global list. Repositories without their own list inherit Global.
+
+Kodus reads linked skills and docs in the matched repository from its default branch. Settings such as base branches and ignored titles apply only to pull requests.
 
 ## Centralized Config
 
