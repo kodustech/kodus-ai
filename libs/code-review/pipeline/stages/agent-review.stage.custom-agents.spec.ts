@@ -971,6 +971,47 @@ describe('AgentReviewStage — custom agents (#2172)', () => {
             expect(call.knowledgeReader?.ref).toBe('main');
         });
 
+        it('reads CLI guides from the Git provider when the sandbox only has the local diff', async () => {
+            const { stage, reviewOrchestrator, codeManagement } = makeStage(
+                output([]),
+            );
+            const sandboxHandle = {
+                type: 'local',
+                repoDir: '/repo',
+                run: jest.fn().mockResolvedValue({ exitCode: 1, stdout: '' }),
+            };
+            await run(
+                stage,
+                withKnowledge({
+                    origin: 'cli',
+                    pullRequest: { number: 0, base: { ref: 'develop' } },
+                    sandboxHandle,
+                }),
+            );
+
+            const call = reviewOrchestrator.execute.mock.calls[0][0];
+            expect(
+                call.knowledgeByTarget.get('agent-ledger').docs,
+            ).toMatchObject([
+                {
+                    path: 'docs/ledger.md',
+                    content: expect.stringContaining('Debits equal credits.'),
+                },
+            ]);
+            expect(
+                codeManagement.getRepositoryContentFile,
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    file: { filename: 'docs/ledger.md' },
+                    pullRequest: {
+                        head: { ref: 'develop' },
+                        base: { ref: 'develop' },
+                    },
+                }),
+            );
+            expect(call.customAgentTooling.sandbox).toBe(sandboxHandle);
+        });
+
         it('reports a linked doc missing on the target branch as a review warning', async () => {
             const { stage } = makeStage(output([]));
 

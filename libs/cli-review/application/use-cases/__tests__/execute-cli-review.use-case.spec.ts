@@ -1,4 +1,6 @@
 import { ExecuteCliReviewUseCase } from '../execute-cli-review.use-case';
+import type { CliReviewPipelineContext } from '@libs/cli-review/pipeline/context/cli-review-pipeline.context';
+import CodeBaseConfigService from '@libs/ee/codeBase/codeBaseConfig.service';
 import {
     KodyRulesScope,
     KodyRulesStatus,
@@ -710,7 +712,7 @@ describe('ExecuteCliReviewUseCase', () => {
                 );
 
                 expect(result.config.repoInstructionsEnabled).toBe(expected);
-                expect(result.instructionsBaseRef).toBe(
+                expect(result.reviewBaseRef).toBe(
                     expected ? 'develop' : undefined,
                 );
                 expect(
@@ -894,6 +896,132 @@ describe('ExecuteCliReviewUseCase', () => {
             organizationId: 'org-1',
             teamId: 'team-1',
         };
+
+        describe('custom agents', () => {
+            const lists = (id: string, kind = 'doc') => ({
+                customAgents: [{ id, enabled: true }],
+                knowledge: [
+                    {
+                        path:
+                            kind === 'skill'
+                                ? `skills/${id}/SKILL.md`
+                                : `docs/${id}.md`,
+                        kind,
+                        linkedTo: [{ agentId: id }],
+                    },
+                ],
+            });
+            const global = lists('global-agent');
+            const repo = lists('repo-agent');
+            const none = { customAgents: [], knowledge: [] };
+            const remote = 'https://github.com/team/api';
+
+            function setup(configs: object, saved: object, directory?: object) {
+                const mocks = createMocks();
+                const repository = {
+                    id: '123',
+                    name: 'api',
+                    http_url: remote,
+                    configs: saved,
+                    directories: directory
+                        ? [{ id: 'src', path: '/src', configs: directory }]
+                        : [],
+                };
+                mocks.parametersService.findByKey.mockResolvedValue({
+                    toObject: () => ({
+                        configValue: { configs, repositories: [repository] },
+                    }),
+                });
+                // Exercise the PR merge for the converter's src/index.ts.
+                // Agents and guides are stored in Kodus, so no YAML is needed.
+                const base = Object.create(CodeBaseConfigService.prototype);
+                base.DEFAULT_CONFIG = {
+                    kodusConfigFileOverridesWebPreferences: false,
+                };
+                const merge =
+                    mocks.codeBaseConfigService.getMergedCodeReviewConfigs;
+                merge.mockImplementation(
+                    base.getMergedCodeReviewConfigs.bind(base),
+                );
+
+                const execute = jest.fn(
+                    async (ctx: CliReviewPipelineContext) => ({
+                        ...ctx,
+                        cliResponse: {
+                            summary: 'ok',
+                            issues: [],
+                            filesAnalyzed: 1,
+                            duration: 1,
+                        },
+                    }),
+                );
+                mocks.pipelineStrategy.configureStages.mockReturnValue([
+                    { stageName: 'capture', execute },
+                ]);
+                const review = async (url = remote) => {
+                    await mocks.useCase.execute({
+                        organizationAndTeamData: orgAndTeam,
+                        input: { diff: '+ hello' },
+                        gitContext: { remote: url, branch: 'feature' },
+                    });
+                    return execute.mock.calls[0][0];
+                };
+                return { review, merge, host: mocks.codeManagementService };
+            }
+
+            it.each([
+                ['runs a repository-only agent', {}, repo, repo],
+                ['replaces the global lists', global, repo, repo],
+                ['inherits absent lists', global, {}, global],
+                ['honors explicit empty lists', global, none, none],
+            ])('%s', async (_, configs, saved, expected) => {
+                const { review } = setup(configs, saved);
+                const { customAgents, knowledge } = (await review())
+                    .codeReviewConfig;
+                expect({ customAgents, knowledge }).toEqual(expected);
+            });
+
+            it('includes directory agents and reads guides on the default branch even with instructions off', async () => {
+                const dir = lists('directory-agent', 'skill');
+                const { review } = setup(global, repo, dir);
+                const context = await review();
+
+                expect(context.codeReviewConfig).toMatchObject({
+                    customAgents: [...repo.customAgents, ...dir.customAgents],
+                    knowledge: [...repo.knowledge, ...dir.knowledge],
+                    repoInstructionsEnabled: false,
+                });
+                expect(context.pullRequest.base.ref).toBe('develop');
+            });
+
+            it('falls back to each stored list independently if the merge fails', async () => {
+                const { review, merge } = setup(global, { knowledge: [] });
+                merge.mockRejectedValue(new Error('merge failed'));
+
+                expect((await review()).codeReviewConfig).toMatchObject({
+                    customAgents: global.customAgents,
+                    knowledge: [],
+                });
+            });
+
+            it('keeps the repository lists without guessing a branch if the lookup fails', async () => {
+                const { review, host } = setup(global, repo);
+                host.getDefaultBranch.mockRejectedValue(new Error('offline'));
+
+                const context = await review();
+
+                expect(context.codeReviewConfig).toMatchObject(repo);
+                expect(context.pullRequest.base.ref).toBeUndefined();
+            });
+
+            it('keeps the global lists for an unmatched remote', async () => {
+                const { review, host } = setup(global, repo);
+                const context = await review('https://github.com/team/other');
+
+                expect(context.codeReviewConfig).toMatchObject(global);
+                expect(host.getDefaultBranch).not.toHaveBeenCalled();
+            });
+        });
 
         it('should use global repositoryId in trial mode', async () => {
             const { useCase, pipelineStrategy, kodyRulesService } =

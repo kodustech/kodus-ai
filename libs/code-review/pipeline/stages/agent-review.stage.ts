@@ -1077,6 +1077,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         customAgents: CustomAgentConfig[],
         changedFiles: Array<{ filename?: string }>,
     ): Promise<ReviewKnowledge> {
+        // CLI checkouts contain the local change, without a fetched base
+        // ref. Read the matched repository's guides through its Git provider.
+        const sandbox =
+            context.origin === 'cli' && context.repository?.id !== 'global'
+                ? undefined
+                : context.sandboxHandle;
         return resolveReviewKnowledge({
             items: context.codeReviewConfig?.knowledge,
             customAgents: selectCustomAgents(
@@ -1088,9 +1094,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             changedFiles,
             baseBranch:
                 context.pullRequest?.base?.ref ||
-                context.sandboxHandle?.baseBranch ||
+                sandbox?.baseBranch ||
                 context.repository?.defaultBranch,
-            sandbox: context.sandboxHandle,
+            sandbox,
             codeManagement: this
                 .codeManagementService as unknown as KnowledgeCodeManagementPort,
             organizationAndTeamData: context.organizationAndTeamData,

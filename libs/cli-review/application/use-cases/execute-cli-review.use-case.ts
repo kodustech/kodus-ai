@@ -200,13 +200,13 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 config: codeReviewConfig,
                 repositoryId: resolvedRepoId,
                 repositoryName: resolvedRepoName,
-                instructionsBaseRef,
+                reviewBaseRef,
             } = isTrialMode
                 ? {
                       config: this.getDefaultConfig(),
                       repositoryId: 'global',
                       repositoryName: null,
-                      instructionsBaseRef: undefined,
+                      reviewBaseRef: undefined,
                   }
                 : await this.loadUserConfigWithRules(
                       organizationAndTeamData,
@@ -268,6 +268,12 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                 isTrialMode,
             );
 
+            // A matched repository's instructions and guides must come from
+            // its default branch. Don't guess "main" if the lookup failed.
+            const needsBaseRef =
+                effectiveConfig.repoInstructionsEnabled ||
+                (resolvedRepoId !== 'global' &&
+                    effectiveConfig.knowledge?.length);
             const context: CliReviewPipelineContext = {
                 // CLI-specific fields
                 isFastMode,
@@ -308,14 +314,7 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                     title: '',
                     base: {
                         repo: { fullName: 'cli/cli-review' },
-                        // With instructions on, an unresolved branch stays
-                        // unknown so the review skips them and logs why,
-                        // instead of reading another branch's files.
-                        ref:
-                            instructionsBaseRef ??
-                            (effectiveConfig?.repoInstructionsEnabled
-                                ? undefined
-                                : 'main'),
+                        ref: needsBaseRef ? reviewBaseRef : 'main',
                     },
                     repository: {} as any,
                     isDraft: false,
@@ -454,14 +453,9 @@ export class ExecuteCliReviewUseCase implements IUseCase {
     }
 
     /**
-     * The settings a CLI review takes from the repository it runs on: whether
-     * coding-agent instructions are on, the branch to read them from, and the
-     * review mode. Resolved as a PR review resolves them: the stored levels,
-     * the repository's kodus-config.yml and the directory the changed files
-     * fall in. A CLI review has no pull request, so the branch is the
-     * repository's default branch, asked of the git host. When the lookup
-     * fails the repository's stored settings stand and `baseRef` is
-     * `undefined` (instructions skipped, with the stage's log).
+     * Use the PR review's merge for instructions, review mode, custom agents
+     * and their linked skills and docs. Without a PR, the git host's default
+     * branch supplies the base ref. If the lookup fails, keep stored settings.
      */
     private async resolveRepoScopedSettings(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -472,16 +466,28 @@ export class ExecuteCliReviewUseCase implements IUseCase {
         enabled: boolean;
         baseRef?: string;
         reviewMode?: ReviewMode;
+        customAgents?: CodeReviewParameter['configs']['customAgents'];
+        knowledge?: CodeReviewParameter['configs']['knowledge'];
     }> {
         const stored = resolveKodyLearningSettings(
             parameter,
             repository.id,
         ).repoInstructionsEnabled;
-        const storedReviewMode: ReviewMode | undefined =
-            parameter?.repositories?.find((repo) => repo.id === repository.id)
-                ?.configs?.reviewMode ?? parameter?.configs?.reviewMode;
+        const repoConfig = parameter?.repositories?.find(
+            (repo) => repo.id === repository.id,
+        )?.configs;
+        const storedReviewMode =
+            repoConfig?.reviewMode ?? parameter?.configs?.reviewMode;
+        // Each stored list replaces Global in full, including an empty list.
+        const settings = {
+            enabled: stored,
+            reviewMode: storedReviewMode,
+            customAgents:
+                repoConfig?.customAgents ?? parameter?.configs?.customAgents,
+            knowledge: repoConfig?.knowledge ?? parameter?.configs?.knowledge,
+        };
         if (!repository.id || repository.id === 'global') {
-            return { enabled: stored, reviewMode: storedReviewMode };
+            return settings;
         }
         const metadata = {
             organizationAndTeamData,
@@ -498,18 +504,16 @@ export class ExecuteCliReviewUseCase implements IUseCase {
         } catch (error) {
             this.logger.warn({
                 message:
-                    'Could not resolve the default branch for coding-agent instructions in the CLI review',
+                    'Could not resolve the default branch for the CLI review',
                 context: ExecuteCliReviewUseCase.name,
                 error,
                 metadata,
             });
         }
         if (!defaultBranch) {
-            return { enabled: stored, reviewMode: storedReviewMode };
+            return settings;
         }
 
-        let enabled = stored;
-        let reviewMode = storedReviewMode;
         try {
             const merged =
                 await this.codeBaseConfigService.getMergedCodeReviewConfigs(
@@ -519,8 +523,11 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                     defaultBranch,
                     changedFiles,
                 );
-            enabled = merged?.repoInstructionsEnabled === true;
-            reviewMode = merged?.reviewMode ?? storedReviewMode;
+            settings.enabled = merged?.repoInstructionsEnabled === true;
+            settings.reviewMode = merged?.reviewMode ?? storedReviewMode;
+            settings.customAgents =
+                merged?.customAgents ?? settings.customAgents;
+            settings.knowledge = merged?.knowledge ?? settings.knowledge;
         } catch (error) {
             this.logger.warn({
                 message:
@@ -531,9 +538,11 @@ export class ExecuteCliReviewUseCase implements IUseCase {
             });
         }
         return {
-            enabled,
-            baseRef: enabled ? defaultBranch : undefined,
-            reviewMode,
+            ...settings,
+            baseRef:
+                settings.enabled || settings.knowledge?.length
+                    ? defaultBranch
+                    : undefined,
         };
     }
 
@@ -593,7 +602,7 @@ export class ExecuteCliReviewUseCase implements IUseCase {
         config: CodeReviewConfig;
         repositoryId: string;
         repositoryName: string | null;
-        instructionsBaseRef?: string;
+        reviewBaseRef?: string;
     }> {
         try {
             const [params, kodyRulesEntity] = await Promise.all([
@@ -691,13 +700,15 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                     // Resolved as PR reviews resolve them; the rest of this
                     // config is global only.
                     repoInstructionsEnabled: repoScoped.enabled,
+                    customAgents: repoScoped.customAgents,
+                    knowledge: repoScoped.knowledge,
                     reviewMode:
                         repoScoped.reviewMode ??
                         (normalizedConfig as any).reviewMode,
                 } as any as CodeReviewConfig,
                 repositoryId,
                 repositoryName,
-                instructionsBaseRef: repoScoped.baseRef,
+                reviewBaseRef: repoScoped.baseRef,
             };
         } catch (error) {
             this.logger.warn({
