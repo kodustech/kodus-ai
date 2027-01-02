@@ -121,4 +121,24 @@ const at = (ms: number) => new Date(T0 + ms).toISOString();
         await setups.save(setup(environmentId, asked, { updatedAt: at(HOUR + 10 * 60_000 + 3_000) }));
         expect(await stateOf(env, T0 + HOUR + 10 * 60_000 + 4_000)).toEqual({ state: 'setting_up', setup: 'setting_up' });
     });
+
+    it('counts a Run, a suite of a pull request and a preview as a use of the environment, never a main baseline nor another environment', async () => {
+        const since = new Date(at(HOUR));
+        const used = (e: string) => reader.usedSince(ORG, e, since);
+        const run = (e: string, when: number) => pool.query(`INSERT INTO runtime.runtime_runs (run_id, organization_id, environment_id, requested_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, [randomUUID(), ORG, e, at(when)]);
+        const suite = (e: string, mode: string) => pool.query(
+            `INSERT INTO runtime.runtime_suite_runs (suite_run_id, organization_id, environment_id, repository_id, mode, main_sha, requested_at, updated_at) VALUES ($1, $2, $3, 'repo-1', $4, $5, $6, $6)`,
+            [randomUUID(), ORG, e, mode, 'a'.repeat(40), at(2 * HOUR)],
+        );
+        await run('use-old', 0);
+        await suite('use-old', 'baseline');
+        await run('use-run', 2 * HOUR);
+        await suite('use-suite', 'pr');
+        await pool.query(
+            `INSERT INTO runtime.runtime_previews (preview_id, org_id, environment_id, repository_id, repository_full_name, run_id, side, sha, host, state, opened_by, created_at, updated_at, expires_at)
+             VALUES ('pv-1', $1, 'use-preview', 'repo-1', 'acme/shop', 'r', 'pr', $2, 'h', 'stopped', 'u', $3, $3, $3)`,
+            [ORG, 'a'.repeat(40), at(2 * HOUR)],
+        );
+        expect(await Promise.all(['use-old', 'use-run', 'use-suite', 'use-preview', 'use-none'].map(used))).toEqual([false, true, true, true, false]);
+    });
 });

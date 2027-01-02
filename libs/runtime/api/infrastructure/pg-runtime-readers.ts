@@ -142,6 +142,16 @@ export class PgEnvironmentSetupReader implements RuntimeEnvironmentSetupReader {
         return record?.environmentId === environmentId ? record : null;
     }
 
+    async usedSince(organizationId: string, environmentId: string, since: Date): Promise<boolean> {
+        const res = await this.db.query(
+            `SELECT EXISTS (SELECT 1 FROM runtime.runtime_runs WHERE organization_id = $1 AND environment_id = $2 AND requested_at > $3)
+                 OR EXISTS (SELECT 1 FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND environment_id = $2 AND mode <> 'baseline' AND requested_at > $3)
+                 OR EXISTS (SELECT 1 FROM runtime.runtime_previews WHERE org_id = $1 AND environment_id = $2 AND GREATEST(created_at, last_activity_at) > $3) AS used`,
+            [organizationId, environmentId, since],
+        );
+        return (res.rows as Array<{ used: boolean }>)[0]?.used === true;
+    }
+
     /**
      * The typed columns only, the progress time of a setup still running and the
      * request that yielded to it: the rest of the record (steps, recipe, learn) is not read, so a screen can poll this

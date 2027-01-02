@@ -404,3 +404,38 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     expect(await service.drain(5)).toEqual({ pending: 1, requested: 0, skipped: 1 });
     expect(outbox.rows).toHaveLength(1);
 });
+
+describe('an environment nothing used since its latest setup', () => {
+    function idle(used: boolean, patch: Partial<Record> = {}, product?: ProductEnvironment) {
+        const ledger = new InMemoryPushSetupLedger();
+        const asked: Date[] = [];
+        const state = { used };
+        const request = jest.fn();
+        const e = product ?? env();
+        const rows = { get: async () => e, findByRepository: async () => e, listByRecipeRepository: async () => [] };
+        const latest = record(patch);
+        const svc = new RuntimeDefaultBranchPushSetup(
+            ledger, rows, RuntimeEnvironmentMembers.primaryOnly(rows), { getDefaultBranchHead: async () => ({ status: 'ok', branch: 'main', sha: SHA }) },
+            { get: async () => latest, usedSince: async (_o, _e, since) => (asked.push(since), state.used) },
+            { request }, runtimeReleaseGate(true), { dailyLimit: DEFAULT_PUSH_SETUP_DAILY_LIMIT }, clock, catalog,
+        );
+        return { svc, ledger, request, asked, state, latest };
+    }
+
+    it('is not set up again by a push: the commit waits, and the drain takes it once a pull request used the environment', async () => {
+        const t = idle(false);
+        expect(await outcomes(t.svc)).toEqual(['unused']);
+        expect(await t.svc.drain(5)).toEqual({ pending: 1, requested: 0, skipped: 0 });
+        expect(t.request).not.toHaveBeenCalled();
+        // Asked since the latest setup was requested.
+        expect(t.asked[0].toISOString()).toBe(t.latest.requestedAt);
+        t.state.used = true;
+        expect(await t.svc.drain(5)).toEqual({ pending: 1, requested: 1, skipped: 0 });
+        expect(t.request).toHaveBeenCalledTimes(1);
+    });
+
+    it('is set up again at once when it was used, and when its latest setup did not work', async () => {
+        expect(await outcomes(idle(true).svc)).toEqual(['requested']);
+        expect(await outcomes(idle(false, { state: 'blocked' }).svc)).toEqual(['requested']);
+    });
+});

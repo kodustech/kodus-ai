@@ -1140,6 +1140,8 @@ export interface RuntimeEnvironmentSetupReader {
     template?(organizationId: string, environmentId: string, setupKey: string): Promise<EnvironmentSetupRecord | null>;
     /** The status of the setup of each of these environments of one org, in one read; none for an environment never set up. */
     statuses?(organizationId: string, environmentIds: readonly string[]): Promise<EnvironmentSetupStatus[]>;
+    /** Whether a pull request used the environment (a Run or its e2e suite) or someone opened a preview of it after `since`; a main baseline is not a use. */
+    usedSince?(organizationId: string, environmentId: string, since: Date): Promise<boolean>;
 }
 
 export const RUNTIME_ENVIRONMENT_SETUP_READER = Symbol.for('RuntimeApi.EnvironmentSetupReader');

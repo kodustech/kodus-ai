@@ -58,10 +58,12 @@ export type PushSetupSkip =
     /** The environment's setups for today are spent: the commit is dropped; "Set up again" still works. */
     | 'budget_spent'
     /** The latest setup was asked for less than pushSetupSpacingMs ago: the newest commit waits as pending for the drain. */
-    | 'spaced';
+    | 'spaced'
+    /** Nothing used the environment since its latest setup: the newest commit waits as pending until a pull request does. */
+    | 'unused';
 
 /** Skips that leave the commit pending: the drain asks for it later. */
-const WAITS: ReadonlySet<PushSetupSkip> = new Set(['coalesced', 'spaced']);
+const WAITS: ReadonlySet<PushSetupSkip> = new Set(['coalesced', 'spaced', 'unused']);
 
 export type PushSetupOutcome = { action: 'requested'; environmentId: string; sha: string } | { action: 'skipped'; reason: PushSetupSkip; environmentId?: string };
 
@@ -93,7 +95,7 @@ export class RuntimeDefaultBranchPushSetup {
         @Inject(RUNTIME_GIT_PORT)
         private readonly git: Pick<RuntimeGitPort, 'getDefaultBranchHead'>,
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER)
-        private readonly setups: Pick<RuntimeEnvironmentSetupReader, 'get'>,
+        private readonly setups: Pick<RuntimeEnvironmentSetupReader, 'get' | 'usedSince'>,
         @Inject(RuntimeSetupRequester)
         private readonly requester: Pick<RuntimeSetupRequester, 'request'>,
         // Required by Nest; made without it, nothing is released (fails closed).
@@ -268,6 +270,10 @@ export class RuntimeDefaultBranchPushSetup {
             });
             return skip('spaced');
         }
+        // A repository that merges every few minutes had its environment built again for each merge, with nobody testing on it. One
+        // setup per use is enough: the first pull request after a quiet time starts from the template there is, and the drain
+        // brings it to main right after. An environment without a working setup is not held, nor is a recipe change.
+        if (!configurationOnly && configurationMatches && record?.state === 'active' && lastAsked !== undefined && this.setups.usedSince && !(await this.setups.usedSince(env.organizationId, env.environmentId, new Date(lastAsked)))) return skip('unused');
 
         const claim = await this.ledger.claim(key, at, this.config.dailyLimit);
         if (claim.status === 'none') return skip('coalesced');

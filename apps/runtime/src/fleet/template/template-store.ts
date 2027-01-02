@@ -176,6 +176,12 @@ export interface TemplateStore {
      */
     promote(t: TemplateKey, mainSha?: string): Promise<string[]>;
     /**
+     * Marks replaced the ready templates an environment left on pools outside `poolIds`, the ones of the machine size it runs on now,
+     * once one of those pools holds a newer ready one. No Run boots from them any more and no promotion on their own pool comes to
+     * replace them, so each kept its snapshot, and its daily disk charge, for good. Returns how many.
+     */
+    retireOtherPools(organizationId: string, environmentId: string, poolIds: string[]): Promise<number>;
+    /**
      * The failure text of the environment's newest build on this pool and cell base, when that build failed; null when it
      * is ready, replaced or building, or there is none. A build that started from the previous template marks its failure
      * (build-template.ts), so the next one can start from the cell base.
@@ -350,6 +356,10 @@ export class PgTemplateStore implements TemplateStore {
                 UNION
                 SELECT t.snapshot_name, 1 AS rank FROM runtime.runtime_env_templates t
                  WHERE t.state IN ('replaced', 'failed') AND t.snapshot_gone_at IS NULL AND t.updated_at < now() - interval '1 hour'
+                UNION
+                -- What a build on a new cell base took over, when that build failed: its row no longer names it as its own.
+                SELECT t.retired_snapshot, 1 AS rank FROM runtime.runtime_env_templates t
+                 WHERE t.state = 'failed' AND t.retired_snapshot IS NOT NULL AND t.updated_at < now() - interval '1 hour'
              ) s
               WHERE NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates o WHERE o.snapshot_name = s.snapshot_name AND o.state IN ('ready', 'building'))
               GROUP BY s.snapshot_name ORDER BY min(s.rank), s.snapshot_name
@@ -366,6 +376,7 @@ export class PgTemplateStore implements TemplateStore {
 
     async markSnapshotGone(name: string) {
         await this.db.query(`UPDATE runtime.runtime_env_templates SET snapshot_gone_at = now() WHERE snapshot_name = $1 AND state IN ('replaced', 'failed') AND snapshot_gone_at IS NULL`, [name]);
+        await this.db.query(`UPDATE runtime.runtime_env_templates SET retired_snapshot = NULL WHERE retired_snapshot = $1 AND state <> 'building'`, [name]);
         // One statement, one snapshot: a row with again_at is moved to its second removal, any other is done.
         await this.db.query(
             `WITH again AS (UPDATE runtime.runtime_snapshot_removals SET remove_after = again_at, again_at = NULL WHERE snapshot_name = $1 AND again_at IS NOT NULL RETURNING 1)
@@ -437,12 +448,27 @@ export class PgTemplateStore implements TemplateStore {
             [t.organizationId, t.environmentId, t.poolId, t.fingerprint, mainSha ?? null],
         );
         const retired = (own.rows[0]?.retired_snapshot as string | null | undefined) ?? null;
+        // No row names it from here on: queued, so a delete the caller defers (an adopted host) or the provider refuses is still made.
+        if (retired)
+            await this.db.query(`INSERT INTO runtime.runtime_snapshot_removals (snapshot_name, remove_after) VALUES ($1, now() + interval '1 hour') ON CONFLICT (snapshot_name) DO NOTHING`, [retired]);
         const r = await this.db.query(
             `UPDATE runtime.runtime_env_templates SET state = 'replaced', replaced_at = now(), updated_at = now()
               WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint <> $4 AND state = 'ready' RETURNING snapshot_name`,
             [t.organizationId, t.environmentId, t.poolId, t.fingerprint],
         );
         return [...r.rows.map((x) => x.snapshot_name as string), ...(retired ? [retired] : [])];
+    }
+
+    async retireOtherPools(organizationId: string, environmentId: string, poolIds: string[]) {
+        const r = await this.db.query(
+            `UPDATE runtime.runtime_env_templates o SET state = 'replaced', replaced_at = now(), updated_at = now()
+              WHERE o.org_id = $1 AND o.environment_id = $2 AND o.state = 'ready' AND o.pool_id <> ALL($3::text[])
+                AND EXISTS (SELECT 1 FROM runtime.runtime_env_templates n
+                             WHERE n.org_id = o.org_id AND n.environment_id = o.environment_id AND n.state = 'ready'
+                               AND n.pool_id = ANY($3::text[]) AND n.ready_at > o.ready_at)`,
+            [organizationId, environmentId, poolIds],
+        );
+        return r.rowCount ?? 0;
     }
 }
 

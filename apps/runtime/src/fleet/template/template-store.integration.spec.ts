@@ -392,6 +392,46 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.holds({ ...at, cellBase: 'v47' }, since30m())).toBe(false);
     });
 
+    it('retires the templates an environment left on the pools of another size, and only once its own pool holds a newer one', async () => {
+        const store = new PgTemplateStore(pool);
+        const base = { organizationId: 'org-s', environmentId: 'env-s', cellBase: 'v1' };
+        const old = { ...base, poolId: 'large', fingerprint: 'a2'.repeat(32), name: 'snap-s-large' };
+        const own = { ...base, poolId: 'medium', fingerprint: 'b2'.repeat(32), name: 'snap-s-medium' };
+        const other = { ...old, environmentId: 'env-other', name: 'snap-s-other' };
+        for (const t of [other, old]) {
+            await store.begin(t);
+            await store.promote(t);
+        }
+        expect(await store.retireOtherPools('org-s', 'env-s', ['medium'])).toBe(0);
+        await store.begin(own);
+        await store.promote(own);
+        expect(await store.retireOtherPools('org-s', 'env-s', ['medium'])).toBe(1);
+        expect(await store.retireOtherPools('org-s', 'env-s', ['medium'])).toBe(0);
+        expect(await store.readyName('org-s', 'env-s', 'large', 'v1')).toBeNull();
+        expect(await store.readyName('org-s', 'env-s', 'medium', 'v1')).toBe('snap-s-medium');
+        expect(await store.readyName('org-s', 'env-other', 'large', 'v1')).toBe('snap-s-other');
+    });
+
+    it('keeps the name a promotion or a failed build took over from another cell base until its snapshot is deleted', async () => {
+        const store = new PgTemplateStore(pool);
+        const due = async () => (await store.strandedSnapshots(100)).filter((n) => n.startsWith('snap-t-'));
+        for (const [environmentId, end] of [['env-t1', 'promote'], ['env-t2', 'fail']] as const) {
+            const first = { organizationId: 'org-t', environmentId, poolId: 'p', cellBase: 'v1', fingerprint: 'c2'.repeat(32), name: `snap-t-${environmentId}-v1` };
+            await store.begin(first);
+            await store.promote(first);
+            const second = { ...first, cellBase: 'v2', name: `snap-t-${environmentId}-v2` };
+            await store.begin(second);
+            if (end === 'promote') await store.promote(second);
+            else await store.fail(second, 'save_failed');
+            expect(await due()).toEqual([]);
+            await pool.query(`UPDATE runtime.runtime_snapshot_removals SET remove_after = now() - interval '1 minute' WHERE snapshot_name LIKE 'snap-t-%'`);
+            await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '2 hours' WHERE org_id = 'org-t'`);
+            expect((await due()).sort()).toEqual(end === 'promote' ? [first.name] : [first.name, second.name]);
+            for (const n of await due()) await store.markSnapshotGone(n);
+            expect(await due()).toEqual([]);
+        }
+    });
+
     it("names the snapshots no template serves an hour after they stopped serving, never one a live row of another pool names, and counts what the templates hold", async () => {
         const store = new PgTemplateStore(pool);
         const base = { organizationId: 'org-g', environmentId: 'env-g', poolId: 'p', cellBase: 'v47' };
