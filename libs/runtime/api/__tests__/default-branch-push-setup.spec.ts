@@ -5,7 +5,7 @@ import { runtimePushOutboxMessage, type RuntimeDefaultBranchPushObserved } from 
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
 import { RuntimeDefaultBranchPushSetup } from '../application/default-branch-push-setup.service';
 import { RuntimeEnvironmentMembers, primaryOf } from '../application/environment-members.service';
-import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, PUSH_SETUP_STALE_MS, pushSetupSpacingMs } from '../domain/push-setup';
+import { DEFAULT_PUSH_SETUP_DAILY_LIMIT, PUSH_SETUP_IDLE_MS, PUSH_SETUP_STALE_MS, pushSetupSpacingMs } from '../domain/push-setup';
 import type { DefaultBranchHead, ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { InMemoryPushSetupLedger } from '../testing';
 import { FakeOutbox, clock, config, NOW, ORG, REPO, runtimeReleaseGate, SHA, TEAM } from './fixtures';
@@ -405,37 +405,50 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
     expect(outbox.rows).toHaveLength(1);
 });
 
-describe('an environment nothing used since its latest setup', () => {
+describe('an environment nothing used lately', () => {
     function idle(used: boolean, patch: Partial<Record> = {}, product?: ProductEnvironment) {
         const ledger = new InMemoryPushSetupLedger();
         const asked: Date[] = [];
         const state = { used };
         const request = jest.fn();
         const e = product ?? env();
-        const rows = { get: async () => e, findByRepository: async () => e, listByRecipeRepository: async () => [] };
+        const waits = new Set<string>();
+        const rows = { get: async (_o: string, id: string) => ({ ...e, environmentId: id }), findByRepository: async () => e, listByRecipeRepository: async () => [] };
         const latest = record(patch);
         const svc = new RuntimeDefaultBranchPushSetup(
             ledger, rows, RuntimeEnvironmentMembers.primaryOnly(rows), { getDefaultBranchHead: async () => ({ status: 'ok', branch: 'main', sha: SHA }) },
-            { get: async () => latest, usedSince: async (_o, _e, since) => (asked.push(since), state.used) },
+            { get: async () => latest, usedSince: async (_o, id, since) => (asked.push(since), state.used && !waits.has(id)) },
             { request }, runtimeReleaseGate(true), { dailyLimit: DEFAULT_PUSH_SETUP_DAILY_LIMIT }, clock, catalog,
         );
-        return { svc, ledger, request, asked, state, latest };
+        return { svc, ledger, request, asked, state, latest, waits };
     }
 
-    it('is not set up again by a push: the commit waits, and the drain takes it once a pull request used the environment', async () => {
+    it('waits after a recent setup, and the drain takes the commit as soon as something uses it', async () => {
         const t = idle(false);
-        expect(await outcomes(t.svc)).toEqual(['unused']);
+        expect(await outcomes(t.svc)).toEqual(['idle']);
         expect(await t.svc.drain(5)).toEqual({ pending: 1, requested: 0, skipped: 0 });
         expect(t.request).not.toHaveBeenCalled();
-        // Asked since the latest setup was requested.
-        expect(t.asked[0].toISOString()).toBe(t.latest.requestedAt);
+        expect(t.asked[0]).toEqual(new Date(NOW.getTime() - PUSH_SETUP_IDLE_MS));
         t.state.used = true;
         expect(await t.svc.drain(5)).toEqual({ pending: 1, requested: 1, skipped: 0 });
         expect(t.request).toHaveBeenCalledTimes(1);
     });
 
-    it('is set up again at once when it was used, and when its latest setup did not work', async () => {
-        expect(await outcomes(idle(true).svc)).toEqual(['requested']);
-        expect(await outcomes(idle(false, { state: 'blocked' }).svc)).toEqual(['requested']);
+    it('never keeps the drain from an environment behind it', async () => {
+        const t = idle(true);
+        const other = { organizationId: ORG, environmentId: 'env-waiting' };
+        await t.ledger.markPending(other, NEW_SHA, new Date(NOW.getTime() - 60_000));
+        await t.ledger.markPending(KEY, SHA, NOW);
+        t.waits.add('env-waiting');
+        expect(await t.svc.drain(1)).toEqual({ pending: 2, requested: 1, skipped: 0 });
+        expect((await t.ledger.listPending(5)).map((p) => p.environmentId)).toEqual(['env-waiting']);
+    });
+
+    it.each([
+        ['it is in use', true, {}],
+        ['its latest setup is older than the idle time', false, { requestedAt: iso(NOW.getTime() - PUSH_SETUP_IDLE_MS) }],
+        ['its latest setup did not work', false, { state: 'blocked' as const }],
+    ])('is set up again at once when %s', async (_why, used, patch) => {
+        expect(await outcomes(idle(used, patch).svc)).toEqual(['requested']);
     });
 });

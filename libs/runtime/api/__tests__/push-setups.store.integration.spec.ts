@@ -90,11 +90,13 @@ const skip = !pgUrl || process.env.SKIP_INTEGRATION === 'true';
 
     it('lists the pending environments, oldest first, and clears only the commit it is told to', async () => {
         const ledger = await replica();
-        const [first, second] = [key(), key()];
+        const [first, second] = [key(), { ...key(), environmentId: 'env-2' }];
         await ledger.markPending(first, 'a'.repeat(40), new Date(DAY.getTime() - 1000));
         await ledger.markPending(second, 'b'.repeat(40), DAY);
         const mine = (await ledger.listPending(1000)).filter((p) => [first.organizationId, second.organizationId].includes(p.organizationId));
         expect(mine.map((p) => p.organizationId)).toEqual([first.organizationId, second.organizationId]);
+        const rest = (await ledger.listPending(1000, [first.environmentId])).filter((p) => [first.organizationId, second.organizationId].includes(p.organizationId));
+        expect(rest.map((p) => p.organizationId)).toEqual([second.organizationId]);
         await ledger.clearPending(first, 'c'.repeat(40));
         await ledger.clearPending(second, 'b'.repeat(40));
         const left = (await ledger.listPending(1000)).filter((p) => [first.organizationId, second.organizationId].includes(p.organizationId));

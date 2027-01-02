@@ -63,11 +63,11 @@ export class TypeOrmPushSetupLedger implements PushSetupLedger {
         );
     }
 
-    async listPending(limit: number) {
+    async listPending(limit: number, seen: readonly string[] = []) {
         const { rows } = await this.sql.query(
             `SELECT organization_id, environment_id, pending_sha FROM ${RUNTIME_PUSH_SETUPS_TABLE}
-              WHERE pending_sha IS NOT NULL ORDER BY pending_at LIMIT $1`,
-            [limit],
+              WHERE pending_sha IS NOT NULL AND environment_id <> ALL($2::text[]) ORDER BY pending_at LIMIT $1`,
+            [limit, seen],
         );
         return rows.map((r) => ({ organizationId: String(r.organization_id), environmentId: String(r.environment_id), sha: String(r.pending_sha) }));
     }

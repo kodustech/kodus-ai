@@ -19,7 +19,7 @@ import {
     type RuntimeGitPort,
     type RuntimeReleaseGate,
 } from '../domain/ports';
-import { isSetupInFlight, latestSetupAskedAt, pushSetupSpacingMs, RUNTIME_PUSH_SETUP_CONFIG, RUNTIME_PUSH_SETUP_LEDGER, setupShaOf, type PushSetupConfig, type PushSetupLedger } from '../domain/push-setup';
+import { isSetupInFlight, latestSetupAskedAt, PUSH_SETUP_IDLE_MS, pushSetupSpacingMs, RUNTIME_PUSH_SETUP_CONFIG, RUNTIME_PUSH_SETUP_LEDGER, setupShaOf, type PushSetupConfig, type PushSetupLedger } from '../domain/push-setup';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { RuntimeSetupRequester } from './runtime-setup-requester.service';
 
@@ -59,11 +59,11 @@ export type PushSetupSkip =
     | 'budget_spent'
     /** The latest setup was asked for less than pushSetupSpacingMs ago: the newest commit waits as pending for the drain. */
     | 'spaced'
-    /** Nothing used the environment since its latest setup: the newest commit waits as pending until a pull request does. */
-    | 'unused';
+    /** Nothing used the environment for PUSH_SETUP_IDLE_MS and its latest setup is newer than that: the newest commit waits as pending. */
+    | 'idle';
 
 /** Skips that leave the commit pending: the drain asks for it later. */
-const WAITS: ReadonlySet<PushSetupSkip> = new Set(['coalesced', 'spaced', 'unused']);
+const WAITS: ReadonlySet<PushSetupSkip> = new Set(['coalesced', 'spaced', 'idle']);
 
 export type PushSetupOutcome = { action: 'requested'; environmentId: string; sha: string } | { action: 'skipped'; reason: PushSetupSkip; environmentId?: string };
 
@@ -190,10 +190,25 @@ export class RuntimeDefaultBranchPushSetup {
 
     /**
      * What the pushes held back while a setup ran: for each environment with a pending commit, one setup if none is
-     * in flight. Called by the cron; never throws for one environment (it is tried again next tick).
+     * in flight. Called by the cron; never throws for one environment (it is tried again next tick). It reads `limit` at a time
+     * and goes on past the ones that wait, which can be many for hours, until `limit` setups were asked for.
      */
     async drain(limit: number): Promise<{ pending: number; requested: number; skipped: number }> {
-        const pending = await this.ledger.listPending(limit);
+        const total = { pending: 0, requested: 0, skipped: 0 };
+        const seen: string[] = [];
+        while (total.requested < limit) {
+            const page = await this.ledger.listPending(limit, seen);
+            if (!page.length) break;
+            seen.push(...page.map((p) => p.environmentId));
+            const done = await this.drainPage(page);
+            total.pending += page.length;
+            total.requested += done.requested;
+            total.skipped += done.skipped;
+        }
+        return total;
+    }
+
+    private async drainPage(pending: Awaited<ReturnType<PushSetupLedger['listPending']>>): Promise<{ requested: number; skipped: number }> {
         let requested = 0;
         let skipped = 0;
         for (const p of pending) {
@@ -227,7 +242,7 @@ export class RuntimeDefaultBranchPushSetup {
                 });
             }
         }
-        return { pending: pending.length, requested, skipped };
+        return { requested, skipped };
     }
 
     private async settle(env: ProductEnvironment, pending: string, repo: { repositoryId: string; isPrimary: boolean }, event: 'push' | 'drain'): Promise<PushSetupOutcome> {
@@ -270,10 +285,11 @@ export class RuntimeDefaultBranchPushSetup {
             });
             return skip('spaced');
         }
-        // A repository that merges every few minutes had its environment built again for each merge, with nobody testing on it. One
-        // setup per use is enough: the first pull request after a quiet time starts from the template there is, and the drain
-        // brings it to main right after. An environment without a working setup is not held, nor is a recipe change.
-        if (!configurationOnly && configurationMatches && record?.state === 'active' && lastAsked !== undefined && this.setups.usedSince && !(await this.setups.usedSince(env.organizationId, env.environmentId, new Date(lastAsked)))) return skip('unused');
+        // Idle: the commit waits until something uses the environment or its latest setup is old enough, whichever comes first. An
+        // environment without a working setup is not held, nor is a recipe change.
+        const idleSince = new Date(at.getTime() - PUSH_SETUP_IDLE_MS);
+        if (!configurationOnly && configurationMatches && record?.state === 'active' && lastAsked !== undefined && lastAsked > idleSince.getTime()
+            && this.setups.usedSince && !(await this.setups.usedSince(env.organizationId, env.environmentId, idleSince))) return skip('idle');
 
         const claim = await this.ledger.claim(key, at, this.config.dailyLimit);
         if (claim.status === 'none') return skip('coalesced');

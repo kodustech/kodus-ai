@@ -437,20 +437,21 @@ export class PgTemplateStore implements TemplateStore {
     }
 
     async promote(t: TemplateKey, mainSha?: string) {
-        // The snapshot of the other base this build took over (begin) goes with the replaced ones.
+        // The snapshot of the other base this build took over (begin) goes with the replaced ones. No row names it from here on, so the
+        // same statement queues it: a delete the caller defers (an adopted host) or the provider refuses is still made.
         const own = await this.db.query(
-            `UPDATE runtime.runtime_env_templates n SET state = 'ready', ready_at = now(), updated_at = now(), retired_snapshot = NULL, consecutive_failures = 0,
+            `WITH own AS (UPDATE runtime.runtime_env_templates n SET state = 'ready', ready_at = now(), updated_at = now(), retired_snapshot = NULL, consecutive_failures = 0,
                     main_sha = $5, main_seen_sha = $5, main_commits_behind = 0
                FROM runtime.runtime_env_templates o
               WHERE n.org_id = $1 AND n.environment_id = $2 AND n.pool_id = $3 AND n.fingerprint = $4
                 AND o.org_id = n.org_id AND o.environment_id = n.environment_id AND o.pool_id = n.pool_id AND o.fingerprint = n.fingerprint
-              RETURNING o.retired_snapshot`,
+              RETURNING o.retired_snapshot),
+             queued AS (INSERT INTO runtime.runtime_snapshot_removals (snapshot_name, remove_after)
+                SELECT retired_snapshot, now() + interval '1 hour' FROM own WHERE retired_snapshot IS NOT NULL ON CONFLICT (snapshot_name) DO NOTHING)
+             SELECT retired_snapshot FROM own`,
             [t.organizationId, t.environmentId, t.poolId, t.fingerprint, mainSha ?? null],
         );
         const retired = (own.rows[0]?.retired_snapshot as string | null | undefined) ?? null;
-        // No row names it from here on: queued, so a delete the caller defers (an adopted host) or the provider refuses is still made.
-        if (retired)
-            await this.db.query(`INSERT INTO runtime.runtime_snapshot_removals (snapshot_name, remove_after) VALUES ($1, now() + interval '1 hour') ON CONFLICT (snapshot_name) DO NOTHING`, [retired]);
         const r = await this.db.query(
             `UPDATE runtime.runtime_env_templates SET state = 'replaced', replaced_at = now(), updated_at = now()
               WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint <> $4 AND state = 'ready' RETURNING snapshot_name`,
