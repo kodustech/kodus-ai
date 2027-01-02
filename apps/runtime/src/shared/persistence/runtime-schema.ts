@@ -1748,15 +1748,11 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         version: 91,
         name: 'the latest use of an environment',
         // The push setups ask whether anything used an environment lately (PgEnvironmentSetupReader.usedSince), for each one with a
-        // commit waiting, every drain. Runs have runtime_runs_env_requested_idx already.
+        // commit waiting, every drain. Runs and previews have an index for it already.
         concurrentIndexes: [
             {
                 name: 'runtime_suite_runs_use_idx',
                 sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS runtime_suite_runs_use_idx ON runtime.runtime_suite_runs (organization_id, environment_id, requested_at DESC) WHERE mode <> 'baseline'`,
-            },
-            {
-                name: 'runtime_previews_use_idx',
-                sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS runtime_previews_use_idx ON runtime.runtime_previews (org_id, environment_id, (GREATEST(created_at, last_activity_at)) DESC)`,
             },
         ],
     },
