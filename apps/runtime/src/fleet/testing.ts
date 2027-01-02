@@ -421,13 +421,15 @@ export class InMemoryTemplateStore implements TemplateStore {
         const live = new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building').map((r) => r.name));
         const purged = [...this.removals].filter(([name, q]) => q.removeAfter <= Date.now() && !live.has(name)).map(([name]) => name);
         const names = this.rows.filter((r) => (r.state === 'replaced' || r.state === 'failed') && !r.gone && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.name)).map((r) => r.name);
-        return [...new Set([...purged, ...names])].slice(0, limit);
+        const left = this.rows.flatMap((r) => (r.state === 'failed' && r.retired && this.touched(r) < Date.now() - 3_600_000 && !live.has(r.retired) ? [r.retired] : []));
+        return [...new Set([...purged, ...names, ...left])].slice(0, limit);
     }
     async nameInUse(name: string) {
         return this.rows.some((r) => r.name === name && (r.state === 'ready' || r.state === 'building'));
     }
     async markSnapshotGone(name: string) {
         for (const r of this.rows) if (r.name === name && (r.state === 'replaced' || r.state === 'failed')) r.gone = true;
+        for (const r of this.rows) if (r.retired === name && r.state !== 'building') delete r.retired;
         const q = this.removals.get(name);
         if (q?.againAt !== undefined) this.removals.set(name, { removeAfter: q.againAt });
         else this.removals.delete(name);
@@ -465,10 +467,18 @@ export class InMemoryTemplateStore implements TemplateStore {
         Object.assign(r, { mainSha, mainSeen: mainSha, behind: 0, failures: 0 });
         const retired = r.retired;
         delete r.retired;
+        if (retired && !this.removals.has(retired)) this.removals.set(retired, { removeAfter: Date.now() + 3_600_000 });
         this.readyAt.set(r, ++this.at);
         r.seq = this.at;
         const older = this.rows.filter((x) => x !== r && x.organizationId === t.organizationId && x.environmentId === t.environmentId && x.poolId === t.poolId && x.state === 'ready');
         for (const o of older) o.state = 'replaced';
         return [...older.map((o) => o.name), ...(retired ? [retired] : [])];
+    }
+    async retireOtherPools(o: string, e: string, poolIds: string[]) {
+        const ready = this.rows.filter((r) => r.organizationId === o && r.environmentId === e && r.state === 'ready');
+        const newest = Math.max(-1, ...ready.filter((r) => poolIds.includes(r.poolId)).map((r) => this.readyAt.get(r) ?? 0));
+        const left = ready.filter((r) => !poolIds.includes(r.poolId) && (this.readyAt.get(r) ?? 0) < newest);
+        for (const r of left) Object.assign(r, { state: 'replaced', touchedAt: Date.now() });
+        return left.length;
     }
 }

@@ -1744,6 +1744,18 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
             updated_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (organization_id, environment_id));`,
     },
+    {
+        version: 91,
+        name: 'the latest use of an environment',
+        // The push setups ask whether anything used an environment lately (PgEnvironmentSetupReader.usedSince), for each one with a
+        // commit waiting, every drain. Runs and previews have an index for it already.
+        concurrentIndexes: [
+            {
+                name: 'runtime_suite_runs_use_idx',
+                sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS runtime_suite_runs_use_idx ON runtime.runtime_suite_runs (organization_id, environment_id, requested_at DESC) WHERE mode <> 'baseline'`,
+            },
+        ],
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */

@@ -103,9 +103,9 @@ export class InMemoryPushSetupLedger implements PushSetupLedger {
         if (row.pendingSha === sha) this.rows.set(pushKey(key), { ...row, pendingSha: null });
     }
 
-    async listPending(limit: number) {
+    async listPending(limit: number, seen: readonly string[] = []) {
         return [...this.rows.entries()]
-            .filter(([, r]) => r.pendingSha)
+            .filter(([k, r]) => r.pendingSha && !seen.includes(k.split('\u0000')[1]))
             .sort((a, b) => a[1].pendingAt - b[1].pendingAt)
             .slice(0, limit)
             .map(([k, r]) => {

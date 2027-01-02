@@ -29,7 +29,7 @@ const eligible = (rec: EnvironmentSetupRecord) => rec.state === 'active' && rec.
 
 export interface TemplateRebuildDeps {
     setups: SetupCandidatesReader;
-    templates: Pick<TemplateStore, 'holds' | 'building' | 'failStale' | 'readyOfKey' | 'noteMain' | 'refreshInFlight' | 'strandedSnapshots' | 'markSnapshotGone' | 'savedSnapshots'>;
+    templates: Pick<TemplateStore, 'holds' | 'building' | 'failStale' | 'readyOfKey' | 'noteMain' | 'refreshInFlight' | 'strandedSnapshots' | 'markSnapshotGone' | 'savedSnapshots' | 'retireOtherPools'>;
     /** When a ready template of an unchanged key is rebuilt anyway (host-providers.md §8.2.2). Absent: never. */
     freshness?: TemplateFreshnessPolicy;
     /** The setup host ids the provider lists as alive; null when it could not be asked. Absent: the watchdog never judges by the host. */
@@ -91,7 +91,9 @@ export class TemplateRebuildPass {
             if (!eligible(rec)) continue;
             // Only the pools of the environment's shape: a pool of another shape never holds its template, and read as `new`
             // every pass it hid the freshness of the template the Runs boot from.
-            const why = await this.needsBuild(rec, shapedPools(rec, pools.filter((p) => admitted(p, rec.organizationId))), now);
+            const shaped = shapedPools(rec, pools.filter((p) => admitted(p, rec.organizationId)));
+            await this.retireOtherPools(rec, shaped);
+            const why = await this.needsBuild(rec, shaped, now);
             if (!why) {
                 // The template is kept although main moved: the main commit still gets its baseline suite run (e2e-suites.md section 2.1).
                 await this.d.trigger.onMainKept(rec);
@@ -101,6 +103,17 @@ export class TemplateRebuildPass {
             await this.d.trigger.onSetupFinished(rec, why === 'new' ? undefined : { refresh: why });
         }
         return triggered;
+    }
+
+    /** An environment that moved to another machine size leaves its template on the old size's pool: housekeeping, never in the way of a build. */
+    private async retireOtherPools(rec: EnvironmentSetupRecord, shaped: ImagePool[]): Promise<void> {
+        if (shaped.length === 0) return;
+        try {
+            const retired = await this.d.templates.retireOtherPools(rec.organizationId, rec.environmentId, shaped.map((p) => p.poolId));
+            if (retired) this.d.log?.('template.other_pools_retired', { environmentId: rec.environmentId, retired });
+        } catch (e) {
+            this.d.log?.('template.other_pools_retire_failed', { environmentId: rec.environmentId, error: (e as Error).message });
+        }
     }
 
     /**

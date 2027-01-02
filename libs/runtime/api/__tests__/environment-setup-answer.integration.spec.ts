@@ -121,4 +121,24 @@ const at = (ms: number) => new Date(T0 + ms).toISOString();
         await setups.save(setup(environmentId, asked, { updatedAt: at(HOUR + 10 * 60_000 + 3_000) }));
         expect(await stateOf(env, T0 + HOUR + 10 * 60_000 + 4_000)).toEqual({ state: 'setting_up', setup: 'setting_up' });
     });
+
+    it('counts a Run, a suite of a pull request and a preview session as a use, never a main baseline, another environment or a preview that expired', async () => {
+        const since = new Date(at(HOUR));
+        const used = (e: string) => reader.usedSince(ORG, e, since);
+        const run = (e: string, when: number) => pool.query(`INSERT INTO runtime.runtime_runs (run_id, organization_id, environment_id, requested_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, [randomUUID(), ORG, e, at(when)]);
+        const suite = (e: string, mode: string) => pool.query(
+            `INSERT INTO runtime.runtime_suite_runs (suite_run_id, organization_id, environment_id, repository_id, mode, main_sha, requested_at, updated_at) VALUES ($1, $2, $3, 'repo-1', $4, $5, $6, $6)`,
+            [randomUUID(), ORG, e, mode, 'a'.repeat(40), at(2 * HOUR)],
+        );
+        await run('use-old', 0);
+        await suite('use-old', 'baseline');
+        await run('use-run', 2 * HOUR);
+        await suite('use-suite', 'pr');
+        expect(await Promise.all(['use-old', 'use-run', 'use-suite', 'use-none'].map(used))).toEqual([false, true, true, false]);
+        const audit = (action: string) => pool.query(`INSERT INTO runtime.runtime_preview_audit (at, org_id, preview_id, action) VALUES ($1, $2, 'pv-1', $3)`, [at(2 * HOUR), ORG, action]);
+        await audit('expired');
+        expect(await used('use-none')).toBe(false);
+        await audit('session_opened');
+        expect(await used('use-none')).toBe(true);
+    });
 });

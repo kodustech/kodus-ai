@@ -525,6 +525,34 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
         expect(w.removed).toEqual([]);
     });
 
+    it('deletes what a promotion took over from another cell base although its caller deferred the delete', async () => {
+        const w = gcWorld();
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        const moved = { ...older, cellBase: 'another-base', name: 'moved' };
+        await w.templates.begin(moved);
+        expect(await w.templates.promote(moved)).toEqual(['older']);
+        await w.pass.tick();
+        expect(w.removed).toEqual([]);
+        jest.setSystemTime(new Date('2026-11-30T13:01:00Z'));
+        await w.pass.tick();
+        await w.pass.tick();
+        expect(w.removed).toEqual(['older']);
+    });
+
+    it('deletes what a build on another cell base took over when that build failed', async () => {
+        const w = gcWorld();
+        await w.templates.begin(older);
+        await w.templates.promote(older);
+        const moved = { ...older, cellBase: 'another-base', name: 'moved' };
+        await w.templates.begin(moved);
+        await w.templates.fail(moved, 'save_failed');
+        jest.setSystemTime(new Date('2026-11-30T13:01:00Z'));
+        await w.pass.tick();
+        await w.pass.tick();
+        expect(w.removed.sort()).toEqual(['moved', 'older']);
+    });
+
     it('tries a delete the provider refused again on a later pass', async () => {
         let fail = true;
         const w = gcWorld(async () => {
@@ -553,5 +581,33 @@ describe('the template rebuild pass, deleting the snapshots no template serves',
         expect(w.logs.filter(([m]) => m === 'template.snapshots_saved').map(([, f]) => f.saved)).toEqual([1, 2]);
         // The gauge gets every pass's count: it is reported only while fresh (fleet-metrics.ts).
         expect(w.saved).toEqual([1, 1, 2]);
+    });
+});
+
+describe('an environment that moved to another machine size', () => {
+    const sized = (name: string, size: string) => ({ poolId: name, pool: parseHostPool({ kind: 'HostPool', name, scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size } } }) });
+    it.each([
+        ['retires the template of its old size once the new size has a newer one', true, ['replaced', 'ready']],
+        ['keeps it while the new size has none', false, ['ready']],
+    ])('%s', async (_what, built, states) => {
+        const templates = new InMemoryTemplateStore();
+        const locks = { withLock: async (_k: string, fn: () => Promise<any>) => fn(), tryWithLock: async (_k: string, fn: () => Promise<any>) => fn() };
+        const pass = new TemplateRebuildPass(locks, {
+            setups: { activeSince: async () => [record({ machineSize: { cpus: 4, memoryMb: 16_384 } })] },
+            templates,
+            imagePools: async () => [sized('large', '8x32'), sized('medium', '4x16')],
+            trigger: { onSetupFinished: async () => undefined, onMainKept: async () => undefined },
+            now: () => Date.now(),
+        });
+        const large = { ...tpl, poolId: 'large', name: 'large' };
+        await templates.begin(large);
+        await templates.promote(large);
+        if (built) {
+            const medium = { ...tpl, poolId: 'medium', name: 'medium' };
+            await templates.begin(medium);
+            await templates.promote(medium);
+        }
+        await pass.tick();
+        expect(templates.rows.map((r) => r.state)).toEqual(states);
     });
 });

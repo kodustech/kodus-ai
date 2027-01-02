@@ -25,6 +25,13 @@ export function pushSetupSpacingMs(dailyLimit: number): number | null {
     return dailyLimit > 0 ? Math.floor(DAY_MS / dailyLimit) : null;
 }
 
+/**
+ * An environment nothing used for this long is set up again by pushes at most once per this long; one in use follows every push.
+ * A repository that merges every few minutes had its environment built for each merge with nobody testing on it, and one left
+ * further behind than this makes the first pull request after a quiet time build what main changed.
+ */
+export const PUSH_SETUP_IDLE_MS = 3 * 60 * 60 * 1000;
+
 /** When the environment's latest setup was asked for, whichever asked it (a push, or "Set up again"), in ms; undefined when never. */
 export function latestSetupAskedAt(productSetupRequestedAt: string | undefined, record: Pick<EnvironmentSetupRecord, 'requestedAt'> | null): number | undefined {
     const at = [productSetupRequestedAt, record?.requestedAt].map((iso) => (iso ? Date.parse(iso) : NaN)).filter(Number.isFinite);
@@ -64,8 +71,8 @@ export interface PushSetupLedger {
     restorePending(key: PushSetupKey, sha: string, at: Date): Promise<void>;
     /** Drops the pending commit, only if it is still `sha`. */
     clearPending(key: PushSetupKey, sha: string): Promise<void>;
-    /** Environments with a pending commit, the oldest first. */
-    listPending(limit: number): Promise<Array<PushSetupKey & { sha: string }>>;
+    /** Environments with a pending commit, the oldest first, without the ones in `seen` (environment ids). */
+    listPending(limit: number, seen?: readonly string[]): Promise<Array<PushSetupKey & { sha: string }>>;
 }
 
 /** What the product knows of the environment's setup: its own state, and the worker's latest record. */
