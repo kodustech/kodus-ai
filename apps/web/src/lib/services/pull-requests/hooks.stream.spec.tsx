@@ -1,13 +1,13 @@
 /** @jest-environment jsdom */
 import type { ReactNode } from "react";
-import { fetchEventSource } from "@microsoft/fetch-event-source";
+import { fetchEventSource } from 'fetch-sse-kit';
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { axiosAuthorized } from "src/core/utils/axios";
 
 import { usePullRequestExecutionSSE, usePullRequestFiles } from "./hooks";
 
-jest.mock("@microsoft/fetch-event-source", () => ({
+jest.mock("fetch-sse-kit", () => ({
     fetchEventSource: jest.fn(async () => {}),
     EventStreamContentType: "text/event-stream",
 }));
