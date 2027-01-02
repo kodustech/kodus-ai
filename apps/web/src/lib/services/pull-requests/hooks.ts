@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import {
-    EventStreamContentType,
-    fetchEventSource,
-} from "@microsoft/fetch-event-source";
+import { EventStreamContentType, fetchEventSource } from 'fetch-sse-kit';
 import {
     noop,
     useInfiniteQuery,
